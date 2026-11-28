@@ -66,6 +66,8 @@ into this skill. Follow its links so those facts keep one owner.
 
 ## Role And Skill Routing
 
+- Use the [Habitat stewards runbook](../../../docs/process/runbooks/HABITAT_STEWARDS.md)
+  to choose and commission a native role for the decision and its evidence.
 - Route uncertain kinds, layers, relationships, rule scope, or destination
   shapes to `habitat-designer` before implementation.
 - Route an accepted blueprint slice, root-topology migration, or known
