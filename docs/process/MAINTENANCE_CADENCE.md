@@ -63,6 +63,13 @@ apply the released initializer, then run the public required check:
 bun run check
 ```
 
+If the tag run publishes but stops before its final check against npm, retest
+the published release from npm without publishing again:
+
+```bash
+gh workflow run publish-habitat.yml -f version=<version>
+```
+
 Habitat owns its source, releases, policy, and self-host consumer
 binding. Keep those roles explicit: source builds the package, npm transports
 it, and the installed Nx plugin activates it.

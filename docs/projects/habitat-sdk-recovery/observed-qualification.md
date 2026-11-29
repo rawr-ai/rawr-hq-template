@@ -68,6 +68,14 @@ explains the two product deadlines.
 merged as `850147ca`. It moved both packages from `0.7.0-rc.3` to `0.7.0`
 and removed the Windows entry from the installed-package matrix. The `0.7.0`
 archives are different bytes from RC3, so the digests and results above do
-not describe them. This note makes no claim about the release tag, registry
-publication or the published packages. Deployment and external export are
-out of scope.
+not describe them. The results above make no claim about the release tag,
+registry publication or the published packages. Deployment and external
+export are out of scope.
+
+The `habitat-cli-v0.7.0` tag run published both packages but failed its
+registry visibility wait before the final check against npm ran. On
+November 29 that check ran separately on Darwin (Node 22, Bun 1.3.14) from a
+clean checkout of the tag, installing `@habitat-ai/sdk@0.7.0` and
+`@habitat-ai/cli@0.7.0` from the public registry: 46 tests passed and 5 were
+skipped, matching the pre-publish result. The Linux check against npm can be
+run on demand from the publish workflow.
