@@ -21,6 +21,23 @@
     "check:policy": {
       "parallelism": false
     },
+    "verify": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "dependsOn": [],
+      "inputs": [
+        "bunToolchain",
+        { "runtime": "bun --version" },
+        "{workspaceRoot}/.codex/agents/habitat-*.toml",
+        "{workspaceRoot}/.claude/agents/**/*.md",
+        "{workspaceRoot}/.claude/render-habitat-agents.ts",
+        "{workspaceRoot}/.claude/render-habitat-agents.test.ts"
+      ],
+      "outputs": [],
+      "options": {
+        "command": "bun .claude/render-habitat-agents.ts --check && bun test ./.claude/render-habitat-agents.test.ts"
+      }
+    },
     "lint": {
       "executor": "nx:run-commands",
       "cache": true,

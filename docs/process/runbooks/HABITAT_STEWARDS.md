@@ -43,7 +43,9 @@ outcome.
 
 On a cross-host workstream, name the accountable lead and independent reviewer
 or challenger, and agree on the permitted inputs, return artifact, and exit
-condition. Each session joins Agent Bus for itself. Verify the topic
+condition. A Bus-enabled parent joins Agent Bus under its own identity and
+relays commissions and findings for restricted nested agents. A nested agent
+cannot join on the parent's behalf. Verify the topic
 subscription, directory concern, and acceptance of the commission separately.
 Use the workstream's agreed channel for decisions and handoff. Keep credentials
 out of messages. Record the owner's disposition and the evidence needed for any
@@ -96,6 +98,9 @@ bun .claude/render-habitat-agents.ts
 bun .claude/render-habitat-agents.ts --check
 bun test ./.claude/render-habitat-agents.test.ts
 ```
+
+The required PR check runs the parity check and renderer tests through
+`habitat:verify` when either role tree, the renderer, or its test changes.
 
 Start a fresh native session in the checkout. On Codex commission the
 named agent type with a self-contained brief and no inherited history. If
