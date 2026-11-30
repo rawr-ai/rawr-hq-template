@@ -345,7 +345,9 @@ export function assessNativeTarget(
     content.members.flatMap((member) => [member.pluginId, ...member.aliases])
   );
   for (const live of inventory.plugins) {
-    if (live.marketplaceIdentity === identity || !desiredNames.has(live.name)) continue;
+    const normalizedLiveName =
+      target.provider === "antigravity" ? live.name.toLowerCase() : live.name;
+    if (live.marketplaceIdentity === identity || !desiredNames.has(normalizedLiveName)) continue;
     collision = true;
     issues.push(
       providerIssue(
@@ -353,7 +355,8 @@ export function assessNativeTarget(
         `Plugin name ${live.name} is associated with marketplace ${live.marketplaceIdentity}.`,
         content.members.find(
           (member) =>
-            member.pluginId === live.name || member.aliases.some((alias) => alias === live.name)
+            member.pluginId === normalizedLiveName ||
+            member.aliases.some((alias) => alias === normalizedLiveName)
         )?.pluginId
       )
     );

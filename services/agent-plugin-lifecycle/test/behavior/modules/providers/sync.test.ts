@@ -807,7 +807,7 @@ describe("provider sync", () => {
     expect(session.mutationCalls()).toEqual([]);
   });
 
-  it("converges Antigravity, repairs projected skill drift, retires omitted members, blocks foreign plugin.json overwrites, and repeats without mutation", async () => {
+  it("converges Antigravity, upgrades stale managed releases, preserves omitted and uppercase foreign plugins, blocks whole-tree edits, and repeats without mutation", async () => {
     const content = selectedContent();
     const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
     const request = { ...channelRequest, targets: [target] as const };
@@ -817,6 +817,8 @@ describe("provider sync", () => {
       marketplace: "absent",
       omitted: ["docs"],
     });
+    session.setForeignPlugin("MyPlugin", "antigravity-marketplace", true);
+    session.setForeignPlugin("search", "antigravity-marketplace", true);
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
     const first = await client.providers.sync(request, testInvocation);
@@ -829,6 +831,8 @@ describe("provider sync", () => {
     ]);
     expect(session.hasPlugin("cognition")).toBe(true);
     expect(session.hasPluginObservation("docs")).toBe(false);
+    expect(session.hasPlugin("MyPlugin")).toBe(true);
+    expect(session.hasPlugin("search")).toBe(true);
 
     const mutationsAfterFirst = session.mutationCalls().length;
     const second = await client.providers.sync(request, testInvocation);
@@ -836,10 +840,11 @@ describe("provider sync", () => {
     expect(second.targets[0]?.operations).toEqual([]);
     expect(session.mutationCalls()).toHaveLength(mutationsAfterFirst);
 
-    session.setPluginFile(
+    // Simulate a previous Habitat-managed v1 install whose ledger matches v1 bytes while desired is v2:
+    session.setStaleManagedPluginFile(
       "cognition",
       "skills/cognition/SKILL.md",
-      new TextEncoder().encode("# drifted skill\n")
+      new TextEncoder().encode("# v1 managed skill\n")
     );
     const repaired = await client.providers.sync(request, testInvocation);
     expect(repaired.classification).toBe("Changed");
@@ -849,11 +854,13 @@ describe("provider sync", () => {
       { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
     ]);
 
+    // Simulate direct user tampering of `skills/cognition/SKILL.md` with unchanged `plugin.json`:
+    // whole-tree SHA-256 mismatch flips attribution to foreign `antigravity-marketplace` (`Blocked`)!
     const mutationsAfterRepair = session.mutationCalls().length;
     session.setPluginFile(
       "cognition",
-      "plugin.json",
-      new TextEncoder().encode('{"name":"cognition","version":"0.0.0-foreign"}\n')
+      "skills/cognition/SKILL.md",
+      new TextEncoder().encode("# user-edited skill\n")
     );
     const collided = await client.providers.sync(request, testInvocation);
     expect(collided.classification).toBe("Blocked");

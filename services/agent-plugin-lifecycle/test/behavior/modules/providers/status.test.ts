@@ -85,7 +85,7 @@ describe("provider status and preflight", () => {
     expect(result.targets[0]?.operations).toEqual([]);
   });
 
-  it("converges Antigravity over projected plugin.json and skill files and blocks imported or ledger-mismatched collisions", async () => {
+  it("converges Antigravity over projected files, preserves unrelated uppercase plugins, and blocks whole-tree or case-colliding foreign installs", async () => {
     const content = selectedContent();
     const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
     const session = fakeNativeSession({
@@ -93,6 +93,7 @@ describe("provider status and preflight", () => {
       content,
       installed: ["cognition"],
     });
+    session.setForeignPlugin("MyPlugin", "antigravity-marketplace", true);
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
     const converged = await client.providers.status(
@@ -108,19 +109,42 @@ describe("provider status and preflight", () => {
       "skills/cognition/references/guide.md",
     ]);
 
-    // Overwriting plugin.json with a foreign local Antigravity plugin (no repository, digest mismatch)
-    // flips attribution to antigravity-marketplace and blocks with PluginCollision!
+    // Modifying an inner skill file without changing plugin.json breaks the whole-tree SHA-256
+    // against `.habitat-plugin-ledger.json`, flipping attribution to foreign `antigravity-marketplace`!
     session.setPluginFile(
       "cognition",
-      "plugin.json",
-      new TextEncoder().encode('{"name":"cognition","version":"9.9.9"}\n')
+      "skills/cognition/SKILL.md",
+      new TextEncoder().encode("# locally modified skill\n")
     );
-    const foreignLocalBlocked = await client.providers.status(
+    const modifiedSkillBlocked = await client.providers.status(
       { ...channelRequest, targets: [target] },
       testInvocation
     );
-    expect(foreignLocalBlocked.classification).toBe("Blocked");
-    expect(foreignLocalBlocked.issues).toContainEqual(
+    expect(modifiedSkillBlocked.classification).toBe("Blocked");
+    expect(modifiedSkillBlocked.issues).toContainEqual(
+      expect.objectContaining({
+        code: "PluginCollision",
+        pluginId: "cognition",
+      })
+    );
+
+    // Case-colliding foreign plugin (`Cognition`) on Antigravity's flat plugin directory also blocks!
+    const caseCollisionSession = fakeNativeSession({
+      target,
+      content,
+      installed: [],
+    });
+    caseCollisionSession.setForeignPlugin("Cognition", "antigravity-marketplace", true);
+    const caseCollisionClient = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([caseCollisionSession])
+    ).client;
+    const caseCollisionBlocked = await caseCollisionClient.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+    expect(caseCollisionBlocked.classification).toBe("Blocked");
+    expect(caseCollisionBlocked.issues).toContainEqual(
       expect.objectContaining({
         code: "PluginCollision",
         pluginId: "cognition",

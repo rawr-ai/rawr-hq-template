@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   ContentTreeEntry,
   ContentWorkspaceFailure,
@@ -355,6 +356,8 @@ export interface ProviderLifecycleClientFixture {
 interface ProviderLifecycleFixtureOptions {
   readonly failSecondCurrentMainOpening?: boolean;
   readonly secondSelectionContent?: SelectedContent;
+  readonly sourceRef?: string;
+  readonly workspaceRoot?: string;
   readonly transformContentWorkspace?: (
     resource: ContentWorkspaceResource<never>
   ) => ContentWorkspaceResource<never>;
@@ -429,6 +432,7 @@ function providerVersionedContent(
 }
 
 interface ProviderWorkspaceFixture {
+  readonly sourceRef: string;
   readonly recordBytes: Uint8Array;
   readonly releaseInputBytes: Uint8Array;
   readonly treeEntries: readonly ContentTreeEntry[];
@@ -514,6 +518,11 @@ function createProviderWorkspaceFixture(
         bytes: new Uint8Array(bytes),
       });
     });
+  const fixtureSourceRef =
+    content.marketplace.source.kind === "git" &&
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(content.marketplace.source.revision)
+      ? `refs/tags/${content.marketplace.source.revision}`
+      : SOURCE_REF;
   const selection = createCurrentMainSelection({
     kind: "CURRENT_ELIGIBLE",
     selection: {
@@ -522,7 +531,7 @@ function createProviderWorkspaceFixture(
       contentAuthority: content.contentAuthority,
       sourceRepositoryIdentity: content.repositoryIdentity,
       sourceRepositoryUrl: REPOSITORY_URL,
-      sourceRef: SOURCE_REF,
+      sourceRef: fixtureSourceRef,
       contentCommit: content.sourceCommit,
       contentTree: content.sourceTree,
       releaseInputDigest: content.releaseInputDigest,
@@ -530,6 +539,7 @@ function createProviderWorkspaceFixture(
   });
   if (selection.kind !== "CURRENT_ELIGIBLE") throw new Error("Invalid current-main fixture");
   return Object.freeze({
+    sourceRef: fixtureSourceRef,
     recordBytes: canonicalSerializeCurrentMainRecord(selection.selection),
     releaseInputBytes,
     treeEntries: Object.freeze(treeEntries),
@@ -548,8 +558,9 @@ function providerContentWorkspace(
 ): ContentWorkspaceResource<never> {
   let activeFixture = fixture;
   let mainInspections = 0;
+  const effectiveWorkspaceRoot = options.workspaceRoot ?? testRequest.contentWorkspace.locator;
   const workspaceAnchor = Object.freeze({
-    root: testRequest.contentWorkspace.locator,
+    root: effectiveWorkspaceRoot,
     rootDevice: "provider-fixture-device",
     rootInode: "provider-fixture-inode",
     refName: testRequest.contentWorkspace.refName,
@@ -584,9 +595,9 @@ function providerContentWorkspace(
             activeFixture = secondFixture;
           }
         }
-        const isContent = input.refName === SOURCE_REF;
+        const isContent = input.refName === (options.sourceRef ?? activeFixture.sourceRef);
         return Effect.succeed({
-          root: channelRequest.locator.workspacePath,
+          root: effectiveWorkspaceRoot,
           refName: input.refName,
           commit: isContent ? COMMIT : HEAD_COMMIT,
           tree: isContent ? TREE : HEAD_TREE,
@@ -739,9 +750,10 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   protected inventoryValue: NativeProviderInventory;
   private readonly content: SelectedContent;
   private readonly files = new Map<string, Uint8Array>();
+  private readonly fileModes = new Map<string, 0o644 | 0o755>();
   private readonly antigravityLedger = new Map<
     string,
-    Readonly<{ marketplaceIdentity: string; pluginJsonDigest: string }>
+    Readonly<{ marketplaceIdentity: string; treeSha256: string }>
   >();
   private readonly probeOverride?: () => Effect.Effect<
     NativeProviderCapabilities,
@@ -876,12 +888,19 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
             ) {
               return entry;
             }
+            if (!/^[a-z0-9][a-z0-9._-]*$/u.test(entry.name)) {
+              return Object.freeze({
+                ...entry,
+                marketplaceIdentity: "antigravity-marketplace",
+                selector: `${entry.name}@antigravity-marketplace`,
+              });
+            }
             const ledgerEntry = this.antigravityLedger.get(entry.name);
-            const liveManifest = this.files.get(`${entry.name}@rawr-hq\u0000plugin.json`);
+            const liveTreeSha256 = this.computeAntigravityTreeSha256(entry.name);
             const matched =
               ledgerEntry !== undefined &&
-              liveManifest !== undefined &&
-              contentDigest(liveManifest) === ledgerEntry.pluginJsonDigest;
+              liveTreeSha256 !== null &&
+              liveTreeSha256 === ledgerEntry.treeSha256;
             const marketplaceIdentity = matched
               ? ledgerEntry.marketplaceIdentity
               : "antigravity-marketplace";
@@ -1073,6 +1092,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
           key.startsWith(`${removedName}@rawr-hq\u0000`)
         ) {
           this.files.delete(key);
+          this.fileModes.delete(key);
         }
       }
       return {
@@ -1126,7 +1146,22 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   }
 
   setPluginFile(name: string, relativePath: string, bytes: Uint8Array): void {
-    this.files.set(`${name}@rawr-hq\u0000${relativePath}`, bytes);
+    const key = `${name}@rawr-hq\u0000${relativePath}`;
+    this.files.set(key, bytes);
+    if (!this.fileModes.has(key)) {
+      this.fileModes.set(key, 0o644);
+    }
+  }
+
+  setStaleManagedPluginFile(name: string, relativePath: string, bytes: Uint8Array): void {
+    this.setPluginFile(name, relativePath, bytes);
+    const liveTreeSha256 = this.computeAntigravityTreeSha256(name);
+    if (liveTreeSha256 !== null) {
+      this.antigravityLedger.set(name, {
+        marketplaceIdentity: "rawr-hq",
+        treeSha256: liveTreeSha256,
+      });
+    }
   }
 
   protected upsertPlugin(next: NativeProviderPluginObservation): void {
@@ -1137,6 +1172,25 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         next,
       ].sort((left, right) => compareText(left.selector, right.selector)),
     };
+  }
+
+  private computeAntigravityTreeSha256(name: string): string | null {
+    const prefix = `${name}@rawr-hq\u0000`;
+    const entries: { path: string; mode: "0644" | "0755"; fileSha256: string }[] = [];
+    for (const [key, bytes] of this.files.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      const relativePath = key.slice(prefix.length);
+      const mode = this.fileModes.get(key) === 0o755 ? "0755" : "0644";
+      const fileSha256 = createHash("sha256").update(bytes).digest("hex");
+      entries.push({ path: relativePath, mode, fileSha256 });
+    }
+    if (entries.length === 0) return null;
+    entries.sort((left, right) => compareText(left.path, right.path));
+    const hash = createHash("sha256");
+    for (const entry of entries) {
+      hash.update(`${entry.path}\u0000${entry.mode}\u0000${entry.fileSha256}\n`);
+    }
+    return hash.digest("hex");
   }
 
   private writeSelectedFiles(selected: SelectedContent["members"][number], stale: boolean): void {
@@ -1157,17 +1211,25 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       if (!projected.ok) {
         throw new Error(`Invalid Antigravity fixture projection: ${projected.detail}`);
       }
-      for (const entry of projected.entries) {
-        if (entry.path === "plugin.json") {
-          this.files.set(`${selector}\u0000${entry.path}`, entry.bytes);
-          this.antigravityLedger.set(selected.pluginId, {
-            marketplaceIdentity: "rawr-hq",
-            pluginJsonDigest: contentDigest(entry.bytes),
-          });
-          continue;
+      for (const key of [...this.files.keys()]) {
+        if (key.startsWith(`${selector}\u0000`)) {
+          this.files.delete(key);
+          this.fileModes.delete(key);
         }
-        const bytes = stale ? encoder.encode("stale\n") : entry.bytes;
-        this.files.set(`${selector}\u0000${entry.path}`, bytes);
+      }
+      for (const entry of projected.entries) {
+        const key = `${selector}\u0000${entry.path}`;
+        const bytes =
+          stale && entry.path !== "plugin.json" ? encoder.encode("stale\n") : entry.bytes;
+        this.files.set(key, bytes);
+        this.fileModes.set(key, entry.mode);
+      }
+      const treeSha256 = this.computeAntigravityTreeSha256(selected.pluginId);
+      if (treeSha256 !== null) {
+        this.antigravityLedger.set(selected.pluginId, {
+          marketplaceIdentity: "rawr-hq",
+          treeSha256,
+        });
       }
       return;
     }
@@ -1176,6 +1238,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         ? encoder.encode("stale\n")
         : expectedBytes(selected.pluginId, entry.path);
       this.files.set(`${selector}\u0000${entry.path}`, bytes);
+      this.fileModes.set(`${selector}\u0000${entry.path}`, entry.mode);
     }
   }
 }
