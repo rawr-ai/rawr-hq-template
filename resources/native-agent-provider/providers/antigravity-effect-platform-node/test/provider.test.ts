@@ -1,0 +1,1330 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
+import { Cause, Effect, Exit } from "effect";
+
+import { makeNodeAntigravityNativeAgentProviderResource } from "../index";
+
+function resolveHostAgyBinary(): string | null {
+  const pathEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const candidates = [
+    ...pathEntries.map((dir) => path.join(dir, "agy")),
+    path.join(homedir(), ".local", "bin", "agy"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+const HOST_AGY_BINARY = resolveHostAgyBinary();
+const roots: string[] = [];
+
+afterEach(async () => {
+  const canonicalTemp = await realpath(tmpdir());
+  for (const root of roots.splice(0)) {
+    const status = await lstat(root);
+    if (
+      path.dirname(root) !== canonicalTemp ||
+      !path.basename(root).startsWith("rawr-native-provider-test-") ||
+      !status.isDirectory() ||
+      status.isSymbolicLink() ||
+      (await realpath(root)) !== root
+    ) {
+      throw new Error(`Refusing to remove unexpected test root: ${root}`);
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+describe("antigravity-effect-platform-node", () => {
+  it("resolves the ordinary agy command from PATH and isolates both disposable and .gemini home shapes", async () => {
+    const fixture = await makeFixture("agy");
+    const liveShapedUserRoot = path.join(fixture.root, "live-user");
+    const liveShapedGeminiHome = path.join(liveShapedUserRoot, ".gemini");
+    await mkdir(liveShapedGeminiHome, { recursive: true });
+
+    const callerHome = path.join(fixture.root, "caller-home");
+    const claudeHome = path.join(fixture.root, "claude-home");
+    const codexHome = path.join(fixture.root, "codex-home");
+    await mkdir(callerHome);
+    await mkdir(claudeHome);
+    await mkdir(codexHome);
+
+    await withPathPrefix(fixture.root, async () => {
+      await withEnvironment(
+        { HOME: callerHome, CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome },
+        async () => {
+          const disposableSession = await Effect.runPromise(
+            makeNodeAntigravityNativeAgentProviderResource().acquire({ home: fixture.home })
+          );
+          expect(await Effect.runPromise(disposableSession.probe())).toEqual({
+            provider: "antigravity",
+            home: fixture.home,
+            version: "1.5.20",
+            capabilities: [
+              "marketplace-list",
+              "marketplace-add",
+              "marketplace-remove",
+              "plugin-list",
+              "plugin-install",
+              "plugin-enable",
+              "plugin-disable",
+              "plugin-remove",
+            ],
+          });
+
+          const liveShapedSession = await Effect.runPromise(
+            makeNodeAntigravityNativeAgentProviderResource().acquire({
+              home: liveShapedGeminiHome,
+            })
+          );
+          expect(await Effect.runPromise(liveShapedSession.probe())).toMatchObject({
+            provider: "antigravity",
+            home: liveShapedGeminiHome,
+            version: "1.5.20",
+          });
+        }
+      );
+    });
+
+    expect(await commandLines(path.join(fixture.home, ".gemini"))).toEqual(["--version"]);
+    expect(await lines(path.join(fixture.home, ".gemini", "env.log"))).toEqual([
+      `${fixture.home}|${path.join(fixture.home, ".gemini")}|${claudeHome}|${codexHome}|set`,
+    ]);
+
+    expect(await commandLines(liveShapedGeminiHome)).toEqual(["--version"]);
+    expect(await lines(path.join(liveShapedGeminiHome, "env.log"))).toEqual([
+      `${liveShapedUserRoot}|${liveShapedGeminiHome}|${claudeHome}|${codexHome}|set`,
+    ]);
+
+    expect(await readdir(callerHome)).toEqual([]);
+    expect(await readdir(claudeHome)).toEqual([]);
+    expect(await readdir(codexHome)).toEqual([]);
+
+    // Verify `home` and `home/.gemini` share the exact same geminiRoot-keyed Semaphore!
+    const sharedDotGeminiSession = await Effect.runPromise(
+      makeNodeAntigravityNativeAgentProviderResource({ command: fixture.command }).acquire({
+        home: path.join(fixture.home, ".gemini"),
+      })
+    );
+    const sharedDisposableSession = await acquire(fixture);
+    await withEnvironment({ FAKE_AGY_SLEEP_MS: "40" }, async () => {
+      await Promise.all([
+        Effect.runPromise(sharedDisposableSession.probe()),
+        Effect.runPromise(sharedDotGeminiSession.probe()),
+      ]);
+    });
+    const spanEntries = await lines(path.join(fixture.home, ".gemini", "spans.log"));
+    expect(spanEntries).toEqual(["enter", "exit", "enter", "exit"]);
+  });
+
+  it("stages local and Git marketplaces, classifies plugin provenance, and reads bounded plugin files", async () => {
+    const fixture = await makeFixture();
+    const localMarketplace = await createSampleMarketplace(
+      path.join(fixture.root, "local-marketplace"),
+      "local-hq"
+    );
+    const gitRepoDir = await createSampleMarketplace(
+      path.join(fixture.root, "git-marketplace"),
+      "rawr-hq"
+    );
+    const gitConfig = path.join(fixture.root, "gitconfig");
+    const repoUrl = "https://example.invalid/rawr-hq.git";
+    await writeFile(gitConfig, "", { mode: 0o600 });
+
+    const gitEnv = {
+      GIT_CONFIG_GLOBAL: gitConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ALLOW_PROTOCOL: "file",
+    };
+    execFileSync("git", ["config", "--global", "user.name", "Test"], {
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync("git", ["config", "--global", "user.email", "test@example.invalid"], {
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync(
+      "git",
+      ["config", "--global", `url.${pathToFileURL(gitRepoDir).href}.insteadOf`, repoUrl],
+      { env: { ...process.env, ...gitEnv } }
+    );
+    execFileSync("git", ["init", "--initial-branch=main", "--quiet"], {
+      cwd: gitRepoDir,
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync("git", ["add", "--all"], { cwd: gitRepoDir, env: { ...process.env, ...gitEnv } });
+    execFileSync("git", ["commit", "-m", "initial", "--quiet"], {
+      cwd: gitRepoDir,
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync("git", ["tag", "v2026.2.8"], {
+      cwd: gitRepoDir,
+      env: { ...process.env, ...gitEnv },
+    });
+
+    await withEnvironment(gitEnv, async () => {
+      const session = await acquire(fixture);
+      await Effect.runPromise(session.addMarketplace({ kind: "local", root: localMarketplace }));
+      await Effect.runPromise(
+        session.addMarketplace({
+          kind: "git",
+          repositoryUrl: repoUrl,
+          revision: "v2026.2.8",
+          sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"],
+        })
+      );
+      await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
+      await Effect.runPromise(session.enablePlugin({ selector: "cognition@rawr-hq" }));
+
+      const geminiRoot = path.join(fixture.home, ".gemini");
+      const foreignPluginRoot = path.join(geminiRoot, "config", "plugins", "foreign-agy");
+      const messyForeignRoot = path.join(geminiRoot, "config", "plugins", "messy-version-plugin");
+      await mkdir(foreignPluginRoot, { recursive: true });
+      await mkdir(messyForeignRoot, { recursive: true });
+      await writeFile(
+        path.join(foreignPluginRoot, "plugin.json"),
+        JSON.stringify({
+          name: "foreign-agy",
+          version: "1.0.0",
+          repository: "https://example.invalid/other.git",
+        })
+      );
+      await writeFile(
+        path.join(messyForeignRoot, "plugin.json"),
+        JSON.stringify({
+          name: "messy-version-plugin",
+          version: "1.0 beta",
+        })
+      );
+
+      const currentPlugins = JSON.parse(
+        await readFile(path.join(geminiRoot, "agy-plugins.json"), "utf8")
+      ) as Record<string, unknown>[];
+      currentPlugins.push(
+        {
+          name: "MyPlugin",
+          enabled: true,
+          version: "2.0.0",
+          source: "antigravity",
+          path: path.join(geminiRoot, "config", "plugins", "MyPlugin"),
+        },
+        {
+          name: "claude-imported",
+          enabled: true,
+          version: "1.0.0",
+          source: "claude-code",
+          path: path.join(geminiRoot, "config", "plugins", "claude-imported"),
+        },
+        {
+          name: "gemini-imported",
+          enabled: false,
+          version: "1.0.0",
+          source: "gemini-cli",
+          path: path.join(geminiRoot, "config", "plugins", "gemini-imported"),
+        },
+        {
+          name: "foreign-agy",
+          enabled: true,
+          version: "1.0.0",
+          source: "antigravity",
+          path: foreignPluginRoot,
+        },
+        {
+          name: "messy-version-plugin",
+          enabled: true,
+          version: "1.0 beta",
+          source: "antigravity",
+          path: messyForeignRoot,
+        },
+        {
+          name: "manual-local",
+          enabled: true,
+          path: path.join(geminiRoot, "config", "plugins", "manual-local"),
+        }
+      );
+      await writeFile(
+        path.join(geminiRoot, "agy-plugins.json"),
+        `${JSON.stringify(currentPlugins, null, 2)}\n`
+      );
+
+      // A6.1: Make unledgered `messy-version-plugin` unreadable (0o000) to prove unledgered plugins
+      // skip whole-tree hashing completely and map non-canonical `"1.0 beta"` to `version: null`!
+      await chmod(messyForeignRoot, 0o000);
+      try {
+        const live = await Effect.runPromise(session.inventory());
+        expect(live).toEqual({
+          provider: "antigravity",
+          marketplaces: [
+            {
+              identity: "local-hq",
+              source: { kind: "local", root: localMarketplace },
+              installedRoot: path.join(geminiRoot, "config", "marketplaces", "local-hq"),
+            },
+            {
+              identity: "rawr-hq",
+              source: { kind: "git", repositoryUrl: repoUrl, revision: "v2026.2.8" },
+              installedRoot: path.join(geminiRoot, "config", "marketplaces", "rawr-hq"),
+            },
+          ],
+          plugins: [
+            {
+              selector: "MyPlugin@antigravity-marketplace",
+              marketplaceIdentity: "antigravity-marketplace",
+              name: "MyPlugin",
+              installed: true,
+              enabled: true,
+              version: "2.0.0",
+              root: path.join(geminiRoot, "config", "plugins", "MyPlugin"),
+            },
+            {
+              selector: "claude-imported@imported-claude-code",
+              marketplaceIdentity: "imported-claude-code",
+              name: "claude-imported",
+              installed: true,
+              enabled: true,
+              version: "1.0.0",
+              root: path.join(geminiRoot, "config", "plugins", "claude-imported"),
+            },
+            {
+              selector: "cognition@rawr-hq",
+              marketplaceIdentity: "rawr-hq",
+              name: "cognition",
+              installed: true,
+              enabled: true,
+              version: "1.2.3",
+              root: path.join(geminiRoot, "config", "plugins", "cognition"),
+            },
+            {
+              selector: "foreign-agy@antigravity-marketplace",
+              marketplaceIdentity: "antigravity-marketplace",
+              name: "foreign-agy",
+              installed: true,
+              enabled: true,
+              version: "1.0.0",
+              root: foreignPluginRoot,
+            },
+            {
+              selector: "gemini-imported@imported-gemini-cli",
+              marketplaceIdentity: "imported-gemini-cli",
+              name: "gemini-imported",
+              installed: true,
+              enabled: false,
+              version: "1.0.0",
+              root: path.join(geminiRoot, "config", "plugins", "gemini-imported"),
+            },
+            {
+              selector: "manual-local@unmanaged-local",
+              marketplaceIdentity: "unmanaged-local",
+              name: "manual-local",
+              installed: true,
+              enabled: true,
+              version: null,
+              root: path.join(geminiRoot, "config", "plugins", "manual-local"),
+            },
+            {
+              selector: "messy-version-plugin@antigravity-marketplace",
+              marketplaceIdentity: "antigravity-marketplace",
+              name: "messy-version-plugin",
+              installed: true,
+              enabled: true,
+              version: null,
+              root: messyForeignRoot,
+            },
+          ],
+        });
+      } finally {
+        await chmod(messyForeignRoot, 0o755);
+      }
+
+      // A6.2: For a ledger-known plugin (`cognition@rawr-hq`), `chmod 0o000` on an inner subdirectory
+      // MUST propagate `FilesystemFailed` instead of silently misclassifying as foreign!
+      const cognitionSkillDir = path.join(
+        geminiRoot,
+        "config",
+        "plugins",
+        "cognition",
+        "skills",
+        "framing-design"
+      );
+      await chmod(cognitionSkillDir, 0o000);
+      try {
+        const unreadableLedgerKnown = await Effect.runPromiseExit(session.inventory());
+        expect(failure(unreadableLedgerKnown)).toMatchObject({
+          reason: "FilesystemFailed",
+          commandPhase: "command-returned",
+        });
+      } finally {
+        await chmod(cognitionSkillDir, 0o755);
+      }
+
+      const batch = await Effect.runPromise(
+        session.readPluginFiles({
+          selector: "cognition@rawr-hq",
+          files: [
+            { relativePath: "agents/reviewer.md", maxBytes: 512 },
+            { relativePath: "missing.txt", maxBytes: 128 },
+            { relativePath: "plugin.json", maxBytes: 2 },
+          ],
+        })
+      );
+      expect(batch.files[0]?.kind).toBe("Read");
+      expect(batch.files[1]).toEqual({ kind: "Missing", relativePath: "missing.txt" });
+      expect(batch.files[2]).toEqual({ kind: "TooLarge", relativePath: "plugin.json" });
+
+      await Effect.runPromise(session.removePlugin({ selector: "cognition@rawr-hq" }));
+      await Effect.runPromise(session.removeMarketplace({ identity: "local-hq" }));
+    });
+  });
+
+  it("maps native Antigravity command and protocol failures accurately", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const geminiRoot = path.join(fixture.home, ".gemini");
+    await mkdir(geminiRoot, { recursive: true });
+
+    await writeFile(path.join(geminiRoot, "agy-plugins.json"), "{}\n");
+    const invalidShape = await Effect.runPromiseExit(session.inventory());
+    expect(failure(invalidShape)).toMatchObject({
+      reason: "ProtocolFailed",
+      commandPhase: "command-returned",
+    });
+
+    await writeFile(
+      path.join(geminiRoot, "agy-plugins.json"),
+      JSON.stringify([{ name: "cognition", source: "unknown-vendor" }])
+    );
+    const unsupportedSource = await Effect.runPromiseExit(session.inventory());
+    expect(failure(unsupportedSource)).toMatchObject({
+      reason: "ProtocolFailed",
+      commandPhase: "command-returned",
+    });
+
+    const returned = await Effect.runPromiseExit(
+      session.enablePlugin({ selector: "fail@rawr-hq" })
+    );
+    expect(failure(returned)).toMatchObject({
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+
+    await rm(fixture.command);
+    const notStarted = await Effect.runPromiseExit(
+      session.removePlugin({ selector: "cognition@rawr-hq" })
+    );
+    expect(failure(notStarted)).toMatchObject({ reason: "Missing", commandPhase: "not-started" });
+  });
+
+  it("exposes enablement and matches the closed session surface", async () => {
+    const session = await acquire(await makeFixture());
+    expect(Object.keys(session).sort()).toEqual([
+      "addMarketplace",
+      "enablePlugin",
+      "home",
+      "installPlugin",
+      "inventory",
+      "probe",
+      "provider",
+      "readPluginFiles",
+      "removeMarketplace",
+      "removePlugin",
+    ]);
+  });
+
+  it("refuses disposable Antigravity homes nested beneath an ancestor .agents directory", async () => {
+    const fixture = await makeFixture();
+    const workspaceRoot = path.join(fixture.root, "workspace-with-agents");
+    const nestedAgents = path.join(workspaceRoot, ".agents", "skills");
+    const nestedDisposableHome = path.join(workspaceRoot, "disposable", "antigravity");
+    const nestedDotGeminiHome = path.join(workspaceRoot, "disposable-dot", ".gemini");
+    await mkdir(nestedAgents, { recursive: true });
+    await mkdir(nestedDisposableHome, { recursive: true });
+    await mkdir(nestedDotGeminiHome, { recursive: true });
+
+    const resource = makeNodeAntigravityNativeAgentProviderResource({ command: fixture.command });
+
+    const disposableExit = await Effect.runPromiseExit(
+      resource.acquire({ home: nestedDisposableHome })
+    );
+    expect(failure(disposableExit)).toMatchObject({
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: "Antigravity target home cannot reside beneath an ancestor .agents directory",
+    });
+
+    const dotGeminiExit = await Effect.runPromiseExit(
+      resource.acquire({ home: nestedDotGeminiHome })
+    );
+    expect(failure(dotGeminiExit)).toMatchObject({
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: "Antigravity target home cannot reside beneath an ancestor .agents directory",
+    });
+  });
+
+  it("enforces Git-source projection byte parity and whole-tree ledger ownership across collisions, dropped members, and failed marketplace refreshes", async () => {
+    const fixture = await makeFixture();
+    const gitRepoDir = await createSampleMarketplace(
+      path.join(fixture.root, "git-catalog"),
+      "rawr-hq",
+      ["cognition", "docs"]
+    );
+    const gitConfig = path.join(fixture.root, "gitconfig");
+    const repoUrl = "https://github.com/example/catalog.git";
+    await writeFile(gitConfig, "", { mode: 0o600 });
+
+    const gitEnv = {
+      GIT_CONFIG_GLOBAL: gitConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ALLOW_PROTOCOL: "file",
+    };
+    execFileSync("git", ["config", "--global", "user.name", "Test"], {
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync("git", ["config", "--global", "user.email", "test@example.invalid"], {
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync(
+      "git",
+      ["config", "--global", `url.${pathToFileURL(gitRepoDir).href}.insteadOf`, repoUrl],
+      { env: { ...process.env, ...gitEnv } }
+    );
+    execFileSync("git", ["init", "--initial-branch=main", "--quiet"], {
+      cwd: gitRepoDir,
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync("git", ["add", "--all"], { cwd: gitRepoDir, env: { ...process.env, ...gitEnv } });
+    execFileSync("git", ["commit", "-m", "v1", "--quiet"], {
+      cwd: gitRepoDir,
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync("git", ["tag", "v1.0.0"], {
+      cwd: gitRepoDir,
+      env: { ...process.env, ...gitEnv },
+    });
+
+    await withEnvironment(gitEnv, async () => {
+      const session = await acquire(fixture);
+      const geminiRoot = path.join(fixture.home, ".gemini");
+
+      // 1. Pre-install a same-name foreign plugin (`cognition`) without `repository`
+      //    plus a foreign plugin (`search`) whose `repository` matches `repoUrl` with no ledger entry.
+      const installedCognitionDir = path.join(geminiRoot, "config", "plugins", "cognition");
+      const foreignSearchDir = path.join(geminiRoot, "config", "plugins", "search");
+      await mkdir(installedCognitionDir, { recursive: true });
+      await mkdir(foreignSearchDir, { recursive: true });
+      await writeFile(
+        path.join(installedCognitionDir, "plugin.json"),
+        `${JSON.stringify({ name: "cognition", version: "9.9.9" }, null, 2)}\n`
+      );
+      await writeFile(
+        path.join(foreignSearchDir, "plugin.json"),
+        `${JSON.stringify({ name: "search", version: "0.5.0", repository: repoUrl }, null, 2)}\n`
+      );
+      await writeFile(
+        path.join(geminiRoot, "agy-plugins.json"),
+        `${JSON.stringify(
+          [
+            {
+              name: "cognition",
+              enabled: true,
+              version: "9.9.9",
+              source: "antigravity",
+              path: installedCognitionDir,
+            },
+            {
+              name: "search",
+              enabled: true,
+              version: "0.5.0",
+              source: "antigravity",
+              path: foreignSearchDir,
+            },
+          ],
+          null,
+          2
+        )}\n`
+      );
+
+      // Stage Git marketplace v1 (`cognition`, `docs`). Foreign `cognition` and `search` MUST stay `antigravity-marketplace`.
+      await Effect.runPromise(
+        session.addMarketplace({
+          kind: "git",
+          repositoryUrl: repoUrl,
+          revision: "v1.0.0",
+          sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"],
+        })
+      );
+      const withPreexistingForeign = await Effect.runPromise(session.inventory());
+      expect(withPreexistingForeign.plugins).toEqual([
+        expect.objectContaining({
+          selector: "cognition@antigravity-marketplace",
+          marketplaceIdentity: "antigravity-marketplace",
+          name: "cognition",
+        }),
+        expect.objectContaining({
+          selector: "search@antigravity-marketplace",
+          marketplaceIdentity: "antigravity-marketplace",
+          name: "search",
+        }),
+      ]);
+
+      // Under-lock guards MUST refuse to overwrite or uninstall unmanaged `cognition`!
+      const refusedInstall = await Effect.runPromiseExit(
+        session.installPlugin({ selector: "cognition@rawr-hq" })
+      );
+      expect(failure(refusedInstall)).toMatchObject({
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+        detail: "Refusing to overwrite unmanaged Antigravity plugin",
+      });
+      const refusedUninstall = await Effect.runPromiseExit(
+        session.removePlugin({ selector: "cognition@rawr-hq" })
+      );
+      expect(failure(refusedUninstall)).toMatchObject({
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+        detail: "Refusing to uninstall unmanaged Antigravity plugin",
+      });
+
+      // Operator uninstalls foreign `cognition` directly via `agy`, freeing the slot.
+      execFileSync(fixture.command, ["plugin", "uninstall", "cognition"], {
+        cwd: geminiRoot,
+        env: { ...process.env, HOME: fixture.home },
+      });
+
+      // 2. Install Habitat-managed `cognition@rawr-hq` and `docs@rawr-hq`; verify exact Git byte parity!
+      await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
+      await Effect.runPromise(session.installPlugin({ selector: "docs@rawr-hq" }));
+
+      // Verify Antigravity desktop `.in_use` runtime markers do NOT invalidate whole-tree digest ownership!
+      await mkdir(path.join(installedCognitionDir, ".in_use"), { recursive: true });
+      await writeFile(path.join(installedCognitionDir, ".in_use", "session.lock"), "active\n");
+
+      const sourceEntries = await readSampleSourceEntries(
+        path.join(gitRepoDir, "plugins", "agents", "cognition")
+      );
+      const expectedGitProjection = projectAntigravityPluginBundle({
+        entries: sourceEntries,
+        repositoryUrl: repoUrl,
+      });
+      expect(expectedGitProjection.ok).toBe(true);
+      if (!expectedGitProjection.ok) throw new Error(expectedGitProjection.detail);
+
+      const stagedCognitionDir = path.join(
+        geminiRoot,
+        "config",
+        "marketplaces",
+        "rawr-hq",
+        "plugins",
+        "cognition"
+      );
+      for (const entry of expectedGitProjection.entries) {
+        const stagedBytes = await readFile(path.join(stagedCognitionDir, entry.path));
+        expect(Buffer.from(stagedBytes)).toEqual(Buffer.from(entry.bytes));
+      }
+
+      const readBatch = await Effect.runPromise(
+        session.readPluginFiles({
+          selector: "cognition@rawr-hq",
+          files: expectedGitProjection.entries.map((entry) => ({
+            relativePath: entry.path,
+            maxBytes: entry.bytes.byteLength,
+          })),
+        })
+      );
+      for (const [index, expected] of expectedGitProjection.entries.entries()) {
+        const actual = readBatch.files[index];
+        if (actual?.kind !== "Read") throw new Error("Expected Read observation");
+        expect(Buffer.from(actual.contentBase64, "base64")).toEqual(Buffer.from(expected.bytes));
+      }
+
+      // 3. Remove marketplace (`marketplace-remove`) and simulate failed `marketplace-add`:
+      //    installed plugins MUST retain `@rawr-hq` provenance via `.habitat-plugin-ledger.json`!
+      await Effect.runPromise(session.removeMarketplace({ identity: "rawr-hq" }));
+      const failedAdd = await Effect.runPromiseExit(
+        session.addMarketplace({
+          kind: "git",
+          repositoryUrl: repoUrl,
+          revision: "nonexistent-tag",
+          sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"],
+        })
+      );
+      expect(Exit.isFailure(failedAdd)).toBe(true);
+
+      const afterFailedAdd = await Effect.runPromise(session.inventory());
+      expect(afterFailedAdd.marketplaces).toEqual([]);
+      expect(afterFailedAdd.plugins.map((plugin) => plugin.selector)).toEqual([
+        "cognition@rawr-hq",
+        "docs@rawr-hq",
+        "search@antigravity-marketplace",
+      ]);
+
+      // 4. Publish tag v2.0.0 dropping `docs` from the catalog; re-stage v2.0.0:
+      //    `docs` MUST still be attributed to `docs@rawr-hq` so omitted retirement can uninstall it!
+      await rm(gitRepoDir, { recursive: true, force: true });
+      await createSampleMarketplace(gitRepoDir, "rawr-hq", ["cognition"]);
+      execFileSync("git", ["init", "--initial-branch=main", "--quiet"], {
+        cwd: gitRepoDir,
+        env: { ...process.env, ...gitEnv },
+      });
+      execFileSync("git", ["add", "--all"], {
+        cwd: gitRepoDir,
+        env: { ...process.env, ...gitEnv },
+      });
+      execFileSync("git", ["commit", "-m", "v2", "--quiet"], {
+        cwd: gitRepoDir,
+        env: { ...process.env, ...gitEnv },
+      });
+      execFileSync("git", ["tag", "v2.0.0"], {
+        cwd: gitRepoDir,
+        env: { ...process.env, ...gitEnv },
+      });
+
+      await Effect.runPromise(
+        session.addMarketplace({
+          kind: "git",
+          repositoryUrl: repoUrl,
+          revision: "v2.0.0",
+          sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"],
+        })
+      );
+      const afterRestageV2 = await Effect.runPromise(session.inventory());
+      expect(afterRestageV2.plugins.map((plugin) => plugin.selector)).toEqual([
+        "cognition@rawr-hq",
+        "docs@rawr-hq",
+        "search@antigravity-marketplace",
+      ]);
+
+      await Effect.runPromise(session.removePlugin({ selector: "docs@rawr-hq" }));
+      const ledgerAfterDocsRemoval = JSON.parse(
+        await readFile(path.join(geminiRoot, "config", ".habitat-plugin-ledger.json"), "utf8")
+      ) as {
+        schemaVersion: number;
+        plugins: { name: string; installedTreeSha256: string; acceptedTreeSha256s: string[] }[];
+      };
+      expect(ledgerAfterDocsRemoval.schemaVersion).toBe(1);
+      expect(ledgerAfterDocsRemoval.plugins.map((entry) => entry.name)).toEqual(["cognition"]);
+      expect(ledgerAfterDocsRemoval.plugins[0]?.acceptedTreeSha256s).toEqual([
+        ledgerAfterDocsRemoval.plugins[0]?.installedTreeSha256,
+      ]);
+
+      // 5. Modify an inner skill file (`skills/framing-design/SKILL.md`) while keeping `plugin.json` untouched:
+      //    whole-tree SHA-256 mismatch MUST flip `cognition` to `cognition@antigravity-marketplace`!
+      await writeFile(
+        path.join(installedCognitionDir, "skills", "framing-design", "SKILL.md"),
+        "---\nname: framing-design\ndescription: Locally modified skill.\n---\n# Custom\n"
+      );
+      const afterSkillEdit = await Effect.runPromise(session.inventory());
+      expect(afterSkillEdit.plugins.map((plugin) => plugin.selector)).toEqual([
+        "cognition@antigravity-marketplace",
+        "search@antigravity-marketplace",
+      ]);
+    });
+  });
+
+  it("preserves ledger ownership across post-copy and pre-copy agy plugin install failures", async () => {
+    const fixture = await makeFixture();
+    const marketplaceV1 = await createSampleMarketplace(
+      path.join(fixture.root, "marketplace-v1"),
+      "rawr-hq",
+      ["cognition"]
+    );
+    const session = await acquire(fixture);
+    const geminiRoot = path.join(fixture.home, ".gemini");
+
+    await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceV1 }));
+
+    // Case 1 (`N1`): `agy plugin install` copies files into `config/plugins/cognition` then exits non-zero.
+    await withEnvironment({ FAKE_AGY_FAIL_AFTER_COPY: "cognition" }, async () => {
+      const exitAfterCopy = await Effect.runPromiseExit(
+        session.installPlugin({ selector: "cognition@rawr-hq" })
+      );
+      expect(failure(exitAfterCopy)).toMatchObject({
+        reason: "CommandFailed",
+        commandPhase: "command-returned",
+      });
+    });
+
+    // Because `recordPendingPluginInstall` wrote `stagedTreeSha256` BEFORE `agy plugin install`,
+    // `inventory()` attributes `cognition@rawr-hq` instead of stranding in `PluginCollision`!
+    const afterPostCopyCrash = await Effect.runPromise(session.inventory());
+    expect(afterPostCopyCrash.plugins.map((plugin) => plugin.selector)).toEqual([
+      "cognition@rawr-hq",
+    ]);
+
+    // Case 2 (Upgrade v1 -> v2 pre-copy failure): stage updated v2, then fail `agy plugin install` BEFORE copying!
+    const marketplaceV2 = await createSampleMarketplace(
+      path.join(fixture.root, "marketplace-v2"),
+      "rawr-hq",
+      ["cognition"]
+    );
+    await writeFile(
+      path.join(marketplaceV2, "plugins", "agents", "cognition", ".claude-plugin", "plugin.json"),
+      `${JSON.stringify(
+        {
+          name: "cognition",
+          version: "2.0.0",
+          description: "Upgraded v2 cognition skills.",
+          author: { name: "RAWR HQ" },
+        },
+        null,
+        2
+      )}\n`
+    );
+    await writeFile(
+      path.join(marketplaceV2, "plugins", "agents", "cognition", ".codex-plugin", "plugin.json"),
+      `${JSON.stringify(
+        {
+          name: "cognition",
+          version: "2.0.0",
+          description: "Upgraded v2 cognition skills.",
+          interface: { displayName: "COGNITION", category: "agent" },
+        },
+        null,
+        2
+      )}\n`
+    );
+    await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceV2 }));
+
+    await withEnvironment({ FAKE_AGY_FAIL_BEFORE_COPY: "cognition" }, async () => {
+      const exitBeforeCopy = await Effect.runPromiseExit(
+        session.installPlugin({ selector: "cognition@rawr-hq" })
+      );
+      expect(failure(exitBeforeCopy)).toMatchObject({
+        reason: "CommandFailed",
+        commandPhase: "command-returned",
+      });
+    });
+
+    // Live disk still holds v1 bytes, and `acceptedTreeSha256s` holds `[v1, v2]`, so ownership is preserved!
+    const afterPreCopyFailure = await Effect.runPromise(session.inventory());
+    expect(afterPreCopyFailure.plugins).toEqual([
+      expect.objectContaining({
+        selector: "cognition@rawr-hq",
+        version: "1.2.3",
+      }),
+    ]);
+
+    // Subsequent retry succeeds and settles `acceptedTreeSha256s` to `[v2]`.
+    await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
+    const afterV2Success = await Effect.runPromise(session.inventory());
+    expect(afterV2Success.plugins).toEqual([
+      expect.objectContaining({
+        selector: "cognition@rawr-hq",
+        version: "2.0.0",
+      }),
+    ]);
+    const settledLedger = JSON.parse(
+      await readFile(path.join(geminiRoot, "config", ".habitat-plugin-ledger.json"), "utf8")
+    ) as { plugins: { acceptedTreeSha256s: string[] }[] };
+    expect(settledLedger.plugins[0]?.acceptedTreeSha256s).toHaveLength(1);
+  });
+
+  it.if(HOST_AGY_BINARY !== null)(
+    "converges end-to-end against real host agy in a disposable temp home with zero sidecars",
+    async () => {
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
+      roots.push(root);
+      const disposableHome = path.join(root, "antigravity");
+      await mkdir(disposableHome, { recursive: true });
+
+      const marketplaceDir = await createSampleMarketplace(
+        path.join(root, "marketplace"),
+        "rawr-hq"
+      );
+
+      const session = await Effect.runPromise(
+        makeNodeAntigravityNativeAgentProviderResource({
+          command: HOST_AGY_BINARY!,
+        }).acquire({ home: disposableHome })
+      );
+
+      const probed = await Effect.runPromise(session.probe());
+      expect(probed.provider).toBe("antigravity");
+      expect(probed.version.length).toBeGreaterThan(0);
+
+      await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
+      await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
+      await Effect.runPromise(session.enablePlugin({ selector: "cognition@rawr-hq" }));
+
+      const live = await Effect.runPromise(session.inventory());
+      expect(live).toEqual({
+        provider: "antigravity",
+        marketplaces: [
+          {
+            identity: "rawr-hq",
+            source: { kind: "local", root: marketplaceDir },
+            installedRoot: path.join(
+              disposableHome,
+              ".gemini",
+              "config",
+              "marketplaces",
+              "rawr-hq"
+            ),
+          },
+        ],
+        plugins: [
+          {
+            selector: "cognition@rawr-hq",
+            marketplaceIdentity: "rawr-hq",
+            name: "cognition",
+            installed: true,
+            enabled: true,
+            version: "1.2.3",
+            root: path.join(disposableHome, ".gemini", "config", "plugins", "cognition"),
+          },
+        ],
+      });
+
+      const installedDir = path.join(disposableHome, ".gemini", "config", "plugins", "cognition");
+      const installedTopEntries = (await readdir(installedDir)).sort();
+      expect(installedTopEntries).toEqual([
+        "agents",
+        "mcp_config.json",
+        "plugin.json",
+        "scripts",
+        "skills",
+      ]);
+
+      const sourceFiles = await readSampleSourceEntries(
+        path.join(marketplaceDir, "plugins", "agents", "cognition")
+      );
+      const expectedProjection = projectAntigravityPluginBundle({
+        entries: sourceFiles,
+        repositoryUrl: null,
+      });
+      expect(expectedProjection.ok).toBe(true);
+      if (!expectedProjection.ok) throw new Error(expectedProjection.detail);
+
+      const readBatch = await Effect.runPromise(
+        session.readPluginFiles({
+          selector: "cognition@rawr-hq",
+          files: expectedProjection.entries.map((entry) => ({
+            relativePath: entry.path,
+            maxBytes: entry.bytes.byteLength,
+          })),
+        })
+      );
+      expect(readBatch.files.map((item) => item.kind)).toEqual(
+        expectedProjection.entries.map(() => "Read")
+      );
+      for (const [index, expected] of expectedProjection.entries.entries()) {
+        const actual = readBatch.files[index];
+        if (actual?.kind !== "Read") throw new Error("Expected Read observation");
+        expect(Buffer.from(actual.contentBase64, "base64")).toEqual(Buffer.from(expected.bytes));
+      }
+
+      await Effect.runPromise(session.removePlugin({ selector: "cognition@rawr-hq" }));
+      await Effect.runPromise(session.removeMarketplace({ identity: "rawr-hq" }));
+      expect(await Effect.runPromise(session.inventory())).toEqual({
+        provider: "antigravity",
+        marketplaces: [],
+        plugins: [],
+      });
+    }
+  );
+
+  it("ignores crash-leftover transient files in inventory and sweeps them safely on the next mutation without following symlinks", async () => {
+    const fixture = await makeFixture();
+    const marketplaceDir = await createSampleMarketplace(
+      path.join(fixture.root, "src-sweep"),
+      "rawr-hq",
+      ["cognition"]
+    );
+    const geminiRoot = path.join(fixture.home, ".gemini");
+    const staleStagingDir = path.join(geminiRoot, "config", "marketplaces", ".staging-crash123");
+    const staleLedgerTemp = path.join(
+      geminiRoot,
+      "config",
+      ".habitat-plugin-ledger.json.tmp-crash123"
+    );
+
+    await mkdir(path.join(staleStagingDir, "plugins", "cognition"), { recursive: true });
+    await writeFile(
+      path.join(staleStagingDir, "plugins", "cognition", "plugin.json"),
+      '{"name":"cognition"}\n'
+    );
+    await writeFile(staleLedgerTemp, '{"partial":true');
+
+    const session = await acquire(fixture);
+    const beforeInventory = await Effect.runPromise(session.inventory());
+    expect(beforeInventory).toEqual({
+      provider: "antigravity",
+      marketplaces: [],
+      plugins: [],
+    });
+    expect(existsSync(staleStagingDir)).toBe(true);
+    expect(existsSync(staleLedgerTemp)).toBe(true);
+
+    await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
+    expect(existsSync(staleStagingDir)).toBe(false);
+    expect(existsSync(staleLedgerTemp)).toBe(false);
+
+    // Ensure symlinked transient entries fail closed without touching the symlink target
+    const outsideTarget = path.join(fixture.root, "outside-protected");
+    await mkdir(outsideTarget, { recursive: true });
+    const protectedFile = path.join(outsideTarget, "keep.txt");
+    await writeFile(protectedFile, "do-not-delete\n");
+    const symlinkedStaging = path.join(geminiRoot, "config", "marketplaces", ".staging-aliased");
+    await symlink(outsideTarget, symlinkedStaging);
+
+    const aliasedExit = await Effect.runPromiseExit(
+      session.installPlugin({ selector: "cognition@rawr-hq" })
+    );
+    expect(failure(aliasedExit)).toMatchObject({
+      _tag: "NativeAgentProviderFailure",
+      provider: "antigravity",
+      operation: "plugin-install",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    expect(existsSync(protectedFile)).toBe(true);
+  });
+});
+
+async function createSampleMarketplace(
+  root: string,
+  identity: string,
+  pluginNames: readonly string[] = ["cognition"]
+): Promise<string> {
+  await mkdir(path.join(root, ".claude-plugin"), { recursive: true });
+  await mkdir(path.join(root, ".agents", "plugins"), { recursive: true });
+
+  await writeFile(
+    path.join(root, ".claude-plugin", "marketplace.json"),
+    `${JSON.stringify(
+      {
+        $schema: "https://anthropic.com/claude-code/marketplace.schema.json",
+        name: identity,
+        owner: { name: "RAWR HQ" },
+        plugins: pluginNames.map((pluginName) => ({
+          name: pluginName,
+          source: `./plugins/agents/${pluginName}`,
+          description: `Structured ${pluginName} skills.`,
+        })),
+      },
+      null,
+      2
+    )}\n`
+  );
+  await writeFile(
+    path.join(root, ".agents", "plugins", "marketplace.json"),
+    `${JSON.stringify(
+      {
+        name: identity,
+        plugins: pluginNames.map((pluginName) => ({
+          name: pluginName,
+          source: { source: "local", path: `./plugins/agents/${pluginName}` },
+          policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" },
+          category: "agent",
+        })),
+      },
+      null,
+      2
+    )}\n`
+  );
+
+  for (const pluginName of pluginNames) {
+    const pluginDir = path.join(root, "plugins", "agents", pluginName);
+    await mkdir(path.join(pluginDir, ".claude-plugin"), { recursive: true });
+    await mkdir(path.join(pluginDir, ".codex-plugin"), { recursive: true });
+    await mkdir(path.join(pluginDir, "skills", "framing-design"), { recursive: true });
+    await mkdir(path.join(pluginDir, "agents"), { recursive: true });
+    await mkdir(path.join(pluginDir, "scripts"), { recursive: true });
+    await mkdir(path.join(pluginDir, "hooks"), { recursive: true });
+    await mkdir(path.join(pluginDir, "workflows"), { recursive: true });
+
+    await writeFile(
+      path.join(pluginDir, ".claude-plugin", "plugin.json"),
+      `${JSON.stringify(
+        {
+          name: pluginName,
+          version: "1.2.3",
+          description: `Structured ${pluginName} skills.`,
+          author: { name: "RAWR HQ" },
+        },
+        null,
+        2
+      )}\n`
+    );
+    await writeFile(
+      path.join(pluginDir, ".codex-plugin", "plugin.json"),
+      `${JSON.stringify(
+        {
+          name: pluginName,
+          version: "1.2.3",
+          description: `Structured ${pluginName} skills.`,
+          interface: { displayName: pluginName.toUpperCase(), category: "agent" },
+        },
+        null,
+        2
+      )}\n`
+    );
+    await writeFile(
+      path.join(pluginDir, ".mcp.json"),
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            "agent-bus": { url: "http://127.0.0.1:8096/mcp" },
+            linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+          },
+        },
+        null,
+        2
+      )}\n`
+    );
+    await writeFile(
+      path.join(pluginDir, "skills", "framing-design", "SKILL.md"),
+      "---\nname: framing-design\ndescription: Construct frames.\n---\n# Framing\n"
+    );
+    await writeFile(
+      path.join(pluginDir, "agents", "reviewer.md"),
+      "---\nname: reviewer\ndescription: Review work.\nmodel: opus\ntools: Bash, Read\n---\n# Reviewer\n"
+    );
+    const scriptPath = path.join(pluginDir, "scripts", "helper.sh");
+    await writeFile(scriptPath, "#!/bin/sh\necho helper\n", { mode: 0o755 });
+    await chmod(scriptPath, 0o755);
+    await writeFile(
+      path.join(pluginDir, "hooks", "hooks.json"),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "^Bash$",
+              hooks: [{ type: "command", command: "bun ${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts" }],
+            },
+          ],
+        },
+      })
+    );
+    await writeFile(
+      path.join(pluginDir, "hooks", "guard.ts"),
+      'if (!payload.session_id) throw new Error("claude-only");\n'
+    );
+    await writeFile(path.join(pluginDir, "workflows", "legacy.md"), "# Legacy\n");
+    await writeFile(path.join(pluginDir, "AGENTS.md"), "# Contributor\n");
+    await writeFile(path.join(pluginDir, "package.json"), `{"name":"${pluginName}"}\n`);
+  }
+  return root;
+}
+
+async function readSampleSourceEntries(pluginRoot: string) {
+  const entries: { path: string; mode: 0o644 | 0o755; bytes: Uint8Array }[] = [];
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    for (const name of (await readdir(dir)).sort()) {
+      const full = path.join(dir, name);
+      const rel = prefix === "" ? name : `${prefix}/${name}`;
+      const st = await lstat(full);
+      if (st.isDirectory()) {
+        await walk(full, rel);
+      } else {
+        entries.push({
+          path: rel,
+          mode: (st.mode & 0o111) !== 0 ? 0o755 : 0o644,
+          bytes: new Uint8Array(await readFile(full)),
+        });
+      }
+    }
+  };
+  await walk(pluginRoot, "");
+  return entries;
+}
+
+async function makeFixture(
+  commandName = "fake-agy"
+): Promise<Readonly<{ root: string; command: string; home: string }>> {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
+  roots.push(root);
+  const home = path.join(root, "home");
+  const command = path.join(root, commandName);
+  await mkdir(home);
+  await writeFile(command, fakeAgyScript(), { mode: 0o755 });
+  await chmod(command, 0o755);
+  return Object.freeze({ root, command, home });
+}
+
+async function acquire(fixture: Readonly<{ command: string; home: string }>) {
+  return Effect.runPromise(
+    makeNodeAntigravityNativeAgentProviderResource({
+      command: fixture.command,
+    }).acquire({ home: fixture.home })
+  );
+}
+
+async function withPathPrefix<A>(root: string, effect: () => Promise<A>): Promise<A> {
+  const previous = process.env.PATH;
+  process.env.PATH = previous === undefined ? root : `${root}${path.delimiter}${previous}`;
+  try {
+    return await effect();
+  } finally {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+  }
+}
+
+async function withEnvironment<A>(
+  values: Readonly<Record<string, string>>,
+  effect: () => Promise<A>
+): Promise<A> {
+  const previous = new Map(Object.keys(values).map((name) => [name, process.env[name]]));
+  for (const [name, value] of Object.entries(values)) process.env[name] = value;
+  try {
+    return await effect();
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+async function lines(file: string): Promise<readonly string[]> {
+  const text = await readFile(file, "utf8");
+  return text.trim() === "" ? [] : text.trim().split("\n");
+}
+
+async function commandLines(geminiRoot: string): Promise<readonly string[]> {
+  return lines(path.join(geminiRoot, "commands.log"));
+}
+
+function failure<A>(exit: Exit.Exit<A, unknown>): Readonly<Record<string, unknown>> | undefined {
+  if (!Exit.isFailure(exit)) return undefined;
+  const failed = exit.cause.reasons.find(Cause.isFailReason);
+  const value = failed?.error;
+  return typeof value === "object" && value !== null ? value : undefined;
+}
+
+function fakeAgyScript(): string {
+  return `#!/usr/bin/env bun
+import fs from "node:fs";
+import path from "node:path";
+
+const home = process.env.HOME ?? "";
+const pwd = process.cwd();
+if (path.join(home, ".gemini") !== pwd) {
+  process.stderr.write(\`Expected PWD (\${pwd}) to equal HOME/.gemini (\${home}/.gemini)\\n\`);
+  process.exit(65);
+}
+
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(pwd, "commands.log"), \`\${args.join(" ")}\\n\`);
+fs.appendFileSync(
+  path.join(pwd, "env.log"),
+  \`\${home}|\${pwd}|\${process.env.CLAUDE_CONFIG_DIR ?? ""}|\${process.env.CODEX_HOME ?? ""}|\${process.env.PATH ? "set" : ""}\\n\`
+);
+
+const pluginsFile = path.join(pwd, "agy-plugins.json");
+const readPlugins = () =>
+  fs.existsSync(pluginsFile) ? JSON.parse(fs.readFileSync(pluginsFile, "utf8")) : [];
+const writePlugins = (entries: unknown) =>
+  fs.writeFileSync(pluginsFile, \`\${JSON.stringify(entries, null, 2)}\\n\`);
+
+if (args.length === 1 && args[0] === "--version") {
+  const sleepMs = Number(process.env.FAKE_AGY_SLEEP_MS ?? "0");
+  if (sleepMs > 0) {
+    fs.appendFileSync(path.join(pwd, "spans.log"), "enter\\n");
+    await Bun.sleep(sleepMs);
+    fs.appendFileSync(path.join(pwd, "spans.log"), "exit\\n");
+  }
+  process.stdout.write("1.5.20\\n");
+  process.exit(0);
+}
+
+if (args[0] === "plugin" && args[1] === "list" && args[2] === "--json") {
+  if (fs.existsSync(pluginsFile)) {
+    process.stdout.write(fs.readFileSync(pluginsFile, "utf8"));
+  } else {
+    process.stdout.write("[]\\n");
+  }
+  process.exit(0);
+}
+
+if (
+  args[0] === "plugin" &&
+  args[1] === "validate" &&
+  args[3] === "--strict" &&
+  args[4] === "--json"
+) {
+  const dir = args[2]!;
+  const manifestPath = path.join(dir, "plugin.json");
+  if (!fs.existsSync(manifestPath)) {
+    process.stderr.write("missing plugin.json\\n");
+    process.exit(1);
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  process.stdout.write(JSON.stringify({ dir, manifest: "plugin.json", name: manifest.name, findings: [] }) + "\\n");
+  process.exit(0);
+}
+
+if (args[0] === "plugin" && args[1] === "install") {
+  const srcDir = args[2]!;
+  const manifest = JSON.parse(fs.readFileSync(path.join(srcDir, "plugin.json"), "utf8"));
+  if (process.env.FAKE_AGY_FAIL_BEFORE_COPY === manifest.name) {
+    process.stderr.write("simulated failure before copy\\n");
+    process.exit(9);
+  }
+  const destDir = path.join(pwd, "config", "plugins", manifest.name);
+  fs.rmSync(destDir, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(destDir), { recursive: true });
+  fs.cpSync(srcDir, destDir, { recursive: true });
+  const list = readPlugins().filter((entry: { name: string }) => entry.name !== manifest.name);
+  list.push({
+    name: manifest.name,
+    enabled: manifest.disabled !== true,
+    version: manifest.version ?? null,
+    source: "antigravity",
+    path: destDir,
+  });
+  writePlugins(list);
+  if (process.env.FAKE_AGY_FAIL_AFTER_COPY === manifest.name) {
+    process.stderr.write("simulated failure after copy\\n");
+    process.exit(11);
+  }
+  process.stdout.write(\`Installed \${manifest.name}\\n\`);
+  process.exit(0);
+}
+
+if (args[0] === "plugin" && args[1] === "enable") {
+  const name = args[2]!;
+  if (name === "fail") {
+    process.stderr.write("failed\\n");
+    process.exit(7);
+  }
+  const list = readPlugins().map((entry: { name: string; enabled?: boolean }) =>
+    entry.name === name ? { ...entry, enabled: true } : entry
+  );
+  writePlugins(list);
+  process.exit(0);
+}
+
+if (args[0] === "plugin" && args[1] === "uninstall") {
+  const name = args[2]!;
+  const destDir = path.join(pwd, "config", "plugins", name);
+  fs.rmSync(destDir, { recursive: true, force: true });
+  const list = readPlugins().filter((entry: { name: string }) => entry.name !== name);
+  writePlugins(list);
+  process.stdout.write(\`Uninstalled \${name}\\n\`);
+  process.exit(0);
+}
+
+process.stderr.write(\`unexpected command: \${args.join(" ")}\\n\`);
+process.exit(64);
+`;
+}

@@ -48,6 +48,9 @@ type NativeCommandOutput = Readonly<{
 export type EffectPlatformNodeProviderKernel = Readonly<{
   provider: NativeAgentProviderId;
   home: string;
+  geminiRoot: string;
+  fs: FileSystem.FileSystem;
+  paths: Path.Path;
   serialized: <A, R>(
     operation: NativeAgentProviderOperation,
     effect: Effect.Effect<A, NativeAgentProviderFailure, R>
@@ -55,6 +58,13 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
   run: (
     operation: NativeAgentProviderOperation,
     args: readonly string[]
+  ) => Effect.Effect<NativeCommandOutput, NativeAgentProviderFailure>;
+  runExternalCommand: (
+    operation: NativeAgentProviderOperation,
+    executable: string,
+    args: readonly string[],
+    cwd: string,
+    env?: Readonly<Record<string, string | undefined>>
   ) => Effect.Effect<NativeCommandOutput, NativeAgentProviderFailure>;
   mutation: (
     operation: NativeAgentProviderOperation,
@@ -102,7 +112,18 @@ export function acquireEffectPlatformNodeProvider(
     const paths = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const home = yield* requireCanonicalDirectory(fs, paths, provider, "acquire", input.home);
-    const semaphore = processSemaphore(provider, home);
+    const antigravityLayout =
+      provider === "antigravity" ? antigravityHomeLayout(paths, home) : null;
+    if (antigravityLayout !== null) {
+      yield* requireNoAncestorAgentsDirectory(
+        fs,
+        paths,
+        "acquire",
+        antigravityLayout.agyProcessHome
+      );
+    }
+    const geminiRoot = antigravityLayout !== null ? antigravityLayout.geminiRoot : home;
+    const semaphore = processSemaphore(provider, provider === "antigravity" ? geminiRoot : home);
 
     const serialized: EffectPlatformNodeProviderKernel["serialized"] = (operation, effect) =>
       semaphore.withPermits(1)(
@@ -110,7 +131,24 @@ export function acquireEffectPlatformNodeProvider(
       );
 
     const run: EffectPlatformNodeProviderKernel["run"] = (operation, args) =>
-      runCommand({ provider, operation, command, home, args, spawner });
+      runCommand({ provider, operation, command, home, args, fs, paths, spawner });
+
+    const runExternalCommand: EffectPlatformNodeProviderKernel["runExternalCommand"] = (
+      operation,
+      executable,
+      args,
+      cwd,
+      env = {}
+    ) =>
+      spawnBoundedCommand({
+        provider,
+        operation,
+        command: executable,
+        args,
+        cwd,
+        env,
+        spawner,
+      });
 
     const mutation: EffectPlatformNodeProviderKernel["mutation"] = (operation, args) =>
       run(operation, args).pipe(
@@ -137,8 +175,12 @@ export function acquireEffectPlatformNodeProvider(
     return Object.freeze({
       provider,
       home,
+      geminiRoot,
+      fs,
+      paths,
       serialized,
       run,
+      runExternalCommand,
       mutation,
       requireLocalDirectory,
       readPluginEntry,
@@ -346,15 +388,101 @@ interface CommandRunInput {
   readonly command: string;
   readonly home: string;
   readonly args: readonly string[];
+  readonly fs: FileSystem.FileSystem;
+  readonly paths: Path.Path;
+  readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
+}
+
+interface BoundedSpawnInput {
+  readonly provider: NativeAgentProviderId;
+  readonly operation: NativeAgentProviderOperation;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
 }
 
 function runCommand(
   input: CommandRunInput
 ): Effect.Effect<NativeCommandOutput, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const cwd =
+      input.provider === "antigravity"
+        ? yield* prepareAntigravityGeminiRoot(input.fs, input.paths, input.operation, input.home)
+        : input.home;
+    const env = providerEnvironment(input.paths, input.provider, input.home);
+    return yield* spawnBoundedCommand({
+      provider: input.provider,
+      operation: input.operation,
+      command: input.command,
+      args: input.args,
+      cwd,
+      env,
+      spawner: input.spawner,
+    });
+  });
+}
+
+function prepareAntigravityGeminiRoot(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  operation: NativeAgentProviderOperation,
+  home: string
+): Effect.Effect<string, NativeAgentProviderFailure> {
+  const { agyProcessHome, geminiRoot } = antigravityHomeLayout(paths, home);
+  return requireNoAncestorAgentsDirectory(fs, paths, operation, agyProcessHome).pipe(
+    Effect.andThen(
+      geminiRoot === home
+        ? Effect.succeed(geminiRoot)
+        : fs
+            .makeDirectory(geminiRoot, { recursive: true })
+            .pipe(
+              mapPlatform("antigravity", operation, geminiRoot, "not-started"),
+              Effect.andThen(
+                requireCanonicalDirectory(fs, paths, "antigravity", operation, geminiRoot)
+              )
+            )
+    )
+  );
+}
+
+function requireNoAncestorAgentsDirectory(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  operation: NativeAgentProviderOperation,
+  agyProcessHome: string
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    let current = paths.dirname(agyProcessHome);
+    while (true) {
+      const candidate = paths.join(current, ".agents");
+      const hasAgents = yield* fs
+        .exists(candidate)
+        .pipe(mapPlatform("antigravity", operation, candidate, "not-started"));
+      if (hasAgents) {
+        return yield* fail(
+          "antigravity",
+          operation,
+          "InvalidInput",
+          "not-started",
+          agyProcessHome,
+          "Antigravity target home cannot reside beneath an ancestor .agents directory"
+        );
+      }
+      const parent = paths.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  });
+}
+
+function spawnBoundedCommand(
+  input: BoundedSpawnInput
+): Effect.Effect<NativeCommandOutput, NativeAgentProviderFailure> {
   const command = ChildProcess.make(input.command, input.args, {
-    cwd: input.home,
-    env: providerEnvironment(input.provider, input.home),
+    cwd: input.cwd,
+    env: input.env,
     extendEnv: true,
     stdin: "ignore",
     forceKillAfter: PROCESS_FORCE_KILL_AFTER,
@@ -655,11 +783,23 @@ function isContained(paths: Path.Path, root: string, candidate: string): boolean
   );
 }
 
+function antigravityHomeLayout(
+  paths: Path.Path,
+  home: string
+): Readonly<{ agyProcessHome: string; geminiRoot: string }> {
+  return paths.basename(home) === ".gemini"
+    ? Object.freeze({ agyProcessHome: paths.dirname(home), geminiRoot: home })
+    : Object.freeze({ agyProcessHome: home, geminiRoot: paths.join(home, ".gemini") });
+}
+
 function providerEnvironment(
+  paths: Path.Path,
   provider: NativeAgentProviderId,
   home: string
 ): Record<string, string | undefined> {
-  return provider === "codex" ? { CODEX_HOME: home } : { CLAUDE_CONFIG_DIR: home };
+  if (provider === "codex") return { CODEX_HOME: home };
+  if (provider === "claude") return { CLAUDE_CONFIG_DIR: home };
+  return { HOME: antigravityHomeLayout(paths, home).agyProcessHome };
 }
 
 function processSemaphore(provider: NativeAgentProviderId, home: string): Semaphore.Semaphore {

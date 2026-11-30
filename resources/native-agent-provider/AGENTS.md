@@ -3,7 +3,7 @@
 ## Purpose
 
 - Provide one neutral session boundary for observing and changing native
-  Codex and Claude plugin state.
+  Codex, Claude, and Antigravity plugin state.
 
 ## Scope
 
@@ -20,8 +20,13 @@
 - Lifecycle policy and desired-set calculation belong to the consuming
   service; this resource exposes capabilities and performs explicit native
   operations only.
-- Provider CLI syntax, protocol decoding, and home-specific mechanics stay in
-  concrete providers.
+- Provider CLI syntax, protocol decoding, provider-home ownership ledgers, and
+  home-specific mechanics stay in concrete providers. Pure deterministic
+  Antigravity bundle projection (`antigravity-projection.ts`) lives at this
+  neutral package root so lifecycle desired-content verification and concrete
+  Antigravity marketplace staging share one pure function (including
+  variable-free headless remote HTTPS MCP projection and subagent tool
+  translation) without duplicating projection rules.
 
 ## Behavior
 
@@ -52,8 +57,10 @@
 
 - [Repository router](../../AGENTS.md)
 - [Provider-neutral contract](contract.ts)
+- [Antigravity deterministic bundle projection](antigravity-projection.ts)
 - [Codex provider](providers/codex-effect-platform-node/AGENTS.md)
 - [Claude provider](providers/claude-effect-platform-node/AGENTS.md)
+- [Antigravity provider](providers/antigravity-effect-platform-node/AGENTS.md)
 
 ## Validation
 

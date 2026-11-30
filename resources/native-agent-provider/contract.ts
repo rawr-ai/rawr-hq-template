@@ -2,6 +2,19 @@ import type { Effect } from "effect";
 import { ReadonlyObject, Refine, type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 
+export type {
+  AntigravityBundleInputEntry,
+  AntigravityBundleProjectionResult,
+  AntigravityOmittedMcpServer,
+  AntigravityOmittedMcpServerReason,
+  AntigravityProjectedEntry,
+} from "./antigravity-projection.js";
+export {
+  boundOmittedMcpServerName,
+  projectAntigravityPluginBundle,
+  translateAgentMarkdown,
+} from "./antigravity-projection.js";
+
 const BoundedTextSchema = Type.String({ minLength: 1, maxLength: 4_096 });
 const ProviderDiagnosticPathSchema = Type.String({
   minLength: 1,
@@ -26,6 +39,16 @@ const PluginSelectorSchema = Type.String({
   pattern: "^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9_-]*$",
   maxLength: 256,
 });
+const ObservedPluginNameSchema = Type.String({
+  pattern: "^[^\\u0000-\\u001f\\u007f@/\\\\]{1,256}$",
+  minLength: 1,
+  maxLength: 256,
+});
+const ObservedPluginSelectorSchema = Type.String({
+  pattern: "^[^\\u0000-\\u001f\\u007f@/\\\\]{1,256}@[a-z0-9][a-z0-9_-]*$",
+  minLength: 3,
+  maxLength: 385,
+});
 const RevisionSchema = Type.String({
   pattern: "^[^\\s#]+$",
   minLength: 1,
@@ -44,10 +67,14 @@ const SparsePathsSchema = Type.Unsafe<readonly Static<typeof SparsePathSchema>[]
   )
 );
 const NullablePathSchema = Type.Union([CanonicalProviderPathSchema, Type.Null()]);
-const NullablePluginVersionSchema = Type.Union([
-  Type.String({ pattern: "^[0-9A-Za-z][0-9A-Za-z.+_-]*$", maxLength: 256 }),
-  Type.Null(),
-]);
+
+/** Admits a canonical provider-reported plugin version string. */
+export const PluginVersionSchema = Type.String({
+  pattern: "^[0-9A-Za-z][0-9A-Za-z.+_-]*$",
+  maxLength: 256,
+});
+
+const NullablePluginVersionSchema = Type.Union([PluginVersionSchema, Type.Null()]);
 
 /**
  * Admits credential-free HTTPS Git locators that native marketplace adapters can reproduce exactly.
@@ -61,7 +88,7 @@ export const CanonicalGitRepositoryUrlSchema = Refine(
 
 /** Identifies one native agent provider supported by the closed resource catalog. */
 export const NativeAgentProviderIdSchema = Type.Union(
-  [Type.Literal("claude"), Type.Literal("codex")],
+  [Type.Literal("claude"), Type.Literal("codex"), Type.Literal("antigravity")],
   {
     description: "Identity of one supported native agent provider.",
   }
@@ -201,6 +228,17 @@ const CodexNativeProviderCapabilitySchema = Type.Union([
 
 const ClaudeNativeProviderCapabilitySchema = NativeProviderCapabilitySchema;
 
+const AntigravityNativeProviderCapabilitySchema = Type.Union([
+  Type.Literal("marketplace-list"),
+  Type.Literal("marketplace-add"),
+  Type.Literal("marketplace-remove"),
+  Type.Literal("plugin-list"),
+  Type.Literal("plugin-install"),
+  Type.Literal("plugin-enable"),
+  Type.Literal("plugin-disable"),
+  Type.Literal("plugin-remove"),
+]);
+
 const nativeCapabilityProperties = {
   home: CanonicalProviderPathSchema,
   version: BoundedTextSchema,
@@ -234,6 +272,20 @@ export const NativeProviderCapabilitiesSchema = Type.Union([
           capabilities.includes("plugin-enable") &&
           new Set(capabilities).size === capabilities.length,
         () => "Claude capabilities must include distinct plugin enablement"
+      ),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      ...nativeCapabilityProperties,
+      provider: Type.Literal("antigravity"),
+      capabilities: Refine(
+        Type.Array(AntigravityNativeProviderCapabilitySchema, { maxItems: 8 }),
+        (capabilities) =>
+          capabilities.includes("plugin-enable") &&
+          new Set(capabilities).size === capabilities.length,
+        () => "Antigravity capabilities must include distinct plugin enablement"
       ),
     }),
     { additionalProperties: false }
@@ -292,9 +344,9 @@ export const NativeProviderMarketplaceObservationSchema = Type.Readonly(
 export const NativeProviderPluginObservationSchema = Type.Readonly(
   Type.Object(
     {
-      selector: PluginSelectorSchema,
+      selector: ObservedPluginSelectorSchema,
       marketplaceIdentity: MarketplaceIdentitySchema,
-      name: Type.String({ pattern: "^[a-z0-9][a-z0-9._-]*$", maxLength: 128 }),
+      name: ObservedPluginNameSchema,
       installed: Type.Boolean(),
       enabled: Type.Union([Type.Boolean(), Type.Null()]),
       version: NullablePluginVersionSchema,
@@ -626,10 +678,19 @@ export type ClaudeNativeAgentProviderSession = NativeAgentProviderSessionBase &
     ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
   }>;
 
+export type AntigravityNativeAgentProviderSession = NativeAgentProviderSessionBase &
+  Readonly<{
+    provider: "antigravity";
+    enablePlugin: (
+      input: NativeProviderPluginSelectorInput
+    ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
+  }>;
+
 /** Provider-discriminated session returned by the closed native resource catalog. */
 export type NativeAgentProviderSession =
   | CodexNativeAgentProviderSession
-  | ClaudeNativeAgentProviderSession;
+  | ClaudeNativeAgentProviderSession
+  | AntigravityNativeAgentProviderSession;
 
 /**
  * Acquires a provider-specific session while preserving the provider's required
@@ -645,13 +706,14 @@ export type NativeAgentProviderResource<Session, R = never> = Readonly<{
  * Closed app-supplied catalog of ready native provider resources.
  *
  * @remarks
- * Both ordinary command adapters remain structurally present. Command
+ * Ordinary command adapters remain structurally present. Command
  * reachability failures stay provider-discriminated rather than producing a
  * partial map.
  */
 export type NativeAgentProviderResources = Readonly<{
   codex: NativeAgentProviderResource<CodexNativeAgentProviderSession, never>;
   claude: NativeAgentProviderResource<ClaudeNativeAgentProviderSession, never>;
+  antigravity?: NativeAgentProviderResource<AntigravityNativeAgentProviderSession, never>;
 }>;
 
 function isCanonicalRelativePath(value: string): boolean {
