@@ -204,12 +204,18 @@ provider-visible files before retiring omitted managed members. Fresh catalog
 or list metadata MUST NOT substitute for the native refresh transition.
 Canonical apply MUST publish no lifecycle receipt, evidence, export record, or
 undo state on any provider, and MUST NEVER write any receipt, sidecar, or
-provenance file inside installed plugin directories. For providers with native
-per-plugin marketplace provenance (`claude`, `codex`), the provider adapter
-writes no state outside native CLI commands other than the provider-owned
-host-MCP ownership ledger (`<home>/.habitat-host-mcp-ledger.json` outside
-installed plugin directories) recording Habitat-managed user-scope HTTP MCP
-entries; for Antigravity, the sole permitted provider-owned paths under
+provenance file inside installed plugin directories. For providers with native per-plugin marketplace provenance (`claude`, `codex`),
+the provider adapter writes no persistent state outside native CLI commands
+other than the provider-owned host-MCP ownership ledger
+(`<home>/.habitat-host-mcp-ledger.json` outside installed plugin directories)
+recording Habitat-managed user-scope HTTP MCP entries via exclusive sibling
+`.habitat-host-mcp-ledger.json.tmp-<pid>-<time>-<uuid>` writes, with serialized
+MCP mutations running a non-blocking housekeeping sweep in `<home>` that removes
+dead-PID (or stale non-PID) `.habitat-host-mcp-ledger.json.tmp-*` files and
+empty `.habitat-host-mcp-ledger.json.tmp-*` or legacy
+`.habitat-host-mcp-ledger-<6chars>` directories while preserving live-PID temp
+files and non-empty directories and skipping symlinks without following or
+deleting them; for Antigravity, the sole permitted provider-owned paths under
 `<geminiRoot>/config/` (never inside `<geminiRoot>/config/plugins/`) are
 `<geminiRoot>/config/.habitat-plugin-ledger.json`,
 `<geminiRoot>/config/.habitat-host-mcp-ledger.json`, and
@@ -221,8 +227,14 @@ ledger write temp files
 (`<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*` and
 `<geminiRoot>/config/.habitat-host-mcp-ledger.json.tmp-*`) permitted only as
 crash-recoverable intermediates that are ignored by read-only inventory and
-swept on the next serialized provider mutation, as bounded under "Verified
-native provenance bounds all retirement".
+swept non-blockingly at serialized mutation start (preserving live-PID in-flight
+entries and non-empty `.tmp-*` directories and skipping symlinks without
+following or deleting them, while canonical `.habitat-host-mcp-ledger.json`
+reads and writes fail closed as `Aliased` on any symlink and canonical
+`.habitat-plugin-ledger.json` fails closed as `Aliased` on a live symlink while
+treating a dangling symlink as absent and replacing the link entry with a
+regular file via atomic rename without following it), as bounded under
+"Verified native provenance bounds all retirement".
 
 #### Scenario: Successful same-ID replacement orders mutations
 
@@ -294,8 +306,14 @@ with transient staging directories (`<geminiRoot>/config/marketplaces/.staging-*
 and atomic ledger write temp files
 (`<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*` and
 `<geminiRoot>/config/.habitat-host-mcp-ledger.json.tmp-*`) acting only as
-crash-recoverable intermediates that read-only inventory ignores and the next
-serialized provider mutation sweeps. The provider MUST write the
+crash-recoverable intermediates that read-only inventory ignores and serialized
+provider mutations sweep non-blockingly at start (preserving live-PID in-flight
+entries and non-empty `.tmp-*` directories and skipping symlinks without
+following or deleting them, while canonical `.habitat-host-mcp-ledger.json`
+reads and writes fail closed as `Aliased` on any symlink and canonical
+`.habitat-plugin-ledger.json` fails closed as `Aliased` on a live symlink while
+treating a dangling symlink as absent and replacing the link entry with a
+regular file via atomic rename without following it). The provider MUST write the
 pending ledger entry before native plugin installation so interrupted installs
 cannot strand ownership, and MUST attribute marketplace ownership only while the
 canonical SHA-256 digest of all regular files in the live installed plugin

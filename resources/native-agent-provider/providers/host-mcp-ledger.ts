@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { Effect, type FileSystem, type Path, type PlatformError } from "effect";
+import { rmdir } from "node:fs/promises";
+import { Effect, type FileSystem, Option, type Path, type PlatformError } from "effect";
 import { parse as parseToml } from "smol-toml";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -22,6 +23,151 @@ const MAX_FAILURE_DETAIL = 4_096;
 
 /** Reserved provider-home ledger filename outside installed plugin directories. */
 export const HOST_MCP_LEDGER_FILENAME = ".habitat-host-mcp-ledger.json";
+const CURRENT_SIBLING_MCP_LEDGER_TEMP_PREFIX = `${HOST_MCP_LEDGER_FILENAME}.tmp-`;
+const LEGACY_MKDTEMP_MCP_LEDGER_DIR_PATTERN = /^\.habitat-host-mcp-ledger-[A-Za-z0-9]{6}$/u;
+const LEDGER_TEMP_PID_SUFFIX_PATTERN = /^([1-9][0-9]{0,9})-[0-9]+-/u;
+const NON_PID_LEDGER_TEMP_STALE_MS = 10 * 60_000;
+
+/** Returns true unless `process.kill(pid, 0)` throws `ESRCH` (any non-`ESRCH` error, including `EPERM`, counts as alive). */
+export function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (cause) {
+    const code =
+      typeof cause === "object" && cause !== null ? Reflect.get(cause, "code") : undefined;
+    return code !== "ESRCH";
+  }
+}
+
+/**
+ * Decides whether a ledger `.tmp-*` regular file is safe to sweep without deleting another
+ * live process's in-flight atomic write.
+ */
+export function shouldSweepLedgerTempFile(
+  filename: string,
+  prefix: string,
+  mtimeMs: number | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!filename.startsWith(prefix)) return false;
+  const suffix = filename.slice(prefix.length);
+  const pidMatch = LEDGER_TEMP_PID_SUFFIX_PATTERN.exec(suffix);
+  if (pidMatch !== null) {
+    const pid = Number(pidMatch[1]);
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      return !isProcessAlive(pid);
+    }
+  }
+  return (
+    mtimeMs !== null && Number.isFinite(mtimeMs) && nowMs - mtimeMs >= NON_PID_LEDGER_TEMP_STALE_MS
+  );
+}
+
+/** Returns true when a PlatformError represents POSIX `EEXIST` (`AlreadyExists`) on exclusive open. */
+export function isAlreadyExistsPlatformError(cause: PlatformError.PlatformError): boolean {
+  if (cause.reason._tag === "AlreadyExists") return true;
+  const underlying = Reflect.get(cause.reason, "cause");
+  return (
+    typeof underlying === "object" &&
+    underlying !== null &&
+    Reflect.get(underlying, "code") === "EEXIST"
+  );
+}
+
+/**
+ * Removes an empty directory via POSIX `rmdir(2)` without recursion or symlink traversal,
+ * treating `ENOENT` and `ENOTEMPTY`/`EEXIST` as safe no-op skips.
+ */
+export function removeEmptyDirectoryNonRecursive(
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  candidate: string,
+  commandPhase: NativeProviderCommandPhase = "not-started"
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.tryPromise({
+    try: () => rmdir(candidate),
+    catch: (cause) => cause,
+  }).pipe(
+    Effect.catchIf(
+      (cause) => {
+        const code =
+          typeof cause === "object" && cause !== null ? Reflect.get(cause, "code") : undefined;
+        return code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST";
+      },
+      () => Effect.void
+    ),
+    Effect.mapError((cause) =>
+      failure(provider, operation, "FilesystemFailed", commandPhase, candidate, errorMessage(cause))
+    )
+  );
+}
+
+/**
+ * Sweeps direct-child crash-temp MCP ledger artifacts in `ledgerDir` at the start of serialized
+ * mutations without blocking on symlinks or deleting live-PID in-flight temp files:
+ * - `.habitat-host-mcp-ledger.json.tmp-*` (`SymbolicLink` -> skip; `File` -> remove when dead-PID or stale; `Directory` -> non-recursive `rmdir`)
+ * - on `claude` and `codex` only, legacy `mkdtemp` directories matching `/^\.habitat-host-mcp-ledger-[A-Za-z0-9]{6}$/u` (`SymbolicLink` -> skip; `Directory` -> non-recursive `rmdir`; `File` -> untouched)
+ */
+export function sweepTransientMcpLedgerArtifacts(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  ledgerDir: string,
+  commandPhase: NativeProviderCommandPhase = "not-started"
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const allowLegacyMkdtempSweep = provider === "claude" || provider === "codex";
+    const entries = yield* fs.readDirectory(ledgerDir).pipe(
+      mapPlatform(provider, operation, ledgerDir, commandPhase),
+      Effect.catchIf(
+        (error) => error.reason === "Missing",
+        () => Effect.succeed([] as string[])
+      )
+    );
+    const nowMs = Date.now();
+    for (const name of [...entries].sort()) {
+      const isSiblingTemp = name.startsWith(CURRENT_SIBLING_MCP_LEDGER_TEMP_PREFIX);
+      const isLegacyMkdtemp =
+        allowLegacyMkdtempSweep && LEGACY_MKDTEMP_MCP_LEDGER_DIR_PATTERN.test(name);
+      if (!isSiblingTemp && !isLegacyMkdtemp) continue;
+
+      const candidate = paths.join(ledgerDir, name);
+      if (!isContained(paths, ledgerDir, candidate)) continue;
+
+      const info = yield* fs.lstat(candidate).pipe(
+        mapPlatform(provider, operation, candidate, commandPhase),
+        Effect.catchIf(
+          (error) => error.reason === "Missing",
+          () => Effect.succeed(null)
+        )
+      );
+      if (info === null || info.type === "SymbolicLink") continue;
+
+      if (isSiblingTemp) {
+        if (info.type === "File") {
+          const mtimeMs = Option.isSome(info.mtime) ? info.mtime.value.getTime() : null;
+          if (
+            shouldSweepLedgerTempFile(name, CURRENT_SIBLING_MCP_LEDGER_TEMP_PREFIX, mtimeMs, nowMs)
+          ) {
+            yield* fs.remove(candidate).pipe(
+              mapPlatform(provider, operation, candidate, commandPhase),
+              Effect.catchIf(
+                (error) => error.reason === "Missing",
+                () => Effect.void
+              )
+            );
+          }
+        } else if (info.type === "Directory") {
+          yield* removeEmptyDirectoryNonRecursive(provider, operation, candidate, commandPhase);
+        }
+      } else if (info.type === "Directory") {
+        yield* removeEmptyDirectoryNonRecursive(provider, operation, candidate, commandPhase);
+      }
+    }
+  });
+}
 
 /** Normalized inventory observation options validated at the resource boundary. */
 export type NormalizedInventoryOptions = Readonly<{
@@ -285,7 +431,11 @@ export function writeProviderManagedMcpLedger(
     const tempPath = paths.join(ledgerDir, tempName);
     yield* Effect.acquireUseRelease(
       fs.writeFileString(tempPath, serialized, { flag: "wx", mode: 0o600 }).pipe(
-        Effect.tapError(() => fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+        Effect.tapError((cause) =>
+          isAlreadyExistsPlatformError(cause)
+            ? Effect.void
+            : fs.remove(tempPath, { force: true }).pipe(Effect.ignore)
+        ),
         mapPlatform(provider, operation, tempPath, commandPhase),
         Effect.as(tempPath)
       ),

@@ -22,8 +22,13 @@
   Habitat-added user-scope HTTP MCP entries (rolling back write-ahead ledger
   updates if native `mcp add` fails without creating the live entry, and
   verifying `live.transport === "http"` and `live.url === ledgerEntry.url`
-  before removing any present entry), preserving unmanaged foreign MCP entries
-  untouched.
+  before removing any present entry), writing exclusive sibling
+  `<home>/.habitat-host-mcp-ledger.json.tmp-<pid>-<time>-<uuid>` files and
+  sweeping dead-PID `.tmp-*` files, non-PID `.tmp-*` files older than 10
+  minutes, and empty `.tmp-*` / legacy 6-char `mkdtemp` directories
+  non-blockingly at serialized MCP mutation start (preserving live-PID temp
+  files, fresh non-PID temp files, non-empty directories, and unmanaged foreign
+  MCP entries while skipping symlinks).
 - Read `<CODEX_HOME>/config.toml` offline (never invoking `codex mcp list` live
   HTTP/OAuth discovery probes, re-reading once if a present `config.toml` is
   transiently `0` bytes, and failing closed as `Aliased` on symlinked

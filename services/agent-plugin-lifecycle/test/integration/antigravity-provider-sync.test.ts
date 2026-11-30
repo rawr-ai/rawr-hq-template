@@ -448,6 +448,11 @@ describe("Antigravity real native provider lifecycle integration", () => {
         url: "http://127.0.0.1:8096/mcp",
       });
 
+      const repeatV2 = await fixtureV2.client.providers.sync(request, testInvocation);
+      expect(repeatV2.classification).toBe("Converged");
+      expect(repeatV2.issues).toEqual([]);
+      expect(repeatV2.targets[0]?.operations).toEqual([]);
+
       // 4. User repoints `agent-bus` in `mcp_config.json` to `:9999` -> unmanaged collision blocks without overwriting!
       await writeFile(
         mcpConfigPath,
@@ -500,6 +505,19 @@ describe("Antigravity real native provider lifecycle integration", () => {
       expect(blockedCustomized.issues).toContainEqual(
         expect.objectContaining({ code: "McpServerCollision" })
       );
+      expect(JSON.parse(await readFile(mcpConfigPath, "utf8"))).toEqual({
+        mcpServers: {
+          "foreign-http": {
+            disabled: false,
+            serverUrl: "https://mcp.linear.app/mcp",
+          },
+          "agent-bus": {
+            disabled: false,
+            serverUrl: "http://127.0.0.1:8096/mcp",
+            disabledTools: ["bus_takeover"],
+          },
+        },
+      });
 
       // Restore `:8096`, then omit `agent-bus` in v3 -> retires both `agent-bus` MCP and plugin while keeping `foreign-http`!
       await writeFile(
@@ -572,6 +590,11 @@ describe("Antigravity real native provider lifecycle integration", () => {
       expect(
         (await readdir(path.join(geminiRoot, "config"))).filter((entry) => entry.includes(".tmp-"))
       ).toEqual([]);
+
+      const repeatV3 = await fixtureV3.client.providers.sync(request, testInvocation);
+      expect(repeatV3.classification).toBe("Converged");
+      expect(repeatV3.issues).toEqual([]);
+      expect(repeatV3.targets[0]?.operations).toEqual([]);
     });
   });
 });

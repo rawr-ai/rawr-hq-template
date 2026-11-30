@@ -52,6 +52,7 @@ export function addClaudeMcpServer(
       Effect.flatMap(({ name, url, ownerPluginId }) =>
         Effect.gen(function* () {
           yield* requireSupportedClaudeOAuthEnvironment("mcp-add", "not-started");
+          yield* kernel.sweepTransientMcpLedger("mcp-add", "not-started");
           const previousLedger = yield* kernel.readManagedMcpLedger("mcp-add");
           const liveBefore = yield* readClaudeLiveMcpServers(kernel, "mcp-add", "not-started");
           const previousEntry = previousLedger.find((entry) => entry.name === name);
@@ -138,6 +139,7 @@ export function removeClaudeMcpServer(
       Effect.flatMap((name) =>
         Effect.gen(function* () {
           yield* requireSupportedClaudeOAuthEnvironment("mcp-remove", "not-started");
+          yield* kernel.sweepTransientMcpLedger("mcp-remove", "not-started");
           const currentLedger = yield* kernel.readManagedMcpLedger("mcp-remove");
           const liveBefore = yield* readClaudeLiveMcpServers(kernel, "mcp-remove", "not-started");
           const ledgerEntry = currentLedger.find((entry) => entry.name === name);

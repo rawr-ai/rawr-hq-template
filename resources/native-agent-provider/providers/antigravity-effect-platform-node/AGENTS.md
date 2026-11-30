@@ -27,7 +27,10 @@
   at the neutral resource root, and own `agy` command arguments, home/cwd and
   ancestor-`.agents` isolation, `agy plugin validate --strict --json`
   admission, `.habitat-plugin-ledger.json` write-before-install maintenance and
-  crash-temp sweeping (`ledger.ts`), `.habitat-host-mcp-ledger.json`
+  non-blocking crash-temp sweeping (removing dead-PID `.tmp-*` files, non-PID
+  `.tmp-*` files older than 10 minutes, and empty `.tmp-*` directories while
+  preserving live-PID in-flight `.tmp-*` / `.staging-*` entries and non-empty
+  `.tmp-*` directories and skipping symlinks, `ledger.ts`), `.habitat-host-mcp-ledger.json`
   write-ahead/rollback ownership and `agy mcp add` upsert-hazard protection
   (`mcp.ts`), under-lock unmanaged-slot protection, protocol decoding, and
   serialized native mutations only.
