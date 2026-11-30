@@ -123,7 +123,7 @@ export function acquireEffectPlatformNodeProvider(
       );
     }
     const geminiRoot = antigravityLayout !== null ? antigravityLayout.geminiRoot : home;
-    const semaphore = processSemaphore(provider, home);
+    const semaphore = processSemaphore(provider, provider === "antigravity" ? geminiRoot : home);
 
     const serialized: EffectPlatformNodeProviderKernel["serialized"] = (operation, effect) =>
       semaphore.withPermits(1)(
@@ -467,7 +467,7 @@ function requireNoAncestorAgentsDirectory(
           "InvalidInput",
           "not-started",
           agyProcessHome,
-          "Disposable Antigravity home cannot reside beneath an ancestor .agents directory"
+          "Antigravity target home cannot reside beneath an ancestor .agents directory"
         );
       }
       const parent = paths.dirname(current);

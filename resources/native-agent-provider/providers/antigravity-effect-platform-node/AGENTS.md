@@ -18,13 +18,14 @@
 
 - Treat `agy plugin list --json`, staged marketplace catalogs, and the
   provider-owned `<geminiRoot>/config/.habitat-plugin-ledger.json` (verified
-  against live installed `<pluginRoot>/plugin.json` SHA-256 digests) as live
-  provider state; never write sidecars or provenance files inside installed
-  plugin directories.
+  against canonical whole-tree SHA-256 digests of installed plugin directories,
+  ignoring `.in_use` runtime markers) as live provider state; never write
+  sidecars or provenance files inside installed plugin directories.
 - Consume the shared pure bundle projection (`../../antigravity-projection.ts`)
   at the neutral resource root, and own `agy` command arguments, home/cwd and
   ancestor-`.agents` isolation, `agy plugin validate --strict --json`
-  admission, `.habitat-plugin-ledger.json` maintenance, protocol decoding, and
+  admission, `.habitat-plugin-ledger.json` write-before-install maintenance
+  (`ledger.ts`), under-lock unmanaged-slot protection, protocol decoding, and
   serialized native mutations only.
 - Report canonical provider observations and typed failures through the parent
   contract.
@@ -61,6 +62,7 @@
 
 - [Resource package router](../../AGENTS.md)
 - [Antigravity provider implementation](index.ts)
+- [Plugin ownership ledger and whole-tree digests](ledger.ts)
 - [Deterministic bundle projection](../../antigravity-projection.ts)
 - [Provider-neutral contract](../../contract.ts)
 

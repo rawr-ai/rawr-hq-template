@@ -8,6 +8,7 @@
     "../../contract.ts",
     "../effect-platform-node-shared.ts",
     "index.ts",
+    "ledger.ts",
     "runtime.ts"
   ]
 }

@@ -36,6 +36,16 @@ const PluginSelectorSchema = Type.String({
   pattern: "^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9_-]*$",
   maxLength: 256,
 });
+const ObservedPluginNameSchema = Type.String({
+  pattern: "^[^\\u0000-\\u001f\\u007f@/\\\\]{1,256}$",
+  minLength: 1,
+  maxLength: 256,
+});
+const ObservedPluginSelectorSchema = Type.String({
+  pattern: "^[^\\u0000-\\u001f\\u007f@/\\\\]{1,256}@[a-z0-9][a-z0-9_-]*$",
+  minLength: 3,
+  maxLength: 385,
+});
 const RevisionSchema = Type.String({
   pattern: "^[^\\s#]+$",
   minLength: 1,
@@ -327,9 +337,9 @@ export const NativeProviderMarketplaceObservationSchema = Type.Readonly(
 export const NativeProviderPluginObservationSchema = Type.Readonly(
   Type.Object(
     {
-      selector: PluginSelectorSchema,
+      selector: ObservedPluginSelectorSchema,
       marketplaceIdentity: MarketplaceIdentitySchema,
-      name: Type.String({ pattern: "^[a-z0-9][a-z0-9._-]*$", maxLength: 128 }),
+      name: ObservedPluginNameSchema,
       installed: Type.Boolean(),
       enabled: Type.Union([Type.Boolean(), Type.Null()]),
       version: NullablePluginVersionSchema,

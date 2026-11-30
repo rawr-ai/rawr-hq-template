@@ -17,26 +17,43 @@ const DEFAULT_OMITTED_ANTIGRAVITY_TOOLS = [
   "run_command",
   "manage_task",
   "search_web",
-  "invoke_subagent",
+  "grep_search",
+  "find_by_name",
+  "list_dir",
+  "read_url_content",
 ] as const;
 const NATIVE_ANTIGRAVITY_TOOLS = new Set([
   "read_file",
+  "view_file",
   "edit_file",
   "write_file",
   "run_command",
   "manage_task",
   "search_web",
+  "read_url_content",
+  "grep_search",
+  "find_by_name",
+  "list_dir",
+  "code_search",
   "invoke_subagent",
+  "manage_subagents",
+  "send_message",
   "ask_question",
   "update_focus",
   "update_steps",
+  "generate_image",
+  "browser_subagent",
+  "open_browser_url",
+  "call_mcp_tool",
+  "list_resources",
+  "read_resource",
 ]);
 const CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly string[]>> = {
   Read: ["read_file"],
-  Glob: ["read_file"],
-  Grep: ["read_file"],
-  LS: ["read_file"],
   NotebookRead: ["read_file"],
+  Glob: ["find_by_name", "list_dir"],
+  LS: ["list_dir"],
+  Grep: ["grep_search"],
   Edit: ["edit_file"],
   MultiEdit: ["edit_file"],
   NotebookEdit: ["edit_file"],
@@ -45,10 +62,11 @@ const CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly string[]>> =
   BashOutput: ["manage_task"],
   KillShell: ["manage_task"],
   WebSearch: ["search_web"],
-  WebFetch: ["search_web"],
+  WebFetch: ["read_url_content"],
   Task: ["invoke_subagent"],
   Agent: ["invoke_subagent"],
   AskUserQuestion: ["ask_question"],
+  TodoWrite: ["update_steps"],
 };
 
 /** Describes one source file supplied to deterministic Antigravity bundle projection. */
@@ -307,18 +325,19 @@ function buildPluginManifestJson(
   });
 }
 
-interface ProjectedMcpVariable {
-  readonly name: string;
-  readonly title: string;
-  readonly description: string;
-}
-
 interface ProjectedMcpServer {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly variables?: readonly ProjectedMcpVariable[];
 }
 
+/**
+ * Projects remote HTTPS MCP servers that can install and enable headlessly in Antigravity.
+ *
+ * Claude `.mcp.json` `${VAR:-default}` placeholders expand to `default` (leaving bare `$` query or
+ * header literals untouched). Loopback URLs are checked after default expansion, and any server
+ * whose URL or headers still require unresolved `${VAR}` configuration is omitted so `agy plugin`
+ * installation and headless `plugin enable` never stall on interactive variable setup.
+ */
 function buildMcpConfigJson(
   bytes: Uint8Array
 ): Readonly<{ ok: true; bytes: Uint8Array | null }> | Readonly<{ ok: false; detail: string }> {
@@ -338,46 +357,49 @@ function buildMcpConfigJson(
     if (key.length === 0) continue;
     const config = asRecord(serversRecord[key]);
     if (config === null) continue;
-    const candidateUrl = nonEmptyString(config.url) ?? nonEmptyString(config.serverUrl);
-    if (candidateUrl === null) continue;
-    const normalizedUrl = normalizeMcpPlaceholders(candidateUrl);
-    if (!isRemoteHttpsUrl(normalizedUrl)) continue;
 
-    let normalizedHeaders: Record<string, string> | undefined;
+    let headersRecord: JsonRecord | null = null;
     if (config.headers !== undefined) {
-      const headersRecord = asRecord(config.headers);
+      headersRecord = asRecord(config.headers);
       if (headersRecord === null) {
         return invalid(`.mcp.json server ${key} headers field must be a JSON object`);
       }
+    }
+
+    const candidateUrl = nonEmptyString(config.url) ?? nonEmptyString(config.serverUrl);
+    if (candidateUrl === null) continue;
+    const expandedUrl = expandClaudeDefaultPlaceholders(candidateUrl);
+    if (hasUnresolvedMcpPlaceholder(expandedUrl)) continue;
+    if (!isRemoteHttpsUrl(expandedUrl)) continue;
+
+    let normalizedHeaders: Record<string, string> | undefined;
+    let hasUnresolvedHeader = false;
+    if (headersRecord !== null) {
       const collectedHeaders: Record<string, string> = {};
       for (const headerName of Object.keys(headersRecord).sort(compareText)) {
         if (headerName.length === 0) continue;
         const headerValue = nonEmptyString(headersRecord[headerName]);
         if (headerValue !== null) {
-          collectedHeaders[headerName] = normalizeMcpPlaceholders(headerValue);
+          const expandedHeader = expandClaudeDefaultPlaceholders(headerValue);
+          if (hasUnresolvedMcpPlaceholder(expandedHeader)) {
+            hasUnresolvedHeader = true;
+            break;
+          }
+          collectedHeaders[headerName] = expandedHeader;
         }
       }
+      if (hasUnresolvedHeader) continue;
       if (Object.keys(collectedHeaders).length > 0) {
         normalizedHeaders = collectedHeaders;
       }
     }
 
-    const variableStrings = [
-      normalizedUrl,
-      ...(normalizedHeaders === undefined ? [] : Object.values(normalizedHeaders)),
-    ];
-    const variables = collectMcpVariables(variableStrings, config.variables);
-
     const serverEntry: {
       url: string;
       headers?: Readonly<Record<string, string>>;
-      variables?: readonly ProjectedMcpVariable[];
-    } = { url: normalizedUrl };
+    } = { url: expandedUrl };
     if (normalizedHeaders !== undefined) {
       serverEntry.headers = normalizedHeaders;
-    }
-    if (variables.length > 0) {
-      serverEntry.variables = variables;
     }
     remoteServers[key] = serverEntry;
   }
@@ -392,52 +414,12 @@ function buildMcpConfigJson(
   });
 }
 
-function normalizeMcpPlaceholders(value: string): string {
-  return value
-    .replace(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/gu, "${$1}")
-    .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):?-[^}]*\}/gu, "${$1}")
-    .replace(/(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)/gu, "${$1}");
+function expandClaudeDefaultPlaceholders(value: string): string {
+  return value.replace(/\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}/gu, "$1");
 }
 
-function collectMcpVariables(
-  texts: readonly string[],
-  rawVariables: unknown
-): readonly ProjectedMcpVariable[] {
-  const names = new Set<string>();
-  const pattern = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
-  for (const text of texts) {
-    for (const match of text.matchAll(pattern)) {
-      const varName = match[1];
-      if (varName !== undefined && varName.length > 0) {
-        names.add(varName);
-      }
-    }
-  }
-  if (names.size === 0) return Object.freeze([]);
-
-  const declaredMetadata = new Map<string, Readonly<{ title?: string; description?: string }>>();
-  if (Array.isArray(rawVariables)) {
-    for (const item of rawVariables) {
-      const record = asRecord(item);
-      if (record === null) continue;
-      const itemName = nonEmptyString(record.name);
-      if (itemName === null) continue;
-      const title = nonEmptyString(record.title) ?? undefined;
-      const description = nonEmptyString(record.description) ?? undefined;
-      declaredMetadata.set(itemName, Object.freeze({ title, description }));
-    }
-  }
-
-  return Object.freeze(
-    [...names].sort(compareText).map((name) => {
-      const existing = declaredMetadata.get(name);
-      return Object.freeze({
-        name,
-        title: existing?.title ?? name,
-        description: existing?.description ?? `Required configuration variable ${name}`,
-      });
-    })
-  );
+function hasUnresolvedMcpPlaceholder(value: string): boolean {
+  return /\$\{[^}]*\}/u.test(value);
 }
 
 function shouldKeepNativeAntigravityHooks(
@@ -497,11 +479,12 @@ function containsAsyncRewake(value: unknown): boolean {
  * Translates one Claude/Codex agent markdown file into Antigravity's subagent schema.
  */
 export function translateAgentMarkdown(markdown: string): string {
-  const normalized = markdown.replace(/\r\n/gu, "\n");
+  const withoutBom = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
+  const normalized = withoutBom.replace(/\r\n/gu, "\n");
   const allLines = normalized.split("\n");
   const firstLine = allLines[0];
   if (firstLine === undefined || !/^---[ \t]*$/u.test(firstLine)) {
-    return normalized;
+    return markdown.replace(/\r\n/gu, "\n");
   }
 
   let closingLineIndex = -1;
@@ -512,7 +495,7 @@ export function translateAgentMarkdown(markdown: string): string {
     }
   }
   if (closingLineIndex === -1) {
-    return normalized;
+    return markdown.replace(/\r\n/gu, "\n");
   }
 
   const lines = allLines.slice(1, closingLineIndex);
@@ -566,12 +549,19 @@ export function translateAgentMarkdown(markdown: string): string {
         let cursor = index + 1;
         while (cursor < lines.length) {
           const candidate = lines[cursor]!;
-          if (/^[A-Za-z_][A-Za-z0-9_-]*:/u.test(candidate)) break;
+          if (candidate.trim().length > 0 && !/^[ \t]/u.test(candidate)) break;
           const strippedCandidate = stripUnquotedYamlComment(candidate);
-          const itemMatch = /^\s*-\s*(.+?)\s*$/u.exec(strippedCandidate);
-          if (itemMatch !== null) {
-            const cleaned = stripYamlQuotes(itemMatch[1]!);
-            if (cleaned.length > 0) blockItems.push(cleaned);
+          if (strippedCandidate.length > 0) {
+            const itemMatch = /^-\s*(.+?)\s*$/u.exec(strippedCandidate);
+            if (itemMatch !== null) {
+              const cleaned = stripYamlQuotes(itemMatch[1]!);
+              if (cleaned.length > 0) blockItems.push(cleaned);
+            } else {
+              for (const part of splitCommaRespectingQuotes(strippedCandidate)) {
+                const cleaned = stripYamlQuotes(part);
+                if (cleaned.length > 0) blockItems.push(cleaned);
+              }
+            }
           }
           cursor += 1;
         }
@@ -587,14 +577,17 @@ export function translateAgentMarkdown(markdown: string): string {
         continue;
       }
 
-      if (!commentStrippedValue.startsWith("|") && !commentStrippedValue.startsWith(">")) {
-        const items = splitCommaRespectingQuotes(commentStrippedValue)
-          .map(stripYamlQuotes)
-          .filter((item) => item.length > 0);
-        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(items));
-        index += 1;
+      if (/^[|>][+-]?\d*$/u.test(commentStrippedValue)) {
+        const blockScalarResult = collectBlockScalarItems(lines, index);
+        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(blockScalarResult.items));
+        index = blockScalarResult.nextIndex;
         continue;
       }
+
+      const plainScalarResult = collectPlainScalarItems(lines, index, commentStrippedValue);
+      emitToolsYaml(outLines, mapClaudeToolsToAntigravity(plainScalarResult.items));
+      index = plainScalarResult.nextIndex;
+      continue;
     }
 
     outLines.push(line);
@@ -632,7 +625,11 @@ function collectFlowSequenceItems(
   const segments: string[] = [firstSegment];
   let cursor = startIndex + 1;
   while (cursor < lines.length) {
-    const stripped = stripUnquotedYamlComment(lines[cursor]!);
+    const candidate = lines[cursor]!;
+    if (/^[A-Za-z_][A-Za-z0-9_-]*:/u.test(candidate)) {
+      break;
+    }
+    const stripped = stripUnquotedYamlComment(candidate);
     const closeIndex = findUnquotedClosingBracket(stripped);
     if (closeIndex !== -1) {
       segments.push(stripped.slice(0, closeIndex));
@@ -649,6 +646,54 @@ function collectFlowSequenceItems(
     items: parseFlowInnerItems(segments.join(" ").trim()),
     nextIndex: cursor,
   });
+}
+
+function collectBlockScalarItems(
+  lines: readonly string[],
+  startIndex: number
+): Readonly<{ items: readonly string[]; nextIndex: number }> {
+  const collected: string[] = [];
+  let cursor = startIndex + 1;
+  while (cursor < lines.length) {
+    const candidate = lines[cursor]!;
+    if (candidate.trim().length > 0 && !/^[ \t]/u.test(candidate)) {
+      break;
+    }
+    const stripped = stripUnquotedYamlComment(candidate);
+    if (stripped.length > 0) {
+      const withoutBullet = stripped.replace(/^-\s+/u, "");
+      for (const part of splitCommaRespectingQuotes(withoutBullet)) {
+        const cleaned = stripYamlQuotes(part);
+        if (cleaned.length > 0) collected.push(cleaned);
+      }
+    }
+    cursor += 1;
+  }
+  return Object.freeze({ items: Object.freeze(collected), nextIndex: cursor });
+}
+
+function collectPlainScalarItems(
+  lines: readonly string[],
+  startIndex: number,
+  firstValue: string
+): Readonly<{ items: readonly string[]; nextIndex: number }> {
+  const segments: string[] = [firstValue];
+  let cursor = startIndex + 1;
+  while (cursor < lines.length) {
+    const candidate = lines[cursor]!;
+    if (candidate.trim().length > 0 && !/^[ \t]/u.test(candidate)) {
+      break;
+    }
+    const stripped = stripUnquotedYamlComment(candidate);
+    if (stripped.length > 0) {
+      segments.push(stripped);
+    }
+    cursor += 1;
+  }
+  const items = splitCommaRespectingQuotes(segments.join(" "))
+    .map(stripYamlQuotes)
+    .filter((item) => item.length > 0);
+  return Object.freeze({ items: Object.freeze(items), nextIndex: cursor });
 }
 
 function parseFlowInnerItems(inner: string): readonly string[] {
@@ -721,12 +766,14 @@ function mapClaudeToolsToAntigravity(rawItems: readonly string[]): readonly stri
     const targets = CLAUDE_TO_ANTIGRAVITY_TOOLS[trimmed];
     if (targets !== undefined) {
       for (const target of targets) addTool(target);
+      continue;
+    }
+    if (/^Bash\(.+\)$/u.test(trimmed)) {
+      addTool("run_command");
+      addTool("manage_task");
     }
   }
 
-  if (mapped.length === 0) {
-    return Object.freeze(["read_file"]);
-  }
   return Object.freeze(mapped);
 }
 
@@ -765,6 +812,7 @@ function splitCommaRespectingQuotes(input: string): string[] {
   const parts: string[] = [];
   let current = "";
   let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
   for (let index = 0; index < input.length; index += 1) {
     const ch = input[index]!;
     if (quote !== null) {
@@ -779,7 +827,17 @@ function splitCommaRespectingQuotes(input: string): string[] {
       current += ch;
       continue;
     }
-    if (ch === ",") {
+    if (ch === "(") {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")" && parenDepth > 0) {
+      parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (ch === "," && parenDepth === 0) {
       parts.push(current.trim());
       current = "";
       continue;

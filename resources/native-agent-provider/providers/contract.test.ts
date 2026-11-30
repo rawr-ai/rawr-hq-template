@@ -248,6 +248,48 @@ describe("native agent provider contract", () => {
         ],
       })
     ).toBe(false);
+    expect(
+      Value.Check(NativeProviderInventorySchema, {
+        provider: "antigravity",
+        marketplaces: [],
+        plugins: [
+          {
+            selector: "MyPlugin@antigravity-marketplace",
+            marketplaceIdentity: "antigravity-marketplace",
+            name: "MyPlugin",
+            installed: true,
+            enabled: true,
+            version: "1.0.0",
+            root: "/private/tmp/gemini/config/plugins/MyPlugin",
+          },
+          inventory.plugins[0],
+        ],
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(NativeProviderInventorySchema, {
+        provider: "antigravity",
+        marketplaces: [],
+        plugins: [
+          {
+            ...inventory.plugins[0],
+            selector: "bad/name@antigravity-marketplace",
+            name: "bad/name",
+          },
+        ],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderPluginSelectorInputSchema, {
+        selector: "MyPlugin@antigravity-marketplace",
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderPluginFilesReadInputSchema, {
+        selector: "MyPlugin@antigravity-marketplace",
+        files: [{ relativePath: "plugin.json", maxBytes: 64 }],
+      })
+    ).toBe(false);
   });
 
   it("bounds one canonical point-addressed plugin file batch", () => {
@@ -390,13 +432,21 @@ describe("native agent provider contract", () => {
                 ipv6MappedLoopback: { url: "https://[::ffff:127.0.0.1]/mcp" },
                 ipv6Unspecified: { url: "https://[::]/mcp" },
                 ipv6MappedZero: { url: "https://[::ffff:0:0]/mcp" },
-                linear: { type: "http", url: "https://mcp.linear.app/mcp" },
-                authed: {
-                  type: "http",
-                  url: "https://${API_HOST:-api.example.com}/mcp",
+                defaultedLoopback: { url: "https://${HOST:-localhost}/mcp" },
+                unresolvedHost: { url: "https://${API_HOST}/mcp" },
+                unresolvedHeader: {
+                  url: "https://api.example.com/mcp",
                   headers: {
                     Authorization: "Bearer ${env:API_TOKEN}",
-                    "X-Workspace": "$WORKSPACE_ID",
+                  },
+                },
+                linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+                defaultedRemote: {
+                  type: "http",
+                  url: "https://${API_HOST:-api.example.com}/mcp?x=$1&y=a$b",
+                  headers: {
+                    "X-Region": "${API_REGION:-us-east-1}",
+                    "X-Literal": "$WORKSPACE_ID",
                   },
                 },
               },
@@ -491,32 +541,12 @@ describe("native agent provider contract", () => {
     );
     expect(mcpJson).toEqual({
       mcpServers: {
-        authed: {
-          url: "https://${API_HOST}/mcp",
+        defaultedRemote: {
+          url: "https://api.example.com/mcp?x=$1&y=a$b",
           headers: {
-            Authorization: "Bearer ${API_TOKEN}",
-            "X-Workspace": "${WORKSPACE_ID}",
+            "X-Literal": "$WORKSPACE_ID",
+            "X-Region": "us-east-1",
           },
-          variables: [
-            {
-              name: "API_HOST",
-              title: "API_HOST",
-              description: "Required configuration variable API_HOST",
-            },
-            {
-              name: "API_TOKEN",
-              title: "API_TOKEN",
-              description: "Required configuration variable API_TOKEN",
-            },
-            {
-              name: "WORKSPACE_ID",
-              title: "WORKSPACE_ID",
-              description: "Required configuration variable API_TOKEN".replace(
-                "API_TOKEN",
-                "WORKSPACE_ID"
-              ),
-            },
-          ],
         },
         linear: { url: "https://mcp.linear.app/mcp" },
       },
@@ -532,27 +562,53 @@ describe("native agent provider contract", () => {
     expect(
       translateAgentMarkdown("--- \nname: steward\nmodel: opus # tier comment\n--- \n# Steward\n")
     ).toBe(
-      "---\nname: steward\nmodel: pro\ntools:\n  - read_file\n  - edit_file\n  - write_file\n  - run_command\n  - manage_task\n  - search_web\n  - invoke_subagent\nsubagent: true\nmainAgent: false\n---\n# Steward\n"
+      "---\nname: steward\nmodel: pro\ntools:\n  - read_file\n  - edit_file\n  - write_file\n  - run_command\n  - manage_task\n  - search_web\n  - grep_search\n  - find_by_name\n  - list_dir\n  - read_url_content\nsubagent: true\nmainAgent: false\n---\n# Steward\n"
     );
 
     expect(
       translateAgentMarkdown(
-        "---\nname: inline-comment\ntools: Read, Bash, TodoWrite, Task, AskUserQuestion # core tools\n---\nBody\n"
+        "---\nname: inline-comment\ntools: Read, Glob, LS, Grep, Bash(git status:*), Bash(a, b), TodoWrite, Task, AskUserQuestion # core tools\n---\nBody\n"
       )
     ).toBe(
-      "---\nname: inline-comment\ntools:\n  - read_file\n  - run_command\n  - manage_task\n  - invoke_subagent\n  - ask_question\nsubagent: true\nmainAgent: false\n---\nBody\n"
+      "---\nname: inline-comment\ntools:\n  - read_file\n  - find_by_name\n  - list_dir\n  - grep_search\n  - run_command\n  - manage_task\n  - update_steps\n  - invoke_subagent\n  - ask_question\nsubagent: true\nmainAgent: false\n---\nBody\n"
     );
 
     expect(
       translateAgentMarkdown(
-        '---\nname: multiline-flow\ntools: [\n  Read, # read grant\n  "MultiEdit",\n  WebFetch,\n  BashOutput\n]\n---\nBody\n'
+        '---\nname: multiline-flow\ntools: [\n  Read, # read grant\n  "MultiEdit",\n  WebFetch,\n  WebSearch,\n  BashOutput,\n  view_file,\n  code_search,\n  call_mcp_tool\n]\n---\nBody\n'
       )
     ).toBe(
-      "---\nname: multiline-flow\ntools:\n  - read_file\n  - edit_file\n  - search_web\n  - manage_task\nsubagent: true\nmainAgent: false\n---\nBody\n"
+      "---\nname: multiline-flow\ntools:\n  - read_file\n  - edit_file\n  - read_url_content\n  - search_web\n  - manage_task\n  - view_file\n  - code_search\n  - call_mcp_tool\nsubagent: true\nmainAgent: false\n---\nBody\n"
     );
 
-    expect(translateAgentMarkdown("---\nname: only-unmapped\ntools: TodoWrite\n---\nBody\n")).toBe(
-      "---\nname: only-unmapped\ntools:\n  - read_file\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    expect(
+      translateAgentMarkdown(
+        "---\nname: only-unmapped\ntools: mcp__linear__list_issues\n---\nBody\n"
+      )
+    ).toBe("---\nname: only-unmapped\ntools: []\nsubagent: true\nmainAgent: false\n---\nBody\n");
+
+    expect(
+      translateAgentMarkdown(
+        "\uFEFF---\nname: bom-plain-multiline\ntools: Read,\n  Glob,\n  Grep\nmodel: sonnet\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: bom-plain-multiline\ntools:\n  - read_file\n  - find_by_name\n  - list_dir\n  - grep_search\nmodel: inherit\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    expect(
+      translateAgentMarkdown(
+        "---\nname: block-scalar-and-unclosed\ntools: |\n  Read, LS\n  WebFetch\nmodel: haiku\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: block-scalar-and-unclosed\ntools:\n  - read_file\n  - list_dir\n  - read_url_content\nmodel: flash\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    expect(
+      translateAgentMarkdown(
+        "---\nname: unclosed-flow\ntools: [Read, Grep\nmodel: opus\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: unclosed-flow\ntools:\n  - read_file\n  - grep_search\nmodel: pro\nsubagent: true\nmainAgent: false\n---\nBody\n"
     );
 
     const loopbackOnly = projectAntigravityPluginBundle({

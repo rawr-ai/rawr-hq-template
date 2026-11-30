@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { NodeServices } from "@effect/platform-node";
 import type {
   AntigravityBundleInputEntry,
@@ -40,42 +39,32 @@ import {
   requirePluginSelectorInput,
 } from "#native-agent-provider-effect-platform-node";
 
+import {
+  CanonicalPluginNameSchema,
+  computeDirectoryTreeSha256,
+  deletePluginLedgerEntry,
+  isLedgerAcceptedDigest,
+  type PluginLedgerEntry,
+  readInstalledPluginTreeSha256,
+  readPluginLedger,
+  recordPendingPluginInstall,
+  settlePluginInstall,
+} from "./ledger.js";
+
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const utf8Encoder = new TextEncoder();
-const PLUGIN_LEDGER_FILENAME = ".habitat-plugin-ledger.json";
 const MAX_MARKETPLACE_MANIFEST_BYTES = 2 * 1_024 * 1_024;
-const MAX_PLUGIN_LEDGER_BYTES = 2 * 1_024 * 1_024;
-const MAX_PLUGIN_JSON_BYTES = 1_024 * 1_024;
 
 const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
-const PluginNameSchema = Type.String({
-  pattern: "^[a-z0-9][a-z0-9._-]*$",
-  maxLength: 128,
+const ObservedPluginNameSchema = Type.String({
+  pattern: "^[^\\u0000-\\u001f\\u007f@/\\\\]{1,256}$",
+  minLength: 1,
+  maxLength: 256,
 });
 const MarketplaceNameSchema = Type.String({
   pattern: "^[a-z0-9][a-z0-9_-]*$",
   maxLength: 128,
 });
-const Sha256HexSchema = Type.String({
-  pattern: "^[0-9a-f]{64}$",
-});
-
-const PluginLedgerEntrySchema = Type.Object(
-  {
-    name: PluginNameSchema,
-    marketplaceIdentity: MarketplaceNameSchema,
-    installedPluginJsonSha256: Sha256HexSchema,
-  },
-  { additionalProperties: false }
-);
-
-const PluginLedgerSchema = Type.Object(
-  {
-    schemaVersion: Type.Literal(1),
-    plugins: Type.Array(PluginLedgerEntrySchema, { maxItems: 4_096 }),
-  },
-  { additionalProperties: false }
-);
 
 const AntigravityPluginListSchema = Type.Array(
   Type.Object(
@@ -115,7 +104,7 @@ const StagedMarketplaceRecordSchema = Type.Object(
       ),
       Type.Null(),
     ]),
-    plugins: Type.Array(PluginNameSchema, { maxItems: 4_096 }),
+    plugins: Type.Array(CanonicalPluginNameSchema, { maxItems: 4_096 }),
   },
   { additionalProperties: false }
 );
@@ -126,7 +115,7 @@ const ClaudeSourceMarketplaceSchema = Type.Object(
     plugins: Type.Array(
       Type.Object(
         {
-          name: PluginNameSchema,
+          name: CanonicalPluginNameSchema,
           source: Type.String({ minLength: 1, maxLength: 1_024 }),
         },
         { additionalProperties: true }
@@ -143,7 +132,7 @@ const CodexSourceMarketplaceSchema = Type.Object(
     plugins: Type.Array(
       Type.Object(
         {
-          name: PluginNameSchema,
+          name: CanonicalPluginNameSchema,
           source: Type.Object(
             {
               source: Type.Literal("local"),
@@ -161,7 +150,6 @@ const CodexSourceMarketplaceSchema = Type.Object(
 );
 
 type AntigravityPluginList = Static<typeof AntigravityPluginListSchema>;
-type PluginLedgerEntry = Static<typeof PluginLedgerEntrySchema>;
 
 interface StagedMarketplaceRecord {
   readonly identity: string;
@@ -491,7 +479,11 @@ function normalizePlugin(
   entry: AntigravityPluginList[number]
 ): Effect.Effect<NativeProviderPluginObservation, NativeAgentProviderFailure> {
   return Effect.gen(function* () {
-    if (!Value.Check(PluginNameSchema, entry.name)) {
+    if (
+      !Value.Check(ObservedPluginNameSchema, entry.name) ||
+      entry.name === "." ||
+      entry.name === ".."
+    ) {
       return yield* Effect.fail(
         providerFailure(
           "inventory",
@@ -502,19 +494,21 @@ function normalizePlugin(
       );
     }
 
+    const isCanonicalLowercaseName = Value.Check(CanonicalPluginNameSchema, entry.name);
     const source = entry.source ?? null;
     let marketplaceIdentity: string;
     if (source === "claude-code" || source === "gemini-cli") {
       marketplaceIdentity = `imported-${source}`;
     } else if (source === "antigravity") {
-      const ledgerEntry = pluginLedgerByName.get(entry.name);
-      const livePluginJsonSha256 = yield* readInstalledPluginJsonSha256(kernel, entry.path ?? null);
-      marketplaceIdentity =
-        ledgerEntry !== undefined &&
-        livePluginJsonSha256 !== null &&
-        livePluginJsonSha256 === ledgerEntry.installedPluginJsonSha256
+      if (!isCanonicalLowercaseName) {
+        marketplaceIdentity = "antigravity-marketplace";
+      } else {
+        const ledgerEntry = pluginLedgerByName.get(entry.name);
+        const liveTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, entry.path ?? null);
+        marketplaceIdentity = isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256)
           ? ledgerEntry.marketplaceIdentity
           : "antigravity-marketplace";
+      }
     } else if (source === null || source === "") {
       marketplaceIdentity = "unmanaged-local";
     } else {
@@ -541,114 +535,16 @@ function normalizePlugin(
   });
 }
 
-function readInstalledPluginJsonSha256(
+function readLivePluginListPreflight(
   kernel: EffectPlatformNodeProviderKernel,
-  pluginRootCandidate: string | null
-): Effect.Effect<string | null, never> {
-  if (
-    pluginRootCandidate === null ||
-    !isContained(kernel.paths, kernel.home, pluginRootCandidate)
-  ) {
-    return Effect.succeed(null);
-  }
-  const manifestPath = kernel.paths.join(pluginRootCandidate, "plugin.json");
-  return readBoundedRegularBytes(
-    kernel,
-    "inventory",
-    kernel.home,
-    manifestPath,
-    MAX_PLUGIN_JSON_BYTES,
-    "command-returned"
-  ).pipe(
-    Effect.map((bytes) => sha256Hex(bytes)),
-    Effect.catch(() => Effect.succeed(null))
+  operation: NativeAgentProviderOperation
+): Effect.Effect<AntigravityPluginList, NativeAgentProviderFailure> {
+  return kernel.run(operation, ["plugin", "list", "--json"]).pipe(
+    Effect.flatMap((output) =>
+      decodeProviderJson("antigravity", operation, AntigravityPluginListSchema, output.stdout)
+    ),
+    Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const }))
   );
-}
-
-function readPluginLedger(
-  kernel: EffectPlatformNodeProviderKernel,
-  operation: NativeAgentProviderOperation,
-  phase: NativeProviderCommandPhase
-): Effect.Effect<readonly PluginLedgerEntry[], NativeAgentProviderFailure> {
-  return Effect.gen(function* () {
-    const ledgerPath = kernel.paths.join(kernel.geminiRoot, "config", PLUGIN_LEDGER_FILENAME);
-    const exists = yield* kernel.fs.exists(ledgerPath).pipe(mapFs(operation, ledgerPath, phase));
-    if (!exists) return Object.freeze([]);
-    const rawText = yield* readBoundedRegularUtf8File(
-      kernel,
-      operation,
-      kernel.home,
-      ledgerPath,
-      MAX_PLUGIN_LEDGER_BYTES,
-      phase
-    );
-    const decoded = yield* decodeJsonWithPhase(operation, PluginLedgerSchema, rawText, phase);
-    if (new Set(decoded.plugins.map((entry) => entry.name)).size !== decoded.plugins.length) {
-      return yield* Effect.fail(
-        providerFailure(
-          operation,
-          "ProtocolFailed",
-          phase,
-          "Antigravity plugin ledger contains duplicate plugin names",
-          ledgerPath
-        )
-      );
-    }
-    return Object.freeze(decoded.plugins.map((entry) => Object.freeze({ ...entry })));
-  });
-}
-
-function writePluginLedger(
-  kernel: EffectPlatformNodeProviderKernel,
-  operation: NativeAgentProviderOperation,
-  entries: readonly PluginLedgerEntry[]
-): Effect.Effect<void, NativeAgentProviderFailure> {
-  return Effect.gen(function* () {
-    const configDir = kernel.paths.join(kernel.geminiRoot, "config");
-    yield* kernel.fs
-      .makeDirectory(configDir, { recursive: true })
-      .pipe(mapFs(operation, configDir, "command-returned"));
-    const verifiedConfigDir = yield* kernel.requireLocalDirectory(operation, configDir);
-    if (!isContained(kernel.paths, kernel.home, verifiedConfigDir)) {
-      return yield* Effect.fail(
-        providerFailure(
-          operation,
-          "Aliased",
-          "command-returned",
-          "Antigravity config directory escaped the explicit provider home",
-          verifiedConfigDir
-        )
-      );
-    }
-
-    const sorted = [...entries].sort((left, right) => compareText(left.name, right.name));
-    const payload = utf8Encoder.encode(
-      `${JSON.stringify({ schemaVersion: 1, plugins: sorted }, null, 2)}\n`
-    );
-    const tempName = `${PLUGIN_LEDGER_FILENAME}.tmp-${process.pid}-${Date.now()}-${Math.random()
-      .toString(16)
-      .slice(2, 10)}`;
-    const tempPath = kernel.paths.join(verifiedConfigDir, tempName);
-    const targetPath = kernel.paths.join(verifiedConfigDir, PLUGIN_LEDGER_FILENAME);
-
-    return yield* Effect.acquireUseRelease(
-      kernel.fs
-        .writeFile(tempPath, payload)
-        .pipe(mapFs(operation, tempPath, "command-returned"), Effect.as(tempPath)),
-      () =>
-        kernel.fs
-          .chmod(tempPath, 0o644)
-          .pipe(
-            mapFs(operation, tempPath, "command-returned"),
-            Effect.andThen(
-              kernel.fs
-                .rename(tempPath, targetPath)
-                .pipe(mapFs(operation, targetPath, "command-returned"))
-            )
-          ),
-      (createdTemp) => kernel.fs.remove(createdTemp, { force: true }).pipe(Effect.ignore)
-    );
-  });
 }
 
 function readLivePluginNamesBestEffort(
@@ -664,44 +560,165 @@ function readLivePluginNamesBestEffort(
   );
 }
 
-function upsertPluginLedgerEntry(
+function readInstalledPluginDirectoryNames(
   kernel: EffectPlatformNodeProviderKernel,
-  operation: NativeAgentProviderOperation,
-  nextEntry: PluginLedgerEntry
-): Effect.Effect<void, NativeAgentProviderFailure> {
+  operation: NativeAgentProviderOperation
+): Effect.Effect<readonly string[], NativeAgentProviderFailure> {
   return Effect.gen(function* () {
-    const existing = yield* readPluginLedger(kernel, operation, "command-returned");
-    const liveNames = yield* readLivePluginNamesBestEffort(kernel, operation);
-    const byName = new Map<string, PluginLedgerEntry>();
-    for (const entry of existing) {
-      if (liveNames === null || liveNames.has(entry.name)) {
-        byName.set(entry.name, entry);
-      }
+    const pluginsDir = kernel.paths.join(kernel.geminiRoot, "config", "plugins");
+    const exists = yield* kernel.fs
+      .exists(pluginsDir)
+      .pipe(mapFs(operation, pluginsDir, "not-started"));
+    if (!exists) return Object.freeze([]);
+    const verifiedDir = yield* kernel
+      .requireLocalDirectory(operation, pluginsDir)
+      .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
+    if (!isContained(kernel.paths, kernel.home, verifiedDir)) {
+      return yield* Effect.fail(
+        providerFailure(
+          operation,
+          "Aliased",
+          "not-started",
+          "Antigravity plugins directory escaped the explicit provider home",
+          verifiedDir
+        )
+      );
     }
-    byName.set(nextEntry.name, Object.freeze({ ...nextEntry }));
-    yield* writePluginLedger(kernel, operation, [...byName.values()]);
+    const names = yield* kernel.fs
+      .readDirectory(verifiedDir)
+      .pipe(mapFs(operation, verifiedDir, "not-started"));
+    return Object.freeze(names.filter((name) => !name.startsWith(".")));
   });
 }
 
-function deletePluginLedgerEntry(
+function verifyInstallSlotOwnership(
   kernel: EffectPlatformNodeProviderKernel,
-  operation: NativeAgentProviderOperation,
-  removedName: string,
-  preobservedLiveNames?: ReadonlySet<string> | null
+  parsed: Readonly<{ name: string; marketplaceIdentity: string }>
+): Effect.Effect<
+  Readonly<{
+    existingLedger: readonly PluginLedgerEntry[];
+    previousOwnedTreeSha256: string | null;
+  }>,
+  NativeAgentProviderFailure
+> {
+  return Effect.gen(function* () {
+    const liveList = yield* readLivePluginListPreflight(kernel, "plugin-install");
+    const existingLedger = yield* readPluginLedger(kernel, "plugin-install", "not-started");
+    const ledgerEntry = existingLedger.find((entry) => entry.name === parsed.name);
+
+    const targetLower = parsed.name.toLowerCase();
+    const listMatches = liveList.filter((entry) => entry.name.toLowerCase() === targetLower);
+    let previousOwnedTreeSha256: string | null = null;
+
+    for (const match of listMatches) {
+      const liveTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, match.path ?? null);
+      const ownedByMarketplace =
+        match.name === parsed.name &&
+        (match.source ?? null) === "antigravity" &&
+        ledgerEntry !== undefined &&
+        ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
+        isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256);
+      if (!ownedByMarketplace) {
+        return yield* Effect.fail(
+          providerFailure(
+            "plugin-install",
+            "InvalidInput",
+            "not-started",
+            "Refusing to overwrite unmanaged Antigravity plugin",
+            match.path ?? undefined
+          )
+        );
+      }
+      previousOwnedTreeSha256 = liveTreeSha256;
+    }
+
+    if (listMatches.length === 0) {
+      const dirNames = yield* readInstalledPluginDirectoryNames(kernel, "plugin-install");
+      const collidingDirs = dirNames.filter((name) => name.toLowerCase() === targetLower);
+      for (const dirName of collidingDirs) {
+        const dirPath = kernel.paths.join(kernel.geminiRoot, "config", "plugins", dirName);
+        const dirTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, dirPath);
+        const ownedByMarketplace =
+          dirName === parsed.name &&
+          ledgerEntry !== undefined &&
+          ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
+          isLedgerAcceptedDigest(ledgerEntry, dirTreeSha256);
+        if (!ownedByMarketplace) {
+          return yield* Effect.fail(
+            providerFailure(
+              "plugin-install",
+              "InvalidInput",
+              "not-started",
+              "Refusing to overwrite unmanaged Antigravity plugin",
+              dirPath
+            )
+          );
+        }
+        previousOwnedTreeSha256 = dirTreeSha256;
+      }
+    }
+
+    return Object.freeze({ existingLedger, previousOwnedTreeSha256 });
+  });
+}
+
+function verifyRemoveSlotOwnership(
+  kernel: EffectPlatformNodeProviderKernel,
+  parsed: Readonly<{ name: string; marketplaceIdentity: string }>
 ): Effect.Effect<void, NativeAgentProviderFailure> {
   return Effect.gen(function* () {
-    const existing = yield* readPluginLedger(kernel, operation, "command-returned");
-    const liveNames =
-      preobservedLiveNames === undefined
-        ? yield* readLivePluginNamesBestEffort(kernel, operation)
-        : preobservedLiveNames;
-    const retained = existing.filter(
-      (entry) => entry.name !== removedName && (liveNames === null || liveNames.has(entry.name))
-    );
-    if (retained.length === existing.length && existing.every((e, i) => e === retained[i])) {
-      return;
+    const liveList = yield* readLivePluginListPreflight(kernel, "plugin-remove");
+    const existingLedger = yield* readPluginLedger(kernel, "plugin-remove", "not-started");
+    const ledgerEntry = existingLedger.find((entry) => entry.name === parsed.name);
+
+    const targetLower = parsed.name.toLowerCase();
+    const listMatches = liveList.filter((entry) => entry.name.toLowerCase() === targetLower);
+
+    for (const match of listMatches) {
+      const liveTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, match.path ?? null);
+      const ownedByMarketplace =
+        match.name === parsed.name &&
+        (match.source ?? null) === "antigravity" &&
+        ledgerEntry !== undefined &&
+        ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
+        isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256);
+      if (!ownedByMarketplace) {
+        return yield* Effect.fail(
+          providerFailure(
+            "plugin-remove",
+            "InvalidInput",
+            "not-started",
+            "Refusing to uninstall unmanaged Antigravity plugin",
+            match.path ?? undefined
+          )
+        );
+      }
     }
-    yield* writePluginLedger(kernel, operation, retained);
+
+    if (listMatches.length === 0) {
+      const dirNames = yield* readInstalledPluginDirectoryNames(kernel, "plugin-remove");
+      const collidingDirs = dirNames.filter((name) => name.toLowerCase() === targetLower);
+      for (const dirName of collidingDirs) {
+        const dirPath = kernel.paths.join(kernel.geminiRoot, "config", "plugins", dirName);
+        const dirTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, dirPath);
+        const ownedByMarketplace =
+          dirName === parsed.name &&
+          ledgerEntry !== undefined &&
+          ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
+          isLedgerAcceptedDigest(ledgerEntry, dirTreeSha256);
+        if (!ownedByMarketplace) {
+          return yield* Effect.fail(
+            providerFailure(
+              "plugin-remove",
+              "InvalidInput",
+              "not-started",
+              "Refusing to uninstall unmanaged Antigravity plugin",
+              dirPath
+            )
+          );
+        }
+      }
+    }
   });
 }
 
@@ -1319,26 +1336,35 @@ function installStagedPlugin(
       "plugin-install",
       stagedPluginDir
     );
-    const stagedManifestPath = kernel.paths.join(verifiedPluginDir, "plugin.json");
-    const stagedManifestBytes = yield* readBoundedRegularBytes(
+    const { existingLedger, previousOwnedTreeSha256 } = yield* verifyInstallSlotOwnership(
+      kernel,
+      parsed
+    );
+    const stagedTreeSha256 = yield* computeDirectoryTreeSha256(
       kernel,
       "plugin-install",
+      kernel.home,
       verifiedPluginDir,
-      stagedManifestPath,
-      MAX_PLUGIN_JSON_BYTES,
       "not-started"
     );
-    const installedPluginJsonSha256 = sha256Hex(stagedManifestBytes);
+    const pending = yield* recordPendingPluginInstall(kernel, existingLedger, {
+      name: parsed.name,
+      marketplaceIdentity: parsed.marketplaceIdentity,
+      previousTreeSha256: previousOwnedTreeSha256,
+      stagedTreeSha256,
+    });
     const result = yield* kernel.mutation("plugin-install", [
       "plugin",
       "install",
       verifiedPluginDir,
     ]);
-    yield* upsertPluginLedgerEntry(kernel, "plugin-install", {
-      name: parsed.name,
-      marketplaceIdentity: parsed.marketplaceIdentity,
-      installedPluginJsonSha256,
-    });
+    if (pending.needsPostInstallSettle) {
+      yield* settlePluginInstall(kernel, {
+        name: parsed.name,
+        marketplaceIdentity: parsed.marketplaceIdentity,
+        stagedTreeSha256,
+      });
+    }
     return result;
   });
 }
@@ -1359,6 +1385,7 @@ function removeInstalledPlugin(
         )
       );
     }
+    yield* verifyRemoveSlotOwnership(kernel, parsed);
     const result = yield* kernel
       .mutation("plugin-remove", ["plugin", "uninstall", parsed.name])
       .pipe(
@@ -1367,7 +1394,7 @@ function removeInstalledPlugin(
             ? readLivePluginNamesBestEffort(kernel, "plugin-remove").pipe(
                 Effect.flatMap((liveNames) =>
                   liveNames !== null && !liveNames.has(parsed.name)
-                    ? deletePluginLedgerEntry(kernel, "plugin-remove", parsed.name, liveNames).pipe(
+                    ? deletePluginLedgerEntry(kernel, "plugin-remove", parsed.name).pipe(
                         Effect.ignore
                       )
                     : Effect.void
@@ -1467,10 +1494,6 @@ function readBoundedRegularUtf8File(
       })
     )
   );
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function decodeJsonWithPhase<const Schema extends TSchema>(

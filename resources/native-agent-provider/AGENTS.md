@@ -24,8 +24,9 @@
   home-specific mechanics stay in concrete providers. Pure deterministic
   Antigravity bundle projection (`antigravity-projection.ts`) lives at this
   neutral package root so lifecycle desired-content verification and concrete
-  Antigravity marketplace staging share one pure function without duplicating
-  projection rules.
+  Antigravity marketplace staging share one pure function (including
+  variable-free headless remote HTTPS MCP projection and subagent tool
+  translation) without duplicating projection rules.
 
 ## Behavior
 
