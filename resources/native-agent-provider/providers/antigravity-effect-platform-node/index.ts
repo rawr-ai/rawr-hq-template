@@ -34,8 +34,11 @@ import {
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
   requireGitMarketplaceSource,
+  requireInventoryOptions,
   requireMarketplaceIdentityInput,
   requireMarketplaceSource,
+  requireMcpServerAddInput,
+  requireMcpServerRemoveInput,
   requirePluginFilesReadInput,
   requirePluginSelectorInput,
 } from "#native-agent-provider-effect-platform-node";
@@ -212,8 +215,15 @@ export function makeAntigravityEffectPlatformNodeProvider(
             );
 
           const readInventory = () => antigravityInventory(kernel);
-          const inventory: AntigravityNativeAgentProviderSession["inventory"] = () =>
-            kernel.serialized("inventory", readInventory());
+          const inventory: AntigravityNativeAgentProviderSession["inventory"] = (
+            inventoryOptions
+          ) =>
+            kernel.serialized(
+              "inventory",
+              requireInventoryOptions("antigravity", inventoryOptions).pipe(
+                Effect.andThen(readInventory())
+              )
+            );
 
           return Object.freeze({
             provider: "antigravity",
@@ -331,6 +341,38 @@ export function makeAntigravityEffectPlatformNodeProvider(
                   )
                 )
               ),
+            addMcpServer: (request) =>
+              kernel.serialized(
+                "mcp-add",
+                requireMcpServerAddInput("antigravity", "mcp-add", request).pipe(
+                  Effect.flatMap(() =>
+                    Effect.fail(
+                      providerFailure(
+                        "mcp-add",
+                        "InvalidInput",
+                        "not-started",
+                        "Host MCP server convergence is not yet supported on Antigravity"
+                      )
+                    )
+                  )
+                )
+              ),
+            removeMcpServer: (request) =>
+              kernel.serialized(
+                "mcp-remove",
+                requireMcpServerRemoveInput("antigravity", "mcp-remove", request).pipe(
+                  Effect.flatMap(() =>
+                    Effect.fail(
+                      providerFailure(
+                        "mcp-remove",
+                        "InvalidInput",
+                        "not-started",
+                        "Host MCP server convergence is not yet supported on Antigravity"
+                      )
+                    )
+                  )
+                )
+              ),
           });
         })
       ),
@@ -382,6 +424,8 @@ function antigravityInventory(
       provider: "antigravity" as const,
       marketplaces: [...marketplaces].sort(byIdentity),
       plugins: [...plugins].sort(bySelector),
+      mcpServers: Object.freeze([]),
+      managedMcpServers: Object.freeze([]),
     });
     return Value.Check(NativeProviderInventorySchema, normalized)
       ? normalized

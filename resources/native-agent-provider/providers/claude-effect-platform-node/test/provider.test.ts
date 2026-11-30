@@ -8,14 +8,21 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { Cause, Effect, Exit } from "effect";
+import { NodeServices } from "@effect/platform-node";
+import { Cause, Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 
-import { makeNodeClaudeNativeAgentProviderResource } from "../index";
+import {
+  makeClaudeEffectPlatformNodeProvider,
+  makeNodeClaudeNativeAgentProviderResource,
+} from "../index";
 
 const roots: string[] = [];
 
@@ -87,6 +94,23 @@ describe("claude-effect-platform-node", () => {
         installPath: pluginRoot,
       },
     ]);
+    await writeProviderJson(fixture.home, ".claude.json", {
+      mcpServers: {
+        "sse-foreign": {
+          type: "sse",
+          url: "https://mcp.example.com/sse",
+        },
+        "agent-bus": {
+          type: "http",
+          url: "http://127.0.0.1:8096/mcp",
+        },
+        "stdio-foreign": {
+          type: "stdio",
+          command: "echo",
+          args: ["hi"],
+        },
+      },
+    });
     const callerHome = path.join(fixture.root, "caller-home");
     const codexHome = path.join(fixture.root, "codex-home");
     await mkdir(callerHome);
@@ -109,6 +133,32 @@ describe("claude-effect-platform-node", () => {
       await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
       await Effect.runPromise(session.enablePlugin({ selector: "cognition@rawr-hq" }));
       await Effect.runPromise(session.removePlugin({ selector: "cognition@rawr-hq" }));
+      await Effect.runPromise(
+        session.addMcpServer({
+          name: "new-bus",
+          url: "http://127.0.0.1:8097/mcp",
+          ownerPluginId: "cognition",
+        })
+      );
+      expect(
+        JSON.parse(await readFile(path.join(fixture.home, ".habitat-host-mcp-ledger.json"), "utf8"))
+      ).toEqual({
+        schemaVersion: 1,
+        servers: [
+          {
+            name: "new-bus",
+            url: "http://127.0.0.1:8097/mcp",
+            ownerPluginId: "cognition",
+          },
+        ],
+      });
+      await Effect.runPromise(session.removeMcpServer({ name: "new-bus" }));
+      expect(
+        JSON.parse(await readFile(path.join(fixture.home, ".habitat-host-mcp-ledger.json"), "utf8"))
+      ).toEqual({
+        schemaVersion: 1,
+        servers: [],
+      });
 
       expect(probe).toEqual({
         provider: "claude",
@@ -125,6 +175,9 @@ describe("claude-effect-platform-node", () => {
           "plugin-disable",
           "plugin-remove",
           "plugin-update",
+          "mcp-list",
+          "mcp-add",
+          "mcp-remove",
         ],
       });
       expect(inventory).toEqual({
@@ -164,6 +217,27 @@ describe("claude-effect-platform-node", () => {
             root: pluginRoot,
           },
         ],
+        mcpServers: [
+          {
+            name: "agent-bus",
+            transport: "http",
+            url: "http://127.0.0.1:8096/mcp",
+            enabled: null,
+          },
+          {
+            name: "sse-foreign",
+            transport: "other",
+            url: "https://mcp.example.com/sse",
+            enabled: null,
+          },
+          {
+            name: "stdio-foreign",
+            transport: "other",
+            url: null,
+            enabled: null,
+          },
+        ],
+        managedMcpServers: [],
       });
       expect(await commandLines(fixture.home)).toEqual([
         "--version",
@@ -175,6 +249,8 @@ describe("claude-effect-platform-node", () => {
         "plugin install cognition@rawr-hq --scope user",
         "plugin enable cognition@rawr-hq --scope user",
         "plugin uninstall cognition@rawr-hq --scope user",
+        "mcp add --scope user --transport http new-bus http://127.0.0.1:8097/mcp",
+        "mcp remove --scope user new-bus",
       ]);
       const environments = await lines(path.join(fixture.home, "env.log"));
       expect(new Set(environments)).toEqual(
@@ -243,7 +319,1111 @@ describe("claude-effect-platform-node", () => {
         },
       ],
       plugins: [],
+      mcpServers: [],
+      managedMcpServers: [],
     });
+  });
+
+  it("resolves <hostUserHome>/.claude strictly when CLAUDE_CONFIG_DIR != home, and keeps CLAUDE_CONFIG_DIR mode for profile .claude or explicit CLAUDE_CONFIG_DIR=~/.claude", async () => {
+    const fixture = await makeFixture();
+    const userHome = path.join(fixture.root, "user");
+    const defaultClaudeHome = path.join(userHome, ".claude");
+    const inheritedOverride = path.join(fixture.root, "inherited-config-dir");
+    await mkdir(defaultClaudeHome, { recursive: true });
+    await mkdir(inheritedOverride, { recursive: true });
+
+    await withEnvironment(
+      { HOME: path.join(fixture.root, "caller"), CLAUDE_CONFIG_DIR: inheritedOverride },
+      async () => {
+        const session = await Effect.runPromise(
+          makeNodeClaudeNativeAgentProviderResource({
+            command: fixture.command,
+            hostUserHome: userHome,
+          }).acquire({
+            home: defaultClaudeHome,
+            disposableRoot: fixture.root,
+          })
+        );
+        await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
+        await Effect.runPromise(
+          session.addMcpServer({
+            name: "agent-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+        );
+
+        expect(
+          await Bun.file(
+            path.join(defaultClaudeHome, "plugins", "installed-cognition@rawr-hq.marker")
+          ).exists()
+        ).toBe(true);
+        expect(await Bun.file(path.join(defaultClaudeHome, ".claude.json")).exists()).toBe(false);
+        expect(JSON.parse(await readFile(path.join(userHome, ".claude.json"), "utf8"))).toEqual({
+          mcpServers: {
+            "agent-bus": {
+              type: "http",
+              url: "http://127.0.0.1:8096/mcp",
+            },
+          },
+        });
+        expect(
+          JSON.parse(
+            await readFile(path.join(defaultClaudeHome, ".habitat-host-mcp-ledger.json"), "utf8")
+          )
+        ).toEqual({
+          schemaVersion: 1,
+          servers: [
+            {
+              name: "agent-bus",
+              url: "http://127.0.0.1:8096/mcp",
+              ownerPluginId: "agent-bus",
+            },
+          ],
+        });
+
+        const observed = await Effect.runPromise(session.inventory());
+        expect(observed.mcpServers).toEqual([
+          {
+            name: "agent-bus",
+            transport: "http",
+            url: "http://127.0.0.1:8096/mcp",
+            enabled: null,
+          },
+        ]);
+        expect(observed.managedMcpServers).toEqual([
+          {
+            name: "agent-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          },
+        ]);
+
+        const envEntries = await lines(path.join(defaultClaudeHome, "env.log"));
+        expect(new Set(envEntries)).toEqual(new Set([`${userHome}||<unset>|set`]));
+
+        // Post-remove ledger prune failure reports commandPhase: "command-returned" (Minor #1).
+        await chmod(defaultClaudeHome, 0o555);
+        try {
+          const pruneFailed = await Effect.runPromiseExit(
+            session.removeMcpServer({ name: "agent-bus" })
+          );
+          expect(failure(pruneFailed)).toMatchObject({
+            operation: "mcp-remove",
+            reason: "FilesystemFailed",
+            commandPhase: "command-returned",
+          });
+        } finally {
+          await chmod(defaultClaudeHome, 0o755);
+        }
+
+        // Now live entry is already absent; removeMcpServer prunes the orphan ledger record WITHOUT invoking native `mcp remove`!
+        const commandsBeforeOrphanPrune = await commandLines(defaultClaudeHome);
+        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
+        expect(await commandLines(defaultClaudeHome)).toEqual(commandsBeforeOrphanPrune);
+        const afterPrune = await Effect.runPromise(session.inventory());
+        expect(afterPrune.mcpServers).toEqual([]);
+        expect(afterPrune.managedMcpServers).toEqual([]);
+      }
+    );
+
+    // R3 Case 2: Profile directory named `.claude` (`<root>/profiles/work/.claude`, not `<hostUserHome>/.claude`)
+    // keeps caller HOME untouched and uses `CLAUDE_CONFIG_DIR = profileClaudeHome` + `<profileClaudeHome>/.claude.json`!
+    const callerHome = path.join(fixture.root, "caller-profile");
+    const profileClaudeHome = path.join(fixture.root, "profiles", "work", ".claude");
+    await mkdir(callerHome, { recursive: true });
+    await mkdir(profileClaudeHome, { recursive: true });
+    await withEnvironment({ HOME: callerHome }, async () => {
+      const profileSession = await Effect.runPromise(
+        makeNodeClaudeNativeAgentProviderResource({
+          command: fixture.command,
+          hostUserHome: userHome,
+        }).acquire({
+          home: profileClaudeHome,
+        })
+      );
+      await Effect.runPromise(
+        profileSession.addMcpServer({
+          name: "profile-bus",
+          url: "http://127.0.0.1:8098/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(await Bun.file(path.join(profileClaudeHome, ".claude.json")).exists()).toBe(true);
+      expect(
+        await Bun.file(path.join(path.dirname(profileClaudeHome), ".claude.json")).exists()
+      ).toBe(false);
+      expect(new Set(await lines(path.join(profileClaudeHome, "env.log")))).toEqual(
+        new Set([`${callerHome}||${profileClaudeHome}|set`])
+      );
+    });
+
+    // R3 Case 3: Explicit `CLAUDE_CONFIG_DIR === <hostUserHome>/.claude` preserves `CLAUDE_CONFIG_DIR`
+    // and reads `<hostUserHome>/.claude/.claude.json` while keeping caller HOME untouched!
+    await rm(path.join(userHome, ".claude.json"), { force: true });
+    await rm(path.join(defaultClaudeHome, "env.log"), { force: true });
+    await withEnvironment({ HOME: callerHome, CLAUDE_CONFIG_DIR: defaultClaudeHome }, async () => {
+      const explicitSession = await Effect.runPromise(
+        makeNodeClaudeNativeAgentProviderResource({
+          command: fixture.command,
+          hostUserHome: userHome,
+        }).acquire({
+          home: defaultClaudeHome,
+        })
+      );
+      await Effect.runPromise(
+        explicitSession.addMcpServer({
+          name: "explicit-bus",
+          url: "http://127.0.0.1:8099/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(await Bun.file(path.join(defaultClaudeHome, ".claude.json")).exists()).toBe(true);
+      expect(await Bun.file(path.join(userHome, ".claude.json")).exists()).toBe(false);
+      expect(new Set(await lines(path.join(defaultClaudeHome, "env.log")))).toEqual(
+        new Set([`${callerHome}||${defaultClaudeHome}|set`])
+      );
+    });
+
+    const rootLevelDotClaude = path.join(fixture.root, ".claude");
+    await mkdir(rootLevelDotClaude, { recursive: true });
+    const escapedDisposable = await Effect.runPromiseExit(
+      makeNodeClaudeNativeAgentProviderResource({
+        command: fixture.command,
+        hostUserHome: fixture.root,
+      }).acquire({
+        home: rootLevelDotClaude,
+        disposableRoot: fixture.root,
+      })
+    );
+    expect(failure(escapedDisposable)).toMatchObject({
+      operation: "acquire",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    expect(String(failure(escapedDisposable)?.detail)).toContain("OutsideDisposableRoot");
+    expect(await Bun.file(path.join(rootLevelDotClaude, "commands.log")).exists()).toBe(false);
+
+    // M2: Symlinked `<userHome>/.claude -> T` resolves canonical `T` to `HOME = userHome`, `CLAUDE_CONFIG_DIR` unset, and `<userHome>/.claude.json`!
+    const symlinkUserHome = path.join(fixture.root, "symlink-user");
+    const dotfilesClaudeTarget = path.join(fixture.root, "dotfiles-claude");
+    await mkdir(symlinkUserHome, { recursive: true });
+    await mkdir(dotfilesClaudeTarget, { recursive: true });
+    await symlink(dotfilesClaudeTarget, path.join(symlinkUserHome, ".claude"));
+    await withEnvironment({ HOME: callerHome, CLAUDE_CONFIG_DIR: inheritedOverride }, async () => {
+      const symlinkSession = await Effect.runPromise(
+        makeNodeClaudeNativeAgentProviderResource({
+          command: fixture.command,
+          hostUserHome: symlinkUserHome,
+        }).acquire({
+          home: dotfilesClaudeTarget,
+          disposableRoot: fixture.root,
+        })
+      );
+      await Effect.runPromise(
+        symlinkSession.addMcpServer({
+          name: "dotfiles-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(await Bun.file(path.join(dotfilesClaudeTarget, ".claude.json")).exists()).toBe(false);
+      expect(
+        JSON.parse(await readFile(path.join(symlinkUserHome, ".claude.json"), "utf8"))
+      ).toEqual({
+        mcpServers: {
+          "dotfiles-bus": {
+            type: "http",
+            url: "http://127.0.0.1:8096/mcp",
+          },
+        },
+      });
+      expect(new Set(await lines(path.join(dotfilesClaudeTarget, "env.log")))).toEqual(
+        new Set([`${symlinkUserHome}||<unset>|set`])
+      );
+      const symlinkObserved = await Effect.runPromise(symlinkSession.inventory());
+      expect(symlinkObserved.mcpServers).toEqual([
+        {
+          name: "dotfiles-bus",
+          transport: "http",
+          url: "http://127.0.0.1:8096/mcp",
+          enabled: null,
+        },
+      ]);
+
+      // S1: In split mode with symlinked `<symlinkUserHome>/.claude -> dotfilesClaudeTarget`, Claude records
+      // `installPath` under `<symlinkUserHome>/.claude/plugins/cache/...`. `readPluginFiles` MUST normalize
+      // ONLY that leading `<symlinkUserHome>/.claude` alias prefix to `dotfilesClaudeTarget` while still
+      // failing closed with `Aliased` on escaping directory/file symlinks or unrelated symlinked roots!
+      const realCachedPluginRoot = path.join(
+        dotfilesClaudeTarget,
+        "plugins",
+        "cache",
+        "rawr-hq",
+        "cognition",
+        "1.2.3"
+      );
+      const aliasedCachedPluginRoot = path.join(
+        symlinkUserHome,
+        ".claude",
+        "plugins",
+        "cache",
+        "rawr-hq",
+        "cognition",
+        "1.2.3"
+      );
+      await mkdir(path.join(realCachedPluginRoot, ".claude-plugin"), { recursive: true });
+      await mkdir(path.join(realCachedPluginRoot, "skills", "framing"), { recursive: true });
+      await writeFile(
+        path.join(realCachedPluginRoot, ".claude-plugin", "plugin.json"),
+        '{"name":"cognition"}\n'
+      );
+      await writeFile(
+        path.join(realCachedPluginRoot, "skills", "framing", "SKILL.md"),
+        "# Framing Skill\n"
+      );
+
+      const outsideSecretDir = path.join(fixture.root, "outside-secret-plugin");
+      await mkdir(outsideSecretDir, { recursive: true });
+      await writeFile(path.join(outsideSecretDir, "SKILL.md"), "secret\n");
+
+      const escapedDirParent = path.join(
+        dotfilesClaudeTarget,
+        "plugins",
+        "cache",
+        "rawr-hq",
+        "escaped-dir"
+      );
+      await mkdir(escapedDirParent, { recursive: true });
+      await symlink(outsideSecretDir, path.join(escapedDirParent, "1.0.0"));
+
+      const escapedFileDir = path.join(
+        dotfilesClaudeTarget,
+        "plugins",
+        "cache",
+        "rawr-hq",
+        "escaped-file",
+        "1.0.0"
+      );
+      await mkdir(escapedFileDir, { recursive: true });
+      await symlink(path.join(outsideSecretDir, "SKILL.md"), path.join(escapedFileDir, "SKILL.md"));
+
+      const unrelatedSymlinkRoot = path.join(fixture.root, "unrelated-plugin-link");
+      await symlink(realCachedPluginRoot, unrelatedSymlinkRoot);
+
+      await writeProviderJson(dotfilesClaudeTarget, "claude-marketplaces.json", [
+        {
+          name: "rawr-hq",
+          source: "github",
+          repo: "rawr-ai/rawr-hq",
+          ref: "v1.0.0",
+          installLocation: path.join(
+            symlinkUserHome,
+            ".claude",
+            "plugins",
+            "marketplaces",
+            "rawr-hq"
+          ),
+        },
+      ]);
+      await writeProviderJson(dotfilesClaudeTarget, "claude-plugins.json", [
+        {
+          id: "cognition@rawr-hq",
+          version: "1.2.3",
+          enabled: true,
+          installPath: aliasedCachedPluginRoot,
+        },
+        {
+          id: "escaped-dir@rawr-hq",
+          version: "1.0.0",
+          enabled: true,
+          installPath: path.join(
+            symlinkUserHome,
+            ".claude",
+            "plugins",
+            "cache",
+            "rawr-hq",
+            "escaped-dir",
+            "1.0.0"
+          ),
+        },
+        {
+          id: "escaped-file@rawr-hq",
+          version: "1.0.0",
+          enabled: true,
+          installPath: path.join(
+            symlinkUserHome,
+            ".claude",
+            "plugins",
+            "cache",
+            "rawr-hq",
+            "escaped-file",
+            "1.0.0"
+          ),
+        },
+        {
+          id: "unrelated-link@rawr-hq",
+          version: "1.2.3",
+          enabled: true,
+          installPath: unrelatedSymlinkRoot,
+        },
+      ]);
+
+      const readAliasedInstalled = await Effect.runPromise(
+        symlinkSession.readPluginFiles({
+          selector: "cognition@rawr-hq",
+          files: [
+            { relativePath: ".claude-plugin/plugin.json", maxBytes: 128 },
+            { relativePath: "skills/framing/SKILL.md", maxBytes: 128 },
+          ],
+        })
+      );
+      expect(readAliasedInstalled.files).toHaveLength(2);
+      expect(readAliasedInstalled.files[0]?.kind).toBe("Read");
+      expect(readAliasedInstalled.files[1]?.kind).toBe("Read");
+      if (readAliasedInstalled.files[1]?.kind !== "Read") {
+        throw new Error("Expected Read observation for split-mode symlinked ~/.claude plugin");
+      }
+      expect(
+        Buffer.from(readAliasedInstalled.files[1].contentBase64, "base64").toString("utf8")
+      ).toBe("# Framing Skill\n");
+
+      for (const [selector, relativePath] of [
+        ["escaped-dir@rawr-hq", "SKILL.md"],
+        ["escaped-file@rawr-hq", "SKILL.md"],
+        ["unrelated-link@rawr-hq", ".claude-plugin/plugin.json"],
+      ] as const) {
+        const escapedReadExit = await Effect.runPromiseExit(
+          symlinkSession.readPluginFiles({
+            selector,
+            files: [{ relativePath, maxBytes: 128 }],
+          })
+        );
+        expect(failure(escapedReadExit)).toMatchObject({
+          provider: "claude",
+          operation: "plugin-files-read",
+          reason: "Aliased",
+          commandPhase: "not-started",
+        });
+      }
+
+      // Post-`acquire` retargeting guard: if `<symlinkUserHome>/.claude` is retargeted to a second
+      // canonical directory `dotfilesClaudeTarget2` after `acquire`, `readPluginFiles` MUST re-verify
+      // `realPath(<symlinkUserHome>/.claude) === home` at read time and fail closed with `Aliased`
+      // rather than blindly rewriting the `<symlinkUserHome>/.claude` prefix to `dotfilesClaudeTarget`!
+      const dotfilesClaudeTarget2 = path.join(fixture.root, "dotfiles-claude-retargeted");
+      await mkdir(
+        path.join(
+          dotfilesClaudeTarget2,
+          "plugins",
+          "cache",
+          "rawr-hq",
+          "cognition",
+          "1.2.3",
+          ".claude-plugin"
+        ),
+        { recursive: true }
+      );
+      await writeFile(
+        path.join(
+          dotfilesClaudeTarget2,
+          "plugins",
+          "cache",
+          "rawr-hq",
+          "cognition",
+          "1.2.3",
+          ".claude-plugin",
+          "plugin.json"
+        ),
+        '{"name":"cognition"}\n'
+      );
+      await writeProviderJson(dotfilesClaudeTarget2, "claude-marketplaces.json", [
+        {
+          name: "rawr-hq",
+          source: "github",
+          repo: "rawr-ai/rawr-hq",
+          ref: "v1.0.0",
+          installLocation: path.join(
+            symlinkUserHome,
+            ".claude",
+            "plugins",
+            "marketplaces",
+            "rawr-hq"
+          ),
+        },
+      ]);
+      await writeProviderJson(dotfilesClaudeTarget2, "claude-plugins.json", [
+        {
+          id: "cognition@rawr-hq",
+          version: "1.2.3",
+          enabled: true,
+          installPath: aliasedCachedPluginRoot,
+        },
+      ]);
+      await rm(path.join(symlinkUserHome, ".claude"));
+      await symlink(dotfilesClaudeTarget2, path.join(symlinkUserHome, ".claude"));
+
+      const retargetedReadExit = await withEnvironment(
+        { FAKE_CLAUDE_ALLOW_RETARGETED_HOME: "1" },
+        () =>
+          Effect.runPromiseExit(
+            symlinkSession.readPluginFiles({
+              selector: "cognition@rawr-hq",
+              files: [{ relativePath: ".claude-plugin/plugin.json", maxBytes: 128 }],
+            })
+          )
+      );
+      expect(failure(retargetedReadExit)).toMatchObject({
+        provider: "claude",
+        operation: "plugin-files-read",
+        reason: "Aliased",
+        commandPhase: "not-started",
+      });
+    });
+  });
+
+  it("M1: honors non-empty legacy <home>/.config.json precedence over .claude.json (including split mode) and fails closed only on untrimmed non-empty CLAUDE_CODE_CUSTOM_OAUTH_URL", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const legacyConfigPath = path.join(fixture.home, ".config.json");
+    const primaryConfigPath = path.join(fixture.home, ".claude.json");
+
+    // Non-empty `<home>/.config.json` wins over `.claude.json` for foreign collision detection and managed add/drift/remove.
+    await writeProviderJson(fixture.home, ".claude.json", {
+      mcpServers: {
+        "ignored-primary": { type: "http", url: "http://127.0.0.1:8091/mcp" },
+      },
+    });
+    await writeProviderJson(fixture.home, ".config.json", {
+      mcpServers: {
+        "foreign-legacy": { type: "http", url: "http://127.0.0.1:9000/mcp" },
+      },
+    });
+    const fromLegacy = await Effect.runPromise(session.inventory());
+    expect(fromLegacy.mcpServers).toEqual([
+      {
+        name: "foreign-legacy",
+        transport: "http",
+        url: "http://127.0.0.1:9000/mcp",
+        enabled: null,
+      },
+    ]);
+    const refusedLegacyCollision = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "foreign-legacy",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(refusedLegacyCollision)).toMatchObject({
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+
+    await Effect.runPromise(
+      session.addMcpServer({
+        name: "legacy-managed",
+        url: "http://127.0.0.1:8095/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    await Effect.runPromise(session.removeMcpServer({ name: "legacy-managed" }));
+    await Effect.runPromise(
+      session.addMcpServer({
+        name: "legacy-managed",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(JSON.parse(await readFile(legacyConfigPath, "utf8"))).toEqual({
+      mcpServers: {
+        "foreign-legacy": { type: "http", url: "http://127.0.0.1:9000/mcp" },
+        "legacy-managed": { type: "http", url: "http://127.0.0.1:8096/mcp" },
+      },
+    });
+    // Primary `.claude.json` was untouched while `.config.json` was non-empty!
+    expect(JSON.parse(await readFile(primaryConfigPath, "utf8"))).toEqual({
+      mcpServers: {
+        "ignored-primary": { type: "http", url: "http://127.0.0.1:8091/mcp" },
+      },
+    });
+    await Effect.runPromise(session.removeMcpServer({ name: "legacy-managed" }));
+
+    // A 0-byte `<home>/.config.json` falls through to `.claude.json`!
+    await writeFile(legacyConfigPath, "");
+    const fromPrimaryFallback = await Effect.runPromise(session.inventory());
+    expect(fromPrimaryFallback.mcpServers).toEqual([
+      {
+        name: "ignored-primary",
+        transport: "http",
+        url: "http://127.0.0.1:8091/mcp",
+        enabled: null,
+      },
+    ]);
+    await rm(legacyConfigPath, { force: true });
+
+    // Symlinked `<home>/.config.json` fails closed as Aliased!
+    const outsideLegacy = path.join(fixture.root, "outside.config.json");
+    await writeFile(outsideLegacy, "{}\n");
+    await symlink(outsideLegacy, legacyConfigPath);
+    const aliasedLegacy = await Effect.runPromiseExit(session.inventory());
+    expect(failure(aliasedLegacy)).toMatchObject({
+      operation: "inventory",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    await rm(legacyConfigPath, { force: true });
+
+    // Small 1: Explicit split-mode (`home = <splitUserHome>/.claude`, `claudeUserConfigRoot = splitUserHome`)
+    // proves `<home>/.config.json` (NOT `<claudeUserConfigRoot>/.config.json`) takes precedence over `<splitUserHome>/.claude.json`!
+    const splitUserHome = path.join(fixture.root, "split-legacy-user");
+    const splitClaudeHome = path.join(splitUserHome, ".claude");
+    await mkdir(splitClaudeHome, { recursive: true });
+    // Put a decoy `.config.json` in `splitUserHome` to prove `<claudeUserConfigRoot>/.config.json` is NEVER read!
+    await writeProviderJson(splitUserHome, ".config.json", {
+      mcpServers: {
+        "wrong-root-decoy": { type: "http", url: "http://127.0.0.1:9999/mcp" },
+      },
+    });
+    await writeProviderJson(splitUserHome, ".claude.json", {
+      mcpServers: {
+        "primary-only": { type: "http", url: "http://127.0.0.1:8091/mcp" },
+        "repointed-in-legacy": { type: "http", url: "http://127.0.0.1:8096/mcp" },
+      },
+    });
+    await writeProviderJson(splitClaudeHome, ".config.json", {
+      mcpServers: {
+        "split-legacy-foreign": { type: "http", url: "http://127.0.0.1:9001/mcp" },
+        "repointed-in-legacy": { type: "http", url: "http://127.0.0.1:9002/mcp" },
+      },
+    });
+    await writeProviderJson(splitClaudeHome, ".habitat-host-mcp-ledger.json", {
+      schemaVersion: 1,
+      servers: [
+        {
+          name: "repointed-in-legacy",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
+    });
+    await withEnvironment({ HOME: path.join(fixture.root, "caller-split") }, async () => {
+      const splitSession = await Effect.runPromise(
+        makeNodeClaudeNativeAgentProviderResource({
+          command: fixture.command,
+          hostUserHome: splitUserHome,
+        }).acquire({
+          home: splitClaudeHome,
+          disposableRoot: fixture.root,
+        })
+      );
+      const splitObserved = await Effect.runPromise(splitSession.inventory());
+      expect(splitObserved.mcpServers).toEqual([
+        {
+          name: "repointed-in-legacy",
+          transport: "http",
+          url: "http://127.0.0.1:9002/mcp",
+          enabled: null,
+        },
+        {
+          name: "split-legacy-foreign",
+          transport: "http",
+          url: "http://127.0.0.1:9001/mcp",
+          enabled: null,
+        },
+      ]);
+
+      const splitAddRefused = await Effect.runPromiseExit(
+        splitSession.addMcpServer({
+          name: "split-legacy-foreign",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(failure(splitAddRefused)).toMatchObject({
+        operation: "mcp-add",
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+      });
+
+      const splitRemoveRefused = await Effect.runPromiseExit(
+        splitSession.removeMcpServer({ name: "repointed-in-legacy" })
+      );
+      expect(failure(splitRemoveRefused)).toMatchObject({
+        operation: "mcp-remove",
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+      });
+    });
+
+    // Small 2: Untrimmed non-empty `CLAUDE_CODE_CUSTOM_OAUTH_URL` (including whitespace `" "`) fails closed,
+    // while `USE_STAGING_OAUTH` and `USE_LOCAL_OAUTH` are allowed!
+    for (const oauthUrl of [" ", "https://oauth.example.com"] as const) {
+      await withEnvironment({ CLAUDE_CODE_CUSTOM_OAUTH_URL: oauthUrl }, async () => {
+        const pluginOnlyOk = await Effect.runPromise(
+          session.inventory({ observeMcpServers: false })
+        );
+        expect(pluginOnlyOk.mcpServers).toEqual([]);
+
+        const mcpObsFailed = await Effect.runPromiseExit(
+          session.inventory({ observeMcpServers: true })
+        );
+        expect(failure(mcpObsFailed)).toMatchObject({
+          operation: "inventory",
+          reason: "InvalidInput",
+          commandPhase: "not-started",
+        });
+
+        const mcpAddFailed = await Effect.runPromiseExit(
+          session.addMcpServer({
+            name: "oauth-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+        );
+        expect(failure(mcpAddFailed)).toMatchObject({
+          operation: "mcp-add",
+          reason: "InvalidInput",
+          commandPhase: "not-started",
+        });
+
+        const mcpRemoveFailed = await Effect.runPromiseExit(
+          session.removeMcpServer({ name: "oauth-bus" })
+        );
+        expect(failure(mcpRemoveFailed)).toMatchObject({
+          operation: "mcp-remove",
+          reason: "InvalidInput",
+          commandPhase: "not-started",
+        });
+      });
+    }
+
+    await withEnvironment({ USE_STAGING_OAUTH: "1", USE_LOCAL_OAUTH: "1" }, async () => {
+      const allowedObs = await Effect.runPromise(session.inventory({ observeMcpServers: true }));
+      expect(allowedObs.mcpServers).toEqual([
+        {
+          name: "ignored-primary",
+          transport: "http",
+          url: "http://127.0.0.1:8091/mcp",
+          enabled: null,
+        },
+      ]);
+      await Effect.runPromise(
+        session.addMcpServer({
+          name: "staging-env-allowed",
+          url: "http://127.0.0.1:8097/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      await Effect.runPromise(session.removeMcpServer({ name: "staging-env-allowed" }));
+    });
+  });
+
+  it("covers full real-provider R2 failure matrix, B3 port upgrade, and rollback write-error surfacing", {
+    timeout: 15_000,
+  }, async () => {
+    // 1. not-started failure rolls back write-ahead ledger.
+    const notStartedFixture = await makeFixture();
+    const notStartedSession = await acquire(notStartedFixture);
+    await rm(notStartedFixture.command);
+    const notStartedExit = await Effect.runPromiseExit(
+      notStartedSession.addMcpServer({
+        name: "missing-cmd-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(notStartedExit)).toMatchObject({
+      operation: "mcp-add",
+      reason: "Missing",
+      commandPhase: "not-started",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(notStartedFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
+      )
+    ).toEqual({ schemaVersion: 1, servers: [] });
+
+    // 2. started / timeout failure where config was NOT written rolls back write-ahead ledger.
+    const timeoutFixture = await makeFixture();
+    const timedOutExit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const session = yield* makeClaudeEffectPlatformNodeProvider({
+          command: timeoutFixture.command,
+        }).acquire({ home: timeoutFixture.home });
+        const fiber = yield* session
+          .addMcpServer({
+            name: "hang-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* waitForCommandStart(
+          timeoutFixture.home,
+          "mcp add --scope user --transport http hang-bus http://127.0.0.1:8096/mcp"
+        );
+        yield* TestClock.adjust("3 minutes");
+        return yield* Fiber.await(fiber);
+      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+    );
+    expect(failure(timedOutExit)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandTimedOut",
+      commandPhase: "started",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(timeoutFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
+      )
+    ).toEqual({ schemaVersion: 1, servers: [] });
+
+    // 3. Command writes desired config and THEN exits non-zero -> ledger MUST keep ownership!
+    const matrixFixture = await makeFixture();
+    const matrixSession = await acquire(matrixFixture);
+    const wroteThenFailed = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "wrote-then-failed-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(wroteThenFailed)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([
+      {
+        name: "wrote-then-failed-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      },
+    ]);
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "wrote-then-failed-bus" }));
+
+    // 4. Live config re-read fails after `mcp-add` fails -> ledger MUST keep write-ahead entry!
+    const corruptOnFail = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "corrupt-on-fail-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(corruptOnFail)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(matrixFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
+      )
+    ).toEqual({
+      schemaVersion: 1,
+      servers: [
+        {
+          name: "corrupt-on-fail-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
+    });
+    await writeProviderJson(matrixFixture.home, ".claude.json", { mcpServers: {} });
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "corrupt-on-fail-bus" }));
+
+    // 5. Restoring a non-empty previous ledger + B3 port upgrade (:8095 -> :8096) + foreign :9000 refusal!
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "other-bus",
+        url: "http://127.0.0.1:8099/mcp",
+        ownerPluginId: "cognition",
+      })
+    );
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8095/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    const failedOverwriteAttempt = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8094/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(failedOverwriteAttempt)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([
+      {
+        name: "agent-bus",
+        url: "http://127.0.0.1:8095/mcp",
+        ownerPluginId: "agent-bus",
+      },
+      {
+        name: "other-bus",
+        url: "http://127.0.0.1:8099/mcp",
+        ownerPluginId: "cognition",
+      },
+    ]);
+
+    // B3 port upgrade (:8095 -> :8096) via removeMcpServer + addMcpServer:
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "agent-bus" }));
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    const upgradedInventory = await Effect.runPromise(matrixSession.inventory());
+    expect(upgradedInventory.mcpServers).toContainEqual({
+      name: "agent-bus",
+      transport: "http",
+      url: "http://127.0.0.1:8096/mcp",
+      enabled: null,
+    });
+    expect(upgradedInventory.managedMcpServers).toContainEqual({
+      name: "agent-bus",
+      url: "http://127.0.0.1:8096/mcp",
+      ownerPluginId: "agent-bus",
+    });
+
+    // Foreign :9000 live entry refuses direct `addMcpServer(:8096)` without overwriting!
+    await writeProviderJson(matrixFixture.home, ".claude.json", {
+      mcpServers: {
+        "agent-bus": { type: "http", url: "http://127.0.0.1:9000/mcp" },
+        "other-bus": { type: "http", url: "http://127.0.0.1:8099/mcp" },
+      },
+    });
+    const refusedDirectAdd = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(refusedDirectAdd)).toMatchObject({
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+
+    // 6. Minor Fix #1: Rollback write failure surfaces combined detail on the returned failure!
+    try {
+      const rollbackWriteFailed = await Effect.runPromiseExit(
+        matrixSession.addMcpServer({
+          name: "readonly-fail-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(failure(rollbackWriteFailed)).toMatchObject({
+        operation: "mcp-add",
+        reason: "CommandFailed",
+        commandPhase: "command-returned",
+      });
+      expect(String(failure(rollbackWriteFailed)?.detail)).toContain(
+        "ledger rollback also failed:"
+      );
+    } finally {
+      await chmod(matrixFixture.home, 0o755);
+    }
+  });
+
+  it("rolls back write-ahead ledger entries on failed mcp-add and refuses unmanaged live MCP overwrites or removals", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+
+    // R2: failed native `mcp add` rolls back write-ahead ledger entry so no phantom ownership remains.
+    const failedAdd = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "fail-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(failedAdd)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    const afterFailedAdd = await Effect.runPromise(session.inventory());
+    expect(afterFailedAdd.managedMcpServers).toEqual([]);
+    expect(afterFailedAdd.mcpServers).toEqual([]);
+
+    // R2 + R1.3: unmanaged live entry refuses both `addMcpServer` and `removeMcpServer` before touching native CLI!
+    await writeProviderJson(fixture.home, ".claude.json", {
+      mcpServers: {
+        "agent-bus": {
+          type: "http",
+          url: "http://127.0.0.1:9000/mcp",
+        },
+      },
+    });
+    await writeProviderJson(fixture.home, ".habitat-host-mcp-ledger.json", {
+      schemaVersion: 1,
+      servers: [
+        {
+          name: "agent-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
+    });
+    const commandsBeforeGuards = await commandLines(fixture.home);
+    const refusedAdd = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(refusedAdd)).toMatchObject({
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    const refusedRemove = await Effect.runPromiseExit(
+      session.removeMcpServer({ name: "agent-bus" })
+    );
+    expect(failure(refusedRemove)).toMatchObject({
+      operation: "mcp-remove",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    expect(String(failure(refusedRemove)?.detail)).toContain(
+      "Refusing to remove unmanaged MCP server"
+    );
+    expect(await commandLines(fixture.home)).toEqual(commandsBeforeGuards);
+  });
+
+  it("skips .claude.json when MCP observation is disabled and normalizes malformed or >4 MiB foreign entries permissively", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+
+    await writeFile(path.join(fixture.home, ".claude.json"), "{broken-while-claude-writes\n");
+    const skippedBroken = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+    expect(skippedBroken.mcpServers).toEqual([]);
+    expect(skippedBroken.managedMcpServers).toEqual([]);
+
+    const fiveMiBPadding = "x".repeat(5 * 1_024 * 1_024);
+    const oversizedKey = "k".repeat(300);
+    const oversizedUrl = `http://127.0.0.1:8096/${"u".repeat(5_000)}`;
+    await writeProviderJson(fixture.home, ".claude.json", {
+      largeHistoryBlob: fiveMiBPadding,
+      mcpServers: {
+        "broken-http": { type: "http" },
+        "oversized-url": { type: "http", url: oversizedUrl },
+        "non-bool-enabled": {
+          type: "http",
+          url: "http://127.0.0.1:8096/mcp",
+          enabled: "yes",
+        },
+        "non-object": "legacy-string",
+        [oversizedKey]: { type: "http", url: "http://127.0.0.1:8099/mcp" },
+      },
+    });
+
+    const skippedLarge = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+    expect(skippedLarge.mcpServers).toEqual([]);
+
+    const permissive = await Effect.runPromise(session.inventory({ observeMcpServers: true }));
+    expect(permissive.mcpServers).toEqual([
+      {
+        name: "broken-http",
+        transport: "other",
+        url: null,
+        enabled: null,
+      },
+      {
+        name: "non-bool-enabled",
+        transport: "http",
+        url: "http://127.0.0.1:8096/mcp",
+        enabled: null,
+      },
+      {
+        name: "non-object",
+        transport: "other",
+        url: null,
+        enabled: null,
+      },
+      {
+        name: "oversized-url",
+        transport: "other",
+        url: null,
+        enabled: null,
+      },
+    ]);
+
+    // When the home's managed MCP ledger is non-empty, inventory still reads .claude.json even if observeMcpServers is false.
+    await writeProviderJson(fixture.home, ".habitat-host-mcp-ledger.json", {
+      schemaVersion: 1,
+      servers: [
+        {
+          name: "non-bool-enabled",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
+    });
+    const ledgerTriggered = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false })
+    );
+    expect(ledgerTriggered.managedMcpServers).toHaveLength(1);
+    expect(ledgerTriggered.mcpServers.map((entry) => entry.name)).toContain("non-bool-enabled");
+
+    // Minor #2: When relevantOwnerPluginIds excludes the ledger entry's ownerPluginId, .claude.json is skipped even if broken!
+    await writeFile(path.join(fixture.home, ".claude.json"), "{broken-again\n");
+    const skippedIrrelevantOwner = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, relevantOwnerPluginIds: ["docs"] })
+    );
+    expect(skippedIrrelevantOwner.mcpServers).toEqual([]);
+    expect(skippedIrrelevantOwner.managedMcpServers).toHaveLength(1);
+
+    // Minor #4: Transient mid-write truncation recovers on retry before failing!
+    const claudeJsonPath = path.join(fixture.home, ".claude.json");
+    await writeFile(claudeJsonPath, "{mid-write-truncated");
+    const repairTimer = setTimeout(() => {
+      void writeFile(
+        claudeJsonPath,
+        '{"mcpServers":{"retry-bus":{"type":"http","url":"http://127.0.0.1:8096/mcp"}}}\n'
+      );
+    }, 15);
+    try {
+      const recovered = await Effect.runPromise(session.inventory({ observeMcpServers: true }));
+      expect(recovered.mcpServers).toEqual([
+        {
+          name: "retry-bus",
+          transport: "http",
+          url: "http://127.0.0.1:8096/mcp",
+          enabled: null,
+        },
+      ]);
+    } finally {
+      clearTimeout(repairTimer);
+    }
+
+    // Minor #4: > 64 MiB .claude.json fails closed with LimitExceeded!
+    await writeFile(claudeJsonPath, "{}");
+    await truncate(claudeJsonPath, 64 * 1_024 * 1_024 + 1);
+    try {
+      const oversizedExit = await Effect.runPromiseExit(
+        session.inventory({ observeMcpServers: true })
+      );
+      expect(failure(oversizedExit)).toMatchObject({
+        operation: "inventory",
+        reason: "LimitExceeded",
+        commandPhase: "not-started",
+      });
+    } finally {
+      await rm(claudeJsonPath, { force: true });
+    }
   });
 
   it("rejects malformed and contradictory native inventory", async () => {
@@ -283,6 +1463,33 @@ describe("claude-effect-platform-node", () => {
     expect(failure(unsupportedSource)).toMatchObject({
       reason: "ProtocolFailed",
       commandPhase: "command-returned",
+    });
+
+    await writeProviderJson(fixture.home, "claude-marketplaces.json", []);
+    await writeFile(path.join(fixture.home, ".claude.json"), "{broken\n");
+    const brokenClaudeJson = await Effect.runPromiseExit(session.inventory());
+    expect(failure(brokenClaudeJson)).toMatchObject({
+      reason: "InvalidJson",
+      commandPhase: "not-started",
+    });
+
+    await writeProviderJson(fixture.home, ".claude.json", {
+      mcpServers: "not-an-object",
+    });
+    const nonObjectMcpServers = await Effect.runPromiseExit(session.inventory());
+    expect(failure(nonObjectMcpServers)).toMatchObject({
+      reason: "ProtocolFailed",
+      commandPhase: "not-started",
+    });
+
+    await rm(path.join(fixture.home, ".claude.json"));
+    const outsideJson = path.join(fixture.root, "outside.claude.json");
+    await writeFile(outsideJson, "{}\n");
+    await symlink(outsideJson, path.join(fixture.home, ".claude.json"));
+    const aliasedClaudeJson = await Effect.runPromiseExit(session.inventory());
+    expect(failure(aliasedClaudeJson)).toMatchObject({
+      reason: "Aliased",
+      commandPhase: "not-started",
     });
   });
 
@@ -368,9 +1575,24 @@ describe("claude-effect-platform-node", () => {
   });
 
   it("exposes enablement but no disable, update, config, or generic execution API", async () => {
-    const session = await acquire(await makeFixture());
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const badMcp = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "agent-bus",
+        url: "https://mcp.example.com/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(badMcp)).toMatchObject({
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    expect(await Bun.file(path.join(fixture.home, "commands.log")).exists()).toBe(false);
     expect(Object.keys(session).sort()).toEqual([
       "addMarketplace",
+      "addMcpServer",
       "enablePlugin",
       "home",
       "installPlugin",
@@ -379,6 +1601,7 @@ describe("claude-effect-platform-node", () => {
       "provider",
       "readPluginFiles",
       "removeMarketplace",
+      "removeMcpServer",
       "removePlugin",
     ]);
   });
@@ -387,7 +1610,8 @@ describe("claude-effect-platform-node", () => {
 async function makeFixture(
   commandName = "fake-claude"
 ): Promise<Readonly<{ root: string; command: string; home: string }>> {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
+  const canonicalTmp = await realpath(tmpdir());
+  const root = await realpath(await mkdtemp(path.join(canonicalTmp, "rawr-native-provider-test-")));
   roots.push(root);
   const home = path.join(root, "home");
   const command = path.join(root, commandName);
@@ -452,13 +1676,63 @@ function failure<A>(exit: Exit.Exit<A, unknown>): Readonly<Record<string, unknow
   return typeof value === "object" && value !== null ? value : undefined;
 }
 
+function waitForCommandStart(home: string, command: string): Effect.Effect<void> {
+  return Effect.callback<void>((resume) => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const eventsPath = path.join(home, "events.log");
+    const expected = `start:${command}\n`;
+
+    const poll = () => {
+      void readFile(eventsPath, "utf8").then(
+        (events) => {
+          if (!active) return;
+          if (events.includes(expected)) {
+            active = false;
+            resume(Effect.void);
+            return;
+          }
+          timer = setTimeout(poll, 5);
+        },
+        () => {
+          if (active) timer = setTimeout(poll, 5);
+        }
+      );
+    };
+
+    poll();
+    return Effect.sync(() => {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  });
+}
+
 function fakeClaudeScript(): string {
   return `#!/bin/sh
 set -eu
-provider_home="$CLAUDE_CONFIG_DIR"
-test "$provider_home" = "$PWD" || exit 65
+if [ -n "\${CLAUDE_CONFIG_DIR+x}" ]; then
+  provider_home="$CLAUDE_CONFIG_DIR"
+  default_user_config="$CLAUDE_CONFIG_DIR/.claude.json"
+  claude_cfg_log="$CLAUDE_CONFIG_DIR"
+else
+  provider_home="$HOME/.claude"
+  default_user_config="$HOME/.claude.json"
+  claude_cfg_log="<unset>"
+fi
+canonical_provider_home="$(cd "$provider_home" && pwd -P)"
+canonical_pwd="$(pwd -P)"
+if [ "\${FAKE_CLAUDE_ALLOW_RETARGETED_HOME:-0}" != "1" ]; then
+  test "$canonical_provider_home" = "$canonical_pwd" || exit 65
+fi
+if [ -s "$provider_home/.config.json" ]; then
+  user_config="$provider_home/.config.json"
+else
+  user_config="$default_user_config"
+fi
 printf '%s\\n' "$*" >> "$provider_home/commands.log"
-printf '%s|%s|%s|%s\\n' "$HOME" "\${CODEX_HOME:-}" "$CLAUDE_CONFIG_DIR" "\${PATH:+set}" >> "$provider_home/env.log"
+printf '%s|%s|%s|%s\\n' "$HOME" "\${CODEX_HOME:-}" "$claude_cfg_log" "\${PATH:+set}" >> "$provider_home/env.log"
+printf 'start:%s\\n' "$*" >> "$provider_home/events.log"
 case "$*" in
   "--version") printf '%s\\n' '2.1.215 (Claude Code)' ;;
   "plugin marketplace list --json")
@@ -466,7 +1740,73 @@ case "$*" in
   "plugin list --json")
     if [ -f "$provider_home/claude-plugins.json" ]; then cat "$provider_home/claude-plugins.json"; else printf '%s\\n' '[]'; fi ;;
   "plugin enable fail@rawr-hq --scope user") printf '%s\\n' 'failed' >&2; exit 7 ;;
-  "plugin marketplace add "*|"plugin marketplace remove "*|"plugin install "*|"plugin enable "*|"plugin uninstall "*) printf '%s\\n' '{}' ;;
+  "mcp add --scope user --transport http fail-bus "*|"mcp add --scope user --transport http agent-bus http://127.0.0.1:8094/mcp")
+    printf '%s\\n' 'failed' >&2; exit 9 ;;
+  "mcp add --scope user --transport http hang-bus "*)
+    sleep 999 ;;
+  "mcp add --scope user --transport http wrote-then-failed-bus "*)
+    mcp_name="$7"
+    mcp_url="$8"
+    USER_CONFIG="$user_config" MCP_NAME="$mcp_name" MCP_URL="$mcp_url" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const file = process.env.USER_CONFIG;
+      const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      const servers = current.mcpServers && typeof current.mcpServers === "object" ? current.mcpServers : {};
+      servers[process.env.MCP_NAME] = { type: "http", url: process.env.MCP_URL };
+      current.mcpServers = servers;
+      fs.writeFileSync(file, JSON.stringify(current, null, 2) + "\\n");
+    '
+    printf '%s\\n' 'failed after write' >&2
+    exit 9 ;;
+  "mcp add --scope user --transport http corrupt-on-fail-bus "*)
+    printf '{corrupt-by-crash\\n' > "$user_config"
+    printf '%s\\n' 'crashed' >&2
+    exit 9 ;;
+  "mcp add --scope user --transport http readonly-fail-bus "*)
+    chmod 0555 "$provider_home"
+    printf '%s\\n' 'failed' >&2
+    exit 9 ;;
+  "mcp add --scope user --transport http "*)
+    mcp_name="$7"
+    mcp_url="$8"
+    USER_CONFIG="$user_config" MCP_NAME="$mcp_name" MCP_URL="$mcp_url" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const file = process.env.USER_CONFIG;
+      const name = process.env.MCP_NAME;
+      const url = process.env.MCP_URL;
+      const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      const servers = current.mcpServers && typeof current.mcpServers === "object" ? current.mcpServers : {};
+      if (Object.prototype.hasOwnProperty.call(servers, name)) {
+        process.stderr.write("MCP server " + name + " already exists in user config\\n");
+        process.exit(1);
+      }
+      servers[name] = { type: "http", url };
+      current.mcpServers = servers;
+      fs.writeFileSync(file, JSON.stringify(current, null, 2) + "\\n");
+    '
+    printf '%s\\n' '{}' ;;
+  "mcp remove --scope user "*)
+    mcp_name="$5"
+    USER_CONFIG="$user_config" MCP_NAME="$mcp_name" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const file = process.env.USER_CONFIG;
+      const name = process.env.MCP_NAME;
+      const current = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      const servers = current.mcpServers && typeof current.mcpServers === "object" ? current.mcpServers : {};
+      if (!Object.prototype.hasOwnProperty.call(servers, name)) {
+        process.stderr.write("No user-scoped MCP server found with name: " + name + "\\n");
+        process.exit(1);
+      }
+      delete servers[name];
+      current.mcpServers = servers;
+      fs.writeFileSync(file, JSON.stringify(current, null, 2) + "\\n");
+    '
+    printf '%s\\n' '{}' ;;
+  "plugin install "*)
+    mkdir -p "$provider_home/plugins"
+    : > "$provider_home/plugins/installed-$3.marker"
+    printf '%s\\n' '{}' ;;
+  "plugin marketplace add "*|"plugin marketplace remove "*|"plugin enable "*|"plugin uninstall "*) printf '%s\\n' '{}' ;;
   *) printf 'unexpected command: %s\\n' "$*" >&2; exit 64 ;;
 esac
 `;

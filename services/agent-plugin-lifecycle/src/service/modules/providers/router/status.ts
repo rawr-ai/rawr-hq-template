@@ -138,7 +138,16 @@ export const status = module.status.effect(function* ({ context, errors, input }
       const observation: Effect.Effect<
         readonly [NativeProviderCapabilities, NativeProviderInventory],
         NativeAgentProviderFailure
-      > = Effect.all([session.probe(), session.inventory()] as const, { concurrency: 2 });
+      > = Effect.all(
+        [
+          session.probe(),
+          session.inventory({
+            observeMcpServers:
+              target.provider !== "antigravity" && content.hostMcpServers.length > 0,
+          }),
+        ] as const,
+        { concurrency: 2 }
+      );
       const observed = yield* Effect.result(observation);
       if (Result.isFailure(observed)) {
         return unavailableNativeTarget(

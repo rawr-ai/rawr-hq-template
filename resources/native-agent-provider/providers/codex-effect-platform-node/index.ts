@@ -8,6 +8,7 @@ import type {
   NativeProviderCapabilities,
   NativeProviderInventory,
   NativeProviderMarketplaceObservation,
+  NativeProviderMcpServerObservation,
   NativeProviderPluginFileObservation,
   NativeProviderPluginFiles,
   NativeProviderPluginObservation,
@@ -22,12 +23,17 @@ import {
   decodeProviderJson,
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
+  type NormalizedInventoryOptions,
   requireGitMarketplaceSource,
+  requireInventoryOptions,
   requireMarketplaceIdentityInput,
   requireMarketplaceSource,
   requirePluginFilesReadInput,
   requirePluginSelectorInput,
+  shouldObserveProviderMcpConfig,
 } from "#native-agent-provider-effect-platform-node";
+
+import { addCodexMcpServer, readCodexLiveMcpServers, removeCodexMcpServer } from "./mcp";
 
 const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 const CodexMarketplaceSourceSchema = Type.Union([
@@ -87,6 +93,9 @@ const CODEX_CAPABILITIES = [
   "plugin-list",
   "plugin-install",
   "plugin-remove",
+  "mcp-list",
+  "mcp-add",
+  "mcp-remove",
 ] satisfies Extract<NativeProviderCapabilities, { provider: "codex" }>["capabilities"];
 
 /** Overrides the ordinary Codex command only for focused provider tests. */
@@ -119,9 +128,13 @@ export function makeCodexEffectPlatformNodeProvider(
               })
             );
 
-          const readInventory = () => codexInventory(kernel);
-          const inventory: CodexNativeAgentProviderSession["inventory"] = () =>
-            kernel.serialized("inventory", readInventory());
+          const inventory: CodexNativeAgentProviderSession["inventory"] = (inventoryOptions) =>
+            kernel.serialized(
+              "inventory",
+              requireInventoryOptions("codex", inventoryOptions).pipe(
+                Effect.flatMap((normalized) => codexInventory(kernel, normalized))
+              )
+            );
 
           return Object.freeze({
             provider: "codex",
@@ -133,9 +146,9 @@ export function makeCodexEffectPlatformNodeProvider(
                 "plugin-files-read",
                 requirePluginFilesReadInput("codex", "plugin-files-read", request).pipe(
                   Effect.flatMap((validated) =>
-                    readInventory().pipe(
-                      Effect.flatMap((live) =>
-                        selectPluginRoot(kernel, live.plugins, validated.selector).pipe(
+                    codexInstalledPlugins(kernel).pipe(
+                      Effect.flatMap((plugins) =>
+                        selectPluginRoot(kernel, plugins, validated.selector).pipe(
                           Effect.flatMap((root) =>
                             Effect.forEach(
                               validated.files,
@@ -213,6 +226,8 @@ export function makeCodexEffectPlatformNodeProvider(
                   )
                 )
               ),
+            addMcpServer: (request) => addCodexMcpServer(kernel, request),
+            removeMcpServer: (request) => removeCodexMcpServer(kernel, request),
           });
         })
       ),
@@ -232,9 +247,9 @@ export function makeNodeCodexNativeAgentProviderResource(
   });
 }
 
-function codexInventory(
+function codexInstalledPlugins(
   kernel: EffectPlatformNodeProviderKernel
-): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
+): Effect.Effect<readonly NativeProviderPluginObservation[], NativeAgentProviderFailure> {
   return Effect.gen(function* () {
     const marketplaceOutput = yield* kernel.run("inventory", [
       "plugin",
@@ -263,11 +278,55 @@ function codexInventory(
     const plugins = yield* Effect.forEach(pluginRecord.installed, normalizePlugin, {
       concurrency: 1,
     });
-    yield* requireUniqueInventory(marketplaces, plugins);
+    yield* requireUniqueInventory(marketplaces, plugins, []);
+    return Object.freeze([...plugins].sort(bySelector));
+  });
+}
+
+function codexInventory(
+  kernel: EffectPlatformNodeProviderKernel,
+  options: NormalizedInventoryOptions
+): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const marketplaceOutput = yield* kernel.run("inventory", [
+      "plugin",
+      "marketplace",
+      "list",
+      "--json",
+    ]);
+    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    const managedMcpServers = yield* kernel.readManagedMcpLedger("inventory");
+    const shouldObserveMcp = shouldObserveProviderMcpConfig(options, managedMcpServers);
+    const mcpServers = shouldObserveMcp
+      ? yield* readCodexLiveMcpServers(kernel, "inventory", "not-started")
+      : Object.freeze([]);
+    const marketplaceRecord = yield* decodeProviderJson(
+      "codex",
+      "inventory",
+      CodexMarketplaceListSchema,
+      marketplaceOutput.stdout
+    );
+    const pluginRecord = yield* decodeProviderJson(
+      "codex",
+      "inventory",
+      CodexPluginListSchema,
+      pluginOutput.stdout
+    );
+    const marketplaces = yield* Effect.forEach(
+      marketplaceRecord.marketplaces,
+      normalizeMarketplace,
+      { concurrency: 1 }
+    );
+    const plugins = yield* Effect.forEach(pluginRecord.installed, normalizePlugin, {
+      concurrency: 1,
+    });
+    yield* requireUniqueInventory(marketplaces, plugins, mcpServers);
     const normalized = Object.freeze({
       provider: "codex",
       marketplaces: [...marketplaces].sort(byIdentity),
       plugins: [...plugins].sort(bySelector),
+      mcpServers: [...mcpServers].sort(byMcpName),
+      managedMcpServers,
     });
     return Value.Check(NativeProviderInventorySchema, normalized)
       ? normalized
@@ -338,10 +397,12 @@ function normalizePlugin(
 
 function requireUniqueInventory(
   marketplaces: readonly NativeProviderMarketplaceObservation[],
-  plugins: readonly NativeProviderPluginObservation[]
+  plugins: readonly NativeProviderPluginObservation[],
+  mcpServers: readonly NativeProviderMcpServerObservation[]
 ): Effect.Effect<void, NativeAgentProviderFailure> {
   return new Set(marketplaces.map((entry) => entry.identity)).size === marketplaces.length &&
-    new Set(plugins.map((entry) => entry.selector)).size === plugins.length
+    new Set(plugins.map((entry) => entry.selector)).size === plugins.length &&
+    new Set(mcpServers.map((entry) => entry.name)).size === mcpServers.length
     ? Effect.void
     : Effect.fail(
         providerFailure(
@@ -457,6 +518,13 @@ function bySelector(
   right: NativeProviderPluginObservation
 ): number {
   return compareText(left.selector, right.selector);
+}
+
+function byMcpName(
+  left: NativeProviderMcpServerObservation,
+  right: NativeProviderMcpServerObservation
+): number {
+  return compareText(left.name, right.name);
 }
 
 function compareText(left: string, right: string): number {

@@ -4,6 +4,7 @@ import {
   formatOmittedMcpNotices,
   formatOutcome,
   type LifecycleOutcome,
+  present,
 } from "../src/output.js";
 import { clean, currentMainBody } from "./support/fixture.js";
 
@@ -420,9 +421,30 @@ test("status distinguishes invalid selection authority from an observed native c
   expect(exitCode(refused)).toBe(2);
   expect(exitCode(collision)).toBe(1);
   expect(JSON.parse(String(formatOutcome(collision))).result).toEqual(collision.result);
+
+  const mcpCollisionSync: LifecycleOutcome = {
+    operation: "providers.sync",
+    json: true,
+    result: {
+      operation: "sync",
+      classification: "Blocked",
+      selection,
+      targets: [
+        {
+          target: { provider: "claude", home: "/homes/claude" },
+          classification: "Blocked",
+          operations: [],
+          facts: [],
+          issues: [{ code: "McpServerCollision", detail: "unmanaged native MCP entry" }],
+        },
+      ],
+      issues: [{ code: "McpServerCollision", detail: "unmanaged native MCP entry" }],
+    },
+  };
+  expect(exitCode(mcpCollisionSync)).toBe(2);
 });
 
-test("omitted Antigravity MCP server facts preserve exit code 0 and format concise operator notices", () => {
+test("omitted Antigravity MCP server facts preserve exit code 0 and format concise operator notices", async () => {
   const selection = {
     repositoryIdentity: clean.repositoryIdentity,
     sourceCommit: clean.sourceCommit,
@@ -467,6 +489,82 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
   expect(formatOmittedMcpNotices(convergedWithOmittedMcp)).toBe(
     'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "agent-bus" in plugin "agent-bus" (non-remote-https-url)\n'
   );
+
+  const unsupportedProviderHostMcp: LifecycleOutcome = {
+    operation: "providers.sync",
+    json: false,
+    result: {
+      operation: "sync",
+      classification: "Changed",
+      selection,
+      targets: [
+        {
+          target: { provider: "antigravity", home: "/private/tmp/antigravity-home" },
+          classification: "Changed",
+          operations: [{ kind: "plugin-installed", selector: "agent-bus@rawr-hq" }],
+          facts: [
+            {
+              kind: "mcp-omitted",
+              pluginId: "agent-bus",
+              name: "agent-bus",
+              reason: "unsupported-provider",
+              subject: "agent-bus@rawr-hq:agent-bus",
+              detail:
+                "Omitted host MCP server agent-bus (http://127.0.0.1:8096/mcp) on Antigravity (unsupported-provider).",
+            },
+          ],
+          issues: [],
+        },
+      ],
+      issues: [],
+    },
+  };
+  expect(exitCode(unsupportedProviderHostMcp)).toBe(0);
+  expect(formatOmittedMcpNotices(unsupportedProviderHostMcp)).toBe(
+    'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "agent-bus" in plugin "agent-bus" (unsupported-provider)\n'
+  );
+  expect(
+    JSON.parse(String(formatOutcome({ ...unsupportedProviderHostMcp, json: true }))).result
+  ).toEqual(unsupportedProviderHostMcp.result);
+
+  const stdoutChunks: string[] = [];
+  const stderrChunks: string[] = [];
+  const originalStdoutWrite = process.stdout.write.bind(process.stdout);
+  const originalStderrWrite = process.stderr.write.bind(process.stderr);
+  process.stdout.write = ((chunk: unknown, cb?: unknown) => {
+    stdoutChunks.push(String(chunk));
+    if (typeof cb === "function") cb(null);
+    return true;
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: unknown, cb?: unknown) => {
+    stderrChunks.push(String(chunk));
+    if (typeof cb === "function") cb(null);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    let exitedCode: number | null = null;
+    const commandStub = {
+      exit: (code?: number) => {
+        exitedCode = code ?? 0;
+      },
+    } as never;
+    await present(unsupportedProviderHostMcp, commandStub);
+    expect(exitedCode).toBeNull();
+    expect(stderrChunks.join("")).toBe(
+      'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "agent-bus" in plugin "agent-bus" (unsupported-provider)\n'
+    );
+    expect(JSON.parse(stdoutChunks.join("")).result).toEqual(unsupportedProviderHostMcp.result);
+
+    stdoutChunks.length = 0;
+    stderrChunks.length = 0;
+    await present({ ...unsupportedProviderHostMcp, json: true }, commandStub);
+    expect(exitedCode).toBeNull();
+    expect(stderrChunks.join("")).toBe("");
+    expect(JSON.parse(stdoutChunks.join("")).result).toEqual(unsupportedProviderHostMcp.result);
+  } finally {
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+  }
 
   const injectionAttempt: LifecycleOutcome = {
     operation: "providers.status",

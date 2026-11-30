@@ -75,6 +75,22 @@ export const PluginVersionSchema = Type.String({
 });
 
 const NullablePluginVersionSchema = Type.Union([PluginVersionSchema, Type.Null()]);
+const McpServerIdentitySchema = Type.String({
+  pattern: "^[a-z0-9][a-z0-9_-]*$",
+  minLength: 1,
+  maxLength: 128,
+});
+const OwnerPluginIdSchema = Type.String({
+  pattern: "^[a-z0-9][a-z0-9._-]*$",
+  minLength: 1,
+  maxLength: 512,
+});
+/** Admits bounded MCP server names observed in live user-scope provider configuration. */
+export const ObservedMcpServerNameSchema = Type.String({
+  pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+  minLength: 1,
+  maxLength: 256,
+});
 
 /**
  * Admits credential-free HTTPS Git locators that native marketplace adapters can reproduce exactly.
@@ -84,6 +100,16 @@ export const CanonicalGitRepositoryUrlSchema = Refine(
   Type.String({ minLength: 14, maxLength: 2_048 }),
   isCanonicalHttpsGitUrl,
   () => "Expected a canonical HTTPS Git repository URL"
+);
+
+/**
+ * Admits credential-free loopback HTTP URLs with an explicit non-default port for host-scoped MCP
+ * servers. Canonical formatting keeps native MCP observations comparable across provider homes.
+ */
+export const CanonicalLoopbackHttpUrlSchema = Refine(
+  Type.String({ minLength: 14, maxLength: 2_048 }),
+  isCanonicalLoopbackHttpUrl,
+  () => "Expected a canonical loopback HTTP URL with an explicit non-default port"
 );
 
 /** Identifies one native agent provider supported by the closed resource catalog. */
@@ -108,6 +134,8 @@ export const NativeAgentProviderOperationSchema = Type.Union([
   Type.Literal("plugin-install"),
   Type.Literal("plugin-enable"),
   Type.Literal("plugin-remove"),
+  Type.Literal("mcp-add"),
+  Type.Literal("mcp-remove"),
 ]);
 
 /**
@@ -162,11 +190,40 @@ export const NativeAgentProviderFailureSchema = Type.Readonly(
 /** Validates the explicit provider home supplied for one acquired native session. */
 export const NativeProviderHomeSchema = CanonicalProviderPathSchema;
 
-/** Admits the explicit home for one native-provider session. */
+/** Admits the explicit home and optional disposable-root boundary for one native-provider session. */
 export const NativeProviderSessionInputSchema = Type.Readonly(
   Type.Object(
     {
       home: NativeProviderHomeSchema,
+      disposableRoot: Type.Optional(CanonicalProviderPathSchema),
+    },
+    { additionalProperties: false }
+  )
+);
+
+/** Caps marketplace inventory accepted from one native provider command. */
+export const MAX_NATIVE_PROVIDER_MARKETPLACES = 1_024;
+/** Caps plugin inventory accepted from one native provider command. */
+export const MAX_NATIVE_PROVIDER_PLUGINS = 4_096;
+/** Caps user-scope MCP server inventory accepted from one native provider observation. */
+export const MAX_NATIVE_PROVIDER_MCP_SERVERS = 1_024;
+
+/**
+ * Admits optional observation controls for one native inventory read.
+ * Callers may skip reading user-scope MCP configuration when neither desired content nor a
+ * relevant managed MCP ledger owner requires MCP server observation.
+ */
+export const NativeProviderInventoryOptionsSchema = Type.Readonly(
+  Type.Object(
+    {
+      observeMcpServers: Type.Optional(Type.Boolean()),
+      relevantOwnerPluginIds: Type.Optional(
+        Type.Readonly(
+          Type.Array(OwnerPluginIdSchema, {
+            maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+          })
+        )
+      ),
     },
     { additionalProperties: false }
   )
@@ -215,6 +272,9 @@ export const NativeProviderCapabilitySchema = Type.Union([
   Type.Literal("plugin-disable"),
   Type.Literal("plugin-remove"),
   Type.Literal("plugin-update"),
+  Type.Literal("mcp-list"),
+  Type.Literal("mcp-add"),
+  Type.Literal("mcp-remove"),
 ]);
 
 const CodexNativeProviderCapabilitySchema = Type.Union([
@@ -224,6 +284,9 @@ const CodexNativeProviderCapabilitySchema = Type.Union([
   Type.Literal("plugin-list"),
   Type.Literal("plugin-install"),
   Type.Literal("plugin-remove"),
+  Type.Literal("mcp-list"),
+  Type.Literal("mcp-add"),
+  Type.Literal("mcp-remove"),
 ]);
 
 const ClaudeNativeProviderCapabilitySchema = NativeProviderCapabilitySchema;
@@ -255,7 +318,7 @@ export const NativeProviderCapabilitiesSchema = Type.Union([
       ...nativeCapabilityProperties,
       provider: Type.Literal("codex"),
       capabilities: Refine(
-        Type.Array(CodexNativeProviderCapabilitySchema, { maxItems: 6 }),
+        Type.Array(CodexNativeProviderCapabilitySchema, { maxItems: 9 }),
         (capabilities) => new Set(capabilities).size === capabilities.length,
         () => "Codex capabilities must be distinct"
       ),
@@ -267,7 +330,7 @@ export const NativeProviderCapabilitiesSchema = Type.Union([
       ...nativeCapabilityProperties,
       provider: Type.Literal("claude"),
       capabilities: Refine(
-        Type.Array(ClaudeNativeProviderCapabilitySchema, { maxItems: 10 }),
+        Type.Array(ClaudeNativeProviderCapabilitySchema, { maxItems: 13 }),
         (capabilities) =>
           capabilities.includes("plugin-enable") &&
           new Set(capabilities).size === capabilities.length,
@@ -356,10 +419,37 @@ export const NativeProviderPluginObservationSchema = Type.Readonly(
   )
 );
 
-/** Caps marketplace inventory accepted from one native provider command. */
-export const MAX_NATIVE_PROVIDER_MARKETPLACES = 1_024;
-/** Caps plugin inventory accepted from one native provider command. */
-export const MAX_NATIVE_PROVIDER_PLUGINS = 4_096;
+/**
+ * Validates one user-scope MCP server entry from live native-provider inventory.
+ * Transport, URL, and enablement feed collision safety and host-scoped HTTP MCP convergence
+ * while preserving unmanaged foreign entries in the explicit home.
+ */
+export const NativeProviderMcpServerObservationSchema = Type.Readonly(
+  Type.Object(
+    {
+      name: ObservedMcpServerNameSchema,
+      transport: Type.Union([Type.Literal("http"), Type.Literal("other")]),
+      url: Type.Union([BoundedTextSchema, Type.Null()]),
+      enabled: Type.Union([Type.Boolean(), Type.Null()]),
+    },
+    { additionalProperties: false }
+  )
+);
+
+/**
+ * Validates one Habitat-managed host-scoped HTTP MCP ownership record persisted in
+ * `<home>/.habitat-host-mcp-ledger.json` outside installed plugin directories.
+ */
+export const NativeManagedMcpServerRecordSchema = Type.Readonly(
+  Type.Object(
+    {
+      name: McpServerIdentitySchema,
+      url: CanonicalLoopbackHttpUrlSchema,
+      ownerPluginId: OwnerPluginIdSchema,
+    },
+    { additionalProperties: false }
+  )
+);
 
 /**
  * Validates a complete, canonically ordered native-provider inventory snapshot.
@@ -381,14 +471,27 @@ export const NativeProviderInventorySchema = Refine(
             maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
           })
         ),
+        mcpServers: Type.Readonly(
+          Type.Array(NativeProviderMcpServerObservationSchema, {
+            maxItems: MAX_NATIVE_PROVIDER_MCP_SERVERS,
+          })
+        ),
+        managedMcpServers: Type.Readonly(
+          Type.Array(NativeManagedMcpServerRecordSchema, {
+            maxItems: MAX_NATIVE_PROVIDER_MCP_SERVERS,
+          })
+        ),
       },
       { additionalProperties: false }
     )
   ),
   (inventory) =>
     isCanonicalDistinctOrder(inventory.marketplaces.map((marketplace) => marketplace.identity)) &&
-    isCanonicalDistinctOrder(inventory.plugins.map((plugin) => plugin.selector)),
-  () => "Expected canonical distinct marketplace identities and plugin selectors"
+    isCanonicalDistinctOrder(inventory.plugins.map((plugin) => plugin.selector)) &&
+    isCanonicalDistinctOrder(inventory.mcpServers.map((server) => server.name)) &&
+    isCanonicalDistinctOrder(inventory.managedMcpServers.map((server) => server.name)),
+  () =>
+    "Expected canonical distinct marketplace identities, plugin selectors, MCP server names, and managed MCP server names"
 );
 
 /**
@@ -405,6 +508,30 @@ export const NativeProviderMarketplaceIdentityInputSchema = Type.Readonly(
  */
 export const NativeProviderPluginSelectorInputSchema = Type.Readonly(
   Type.Object({ selector: PluginSelectorSchema }, { additionalProperties: false })
+);
+
+/**
+ * Admits the canonical server name, loopback HTTP URL, and owning plugin identity for one native
+ * MCP add operation. Provider adapters record ownership in `<home>/.habitat-host-mcp-ledger.json`
+ * before running their user-scoped HTTP MCP command.
+ */
+export const NativeProviderMcpServerAddInputSchema = Type.Readonly(
+  Type.Object(
+    {
+      name: McpServerIdentitySchema,
+      url: CanonicalLoopbackHttpUrlSchema,
+      ownerPluginId: OwnerPluginIdSchema,
+    },
+    { additionalProperties: false }
+  )
+);
+
+/**
+ * Admits the canonical server name for one explicit native MCP removal operation.
+ * The narrow request prevents adapters from receiving unrelated lifecycle state.
+ */
+export const NativeProviderMcpServerRemoveInputSchema = Type.Readonly(
+  Type.Object({ name: McpServerIdentitySchema }, { additionalProperties: false })
 );
 
 /** Caps the number of installed plugin files observed in one provider request. */
@@ -565,6 +692,7 @@ export type NativeAgentProviderFailureReason = Static<
 >;
 export type NativeAgentProviderFailure = Static<typeof NativeAgentProviderFailureSchema>;
 export type NativeProviderSessionInput = Static<typeof NativeProviderSessionInputSchema>;
+export type NativeProviderInventoryOptions = Static<typeof NativeProviderInventoryOptionsSchema>;
 export type NativeMarketplaceSource = Static<typeof NativeMarketplaceSourceSchema>;
 export type NativeProviderCapability = Static<typeof NativeProviderCapabilitySchema>;
 export type NativeProviderCapabilities = Static<typeof NativeProviderCapabilitiesSchema>;
@@ -575,12 +703,20 @@ export type NativeProviderMarketplaceObservation = Static<
   typeof NativeProviderMarketplaceObservationSchema
 >;
 export type NativeProviderPluginObservation = Static<typeof NativeProviderPluginObservationSchema>;
+export type NativeProviderMcpServerObservation = Static<
+  typeof NativeProviderMcpServerObservationSchema
+>;
+export type NativeManagedMcpServerRecord = Static<typeof NativeManagedMcpServerRecordSchema>;
 export type NativeProviderInventory = Static<typeof NativeProviderInventorySchema>;
 export type NativeProviderMarketplaceIdentityInput = Static<
   typeof NativeProviderMarketplaceIdentityInputSchema
 >;
 export type NativeProviderPluginSelectorInput = Static<
   typeof NativeProviderPluginSelectorInputSchema
+>;
+export type NativeProviderMcpServerAddInput = Static<typeof NativeProviderMcpServerAddInputSchema>;
+export type NativeProviderMcpServerRemoveInput = Static<
+  typeof NativeProviderMcpServerRemoveInputSchema
 >;
 export type NativeProviderPluginFileRequest = Static<typeof NativeProviderPluginFileRequestSchema>;
 export type NativeProviderPluginFilesReadInput = Static<
@@ -633,6 +769,33 @@ function isCanonicalHttpsGitUrl(value: string): boolean {
   );
 }
 
+function isCanonicalLoopbackHttpUrl(value: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  const port = parsed.port === "" ? Number.NaN : Number(parsed.port);
+  return (
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "[::1]") &&
+    parsed.port !== "" &&
+    Number.isSafeInteger(port) &&
+    port >= 1 &&
+    port <= 65_535 &&
+    port !== 80 &&
+    parsed.username === "" &&
+    parsed.password === "" &&
+    parsed.search === "" &&
+    parsed.hash === "" &&
+    parsed.pathname.startsWith("/") &&
+    parsed.toString() === value
+  );
+}
+
 /**
  * Narrows an unknown provider error to the resource's canonical failure envelope.
  * Provider tests and boundary adapters use this guard before relying on operation and
@@ -649,7 +812,9 @@ export type NativeAgentProviderSessionBase = Readonly<{
   provider: NativeAgentProviderId;
   home: string;
   probe: () => Effect.Effect<NativeProviderCapabilities, NativeAgentProviderFailure>;
-  inventory: () => Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure>;
+  inventory: (
+    options?: NativeProviderInventoryOptions
+  ) => Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure>;
   readPluginFiles: (
     input: NativeProviderPluginFilesReadInput
   ) => Effect.Effect<NativeProviderPluginFiles, NativeAgentProviderFailure>;
@@ -664,6 +829,12 @@ export type NativeAgentProviderSessionBase = Readonly<{
   ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
   removePlugin: (
     input: NativeProviderPluginSelectorInput
+  ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
+  addMcpServer: (
+    input: NativeProviderMcpServerAddInput
+  ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
+  removeMcpServer: (
+    input: NativeProviderMcpServerRemoveInput
   ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
 }>;
 

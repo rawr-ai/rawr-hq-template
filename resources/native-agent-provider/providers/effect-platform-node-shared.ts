@@ -1,4 +1,5 @@
-import { Effect, FileSystem, Path, PlatformError, Semaphore, Stream } from "effect";
+import { homedir } from "node:os";
+import { Effect, FileSystem, Path, type PlatformError, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
@@ -7,9 +8,13 @@ import type {
   NativeAgentProviderFailure,
   NativeAgentProviderId,
   NativeAgentProviderOperation,
+  NativeManagedMcpServerRecord,
   NativeMarketplaceSource,
   NativeProviderCommandPhase,
+  NativeProviderInventoryOptions,
   NativeProviderMarketplaceIdentityInput,
+  NativeProviderMcpServerAddInput,
+  NativeProviderMcpServerRemoveInput,
   NativeProviderMutationResult,
   NativeProviderPluginFileRead,
   NativeProviderPluginFileRequest,
@@ -20,11 +25,34 @@ import type {
 import {
   CanonicalGitRepositoryUrlSchema,
   NativeMarketplaceSourceSchema,
+  NativeProviderInventoryOptionsSchema,
   NativeProviderMarketplaceIdentityInputSchema,
+  NativeProviderMcpServerAddInputSchema,
+  NativeProviderMcpServerRemoveInputSchema,
   NativeProviderPluginFilesReadInputSchema,
   NativeProviderPluginSelectorInputSchema,
   NativeProviderSessionInputSchema,
 } from "../contract";
+import {
+  HOST_MCP_LEDGER_FILENAME,
+  type NormalizedInventoryOptions,
+  readBoundedOptionalHomeJson,
+  readProviderManagedMcpLedger,
+  readResilientCodexConfigToml,
+  requireSupportedClaudeOAuthEnvironment,
+  resolveActiveClaudeUserConfigJson,
+  rollbackWriteAheadMcpLedger,
+  shouldObserveProviderMcpConfig,
+  writeProviderManagedMcpLedger,
+} from "./host-mcp-ledger";
+
+export {
+  HOST_MCP_LEDGER_FILENAME,
+  type NormalizedInventoryOptions,
+  requireSupportedClaudeOAuthEnvironment,
+  rollbackWriteAheadMcpLedger,
+  shouldObserveProviderMcpConfig,
+};
 
 const MAX_PROCESS_OUTPUT_BYTES = 4 * 1_024 * 1_024;
 const PROCESS_START_TIMEOUT = "10 seconds";
@@ -38,6 +66,11 @@ export type EffectPlatformNodeRequirements =
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | Path.Path;
+
+/** Optional host environment overrides accepted by concrete Node provider factories in tests. */
+export interface EffectPlatformNodeProviderAcquireOptions {
+  readonly hostUserHome?: string;
+}
 
 type NativeCommandOutput = Readonly<{
   stdout: string;
@@ -79,6 +112,26 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
     root: string,
     input: NativeProviderPluginFileRequest
   ) => Effect.Effect<NativeProviderPluginFileRead, NativeAgentProviderFailure>;
+  readOptionalHomeJson: (
+    operation: NativeAgentProviderOperation,
+    relativePath: string
+  ) => Effect.Effect<unknown, NativeAgentProviderFailure>;
+  readClaudeUserConfigJson: (
+    operation: NativeAgentProviderOperation,
+    commandPhase?: NativeProviderCommandPhase
+  ) => Effect.Effect<unknown, NativeAgentProviderFailure>;
+  readCodexConfigToml: (
+    operation: NativeAgentProviderOperation,
+    commandPhase?: NativeProviderCommandPhase
+  ) => Effect.Effect<unknown, NativeAgentProviderFailure>;
+  readManagedMcpLedger: (
+    operation: NativeAgentProviderOperation
+  ) => Effect.Effect<readonly NativeManagedMcpServerRecord[], NativeAgentProviderFailure>;
+  writeManagedMcpLedger: (
+    operation: NativeAgentProviderOperation,
+    servers: readonly NativeManagedMcpServerRecord[],
+    commandPhase?: NativeProviderCommandPhase
+  ) => Effect.Effect<void, NativeAgentProviderFailure>;
   homePath: (...segments: readonly string[]) => string;
 }>;
 
@@ -91,7 +144,8 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
 export function acquireEffectPlatformNodeProvider(
   provider: NativeAgentProviderId,
   command: string,
-  input: NativeProviderSessionInput
+  input: NativeProviderSessionInput,
+  options: EffectPlatformNodeProviderAcquireOptions = {}
 ): Effect.Effect<
   EffectPlatformNodeProviderKernel,
   NativeAgentProviderFailure,
@@ -123,15 +177,80 @@ export function acquireEffectPlatformNodeProvider(
       );
     }
     const geminiRoot = antigravityLayout !== null ? antigravityLayout.geminiRoot : home;
+    const claudeUserHome =
+      provider === "claude"
+        ? yield* resolveClaudeDefaultUserHome(fs, paths, home, options.hostUserHome ?? homedir())
+        : null;
+    const claudeUserConfigRoot = claudeUserHome ?? home;
+    const claudeUserConfigPath = paths.join(claudeUserConfigRoot, ".claude.json");
+
+    if (input.disposableRoot !== undefined) {
+      const disposableRoot = yield* requireCanonicalDirectory(
+        fs,
+        paths,
+        provider,
+        "acquire",
+        input.disposableRoot
+      );
+      if (!isContained(paths, disposableRoot, home)) {
+        return yield* fail(
+          provider,
+          "acquire",
+          "InvalidInput",
+          "not-started",
+          home,
+          "OutsideDisposableRoot: Provider home escaped the explicit disposable root"
+        );
+      }
+      if (
+        antigravityLayout !== null &&
+        (!isContained(paths, disposableRoot, geminiRoot) ||
+          (antigravityLayout.agyProcessHome !== disposableRoot &&
+            !isContained(paths, disposableRoot, antigravityLayout.agyProcessHome)))
+      ) {
+        return yield* fail(
+          provider,
+          "acquire",
+          "InvalidInput",
+          "not-started",
+          antigravityLayout.agyProcessHome,
+          "OutsideDisposableRoot: Antigravity home layout escaped the explicit disposable root"
+        );
+      }
+      if (
+        provider === "claude" &&
+        ((claudeUserHome !== null && !isContained(paths, disposableRoot, claudeUserHome)) ||
+          !isContained(paths, disposableRoot, claudeUserConfigPath))
+      ) {
+        return yield* fail(
+          provider,
+          "acquire",
+          "InvalidInput",
+          "not-started",
+          claudeUserConfigPath,
+          "OutsideDisposableRoot: Claude .claude home resolves its user config outside an isolated disposable child home"
+        );
+      }
+    }
+
     const semaphore = processSemaphore(provider, provider === "antigravity" ? geminiRoot : home);
 
     const serialized: EffectPlatformNodeProviderKernel["serialized"] = (operation, effect) =>
       semaphore.withPermits(1)(
-        requireCanonicalDirectory(fs, paths, provider, operation, home).pipe(Effect.andThen(effect))
+        requireCanonicalDirectory(fs, paths, provider, operation, home).pipe(
+          Effect.flatMap(() =>
+            claudeUserHome === null
+              ? Effect.void
+              : requireCanonicalDirectory(fs, paths, provider, operation, claudeUserHome).pipe(
+                  Effect.asVoid
+                )
+          ),
+          Effect.andThen(effect)
+        )
       );
 
     const run: EffectPlatformNodeProviderKernel["run"] = (operation, args) =>
-      runCommand({ provider, operation, command, home, args, fs, paths, spawner });
+      runCommand({ provider, operation, command, home, claudeUserHome, args, fs, paths, spawner });
 
     const runExternalCommand: EffectPlatformNodeProviderKernel["runExternalCommand"] = (
       operation,
@@ -146,7 +265,7 @@ export function acquireEffectPlatformNodeProvider(
         command: executable,
         args,
         cwd,
-        env,
+        env: mergeProcessEnvironment(env),
         spawner,
       });
 
@@ -170,7 +289,42 @@ export function acquireEffectPlatformNodeProvider(
       operation,
       root,
       request
-    ) => readBoundedPluginFile(fs, paths, provider, operation, home, root, request);
+    ) => readBoundedPluginFile(fs, paths, provider, operation, home, claudeUserHome, root, request);
+
+    const readOptionalHomeJson: EffectPlatformNodeProviderKernel["readOptionalHomeJson"] = (
+      operation,
+      relativePath
+    ) => readBoundedOptionalHomeJson(fs, paths, provider, operation, home, relativePath);
+
+    const readClaudeUserConfigJson: EffectPlatformNodeProviderKernel["readClaudeUserConfigJson"] = (
+      operation,
+      commandPhase = "not-started"
+    ) =>
+      resolveActiveClaudeUserConfigJson(
+        fs,
+        paths,
+        provider,
+        operation,
+        home,
+        claudeUserConfigRoot,
+        claudeUserConfigPath,
+        commandPhase
+      );
+
+    const readCodexConfigToml: EffectPlatformNodeProviderKernel["readCodexConfigToml"] = (
+      operation,
+      commandPhase = "not-started"
+    ) => readResilientCodexConfigToml(fs, paths, provider, operation, home, commandPhase);
+
+    const readManagedMcpLedger: EffectPlatformNodeProviderKernel["readManagedMcpLedger"] = (
+      operation
+    ) => readProviderManagedMcpLedger(fs, paths, provider, operation, home);
+
+    const writeManagedMcpLedger: EffectPlatformNodeProviderKernel["writeManagedMcpLedger"] = (
+      operation,
+      servers,
+      commandPhase = "not-started"
+    ) => writeProviderManagedMcpLedger(fs, paths, provider, operation, home, servers, commandPhase);
 
     return Object.freeze({
       provider,
@@ -184,8 +338,51 @@ export function acquireEffectPlatformNodeProvider(
       mutation,
       requireLocalDirectory,
       readPluginEntry,
+      readOptionalHomeJson,
+      readClaudeUserConfigJson,
+      readCodexConfigToml,
+      readManagedMcpLedger,
+      writeManagedMcpLedger,
       homePath: (...segments: readonly string[]) => paths.join(home, ...segments),
     });
+  });
+}
+
+function resolveClaudeDefaultUserHome(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  home: string,
+  rawHostUserHome: string
+): Effect.Effect<string | null, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const effectiveHostUserHome = yield* fs
+      .realPath(rawHostUserHome)
+      .pipe(Effect.orElseSucceed(() => paths.normalize(rawHostUserHome)));
+    const defaultClaudeHomePath = paths.join(effectiveHostUserHome, ".claude");
+    const resolvedDefaultClaudeHome = yield* fs
+      .realPath(defaultClaudeHomePath)
+      .pipe(Effect.orElseSucceed(() => defaultClaudeHomePath));
+    if (home !== resolvedDefaultClaudeHome && home !== defaultClaudeHomePath) {
+      return null;
+    }
+    const rawClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+    if (rawClaudeConfigDir !== undefined && rawClaudeConfigDir !== "") {
+      const normalizedConfigDir = paths.normalize(rawClaudeConfigDir);
+      if (
+        rawClaudeConfigDir === home ||
+        normalizedConfigDir === home ||
+        normalizedConfigDir === defaultClaudeHomePath
+      ) {
+        return null;
+      }
+      const resolvedClaudeConfigDir = yield* fs
+        .realPath(rawClaudeConfigDir)
+        .pipe(Effect.orElseSucceed(() => normalizedConfigDir));
+      if (resolvedClaudeConfigDir === home) {
+        return null;
+      }
+    }
+    return yield* requireCanonicalDirectory(fs, paths, "claude", "acquire", effectiveHostUserHome);
   });
 }
 
@@ -281,6 +478,75 @@ export function requirePluginSelectorInput(
         "not-started",
         undefined,
         "Plugin selector is not canonical"
+      );
+}
+
+/** Validates optional inventory observation flags before native inspection runs. */
+export function requireInventoryOptions(
+  provider: NativeAgentProviderId,
+  options: NativeProviderInventoryOptions | undefined
+): Effect.Effect<NormalizedInventoryOptions, NativeAgentProviderFailure> {
+  if (options === undefined) {
+    return Effect.succeed(
+      Object.freeze({
+        observeMcpServers: true,
+        relevantOwnerPluginIds: undefined,
+      })
+    );
+  }
+  return Value.Check(NativeProviderInventoryOptionsSchema, options)
+    ? Effect.succeed(
+        Object.freeze({
+          observeMcpServers: options.observeMcpServers ?? true,
+          relevantOwnerPluginIds:
+            options.relevantOwnerPluginIds === undefined
+              ? undefined
+              : Object.freeze([...options.relevantOwnerPluginIds]),
+        })
+      )
+    : fail(
+        provider,
+        "inventory",
+        "InvalidInput",
+        "not-started",
+        undefined,
+        "Provider inventory options are invalid"
+      );
+}
+
+/** Validates one host-scoped HTTP MCP server add request before native command construction. */
+export function requireMcpServerAddInput(
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  input: NativeProviderMcpServerAddInput
+): Effect.Effect<NativeProviderMcpServerAddInput, NativeAgentProviderFailure> {
+  return Value.Check(NativeProviderMcpServerAddInputSchema, input)
+    ? Effect.succeed(input)
+    : fail(
+        provider,
+        operation,
+        "InvalidInput",
+        "not-started",
+        undefined,
+        "MCP server add input is not canonical"
+      );
+}
+
+/** Validates one MCP server name before native removal argument construction. */
+export function requireMcpServerRemoveInput(
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  input: NativeProviderMcpServerRemoveInput
+): Effect.Effect<string, NativeAgentProviderFailure> {
+  return Value.Check(NativeProviderMcpServerRemoveInputSchema, input)
+    ? Effect.succeed(input.name)
+    : fail(
+        provider,
+        operation,
+        "InvalidInput",
+        "not-started",
+        undefined,
+        "MCP server name is not canonical"
       );
 }
 
@@ -387,6 +653,7 @@ interface CommandRunInput {
   readonly operation: NativeAgentProviderOperation;
   readonly command: string;
   readonly home: string;
+  readonly claudeUserHome: string | null;
   readonly args: readonly string[];
   readonly fs: FileSystem.FileSystem;
   readonly paths: Path.Path;
@@ -399,7 +666,7 @@ interface BoundedSpawnInput {
   readonly command: string;
   readonly args: readonly string[];
   readonly cwd: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly env: Readonly<Record<string, string>>;
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
 }
 
@@ -411,7 +678,7 @@ function runCommand(
       input.provider === "antigravity"
         ? yield* prepareAntigravityGeminiRoot(input.fs, input.paths, input.operation, input.home)
         : input.home;
-    const env = providerEnvironment(input.paths, input.provider, input.home);
+    const env = providerEnvironment(input.paths, input.provider, input.home, input.claudeUserHome);
     return yield* spawnBoundedCommand({
       provider: input.provider,
       operation: input.operation,
@@ -483,7 +750,7 @@ function spawnBoundedCommand(
   const command = ChildProcess.make(input.command, input.args, {
     cwd: input.cwd,
     env: input.env,
-    extendEnv: true,
+    extendEnv: false,
     stdin: "ignore",
     forceKillAfter: PROCESS_FORCE_KILL_AFTER,
   });
@@ -600,12 +867,57 @@ function collectBoundedOutput(
   );
 }
 
+function resolvePluginRootInput(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  home: string,
+  claudeUserHome: string | null,
+  rootInput: string
+): Effect.Effect<string, NativeAgentProviderFailure> {
+  if (
+    provider !== "claude" ||
+    claudeUserHome === null ||
+    !isCanonicalAbsolutePath(paths, rootInput)
+  ) {
+    return Effect.succeed(rootInput);
+  }
+  const claudeDefaultHomeAlias = paths.join(claudeUserHome, ".claude");
+  if (
+    rootInput !== claudeDefaultHomeAlias &&
+    !isContained(paths, claudeDefaultHomeAlias, rootInput)
+  ) {
+    return Effect.succeed(rootInput);
+  }
+  return fs.realPath(claudeDefaultHomeAlias).pipe(
+    mapPlatform(provider, operation, claudeDefaultHomeAlias, "not-started"),
+    Effect.flatMap((resolvedAlias) =>
+      resolvedAlias === home
+        ? Effect.succeed(
+            rootInput === claudeDefaultHomeAlias
+              ? home
+              : paths.join(home, paths.relative(claudeDefaultHomeAlias, rootInput))
+          )
+        : fail(
+            provider,
+            operation,
+            "Aliased",
+            "not-started",
+            rootInput,
+            "Directory path is aliased"
+          )
+    )
+  );
+}
+
 function readBoundedPluginFile(
   fs: FileSystem.FileSystem,
   paths: Path.Path,
   provider: NativeAgentProviderId,
   operation: NativeAgentProviderOperation,
   home: string,
+  claudeUserHome: string | null,
   rootInput: string,
   input: NativeProviderPluginFileRequest
 ): Effect.Effect<NativeProviderPluginFileRead, NativeAgentProviderFailure> {
@@ -621,7 +933,22 @@ function readBoundedPluginFile(
         "Plugin file path must be one canonical relative POSIX file path"
       );
     }
-    const root = yield* requireCanonicalDirectory(fs, paths, provider, operation, rootInput);
+    const normalizedRootInput = yield* resolvePluginRootInput(
+      fs,
+      paths,
+      provider,
+      operation,
+      home,
+      claudeUserHome,
+      rootInput
+    );
+    const root = yield* requireCanonicalDirectory(
+      fs,
+      paths,
+      provider,
+      operation,
+      normalizedRootInput
+    );
     if (!isContained(paths, home, root)) {
       return yield* fail(
         provider,
@@ -792,14 +1119,48 @@ function antigravityHomeLayout(
     : Object.freeze({ agyProcessHome: home, geminiRoot: paths.join(home, ".gemini") });
 }
 
+function copyDefinedProcessEnv(skipKey?: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined || key === skipKey) continue;
+    env[key] = value;
+  }
+  return env;
+}
+
+function mergeProcessEnvironment(
+  overrides: Readonly<Record<string, string | undefined>>
+): Record<string, string> {
+  const env = copyDefinedProcessEnv();
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      delete env[key];
+    } else {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
 function providerEnvironment(
   paths: Path.Path,
   provider: NativeAgentProviderId,
-  home: string
-): Record<string, string | undefined> {
-  if (provider === "codex") return { CODEX_HOME: home };
-  if (provider === "claude") return { CLAUDE_CONFIG_DIR: home };
-  return { HOME: antigravityHomeLayout(paths, home).agyProcessHome };
+  home: string,
+  claudeUserHome: string | null
+): Record<string, string> {
+  const env = copyDefinedProcessEnv(
+    provider === "claude" && claudeUserHome !== null ? "CLAUDE_CONFIG_DIR" : undefined
+  );
+  if (provider === "codex") {
+    env.CODEX_HOME = home;
+  } else if (provider === "antigravity") {
+    env.HOME = antigravityHomeLayout(paths, home).agyProcessHome;
+  } else if (claudeUserHome !== null) {
+    env.HOME = claudeUserHome;
+  } else {
+    env.CLAUDE_CONFIG_DIR = home;
+  }
+  return env;
 }
 
 function processSemaphore(provider: NativeAgentProviderId, home: string): Semaphore.Semaphore {

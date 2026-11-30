@@ -5,15 +5,20 @@ import { Value } from "typebox/value";
 import {
   type AntigravityNativeAgentProviderSession,
   boundOmittedMcpServerName,
+  CanonicalLoopbackHttpUrlSchema,
   type ClaudeNativeAgentProviderSession,
   type CodexNativeAgentProviderSession,
   isNativeAgentProviderFailure,
   type NativeAgentProviderFailure,
   NativeAgentProviderFailureSchema,
+  NativeManagedMcpServerRecordSchema,
   NativeMarketplaceSourceSchema,
   NativeProviderCapabilitiesSchema,
+  NativeProviderInventoryOptionsSchema,
   NativeProviderInventorySchema,
   NativeProviderMarketplaceIdentityInputSchema,
+  NativeProviderMcpServerAddInputSchema,
+  NativeProviderMcpServerRemoveInputSchema,
   NativeProviderPluginFilesReadInputSchema,
   NativeProviderPluginSelectorInputSchema,
   NativeProviderSessionInputSchema,
@@ -107,17 +112,32 @@ describe("native agent provider contract", () => {
   it("owns session coordinates and provider capability discrimination in TypeBox", () => {
     expect(
       Value.Check(NativeProviderSessionInputSchema, {
-        home: "/tmp/codex-home",
+        home: "/private/tmp/codex-home",
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(NativeProviderSessionInputSchema, {
+        home: "/private/tmp/disposable/codex-home",
+        disposableRoot: "/private/tmp/disposable",
       })
     ).toBe(true);
     for (const input of [
-      { executablePath: "/opt/rawr/bin/codex", home: "/tmp/codex-home" },
+      { executablePath: "/opt/rawr/bin/codex", home: "/private/tmp/codex-home" },
       { home: "." },
       { home: "/" },
       { home: "/opt/rawr/../bin/codex" },
+      { home: "/private/tmp/codex-home", disposableRoot: "/" },
+      { home: "/private/tmp/codex-home", disposableRoot: "relative" },
     ]) {
       expect(Value.Check(NativeProviderSessionInputSchema, input)).toBe(false);
     }
+    expect(Value.Check(NativeProviderInventoryOptionsSchema, {})).toBe(true);
+    expect(Value.Check(NativeProviderInventoryOptionsSchema, { observeMcpServers: false })).toBe(
+      true
+    );
+    expect(
+      Value.Check(NativeProviderInventoryOptionsSchema, { observeMcpServers: true, extra: 1 })
+    ).toBe(false);
 
     expect(
       Value.Check(NativeProviderCapabilitiesSchema, {
@@ -184,6 +204,54 @@ describe("native agent provider contract", () => {
         capabilities: ["plugin-enable", "plugin-update"],
       })
     ).toBe(false);
+    expect(
+      Value.Check(NativeProviderCapabilitiesSchema, {
+        provider: "antigravity",
+        home: "/tmp/antigravity-home",
+        version: "1.5.20",
+        capabilities: ["plugin-enable", "mcp-add"],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderCapabilitiesSchema, {
+        provider: "codex",
+        home: "/tmp/codex-home",
+        version: "1.0.0",
+        capabilities: [
+          "marketplace-list",
+          "marketplace-add",
+          "marketplace-remove",
+          "plugin-list",
+          "plugin-install",
+          "plugin-remove",
+          "mcp-list",
+          "mcp-add",
+          "mcp-remove",
+        ],
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(NativeProviderCapabilitiesSchema, {
+        provider: "claude",
+        home: "/tmp/claude-home",
+        version: "1.0.0",
+        capabilities: [
+          "marketplace-list",
+          "marketplace-add",
+          "marketplace-remove",
+          "marketplace-update",
+          "plugin-list",
+          "plugin-install",
+          "plugin-enable",
+          "plugin-disable",
+          "plugin-remove",
+          "plugin-update",
+          "mcp-list",
+          "mcp-add",
+          "mcp-remove",
+        ],
+      })
+    ).toBe(true);
   });
 
   it("keeps normalized inventory free of raw provider JSON", () => {
@@ -211,7 +279,31 @@ describe("native agent provider contract", () => {
           root: "/tmp/native-plugin",
         },
       ],
+      mcpServers: [
+        {
+          name: "agent-bus",
+          transport: "http",
+          url: "http://127.0.0.1:8096/mcp",
+          enabled: true,
+        },
+        {
+          name: "stdio-foreign",
+          transport: "other",
+          url: null,
+          enabled: null,
+        },
+      ],
+      managedMcpServers: [
+        {
+          name: "agent-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
     };
+    expect(Value.Check(NativeManagedMcpServerRecordSchema, inventory.managedMcpServers[0])).toBe(
+      true
+    );
     expect(Value.Check(NativeProviderInventorySchema, inventory)).toBe(true);
     expect(
       Value.Check(NativeProviderInventorySchema, {
@@ -229,6 +321,31 @@ describe("native agent provider contract", () => {
       Value.Check(NativeProviderInventorySchema, {
         ...inventory,
         plugins: [inventory.plugins[0], inventory.plugins[0]],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderInventorySchema, {
+        ...inventory,
+        mcpServers: [inventory.mcpServers[0], inventory.mcpServers[0]],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderInventorySchema, {
+        ...inventory,
+        managedMcpServers: [inventory.managedMcpServers[0], inventory.managedMcpServers[0]],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderInventorySchema, {
+        ...inventory,
+        managedMcpServers: [
+          {
+            name: "z-bus",
+            url: "http://127.0.0.1:8097/mcp",
+            ownerPluginId: "agent-bus",
+          },
+          inventory.managedMcpServers[0],
+        ],
       })
     ).toBe(false);
     expect(
@@ -265,6 +382,8 @@ describe("native agent provider contract", () => {
           },
           inventory.plugins[0],
         ],
+        mcpServers: [],
+        managedMcpServers: [],
       })
     ).toBe(true);
     expect(
@@ -278,6 +397,8 @@ describe("native agent provider contract", () => {
             name: "bad/name",
           },
         ],
+        mcpServers: [],
+        managedMcpServers: [],
       })
     ).toBe(false);
     expect(
@@ -289,6 +410,12 @@ describe("native agent provider contract", () => {
       Value.Check(NativeProviderPluginFilesReadInputSchema, {
         selector: "MyPlugin@antigravity-marketplace",
         files: [{ relativePath: "plugin.json", maxBytes: 64 }],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderInventorySchema, {
+        ...inventory,
+        mcpServers: [inventory.mcpServers[1], inventory.mcpServers[0]],
       })
     ).toBe(false);
   });
@@ -353,6 +480,87 @@ describe("native agent provider contract", () => {
         scope: "project",
       })
     ).toBe(false);
+    for (const url of [
+      "http://127.0.0.1:8096/mcp",
+      "http://localhost:8096/mcp",
+      "http://[::1]:8096/mcp",
+    ]) {
+      expect(Value.Check(CanonicalLoopbackHttpUrlSchema, url)).toBe(true);
+      expect(
+        Value.Check(NativeProviderMcpServerAddInputSchema, {
+          name: "agent-bus",
+          url,
+          ownerPluginId: "agent-bus",
+        })
+      ).toBe(true);
+    }
+    expect(
+      Value.Check(NativeProviderMcpServerAddInputSchema, {
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+      })
+    ).toBe(false);
+    for (const badUrl of [
+      "https://127.0.0.1:8096/mcp",
+      "http://example.com:8096/mcp",
+      "http://127.0.0.1/mcp",
+      "http://localhost:80/mcp",
+      "http://127.0.0.1:80/mcp",
+      "http://user:pass@127.0.0.1:8096/mcp",
+      "http://127.0.0.1:8096/mcp?token=1",
+      "http://127.0.0.1:8096/mcp#frag",
+    ]) {
+      expect(Value.Check(CanonicalLoopbackHttpUrlSchema, badUrl)).toBe(false);
+    }
+    expect(
+      Value.Check(NativeProviderMcpServerAddInputSchema, {
+        name: "--flag",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderMcpServerAddInputSchema, {
+        name: "agent.bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderMcpServerRemoveInputSchema, {
+        name: "agent.bus",
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeManagedMcpServerRecordSchema, {
+        name: "agent.bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderInventoryOptionsSchema, {
+        observeMcpServers: false,
+        relevantOwnerPluginIds: ["docs", "cognition"],
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(NativeProviderInventoryOptionsSchema, {
+        observeMcpServers: false,
+        relevantOwnerPluginIds: ["--bad"],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderMcpServerRemoveInputSchema, {
+        name: "agent-bus",
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(NativeProviderMcpServerRemoveInputSchema, {
+        name: "agent-bus",
+        scope: "project",
+      })
+    ).toBe(false);
   });
 
   it("exposes no app-server, configuration, or generic command methods", () => {
@@ -373,6 +581,8 @@ describe("native agent provider contract", () => {
       removeMarketplace: true,
       installPlugin: true,
       removePlugin: true,
+      addMcpServer: true,
+      removeMcpServer: true,
     };
     const claudeMethods: Readonly<Record<keyof ClaudeNativeAgentProviderSession, true>> = {
       ...codexMethods,

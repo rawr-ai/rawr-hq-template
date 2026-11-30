@@ -10,12 +10,14 @@ import {
   verificationFiles,
 } from "../../../../src/service/modules/providers/model/policy/native-state";
 import {
+  extractPluginHostMcpServers,
   sameSelectedContent,
   validateSelectedContent,
 } from "../../../../src/service/modules/providers/model/policy/selected-content";
 import {
   member,
   selectedContent,
+  selectedContentWithHostMcp,
   selectedContentWithMcp,
 } from "../../../support/modules/providers/fixture";
 
@@ -276,6 +278,7 @@ describe("selected provider content", () => {
       throw new Error("Expected the complete-set fixture");
     }
     const reordered: SelectedContent = Object.freeze({
+      hostMcpServers: selected.hostMcpServers,
       members: selected.members,
       marketplace: Object.freeze({
         source: selected.marketplace.source,
@@ -290,6 +293,245 @@ describe("selected provider content", () => {
       contentAuthority: selected.contentAuthority,
     });
     expect(sameSelectedContent(selected, reordered)).toBe(true);
+  });
+
+  it("extracts canonical loopback HTTP hostMcpServers solely from package.json rawr.pluginContent.hostMcpServers", () => {
+    const selected = selectedContentWithHostMcp(["agent-bus", "cognition", "docs"], {
+      "agent-bus": {
+        hostMcpServers: {
+          "z-ipv6": { type: "http", url: "http://[::1]:8098/mcp" },
+          "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" },
+          "local-host": { type: "http", url: "http://localhost:8097" },
+        },
+      },
+      cognition: {
+        packageJson: {
+          name: "@rawr-hq/plugin-cognition",
+          version: "0.0.0",
+          rawr: { kind: "agent", pluginContent: { version: 1 } },
+        },
+        claudePluginJson: { name: "cognition", provider: "claude", mcpServers: "./.mcp.json" },
+        mcpJson: {
+          mcpServers: {
+            "bundled-mcp": { type: "http", url: "http://127.0.0.1:8099/mcp" },
+          },
+        },
+      },
+    });
+    expect(validateSelectedContent(selected)).toEqual([]);
+    expect(selected.hostMcpServers).toEqual([
+      {
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      },
+      {
+        name: "local-host",
+        url: "http://localhost:8097/",
+        ownerPluginId: "agent-bus",
+      },
+      {
+        name: "z-ipv6",
+        url: "http://[::1]:8098/mcp",
+        ownerPluginId: "agent-bus",
+      },
+    ]);
+  });
+
+  it("rejects invalid package.json hostMcpServers shapes, port 80, non-loopback URLs, and manifest collisions", () => {
+    const encoder = new TextEncoder();
+    const validClaude = encoder.encode('{"name":"agent-bus","provider":"claude"}\n');
+    const validCodex = encoder.encode('{"name":"agent-bus","provider":"codex"}\n');
+
+    for (const badPackageJson of [
+      { rawr: { pluginContent: { hostMcpServers: [] } } },
+      {
+        rawr: {
+          pluginContent: {
+            hostMcpServers: { AgentBus: { type: "http", url: "http://127.0.0.1:8096/mcp" } },
+          },
+        },
+      },
+      {
+        rawr: {
+          pluginContent: {
+            hostMcpServers: { "agent.bus": { type: "http", url: "http://127.0.0.1:8096/mcp" } },
+          },
+        },
+      },
+      {
+        rawr: {
+          pluginContent: {
+            hostMcpServers: { "agent-bus": { type: "sse", url: "http://127.0.0.1:8096/mcp" } },
+          },
+        },
+      },
+      {
+        rawr: {
+          pluginContent: {
+            hostMcpServers: {
+              "agent-bus": {
+                type: "http",
+                url: "http://127.0.0.1:8096/mcp",
+                headers: {},
+              },
+            },
+          },
+        },
+      },
+      {
+        rawr: {
+          pluginContent: {
+            hostMcpServers: { "agent-bus": { type: "http", url: "http://localhost:80/mcp" } },
+          },
+        },
+      },
+      {
+        rawr: {
+          pluginContent: {
+            hostMcpServers: { "agent-bus": { type: "http", url: "http://127.0.0.1/mcp" } },
+          },
+        },
+      },
+      {
+        rawr: {
+          pluginContent: {
+            hostMcpServers: { "agent-bus": { type: "http", url: "https://mcp.example.com/mcp" } },
+          },
+        },
+      },
+    ]) {
+      expect(
+        extractPluginHostMcpServers({
+          pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+          packageJsonBytes: encoder.encode(JSON.stringify(badPackageJson)),
+          claudeManifestBytes: validClaude,
+          codexManifestBytes: validCodex,
+        }).ok
+      ).toBe(false);
+    }
+
+    const validPackage = encoder.encode(
+      JSON.stringify({
+        rawr: {
+          pluginContent: {
+            hostMcpServers: { "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" } },
+          },
+        },
+      })
+    );
+    expect(
+      extractPluginHostMcpServers({
+        pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+        packageJsonBytes: validPackage,
+        claudeManifestBytes: validClaude,
+        codexManifestBytes: validCodex,
+        mcpConfigBytes: encoder.encode(
+          JSON.stringify({
+            mcpServers: { "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" } },
+          })
+        ),
+      }).ok
+    ).toBe(false);
+    expect(
+      extractPluginHostMcpServers({
+        pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+        packageJsonBytes: validPackage,
+        claudeManifestBytes: encoder.encode(
+          JSON.stringify({
+            name: "agent-bus",
+            mcpServers: { "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" } },
+          })
+        ),
+        codexManifestBytes: validCodex,
+      }).ok
+    ).toBe(false);
+    expect(
+      extractPluginHostMcpServers({
+        pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+        packageJsonBytes: validPackage,
+        claudeManifestBytes: validClaude,
+        codexManifestBytes: encoder.encode(
+          JSON.stringify({
+            name: "agent-bus",
+            mcpServers: { "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" } },
+          })
+        ),
+      }).ok
+    ).toBe(false);
+    expect(
+      extractPluginHostMcpServers({
+        pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+        packageJsonBytes: validPackage,
+        claudeManifestBytes: validClaude,
+        codexManifestBytes: validCodex,
+        mcpConfigBytes: encoder.encode(
+          JSON.stringify({
+            mcpServers: { "agent-bus": { command: "node", args: ["server.js"] } },
+          })
+        ),
+      }).ok
+    ).toBe(false);
+    expect(
+      extractPluginHostMcpServers({
+        pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+        packageJsonBytes: validPackage,
+        claudeManifestBytes: validClaude,
+        codexManifestBytes: validCodex,
+        mcpConfigBytes: encoder.encode(
+          JSON.stringify({
+            mcpServers: { "agent-bus": { type: "http", url: "https://mcp.example.com/mcp" } },
+          })
+        ),
+      }).ok
+    ).toBe(false);
+    expect(
+      extractPluginHostMcpServers({
+        pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+        packageJsonBytes: validPackage,
+        claudeManifestBytes: encoder.encode(
+          JSON.stringify({
+            name: "agent-bus",
+            mcpServers: "./other.json",
+          })
+        ),
+        codexManifestBytes: validCodex,
+      }).ok
+    ).toBe(false);
+    expect(
+      extractPluginHostMcpServers({
+        pluginId: "agent-bus" as SelectedContent["members"][number]["pluginId"],
+        packageJsonBytes: validPackage,
+        claudeManifestBytes: validClaude,
+        codexManifestBytes: encoder.encode(
+          JSON.stringify({
+            name: "agent-bus",
+            mcpServers: null,
+          })
+        ),
+      }).ok
+    ).toBe(false);
+  });
+
+  it("rejects duplicate host MCP server names across selected plugins with DesiredContentInvalid", () => {
+    const duplicated = selectedContentWithHostMcp(["agent-bus", "docs"], {
+      "agent-bus": {
+        hostMcpServers: {
+          "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" },
+        },
+      },
+      docs: {
+        hostMcpServers: {
+          "agent-bus": { type: "http", url: "http://127.0.0.1:8097/mcp" },
+        },
+      },
+    });
+    expect(validateSelectedContent(duplicated)).toContainEqual(
+      expect.objectContaining({
+        code: "DesiredContentInvalid",
+        pluginId: "docs",
+      })
+    );
   });
 });
 

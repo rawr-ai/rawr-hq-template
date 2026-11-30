@@ -29,8 +29,9 @@ import type {
   SelectedContent,
   SelectedContentFile,
   SelectedContentMember,
+  SelectedHostMcpServer,
 } from "../dto/selected-content";
-import { providerIssue } from "./selected-content";
+import { parseCanonicalLoopbackHttpUrl, providerIssue } from "./selected-content";
 
 const MAX_OPERATIONS_PER_TARGET = MAX_CONFIRMED_NATIVE_OPERATIONS;
 
@@ -57,6 +58,14 @@ export interface NativePluginFileAssessment {
   readonly issues: readonly ProviderIssue[];
 }
 
+/** Pure assessment of one selected host-scoped HTTP MCP server against live inventory. */
+export interface NativeHostMcpAssessment {
+  readonly server: SelectedHostMcpServer;
+  readonly present: boolean;
+  readonly exact: boolean;
+  readonly replace: boolean;
+}
+
 interface NativeMemberAssessment {
   readonly member: SelectedContentMember;
   readonly selector: string;
@@ -71,6 +80,9 @@ interface NativeTargetAssessmentBase {
   readonly marketplaceExact: boolean;
   readonly marketplaceRefreshRequired: boolean;
   readonly members: readonly NativeMemberAssessment[];
+  readonly mcpServers: readonly NativeHostMcpAssessment[];
+  readonly selectedStaleMcpServers: readonly string[];
+  readonly omittedMcpServers: readonly string[];
   readonly facts: readonly VerificationFact[];
   readonly issues: readonly ProviderIssue[];
   readonly collision: boolean;
@@ -493,6 +505,212 @@ export function assessNativeTarget(
     }
   }
 
+  const mcpServers: NativeHostMcpAssessment[] = [];
+  const selectedStaleNames: string[] = [];
+  const omittedStaleNames: string[] = [];
+  if (target.provider === "antigravity") {
+    for (const desired of content.hostMcpServers) {
+      const ownerSelector = `${desired.ownerPluginId}@${identity}`;
+      pushRecordFact(
+        facts,
+        Object.freeze({
+          kind: "mcp-omitted",
+          pluginId: desired.ownerPluginId,
+          name: desired.name,
+          reason: "unsupported-provider",
+          subject: `${ownerSelector}:${desired.name}`,
+          detail: `Omitted host MCP server ${desired.name} (${desired.url}) on Antigravity (unsupported-provider).`,
+        })
+      );
+    }
+  } else {
+    const ledgerByName = new Map(
+      inventory.managedMcpServers.map((record) => [record.name, record] as const)
+    );
+    for (const desired of content.hostMcpServers) {
+      const liveMcp = inventory.mcpServers.find((entry) => entry.name === desired.name);
+      const ledgerEntry = ledgerByName.get(desired.name);
+      const isManaged =
+        ledgerEntry !== undefined &&
+        liveMcp !== undefined &&
+        liveMcp.transport === "http" &&
+        liveMcp.url === ledgerEntry.url;
+      if (liveMcp === undefined) {
+        needsMutation = true;
+        issues.push(
+          providerIssue(
+            "McpServerMissing",
+            `Host MCP server ${desired.name} is not configured.`,
+            desired.ownerPluginId
+          )
+        );
+        mcpServers.push(
+          Object.freeze({ server: desired, present: false, exact: false, replace: false })
+        );
+        continue;
+      }
+      if (
+        liveMcp.transport !== "http" ||
+        liveMcp.url === null ||
+        parseCanonicalLoopbackHttpUrl(liveMcp.url) === undefined
+      ) {
+        collision = true;
+        issues.push(
+          providerIssue(
+            "McpServerCollision",
+            `MCP server ${desired.name} uses a non-loopback or non-HTTP configuration.`,
+            desired.ownerPluginId
+          )
+        );
+        mcpServers.push(
+          Object.freeze({ server: desired, present: true, exact: false, replace: false })
+        );
+        continue;
+      }
+
+      if (liveMcp.url !== desired.url) {
+        if (!isManaged) {
+          collision = true;
+          issues.push(
+            providerIssue(
+              "McpServerCollision",
+              `MCP server ${desired.name} is configured with unmanaged URL ${liveMcp.url}.`,
+              desired.ownerPluginId
+            )
+          );
+          mcpServers.push(
+            Object.freeze({ server: desired, present: true, exact: false, replace: false })
+          );
+        } else {
+          needsMutation = true;
+          issues.push(
+            providerIssue(
+              "McpServerDrift",
+              `Host MCP server ${desired.name} points to ${liveMcp.url} instead of ${desired.url}.`,
+              desired.ownerPluginId
+            )
+          );
+          mcpServers.push(
+            Object.freeze({ server: desired, present: true, exact: false, replace: true })
+          );
+        }
+        continue;
+      }
+
+      if (liveMcp.enabled === false) {
+        if (!isManaged) {
+          collision = true;
+          issues.push(
+            providerIssue(
+              "McpServerCollision",
+              `MCP server ${desired.name} is disabled by unmanaged configuration.`,
+              desired.ownerPluginId
+            )
+          );
+          mcpServers.push(
+            Object.freeze({ server: desired, present: true, exact: false, replace: false })
+          );
+        } else {
+          needsMutation = true;
+          issues.push(
+            providerIssue(
+              "McpServerDisabled",
+              `Host MCP server ${desired.name} is disabled.`,
+              desired.ownerPluginId
+            )
+          );
+          mcpServers.push(
+            Object.freeze({ server: desired, present: true, exact: false, replace: true })
+          );
+        }
+        continue;
+      }
+
+      if (isManaged && ledgerEntry.ownerPluginId !== desired.ownerPluginId) {
+        needsMutation = true;
+        issues.push(
+          providerIssue(
+            "McpServerDrift",
+            `Host MCP server ${desired.name} ownership moved from ${ledgerEntry.ownerPluginId} to ${desired.ownerPluginId}.`,
+            desired.ownerPluginId
+          )
+        );
+        mcpServers.push(
+          Object.freeze({ server: desired, present: true, exact: false, replace: true })
+        );
+        continue;
+      }
+
+      pushFact(facts, "mcp-configured", desired.name, desired.url);
+      mcpServers.push(
+        Object.freeze({ server: desired, present: true, exact: true, replace: false })
+      );
+    }
+
+    const desiredMcpNames = new Set<string>(content.hostMcpServers.map((server) => server.name));
+    const selectedPluginIds = new Set<string>(content.members.map((member) => member.pluginId));
+    for (const record of inventory.managedMcpServers) {
+      if (desiredMcpNames.has(record.name) || !selectedPluginIds.has(record.ownerPluginId)) {
+        continue;
+      }
+      const ownerMember = content.members.find(
+        (member) => member.pluginId === record.ownerPluginId
+      );
+      const liveMcp = inventory.mcpServers.find((entry) => entry.name === record.name);
+      if (liveMcp !== undefined && (liveMcp.transport !== "http" || liveMcp.url !== record.url)) {
+        collision = true;
+        issues.push(
+          providerIssue(
+            "McpServerCollision",
+            `MCP server ${record.name} was modified outside Habitat and cannot be retired.`,
+            ownerMember?.pluginId
+          )
+        );
+        continue;
+      }
+      needsMutation = true;
+      selectedStaleNames.push(record.name);
+      issues.push(
+        providerIssue(
+          "OmittedMcpServerPresent",
+          `Managed host MCP server ${record.name} is no longer declared by selected plugin ${record.ownerPluginId}.`,
+          ownerMember?.pluginId
+        )
+      );
+    }
+
+    if (policy.retireOmitted) {
+      for (const record of inventory.managedMcpServers) {
+        if (desiredMcpNames.has(record.name) || selectedPluginIds.has(record.ownerPluginId)) {
+          continue;
+        }
+        const liveMcp = inventory.mcpServers.find((entry) => entry.name === record.name);
+        if (liveMcp !== undefined && (liveMcp.transport !== "http" || liveMcp.url !== record.url)) {
+          collision = true;
+          issues.push(
+            providerIssue(
+              "McpServerCollision",
+              `MCP server ${record.name} was modified outside Habitat and cannot be retired.`
+            )
+          );
+          continue;
+        }
+        needsMutation = true;
+        omittedStaleNames.push(record.name);
+        issues.push(
+          providerIssue(
+            "OmittedMcpServerPresent",
+            `Managed host MCP server ${record.name} belongs to an omitted plugin.`
+          )
+        );
+      }
+    }
+  }
+  const selectedStaleMcpServers = Object.freeze(selectedStaleNames.sort(compareText));
+  const candidateOmittedMcpServers = Object.freeze(omittedStaleNames.sort(compareText));
+
+  const staleMcpRemovals = [...selectedStaleMcpServers, ...candidateOmittedMcpServers];
+
   if (mutationIntent && !collision && !failed && needsMutation) {
     if (
       maximumPlannedOperations(
@@ -500,7 +718,9 @@ export function assessNativeTarget(
         marketplace !== undefined,
         marketplaceRefreshRequired,
         members,
-        policy.retireOmitted ? candidateOmitted : []
+        mcpServers,
+        policy.retireOmitted ? candidateOmitted : [],
+        staleMcpRemovals
       ) > MAX_OPERATIONS_PER_TARGET
     ) {
       failed = true;
@@ -517,7 +737,9 @@ export function assessNativeTarget(
       marketplace !== undefined,
       marketplaceRefreshRequired,
       members,
-      policy.retireOmitted ? candidateOmitted : []
+      mcpServers,
+      policy.retireOmitted ? candidateOmitted : [],
+      staleMcpRemovals
     );
     if (missing.length > 0) {
       failed = true;
@@ -539,6 +761,9 @@ export function assessNativeTarget(
     marketplaceExact,
     marketplaceRefreshRequired,
     members: Object.freeze(members),
+    mcpServers: Object.freeze(mcpServers),
+    selectedStaleMcpServers,
+    omittedMcpServers: candidateOmittedMcpServers,
     facts: Object.freeze(facts),
     issues: Object.freeze(issues.slice(0, MAX_PROVIDER_ISSUES)),
     collision,
@@ -559,6 +784,9 @@ export function unavailableNativeTarget(
     marketplacePresent: false,
     marketplaceRefreshRequired: false,
     members: Object.freeze([]),
+    mcpServers: Object.freeze([]),
+    selectedStaleMcpServers: Object.freeze([]),
+    omittedMcpServers: Object.freeze([]),
     facts: Object.freeze([]),
     issues: Object.freeze([providerIssue("TargetUnavailable", detail)]),
     collision: false,
@@ -732,7 +960,9 @@ function missingMutationCapabilities(
   marketplacePresent: boolean,
   marketplaceRefreshRequired: boolean,
   members: readonly NativeMemberAssessment[],
-  omittedSelectors: readonly string[]
+  mcpServers: readonly NativeHostMcpAssessment[],
+  omittedSelectors: readonly string[],
+  omittedMcpServers: readonly string[]
 ): readonly string[] {
   const required = new Set<string>();
   if (marketplaceRefreshRequired) required.add("marketplace-add");
@@ -752,7 +982,12 @@ function missingMutationCapabilities(
       required.add("plugin-enable");
     }
   }
+  for (const mcp of mcpServers) {
+    if (!mcp.exact) required.add("mcp-add");
+    if (mcp.replace) required.add("mcp-remove");
+  }
   if (omittedSelectors.length > 0) required.add("plugin-remove");
+  if (omittedMcpServers.length > 0) required.add("mcp-remove");
   const observed = new Set<string>(capabilities.capabilities);
   return Object.freeze(
     [...required].filter((capability) => !observed.has(capability)).sort(compareText)
@@ -764,7 +999,9 @@ function maximumPlannedOperations(
   marketplacePresent: boolean,
   marketplaceRefreshRequired: boolean,
   members: readonly NativeMemberAssessment[],
-  omittedSelectors: readonly string[]
+  mcpServers: readonly NativeHostMcpAssessment[],
+  omittedSelectors: readonly string[],
+  omittedMcpServers: readonly string[]
 ): number {
   let operations = marketplaceRefreshRequired ? (marketplacePresent ? 2 : 1) : 0;
   for (const member of members) {
@@ -777,7 +1014,11 @@ function maximumPlannedOperations(
       operations += 1;
     }
   }
-  return operations + omittedSelectors.length;
+  for (const mcp of mcpServers) {
+    if (mcp.replace) operations += 2;
+    else if (!mcp.exact) operations += 1;
+  }
+  return operations + omittedSelectors.length + omittedMcpServers.length;
 }
 
 function pushFact(
