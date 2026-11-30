@@ -17,6 +17,7 @@ import {
   NativeProviderPluginSelectorInputSchema,
   NativeProviderSessionInputSchema,
   projectAntigravityPluginBundle,
+  translateAgentMarkdown,
 } from "../contract";
 
 type Equal<Left, Right> =
@@ -383,8 +384,21 @@ describe("native agent provider contract", () => {
               mcpServers: {
                 loopback: { url: "http://127.0.0.1:8096/mcp" },
                 localhost: { url: "http://localhost:8096/mcp" },
+                localhostDot: { url: "https://localhost./mcp" },
+                subLocalhostDot: { url: "https://sub.localhost./mcp" },
                 ipv6loopback: { url: "http://[::1]:8096/mcp" },
+                ipv6MappedLoopback: { url: "https://[::ffff:127.0.0.1]/mcp" },
+                ipv6Unspecified: { url: "https://[::]/mcp" },
+                ipv6MappedZero: { url: "https://[::ffff:0:0]/mcp" },
                 linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+                authed: {
+                  type: "http",
+                  url: "https://${API_HOST:-api.example.com}/mcp",
+                  headers: {
+                    Authorization: "Bearer ${env:API_TOKEN}",
+                    "X-Workspace": "$WORKSPACE_ID",
+                  },
+                },
               },
             })
           ),
@@ -477,6 +491,33 @@ describe("native agent provider contract", () => {
     );
     expect(mcpJson).toEqual({
       mcpServers: {
+        authed: {
+          url: "https://${API_HOST}/mcp",
+          headers: {
+            Authorization: "Bearer ${API_TOKEN}",
+            "X-Workspace": "${WORKSPACE_ID}",
+          },
+          variables: [
+            {
+              name: "API_HOST",
+              title: "API_HOST",
+              description: "Required configuration variable API_HOST",
+            },
+            {
+              name: "API_TOKEN",
+              title: "API_TOKEN",
+              description: "Required configuration variable API_TOKEN",
+            },
+            {
+              name: "WORKSPACE_ID",
+              title: "WORKSPACE_ID",
+              description: "Required configuration variable API_TOKEN".replace(
+                "API_TOKEN",
+                "WORKSPACE_ID"
+              ),
+            },
+          ],
+        },
         linear: { url: "https://mcp.linear.app/mcp" },
       },
     });
@@ -485,7 +526,33 @@ describe("native agent provider contract", () => {
       projected.entries.find((entry) => entry.path === "agents/critic.md")!.bytes
     );
     expect(agentText).toBe(
-      "---\nname: critic\ndescription: |\n  Multi-line description\nmodel: pro\ntools:\n  - Bash\n  - Read\n  - Write\ncolor: red\nmainAgent: false\n---\n\n# Critic\n"
+      "---\nname: critic\ndescription: |\n  Multi-line description\nmodel: pro\ntools:\n  - run_command\n  - manage_task\n  - read_file\n  - write_file\ncolor: red\nsubagent: true\nmainAgent: false\n---\n\n# Critic\n"
+    );
+
+    expect(
+      translateAgentMarkdown("--- \nname: steward\nmodel: opus # tier comment\n--- \n# Steward\n")
+    ).toBe(
+      "---\nname: steward\nmodel: pro\ntools:\n  - read_file\n  - edit_file\n  - write_file\n  - run_command\n  - manage_task\n  - search_web\n  - invoke_subagent\nsubagent: true\nmainAgent: false\n---\n# Steward\n"
+    );
+
+    expect(
+      translateAgentMarkdown(
+        "---\nname: inline-comment\ntools: Read, Bash, TodoWrite, Task, AskUserQuestion # core tools\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: inline-comment\ntools:\n  - read_file\n  - run_command\n  - manage_task\n  - invoke_subagent\n  - ask_question\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    expect(
+      translateAgentMarkdown(
+        '---\nname: multiline-flow\ntools: [\n  Read, # read grant\n  "MultiEdit",\n  WebFetch,\n  BashOutput\n]\n---\nBody\n'
+      )
+    ).toBe(
+      "---\nname: multiline-flow\ntools:\n  - read_file\n  - edit_file\n  - search_web\n  - manage_task\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    expect(translateAgentMarkdown("---\nname: only-unmapped\ntools: TodoWrite\n---\nBody\n")).toBe(
+      "---\nname: only-unmapped\ntools:\n  - read_file\nsubagent: true\nmainAgent: false\n---\nBody\n"
     );
 
     const loopbackOnly = projectAntigravityPluginBundle({

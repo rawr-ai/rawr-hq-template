@@ -10,6 +10,46 @@ const ANTIGRAVITY_HOOK_EVENTS = new Set([
   "PostInvocation",
   "Stop",
 ]);
+const DEFAULT_OMITTED_ANTIGRAVITY_TOOLS = [
+  "read_file",
+  "edit_file",
+  "write_file",
+  "run_command",
+  "manage_task",
+  "search_web",
+  "invoke_subagent",
+] as const;
+const NATIVE_ANTIGRAVITY_TOOLS = new Set([
+  "read_file",
+  "edit_file",
+  "write_file",
+  "run_command",
+  "manage_task",
+  "search_web",
+  "invoke_subagent",
+  "ask_question",
+  "update_focus",
+  "update_steps",
+]);
+const CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  Read: ["read_file"],
+  Glob: ["read_file"],
+  Grep: ["read_file"],
+  LS: ["read_file"],
+  NotebookRead: ["read_file"],
+  Edit: ["edit_file"],
+  MultiEdit: ["edit_file"],
+  NotebookEdit: ["edit_file"],
+  Write: ["write_file"],
+  Bash: ["run_command", "manage_task"],
+  BashOutput: ["manage_task"],
+  KillShell: ["manage_task"],
+  WebSearch: ["search_web"],
+  WebFetch: ["search_web"],
+  Task: ["invoke_subagent"],
+  Agent: ["invoke_subagent"],
+  AskUserQuestion: ["ask_question"],
+};
 
 /** Describes one source file supplied to deterministic Antigravity bundle projection. */
 export interface AntigravityBundleInputEntry {
@@ -267,6 +307,18 @@ function buildPluginManifestJson(
   });
 }
 
+interface ProjectedMcpVariable {
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+}
+
+interface ProjectedMcpServer {
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly variables?: readonly ProjectedMcpVariable[];
+}
+
 function buildMcpConfigJson(
   bytes: Uint8Array
 ): Readonly<{ ok: true; bytes: Uint8Array | null }> | Readonly<{ ok: false; detail: string }> {
@@ -281,16 +333,53 @@ function buildMcpConfigJson(
     return invalid(".mcp.json mcpServers field must be a JSON object");
   }
 
-  const remoteServers: Record<string, { readonly url: string }> = {};
+  const remoteServers: Record<string, ProjectedMcpServer> = {};
   for (const key of Object.keys(serversRecord).sort(compareText)) {
     if (key.length === 0) continue;
     const config = asRecord(serversRecord[key]);
     if (config === null) continue;
     const candidateUrl = nonEmptyString(config.url) ?? nonEmptyString(config.serverUrl);
     if (candidateUrl === null) continue;
-    if (isRemoteHttpsUrl(candidateUrl)) {
-      remoteServers[key] = { url: candidateUrl };
+    const normalizedUrl = normalizeMcpPlaceholders(candidateUrl);
+    if (!isRemoteHttpsUrl(normalizedUrl)) continue;
+
+    let normalizedHeaders: Record<string, string> | undefined;
+    if (config.headers !== undefined) {
+      const headersRecord = asRecord(config.headers);
+      if (headersRecord === null) {
+        return invalid(`.mcp.json server ${key} headers field must be a JSON object`);
+      }
+      const collectedHeaders: Record<string, string> = {};
+      for (const headerName of Object.keys(headersRecord).sort(compareText)) {
+        if (headerName.length === 0) continue;
+        const headerValue = nonEmptyString(headersRecord[headerName]);
+        if (headerValue !== null) {
+          collectedHeaders[headerName] = normalizeMcpPlaceholders(headerValue);
+        }
+      }
+      if (Object.keys(collectedHeaders).length > 0) {
+        normalizedHeaders = collectedHeaders;
+      }
     }
+
+    const variableStrings = [
+      normalizedUrl,
+      ...(normalizedHeaders === undefined ? [] : Object.values(normalizedHeaders)),
+    ];
+    const variables = collectMcpVariables(variableStrings, config.variables);
+
+    const serverEntry: {
+      url: string;
+      headers?: Readonly<Record<string, string>>;
+      variables?: readonly ProjectedMcpVariable[];
+    } = { url: normalizedUrl };
+    if (normalizedHeaders !== undefined) {
+      serverEntry.headers = normalizedHeaders;
+    }
+    if (variables.length > 0) {
+      serverEntry.variables = variables;
+    }
+    remoteServers[key] = serverEntry;
   }
 
   if (Object.keys(remoteServers).length === 0) {
@@ -301,6 +390,54 @@ function buildMcpConfigJson(
     ok: true,
     bytes: utf8Encoder.encode(`${JSON.stringify({ mcpServers: remoteServers }, null, 2)}\n`),
   });
+}
+
+function normalizeMcpPlaceholders(value: string): string {
+  return value
+    .replace(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/gu, "${$1}")
+    .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):?-[^}]*\}/gu, "${$1}")
+    .replace(/(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)/gu, "${$1}");
+}
+
+function collectMcpVariables(
+  texts: readonly string[],
+  rawVariables: unknown
+): readonly ProjectedMcpVariable[] {
+  const names = new Set<string>();
+  const pattern = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
+  for (const text of texts) {
+    for (const match of text.matchAll(pattern)) {
+      const varName = match[1];
+      if (varName !== undefined && varName.length > 0) {
+        names.add(varName);
+      }
+    }
+  }
+  if (names.size === 0) return Object.freeze([]);
+
+  const declaredMetadata = new Map<string, Readonly<{ title?: string; description?: string }>>();
+  if (Array.isArray(rawVariables)) {
+    for (const item of rawVariables) {
+      const record = asRecord(item);
+      if (record === null) continue;
+      const itemName = nonEmptyString(record.name);
+      if (itemName === null) continue;
+      const title = nonEmptyString(record.title) ?? undefined;
+      const description = nonEmptyString(record.description) ?? undefined;
+      declaredMetadata.set(itemName, Object.freeze({ title, description }));
+    }
+  }
+
+  return Object.freeze(
+    [...names].sort(compareText).map((name) => {
+      const existing = declaredMetadata.get(name);
+      return Object.freeze({
+        name,
+        title: existing?.title ?? name,
+        description: existing?.description ?? `Required configuration variable ${name}`,
+      });
+    })
+  );
 }
 
 function shouldKeepNativeAntigravityHooks(
@@ -361,22 +498,31 @@ function containsAsyncRewake(value: unknown): boolean {
  */
 export function translateAgentMarkdown(markdown: string): string {
   const normalized = markdown.replace(/\r\n/gu, "\n");
-  if (!normalized.startsWith("---\n")) {
-    return normalized;
-  }
-  const closingIndex = normalized.indexOf("\n---", 4);
-  if (closingIndex === -1) {
-    return normalized;
-  }
-  const afterClosing = normalized.slice(closingIndex + 4);
-  if (afterClosing !== "" && !afterClosing.startsWith("\n")) {
+  const allLines = normalized.split("\n");
+  const firstLine = allLines[0];
+  if (firstLine === undefined || !/^---[ \t]*$/u.test(firstLine)) {
     return normalized;
   }
 
-  const frontmatter = normalized.slice(4, closingIndex);
-  const lines = frontmatter.split("\n");
+  let closingLineIndex = -1;
+  for (let lineIndex = 1; lineIndex < allLines.length; lineIndex += 1) {
+    if (/^---[ \t]*$/u.test(allLines[lineIndex]!)) {
+      closingLineIndex = lineIndex;
+      break;
+    }
+  }
+  if (closingLineIndex === -1) {
+    return normalized;
+  }
+
+  const lines = allLines.slice(1, closingLineIndex);
+  const remainingLines = allLines.slice(closingLineIndex + 1);
+  const afterClosing = remainingLines.length === 0 ? "" : `\n${remainingLines.join("\n")}`;
+
   const outLines: string[] = [];
+  let hasSubagent = false;
   let hasMainAgent = false;
+  let hasTools = false;
 
   let index = 0;
   while (index < lines.length) {
@@ -390,58 +536,62 @@ export function translateAgentMarkdown(markdown: string): string {
 
     const key = keyMatch[1]!;
     const rawValue = (keyMatch[2] ?? "").trim();
+    const commentStrippedValue = stripUnquotedYamlComment(rawValue);
+
+    if (key === "subagent") {
+      hasSubagent = true;
+      outLines.push(`subagent: ${stripYamlQuotes(commentStrippedValue)}`);
+      index += 1;
+      continue;
+    }
 
     if (key === "mainAgent") {
       hasMainAgent = true;
-      outLines.push(line);
+      outLines.push(`mainAgent: ${stripYamlQuotes(commentStrippedValue)}`);
       index += 1;
       continue;
     }
 
     if (key === "model") {
-      const unquoted = stripYamlQuotes(rawValue);
+      const unquoted = stripYamlQuotes(commentStrippedValue);
       outLines.push(`model: ${mapAntigravityModel(unquoted)}`);
       index += 1;
       continue;
     }
 
     if (key === "tools") {
-      if (rawValue === "") {
+      hasTools = true;
+      if (commentStrippedValue === "") {
         const blockItems: string[] = [];
         let cursor = index + 1;
         while (cursor < lines.length) {
           const candidate = lines[cursor]!;
           if (/^[A-Za-z_][A-Za-z0-9_-]*:/u.test(candidate)) break;
-          const itemMatch = /^\s*-\s*(.+?)\s*$/u.exec(candidate);
+          const strippedCandidate = stripUnquotedYamlComment(candidate);
+          const itemMatch = /^\s*-\s*(.+?)\s*$/u.exec(strippedCandidate);
           if (itemMatch !== null) {
             const cleaned = stripYamlQuotes(itemMatch[1]!);
             if (cleaned.length > 0) blockItems.push(cleaned);
           }
           cursor += 1;
         }
-        emitToolsYaml(outLines, blockItems);
+        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(blockItems));
         index = cursor;
         continue;
       }
 
-      if (rawValue.startsWith("[") && rawValue.endsWith("]")) {
-        const inner = rawValue.slice(1, -1).trim();
-        const items =
-          inner === ""
-            ? []
-            : splitCommaRespectingQuotes(inner)
-                .map(stripYamlQuotes)
-                .filter((item) => item.length > 0);
-        emitToolsYaml(outLines, items);
-        index += 1;
+      if (commentStrippedValue.startsWith("[")) {
+        const flowResult = collectFlowSequenceItems(lines, index, commentStrippedValue);
+        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(flowResult.items));
+        index = flowResult.nextIndex;
         continue;
       }
 
-      if (!rawValue.startsWith("|") && !rawValue.startsWith(">")) {
-        const items = splitCommaRespectingQuotes(rawValue)
+      if (!commentStrippedValue.startsWith("|") && !commentStrippedValue.startsWith(">")) {
+        const items = splitCommaRespectingQuotes(commentStrippedValue)
           .map(stripYamlQuotes)
           .filter((item) => item.length > 0);
-        emitToolsYaml(outLines, items);
+        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(items));
         index += 1;
         continue;
       }
@@ -451,11 +601,133 @@ export function translateAgentMarkdown(markdown: string): string {
     index += 1;
   }
 
+  if (!hasTools) {
+    emitToolsYaml(outLines, DEFAULT_OMITTED_ANTIGRAVITY_TOOLS);
+  }
+  if (!hasSubagent) {
+    outLines.push("subagent: true");
+  }
   if (!hasMainAgent) {
     outLines.push("mainAgent: false");
   }
 
   return `---\n${outLines.join("\n")}\n---${afterClosing}`;
+}
+
+function collectFlowSequenceItems(
+  lines: readonly string[],
+  startIndex: number,
+  initialValue: string
+): Readonly<{ items: readonly string[]; nextIndex: number }> {
+  const firstSegment = initialValue.slice(1);
+  const firstClose = findUnquotedClosingBracket(firstSegment);
+  if (firstClose !== -1) {
+    const inner = firstSegment.slice(0, firstClose).trim();
+    return Object.freeze({
+      items: parseFlowInnerItems(inner),
+      nextIndex: startIndex + 1,
+    });
+  }
+
+  const segments: string[] = [firstSegment];
+  let cursor = startIndex + 1;
+  while (cursor < lines.length) {
+    const stripped = stripUnquotedYamlComment(lines[cursor]!);
+    const closeIndex = findUnquotedClosingBracket(stripped);
+    if (closeIndex !== -1) {
+      segments.push(stripped.slice(0, closeIndex));
+      return Object.freeze({
+        items: parseFlowInnerItems(segments.join(" ").trim()),
+        nextIndex: cursor + 1,
+      });
+    }
+    segments.push(stripped);
+    cursor += 1;
+  }
+
+  return Object.freeze({
+    items: parseFlowInnerItems(segments.join(" ").trim()),
+    nextIndex: cursor,
+  });
+}
+
+function parseFlowInnerItems(inner: string): readonly string[] {
+  if (inner === "") return Object.freeze([]);
+  return Object.freeze(
+    splitCommaRespectingQuotes(inner)
+      .map(stripYamlQuotes)
+      .filter((item) => item.length > 0)
+  );
+}
+
+function findUnquotedClosingBracket(input: string): number {
+  let quote: '"' | "'" | null = null;
+  for (let index = 0; index < input.length; index += 1) {
+    const ch = input[index]!;
+    if (quote !== null) {
+      if (ch === quote && input[index - 1] !== "\\") {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "]") return index;
+  }
+  return -1;
+}
+
+function stripUnquotedYamlComment(input: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let index = 0; index < input.length; index += 1) {
+    const ch = input[index]!;
+    if (quote !== null) {
+      if (ch === quote && input[index - 1] !== "\\") {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (index === 0 || input[index - 1] === " " || input[index - 1] === "\t")) {
+      return input.slice(0, index).trim();
+    }
+  }
+  return input.trim();
+}
+
+function mapClaudeToolsToAntigravity(rawItems: readonly string[]): readonly string[] {
+  if (rawItems.length === 0) return Object.freeze([]);
+  const mapped: string[] = [];
+  const seen = new Set<string>();
+  const addTool = (tool: string): void => {
+    if (!seen.has(tool)) {
+      seen.add(tool);
+      mapped.push(tool);
+    }
+  };
+
+  for (const rawItem of rawItems) {
+    const trimmed = rawItem.trim();
+    if (trimmed.length === 0) continue;
+    if (NATIVE_ANTIGRAVITY_TOOLS.has(trimmed)) {
+      addTool(trimmed);
+      continue;
+    }
+    const targets = CLAUDE_TO_ANTIGRAVITY_TOOLS[trimmed];
+    if (targets !== undefined) {
+      for (const target of targets) addTool(target);
+    }
+  }
+
+  if (mapped.length === 0) {
+    return Object.freeze(["read_file"]);
+  }
+  return Object.freeze(mapped);
 }
 
 function emitToolsYaml(outLines: string[], items: readonly string[]): void {
@@ -588,13 +860,16 @@ function isRemoteHttpsUrl(candidate: string): boolean {
     return false;
   }
   if (parsed.protocol !== "https:") return false;
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/u, "");
   if (
     host === "" ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host === "::1" ||
     host === "[::1]" ||
+    host === "[::]" ||
+    host === "[::ffff:0:0]" ||
+    /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/u.test(host) ||
     host === "0.0.0.0" ||
     /^127(?:\.\d{1,3}){3}$/u.test(host)
   ) {

@@ -16,12 +16,16 @@
 
 ## Boundaries
 
-- Treat `agy plugin list --json` and staged marketplace catalogs as live
-  provider state; do not write sidecars or provenance files inside installed
+- Treat `agy plugin list --json`, staged marketplace catalogs, and the
+  provider-owned `<geminiRoot>/config/.habitat-plugin-ledger.json` (verified
+  against live installed `<pluginRoot>/plugin.json` SHA-256 digests) as live
+  provider state; never write sidecars or provenance files inside installed
   plugin directories.
-- Own `agy` command arguments, home/cwd containment, deterministic bundle
-  projection, `agy plugin validate --strict --json` admission, protocol
-  decoding, and serialized native mutations only.
+- Consume the shared pure bundle projection (`../../antigravity-projection.ts`)
+  at the neutral resource root, and own `agy` command arguments, home/cwd and
+  ancestor-`.agents` isolation, `agy plugin validate --strict --json`
+  admission, `.habitat-plugin-ledger.json` maintenance, protocol decoding, and
+  serialized native mutations only.
 - Report canonical provider observations and typed failures through the parent
   contract.
 

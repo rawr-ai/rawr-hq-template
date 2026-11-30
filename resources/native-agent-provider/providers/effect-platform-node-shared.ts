@@ -112,8 +112,17 @@ export function acquireEffectPlatformNodeProvider(
     const paths = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const home = yield* requireCanonicalDirectory(fs, paths, provider, "acquire", input.home);
-    const geminiRoot =
-      provider === "antigravity" ? antigravityHomeLayout(paths, home).geminiRoot : home;
+    const antigravityLayout =
+      provider === "antigravity" ? antigravityHomeLayout(paths, home) : null;
+    if (antigravityLayout !== null) {
+      yield* requireNoAncestorAgentsDirectory(
+        fs,
+        paths,
+        "acquire",
+        antigravityLayout.agyProcessHome
+      );
+    }
+    const geminiRoot = antigravityLayout !== null ? antigravityLayout.geminiRoot : home;
     const semaphore = processSemaphore(provider, home);
 
     const serialized: EffectPlatformNodeProviderKernel["serialized"] = (operation, effect) =>
@@ -421,14 +430,51 @@ function prepareAntigravityGeminiRoot(
   operation: NativeAgentProviderOperation,
   home: string
 ): Effect.Effect<string, NativeAgentProviderFailure> {
-  const { geminiRoot } = antigravityHomeLayout(paths, home);
-  if (geminiRoot === home) return Effect.succeed(geminiRoot);
-  return fs
-    .makeDirectory(geminiRoot, { recursive: true })
-    .pipe(
-      mapPlatform("antigravity", operation, geminiRoot, "not-started"),
-      Effect.andThen(requireCanonicalDirectory(fs, paths, "antigravity", operation, geminiRoot))
-    );
+  const { agyProcessHome, geminiRoot } = antigravityHomeLayout(paths, home);
+  return requireNoAncestorAgentsDirectory(fs, paths, operation, agyProcessHome).pipe(
+    Effect.andThen(
+      geminiRoot === home
+        ? Effect.succeed(geminiRoot)
+        : fs
+            .makeDirectory(geminiRoot, { recursive: true })
+            .pipe(
+              mapPlatform("antigravity", operation, geminiRoot, "not-started"),
+              Effect.andThen(
+                requireCanonicalDirectory(fs, paths, "antigravity", operation, geminiRoot)
+              )
+            )
+    )
+  );
+}
+
+function requireNoAncestorAgentsDirectory(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  operation: NativeAgentProviderOperation,
+  agyProcessHome: string
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    let current = paths.dirname(agyProcessHome);
+    while (true) {
+      const candidate = paths.join(current, ".agents");
+      const hasAgents = yield* fs
+        .exists(candidate)
+        .pipe(mapPlatform("antigravity", operation, candidate, "not-started"));
+      if (hasAgents) {
+        return yield* fail(
+          "antigravity",
+          operation,
+          "InvalidInput",
+          "not-started",
+          agyProcessHome,
+          "Disposable Antigravity home cannot reside beneath an ancestor .agents directory"
+        );
+      }
+      const parent = paths.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  });
 }
 
 function spawnBoundedCommand(

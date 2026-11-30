@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NodeServices } from "@effect/platform-node";
 import type {
   AntigravityBundleInputEntry,
@@ -41,7 +42,9 @@ import {
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const utf8Encoder = new TextEncoder();
+const PLUGIN_LEDGER_FILENAME = ".habitat-plugin-ledger.json";
 const MAX_MARKETPLACE_MANIFEST_BYTES = 2 * 1_024 * 1_024;
+const MAX_PLUGIN_LEDGER_BYTES = 2 * 1_024 * 1_024;
 const MAX_PLUGIN_JSON_BYTES = 1_024 * 1_024;
 
 const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
@@ -53,6 +56,26 @@ const MarketplaceNameSchema = Type.String({
   pattern: "^[a-z0-9][a-z0-9_-]*$",
   maxLength: 128,
 });
+const Sha256HexSchema = Type.String({
+  pattern: "^[0-9a-f]{64}$",
+});
+
+const PluginLedgerEntrySchema = Type.Object(
+  {
+    name: PluginNameSchema,
+    marketplaceIdentity: MarketplaceNameSchema,
+    installedPluginJsonSha256: Sha256HexSchema,
+  },
+  { additionalProperties: false }
+);
+
+const PluginLedgerSchema = Type.Object(
+  {
+    schemaVersion: Type.Literal(1),
+    plugins: Type.Array(PluginLedgerEntrySchema, { maxItems: 4_096 }),
+  },
+  { additionalProperties: false }
+);
 
 const AntigravityPluginListSchema = Type.Array(
   Type.Object(
@@ -138,6 +161,7 @@ const CodexSourceMarketplaceSchema = Type.Object(
 );
 
 type AntigravityPluginList = Static<typeof AntigravityPluginListSchema>;
+type PluginLedgerEntry = Static<typeof PluginLedgerEntrySchema>;
 
 interface StagedMarketplaceRecord {
   readonly identity: string;
@@ -296,19 +320,7 @@ export function makeAntigravityEffectPlatformNodeProvider(
               kernel.serialized(
                 "plugin-remove",
                 requirePluginSelectorInput("antigravity", "plugin-remove", request).pipe(
-                  Effect.flatMap((selector) => {
-                    const parsed = splitSelector(selector, "plugin-remove");
-                    return parsed === null
-                      ? Effect.fail(
-                          providerFailure(
-                            "plugin-remove",
-                            "InvalidInput",
-                            "not-started",
-                            "Plugin selector is not canonical"
-                          )
-                        )
-                      : kernel.mutation("plugin-remove", ["plugin", "uninstall", parsed.name]);
-                  })
+                  Effect.flatMap((selector) => removeInstalledPlugin(kernel, selector))
                 )
               ),
           });
@@ -342,6 +354,8 @@ function antigravityInventory(
       pluginOutput.stdout
     );
     const stagedMarketplaces = yield* readStagedMarketplaces(kernel);
+    const pluginLedger = yield* readPluginLedger(kernel, "inventory", "command-returned");
+    const ledgerByName = new Map(pluginLedger.map((entry) => [entry.name, entry] as const));
     const marketplaces: readonly NativeProviderMarketplaceObservation[] = stagedMarketplaces.map(
       (entry) =>
         Object.freeze({
@@ -352,7 +366,7 @@ function antigravityInventory(
     );
     const plugins = yield* Effect.forEach(
       pluginRecord,
-      (entry) => normalizePlugin(kernel, stagedMarketplaces, entry),
+      (entry) => normalizePlugin(kernel, ledgerByName, entry),
       { concurrency: 1 }
     );
     yield* requireUniqueInventory(marketplaces, plugins);
@@ -473,7 +487,7 @@ function readStagedMarketplaces(
 
 function normalizePlugin(
   kernel: EffectPlatformNodeProviderKernel,
-  stagedMarketplaces: readonly StagedMarketplaceRecord[],
+  pluginLedgerByName: ReadonlyMap<string, PluginLedgerEntry>,
   entry: AntigravityPluginList[number]
 ): Effect.Effect<NativeProviderPluginObservation, NativeAgentProviderFailure> {
   return Effect.gen(function* () {
@@ -493,35 +507,13 @@ function normalizePlugin(
     if (source === "claude-code" || source === "gemini-cli") {
       marketplaceIdentity = `imported-${source}`;
     } else if (source === "antigravity") {
-      const installedPluginManifest = yield* inspectInstalledPluginManifest(
-        kernel,
-        entry.path ?? null
-      );
-      const candidates = stagedMarketplaces.filter((marketplace) => {
-        if (!marketplace.plugins.includes(entry.name)) return false;
-        if (
-          installedPluginManifest.repositoryUrl !== null &&
-          marketplace.source !== null &&
-          marketplace.source.kind === "git"
-        ) {
-          return marketplace.source.repositoryUrl === installedPluginManifest.repositoryUrl;
-        }
-        return true;
-      });
-      const narrowed =
-        candidates.length > 1 && installedPluginManifest.rawText !== null
-          ? yield* Effect.filter(candidates, (marketplace) =>
-              stagedPluginManifestEquals(
-                kernel,
-                marketplace.installedRoot,
-                entry.name,
-                installedPluginManifest.rawText!
-              )
-            )
-          : candidates;
+      const ledgerEntry = pluginLedgerByName.get(entry.name);
+      const livePluginJsonSha256 = yield* readInstalledPluginJsonSha256(kernel, entry.path ?? null);
       marketplaceIdentity =
-        narrowed.length === 1 && narrowed[0] !== undefined
-          ? narrowed[0].identity
+        ledgerEntry !== undefined &&
+        livePluginJsonSha256 !== null &&
+        livePluginJsonSha256 === ledgerEntry.installedPluginJsonSha256
+          ? ledgerEntry.marketplaceIdentity
           : "antigravity-marketplace";
     } else if (source === null || source === "") {
       marketplaceIdentity = "unmanaged-local";
@@ -549,19 +541,18 @@ function normalizePlugin(
   });
 }
 
-function inspectInstalledPluginManifest(
+function readInstalledPluginJsonSha256(
   kernel: EffectPlatformNodeProviderKernel,
   pluginRootCandidate: string | null
-): Effect.Effect<Readonly<{ rawText: string | null; repositoryUrl: string | null }>, never> {
-  const empty = Object.freeze({ rawText: null, repositoryUrl: null });
+): Effect.Effect<string | null, never> {
   if (
     pluginRootCandidate === null ||
     !isContained(kernel.paths, kernel.home, pluginRootCandidate)
   ) {
-    return Effect.succeed(empty);
+    return Effect.succeed(null);
   }
   const manifestPath = kernel.paths.join(pluginRootCandidate, "plugin.json");
-  return readBoundedRegularUtf8File(
+  return readBoundedRegularBytes(
     kernel,
     "inventory",
     kernel.home,
@@ -569,56 +560,149 @@ function inspectInstalledPluginManifest(
     MAX_PLUGIN_JSON_BYTES,
     "command-returned"
   ).pipe(
-    Effect.flatMap((raw) =>
-      Effect.try({
-        try: () => {
-          const parsed: unknown = JSON.parse(raw);
-          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-            return Object.freeze({ rawText: raw, repositoryUrl: null });
-          }
-          const record = parsed as Readonly<Record<string, unknown>>;
-          const repo = record.repository;
-          if (typeof repo === "string" && repo.length > 0) {
-            return Object.freeze({ rawText: raw, repositoryUrl: repo });
-          }
-          if (typeof repo === "object" && repo !== null && !Array.isArray(repo)) {
-            const url = (repo as Readonly<Record<string, unknown>>).url;
-            if (typeof url === "string" && url.length > 0) {
-              return Object.freeze({ rawText: raw, repositoryUrl: url });
-            }
-          }
-          return Object.freeze({ rawText: raw, repositoryUrl: null });
-        },
-        catch: () => Object.freeze({ rawText: raw, repositoryUrl: null }),
-      })
-    ),
-    Effect.catch(() => Effect.succeed(empty))
+    Effect.map((bytes) => sha256Hex(bytes)),
+    Effect.catch(() => Effect.succeed(null))
   );
 }
 
-function stagedPluginManifestEquals(
+function readPluginLedger(
   kernel: EffectPlatformNodeProviderKernel,
-  marketplaceInstalledRoot: string,
-  pluginName: string,
-  installedRawText: string
-): Effect.Effect<boolean, never> {
-  const stagedManifestPath = kernel.paths.join(
-    marketplaceInstalledRoot,
-    "plugins",
-    pluginName,
-    "plugin.json"
+  operation: NativeAgentProviderOperation,
+  phase: NativeProviderCommandPhase
+): Effect.Effect<readonly PluginLedgerEntry[], NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const ledgerPath = kernel.paths.join(kernel.geminiRoot, "config", PLUGIN_LEDGER_FILENAME);
+    const exists = yield* kernel.fs.exists(ledgerPath).pipe(mapFs(operation, ledgerPath, phase));
+    if (!exists) return Object.freeze([]);
+    const rawText = yield* readBoundedRegularUtf8File(
+      kernel,
+      operation,
+      kernel.home,
+      ledgerPath,
+      MAX_PLUGIN_LEDGER_BYTES,
+      phase
+    );
+    const decoded = yield* decodeJsonWithPhase(operation, PluginLedgerSchema, rawText, phase);
+    if (new Set(decoded.plugins.map((entry) => entry.name)).size !== decoded.plugins.length) {
+      return yield* Effect.fail(
+        providerFailure(
+          operation,
+          "ProtocolFailed",
+          phase,
+          "Antigravity plugin ledger contains duplicate plugin names",
+          ledgerPath
+        )
+      );
+    }
+    return Object.freeze(decoded.plugins.map((entry) => Object.freeze({ ...entry })));
+  });
+}
+
+function writePluginLedger(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation,
+  entries: readonly PluginLedgerEntry[]
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const configDir = kernel.paths.join(kernel.geminiRoot, "config");
+    yield* kernel.fs
+      .makeDirectory(configDir, { recursive: true })
+      .pipe(mapFs(operation, configDir, "command-returned"));
+    const verifiedConfigDir = yield* kernel.requireLocalDirectory(operation, configDir);
+    if (!isContained(kernel.paths, kernel.home, verifiedConfigDir)) {
+      return yield* Effect.fail(
+        providerFailure(
+          operation,
+          "Aliased",
+          "command-returned",
+          "Antigravity config directory escaped the explicit provider home",
+          verifiedConfigDir
+        )
+      );
+    }
+
+    const sorted = [...entries].sort((left, right) => compareText(left.name, right.name));
+    const payload = utf8Encoder.encode(
+      `${JSON.stringify({ schemaVersion: 1, plugins: sorted }, null, 2)}\n`
+    );
+    const tempName = `${PLUGIN_LEDGER_FILENAME}.tmp-${process.pid}-${Date.now()}-${Math.random()
+      .toString(16)
+      .slice(2, 10)}`;
+    const tempPath = kernel.paths.join(verifiedConfigDir, tempName);
+    const targetPath = kernel.paths.join(verifiedConfigDir, PLUGIN_LEDGER_FILENAME);
+
+    return yield* Effect.acquireUseRelease(
+      kernel.fs
+        .writeFile(tempPath, payload)
+        .pipe(mapFs(operation, tempPath, "command-returned"), Effect.as(tempPath)),
+      () =>
+        kernel.fs
+          .chmod(tempPath, 0o644)
+          .pipe(
+            mapFs(operation, tempPath, "command-returned"),
+            Effect.andThen(
+              kernel.fs
+                .rename(tempPath, targetPath)
+                .pipe(mapFs(operation, targetPath, "command-returned"))
+            )
+          ),
+      (createdTemp) => kernel.fs.remove(createdTemp, { force: true }).pipe(Effect.ignore)
+    );
+  });
+}
+
+function readLivePluginNamesBestEffort(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation
+): Effect.Effect<ReadonlySet<string> | null, never> {
+  return kernel.run(operation, ["plugin", "list", "--json"]).pipe(
+    Effect.flatMap((output) =>
+      decodeProviderJson("antigravity", operation, AntigravityPluginListSchema, output.stdout)
+    ),
+    Effect.map((list): ReadonlySet<string> => new Set(list.map((entry) => entry.name))),
+    Effect.catch(() => Effect.succeed(null))
   );
-  return readBoundedRegularUtf8File(
-    kernel,
-    "inventory",
-    kernel.home,
-    stagedManifestPath,
-    MAX_PLUGIN_JSON_BYTES,
-    "command-returned"
-  ).pipe(
-    Effect.map((stagedRaw) => stagedRaw === installedRawText),
-    Effect.catch(() => Effect.succeed(false))
-  );
+}
+
+function upsertPluginLedgerEntry(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation,
+  nextEntry: PluginLedgerEntry
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const existing = yield* readPluginLedger(kernel, operation, "command-returned");
+    const liveNames = yield* readLivePluginNamesBestEffort(kernel, operation);
+    const byName = new Map<string, PluginLedgerEntry>();
+    for (const entry of existing) {
+      if (liveNames === null || liveNames.has(entry.name)) {
+        byName.set(entry.name, entry);
+      }
+    }
+    byName.set(nextEntry.name, Object.freeze({ ...nextEntry }));
+    yield* writePluginLedger(kernel, operation, [...byName.values()]);
+  });
+}
+
+function deletePluginLedgerEntry(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation,
+  removedName: string,
+  preobservedLiveNames?: ReadonlySet<string> | null
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const existing = yield* readPluginLedger(kernel, operation, "command-returned");
+    const liveNames =
+      preobservedLiveNames === undefined
+        ? yield* readLivePluginNamesBestEffort(kernel, operation)
+        : preobservedLiveNames;
+    const retained = existing.filter(
+      (entry) => entry.name !== removedName && (liveNames === null || liveNames.has(entry.name))
+    );
+    if (retained.length === existing.length && existing.every((e, i) => e === retained[i])) {
+      return;
+    }
+    yield* writePluginLedger(kernel, operation, retained);
+  });
 }
 
 function stageAntigravityMarketplace(
@@ -1235,18 +1319,76 @@ function installStagedPlugin(
       "plugin-install",
       stagedPluginDir
     );
-    return yield* kernel.mutation("plugin-install", ["plugin", "install", verifiedPluginDir]);
+    const stagedManifestPath = kernel.paths.join(verifiedPluginDir, "plugin.json");
+    const stagedManifestBytes = yield* readBoundedRegularBytes(
+      kernel,
+      "plugin-install",
+      verifiedPluginDir,
+      stagedManifestPath,
+      MAX_PLUGIN_JSON_BYTES,
+      "not-started"
+    );
+    const installedPluginJsonSha256 = sha256Hex(stagedManifestBytes);
+    const result = yield* kernel.mutation("plugin-install", [
+      "plugin",
+      "install",
+      verifiedPluginDir,
+    ]);
+    yield* upsertPluginLedgerEntry(kernel, "plugin-install", {
+      name: parsed.name,
+      marketplaceIdentity: parsed.marketplaceIdentity,
+      installedPluginJsonSha256,
+    });
+    return result;
   });
 }
 
-function readBoundedRegularUtf8File(
+function removeInstalledPlugin(
+  kernel: EffectPlatformNodeProviderKernel,
+  selector: string
+): Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const parsed = splitSelector(selector, "plugin-remove");
+    if (parsed === null) {
+      return yield* Effect.fail(
+        providerFailure(
+          "plugin-remove",
+          "InvalidInput",
+          "not-started",
+          "Plugin selector is not canonical"
+        )
+      );
+    }
+    const result = yield* kernel
+      .mutation("plugin-remove", ["plugin", "uninstall", parsed.name])
+      .pipe(
+        Effect.tapError((error) =>
+          error.commandPhase === "command-returned"
+            ? readLivePluginNamesBestEffort(kernel, "plugin-remove").pipe(
+                Effect.flatMap((liveNames) =>
+                  liveNames !== null && !liveNames.has(parsed.name)
+                    ? deletePluginLedgerEntry(kernel, "plugin-remove", parsed.name, liveNames).pipe(
+                        Effect.ignore
+                      )
+                    : Effect.void
+                )
+              )
+            : Effect.void
+        )
+      );
+    yield* deletePluginLedgerEntry(kernel, "plugin-remove", parsed.name);
+    return result;
+  });
+}
+
+function readBoundedRegularBytes(
   kernel: EffectPlatformNodeProviderKernel,
   operation: NativeAgentProviderOperation,
   containmentRoot: string,
   candidatePath: string,
   maxBytes: number,
   phase: NativeProviderCommandPhase
-): Effect.Effect<string, NativeAgentProviderFailure> {
+): Effect.Effect<Uint8Array, NativeAgentProviderFailure> {
   return Effect.gen(function* () {
     if (!isContained(kernel.paths, containmentRoot, candidatePath)) {
       return yield* Effect.fail(
@@ -1291,21 +1433,44 @@ function readBoundedRegularUtf8File(
         )
       );
     }
-    const bytes = yield* kernel.fs
-      .readFile(candidatePath)
-      .pipe(mapFs(operation, candidatePath, phase));
-    return yield* Effect.try({
-      try: () => utf8Decoder.decode(bytes),
-      catch: () =>
-        providerFailure(
-          operation,
-          "ProtocolFailed",
-          phase,
-          "File is not valid UTF-8",
-          candidatePath
-        ),
-    });
+    return yield* kernel.fs.readFile(candidatePath).pipe(mapFs(operation, candidatePath, phase));
   });
+}
+
+function readBoundedRegularUtf8File(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation,
+  containmentRoot: string,
+  candidatePath: string,
+  maxBytes: number,
+  phase: NativeProviderCommandPhase
+): Effect.Effect<string, NativeAgentProviderFailure> {
+  return readBoundedRegularBytes(
+    kernel,
+    operation,
+    containmentRoot,
+    candidatePath,
+    maxBytes,
+    phase
+  ).pipe(
+    Effect.flatMap((bytes) =>
+      Effect.try({
+        try: () => utf8Decoder.decode(bytes),
+        catch: () =>
+          providerFailure(
+            operation,
+            "ProtocolFailed",
+            phase,
+            "File is not valid UTF-8",
+            candidatePath
+          ),
+      })
+    )
+  );
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function decodeJsonWithPhase<const Schema extends TSchema>(
