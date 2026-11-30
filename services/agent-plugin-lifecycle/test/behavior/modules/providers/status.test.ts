@@ -85,9 +85,9 @@ describe("provider status and preflight", () => {
     expect(result.targets[0]?.operations).toEqual([]);
   });
 
-  it("converges Antigravity over projected plugin.json and skill files and blocks imported collisions", async () => {
+  it("converges Antigravity over projected plugin.json and skill files and blocks imported or ledger-mismatched collisions", async () => {
     const content = selectedContent();
-    const target = { provider: "antigravity" as const, home: "/tmp/antigravity-home" };
+    const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
     const session = fakeNativeSession({
       target,
       content,
@@ -108,13 +108,32 @@ describe("provider status and preflight", () => {
       "skills/cognition/references/guide.md",
     ]);
 
-    session.setForeignPlugin("cognition", "imported-claude-code", true);
-    const blocked = await client.providers.status(
+    // Overwriting plugin.json with a foreign local Antigravity plugin (no repository, digest mismatch)
+    // flips attribution to antigravity-marketplace and blocks with PluginCollision!
+    session.setPluginFile(
+      "cognition",
+      "plugin.json",
+      new TextEncoder().encode('{"name":"cognition","version":"9.9.9"}\n')
+    );
+    const foreignLocalBlocked = await client.providers.status(
       { ...channelRequest, targets: [target] },
       testInvocation
     );
-    expect(blocked.classification).toBe("Blocked");
-    expect(blocked.issues).toContainEqual(
+    expect(foreignLocalBlocked.classification).toBe("Blocked");
+    expect(foreignLocalBlocked.issues).toContainEqual(
+      expect.objectContaining({
+        code: "PluginCollision",
+        pluginId: "cognition",
+      })
+    );
+
+    session.setForeignPlugin("cognition", "imported-claude-code", true);
+    const importedBlocked = await client.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+    expect(importedBlocked.classification).toBe("Blocked");
+    expect(importedBlocked.issues).toContainEqual(
       expect.objectContaining({
         code: "PluginCollision",
         pluginId: "cognition",

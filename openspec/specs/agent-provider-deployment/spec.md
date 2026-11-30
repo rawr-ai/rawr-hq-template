@@ -15,10 +15,13 @@ marketplace/source identity. Where a provider consumes a deterministic
 provider-native bundle projection of the curated release payload rather than
 multi-provider `.claude-plugin/` and `.codex-plugin/` directories directly, both
 staging and selected-file verification MUST derive from the same pure projection
-function over the selected Git objects. Native observation MUST win over any
-prior evidence, cache, or test record. Canonical status and sync MUST NOT
-require a receipt, sidecar, or lifecycle-specific provenance file inside an
-installed plugin.
+function over the selected Git objects, including deterministic translation of
+Claude subagent `tools` grants (expanding omitted `tools` into the explicit
+native tool allowlist, plus `subagent: true` and `mainAgent: false`) and remote
+HTTPS MCP `headers` and `${VAR}` `variables` declarations. Native observation
+MUST win over any prior evidence, cache, or test record. Canonical status and
+sync MUST NOT require a receipt, sidecar, or lifecycle-specific provenance file
+inside an installed plugin.
 
 #### Scenario: Recorded and live state disagree
 - **WHEN** prior evidence or cache claims convergence but native state is missing,
@@ -29,6 +32,13 @@ installed plugin.
 - **WHEN** unmanaged native state appears after the last operation
 - **THEN** inventory reports and preserves it unless it blocks an exact desired
   identity
+
+#### Scenario: Git-source staging and verification derive from one projection
+- **WHEN** a single-manifest provider stages a Git marketplace at a selected
+  repository URL and installs a curated plugin
+- **THEN** the staged bundle, installed files, and lifecycle verification
+  manifest agree byte-for-byte on the projected `plugin.json` repository URL,
+  translated subagent `tools`, and remote HTTPS MCP configuration
 
 ### Requirement: Planning is target-scoped and read-only
 
@@ -210,6 +220,18 @@ association MAY establish marketplace ownership only while the selected members
 are independently verified from their declared files before omitted-member
 retirement. An absent revision never excuses a conflicting URL, ambiguous
 marketplace observation, or selected-file mismatch.
+When a provider's native plugin inventory records only a generic local-install
+source (such as Antigravity's `source: "antigravity"`) without per-plugin
+marketplace provenance, the provider adapter MUST maintain a provider-owned
+ownership ledger in the provider configuration directory outside installed
+plugin directories (`<geminiRoot>/config/.habitat-plugin-ledger.json`) and MUST
+attribute marketplace ownership only while the live installed `plugin.json`
+SHA-256 digest matches the digest recorded when that adapter installed the
+plugin. A same-name foreign install whose `plugin.json` is unrecorded or
+digest-mismatched MUST be classified as foreign (`PluginCollision`), while
+recorded plugins MUST retain their marketplace association across catalog
+re-staging that drops a member or across a failed marketplace refresh following
+marketplace removal.
 
 #### Scenario: Immutable-release admission remains external
 - **WHEN** approved-home sync is authorized for a selected Git tag

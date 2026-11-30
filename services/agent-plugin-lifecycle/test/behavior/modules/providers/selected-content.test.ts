@@ -37,7 +37,7 @@ describe("selected provider content", () => {
 
     const localSelected = selectedContent(["cognition"], {
       kind: "local",
-      root: "/tmp/rawr-provider-test/.rawr-agent-plugin-marketplace",
+      root: "/private/tmp/rawr-provider-test/.rawr-agent-plugin-marketplace",
     });
     const gitPluginJson = verificationFiles(selected.members[0]!, "antigravity")?.find(
       (entry) => entry.path === "plugin.json"

@@ -729,6 +729,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   inventoryFailureAfterInstall = false;
   inventoryFailureAfterMarketplaceRemove = false;
   installFailure: "before" | "after" | null = null;
+  marketplaceAddFailure: "before" | "after" | null = null;
   marketplaceRemoveFailure: "before" | "after" | null = null;
   malformedCapabilities = false;
   malformedFileBatch = false;
@@ -738,6 +739,10 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   protected inventoryValue: NativeProviderInventory;
   private readonly content: SelectedContent;
   private readonly files = new Map<string, Uint8Array>();
+  private readonly antigravityLedger = new Map<
+    string,
+    Readonly<{ marketplaceIdentity: string; pluginJsonDigest: string }>
+  >();
   private readonly probeOverride?: () => Effect.Effect<
     NativeProviderCapabilities,
     NativeAgentProviderFailure
@@ -774,6 +779,16 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       const selected = input.content.members.find((entry) => entry.pluginId === name);
       if (selected !== undefined)
         this.writeSelectedFiles(selected, (input.staleFiles ?? []).includes(name));
+    }
+    if (this.provider === "antigravity") {
+      const repositoryUrl =
+        input.content.marketplace.source.kind === "git"
+          ? input.content.marketplace.source.repositoryUrl
+          : null;
+      for (const name of omitted) {
+        const omittedMember = member(name, [], false, repositoryUrl);
+        this.writeSelectedFiles(omittedMember, false);
+      }
     }
   }
 
@@ -852,6 +867,36 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       if (this.malformedInventory) {
         Reflect.deleteProperty(this.inventoryValue, "provider");
       }
+      if (this.provider === "antigravity" && !this.malformedInventory) {
+        const reconciledPlugins = this.inventoryValue.plugins
+          .map((entry) => {
+            if (
+              entry.marketplaceIdentity.startsWith("imported-") ||
+              entry.marketplaceIdentity === "unmanaged-local"
+            ) {
+              return entry;
+            }
+            const ledgerEntry = this.antigravityLedger.get(entry.name);
+            const liveManifest = this.files.get(`${entry.name}@rawr-hq\u0000plugin.json`);
+            const matched =
+              ledgerEntry !== undefined &&
+              liveManifest !== undefined &&
+              contentDigest(liveManifest) === ledgerEntry.pluginJsonDigest;
+            const marketplaceIdentity = matched
+              ? ledgerEntry.marketplaceIdentity
+              : "antigravity-marketplace";
+            return Object.freeze({
+              ...entry,
+              marketplaceIdentity,
+              selector: `${entry.name}@${marketplaceIdentity}`,
+            });
+          })
+          .sort((left, right) => compareText(left.selector, right.selector));
+        return Effect.succeed({
+          ...this.inventoryValue,
+          plugins: reconciledPlugins,
+        });
+      }
       return Effect.succeed(this.inventoryValue);
     });
   }
@@ -890,10 +935,20 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   }
 
   addMarketplace(source: NativeMarketplaceSource) {
-    return Effect.sync(() => {
+    return Effect.suspend(() => {
       this.onMutation?.();
-      this.addedMarketplaceSources.push(source);
       this.calls.push("mutate:marketplace-add");
+      if (this.marketplaceAddFailure === "before") {
+        return Effect.fail(
+          failure(
+            this.provider,
+            "marketplace-add",
+            "not-started",
+            "fixture marketplace add refusal"
+          )
+        );
+      }
+      this.addedMarketplaceSources.push(source);
       this.inventoryValue = {
         ...this.inventoryValue,
         marketplaces: [
@@ -911,11 +966,22 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
           },
         ],
       };
-      return {
+      if (this.marketplaceAddFailure === "after") {
+        this.marketplaceAddFailure = null;
+        return Effect.fail(
+          failure(
+            this.provider,
+            "marketplace-add",
+            "command-returned",
+            "fixture marketplace add uncertainty"
+          )
+        );
+      }
+      return Effect.succeed({
         provider: this.provider,
         operation: "marketplace-add" as const,
         commandPhase: "command-returned" as const,
-      };
+      });
     });
   }
 
@@ -993,12 +1059,21 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     return Effect.sync(() => {
       this.onMutation?.();
       this.calls.push(`mutate:plugin-remove:${input.selector}`);
+      const removedName = input.selector.slice(0, input.selector.indexOf("@"));
+      this.antigravityLedger.delete(removedName);
       this.inventoryValue = {
         ...this.inventoryValue,
-        plugins: this.inventoryValue.plugins.filter((entry) => entry.selector !== input.selector),
+        plugins: this.inventoryValue.plugins.filter(
+          (entry) => entry.selector !== input.selector && entry.name !== removedName
+        ),
       };
       for (const key of [...this.files.keys()]) {
-        if (key.startsWith(`${input.selector}\u0000`)) this.files.delete(key);
+        if (
+          key.startsWith(`${input.selector}\u0000`) ||
+          key.startsWith(`${removedName}@rawr-hq\u0000`)
+        ) {
+          this.files.delete(key);
+        }
       }
       return {
         provider: this.provider,
@@ -1083,6 +1158,14 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         throw new Error(`Invalid Antigravity fixture projection: ${projected.detail}`);
       }
       for (const entry of projected.entries) {
+        if (entry.path === "plugin.json") {
+          this.files.set(`${selector}\u0000${entry.path}`, entry.bytes);
+          this.antigravityLedger.set(selected.pluginId, {
+            marketplaceIdentity: "rawr-hq",
+            pluginJsonDigest: contentDigest(entry.bytes),
+          });
+          continue;
+        }
         const bytes = stale ? encoder.encode("stale\n") : entry.bytes;
         this.files.set(`${selector}\u0000${entry.path}`, bytes);
       }

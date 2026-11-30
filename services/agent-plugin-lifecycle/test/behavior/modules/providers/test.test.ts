@@ -1006,14 +1006,16 @@ describe("provider disposable-home test", () => {
   });
 
   it("converges an Antigravity disposable home over projected files, preserves omitted members, and stutters on repeat", async () => {
+    const privateDisposableRoot = "/private/tmp/rawr-provider-test";
+    const privateMarketplaceRoot = `${privateDisposableRoot}/.rawr-agent-plugin-marketplace`;
     const content = selectedContent(
       ["cognition"],
-      { kind: "local", root: DISPOSABLE_MARKETPLACE_ROOT },
+      { kind: "local", root: privateMarketplaceRoot },
       "complete-set"
     );
     const target = {
       provider: "antigravity" as const,
-      home: "/tmp/rawr-provider-test/antigravity-home",
+      home: `${privateDisposableRoot}/antigravity-home`,
     };
     const session = fakeNativeSession({
       target,
@@ -1022,7 +1024,11 @@ describe("provider disposable-home test", () => {
       omitted: ["docs"],
     });
     const fixture = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
-    const request = { ...testRequest, targets: [target] };
+    const request = {
+      ...testRequest,
+      disposableRoot: privateDisposableRoot,
+      targets: [target],
+    };
 
     const changed = await fixture.client.providers.test(request, testInvocation);
     expect(changed.classification).toBe("Changed");
