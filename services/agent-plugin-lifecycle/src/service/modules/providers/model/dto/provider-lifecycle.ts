@@ -174,20 +174,39 @@ export const NativeOperationAttemptSchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
-export const VerificationFactSchema = ReadonlyObject(
-  Type.Object({
-    kind: Type.Union([
-      Type.Literal("marketplace-source"),
-      Type.Literal("plugin-installed"),
-      Type.Literal("plugin-enabled"),
-      Type.Literal("plugin-file"),
-      Type.Literal("plugin-absent"),
-    ]),
-    subject: Type.String({ minLength: 1, maxLength: 2_048 }),
-    detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
-  }),
-  { additionalProperties: false }
-);
+export const AntigravityOmittedMcpServerReasonSchema = Type.Union([
+  Type.Literal("unsupported-transport"),
+  Type.Literal("non-remote-https-url"),
+  Type.Literal("requires-variables"),
+]);
+
+export const VerificationFactSchema = Type.Union([
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Union([
+        Type.Literal("marketplace-source"),
+        Type.Literal("plugin-installed"),
+        Type.Literal("plugin-enabled"),
+        Type.Literal("plugin-file"),
+        Type.Literal("plugin-absent"),
+      ]),
+      subject: Type.String({ minLength: 1, maxLength: 2_048 }),
+      detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("mcp-omitted"),
+      pluginId: PluginIdSchema,
+      name: Type.String({ minLength: 1, maxLength: 256 }),
+      reason: AntigravityOmittedMcpServerReasonSchema,
+      subject: Type.String({ minLength: 1, maxLength: 2_048 }),
+      detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+    }),
+    { additionalProperties: false }
+  ),
+]);
 
 const targetObservationProperties = {
   target: ProviderTargetSchema,

@@ -22,6 +22,7 @@ import {
 } from "../../../../model/dto/release-identity";
 import { MAX_RELEASE_MEMBERS } from "../../../../model/dto/release-input";
 import { NonEmptyReadonlyArray } from "../../../../model/dto/structural";
+import { AntigravityOmittedMcpServerReasonSchema } from "./provider-lifecycle";
 
 const MAX_SELECTED_ISSUES = 256;
 const MAX_SELECTED_ISSUE_DETAIL = 4_096;
@@ -34,6 +35,15 @@ const MarketplaceIdentitySchema = Type.String({
 
 /** Describes one payload file whose exact bytes a provider operation must verify. */
 export const SelectedContentFileSchema = PayloadManifestEntrySchema;
+
+/** Identifies one `.mcp.json` server omitted from Antigravity's projected `mcp_config.json`. */
+export const AntigravityOmittedMcpServerSchema = ReadonlyObject(
+  Type.Object({
+    name: Type.String({ minLength: 1, maxLength: 256 }),
+    reason: AntigravityOmittedMcpServerReasonSchema,
+  }),
+  { additionalProperties: false }
+);
 
 /**
  * Describes one selected plugin and the immutable ownership and payload facts used during
@@ -61,6 +71,10 @@ export const SelectedContentMemberSchema = ReadonlyObject(
       }),
       Type.Null(),
     ]),
+    antigravityOmittedMcpServers: ReadonlyObject(Type.Array(AntigravityOmittedMcpServerSchema), {
+      maxItems: MAX_PAYLOAD_ENTRIES_PER_MEMBER,
+      uniqueItems: true,
+    }),
   }),
   { additionalProperties: false }
 );

@@ -86,6 +86,7 @@ const REPOSITORY_URL = "https://github.com/rawr-ai/rawr-hq.git";
 const SOURCE_REF = "refs/tags/agent-plugins-v1";
 const NATIVE_SOURCE_REVISION = "agent-plugins-v1";
 const workspaceFixtures = new WeakMap<SelectedContent, ProviderWorkspaceFixture>();
+const memberRawBytes = new WeakMap<object, ReadonlyMap<string, Uint8Array>>();
 
 /** Stable disposable root returned by the owner-local content-workspace fake. */
 export const DISPOSABLE_MARKETPLACE_ROOT = "/tmp/rawr-provider-test/.rawr-agent-plugin-marketplace";
@@ -163,12 +164,27 @@ export function selectedContentWithAliases(
   return buildSelectedContent(pluginIds, aliasesByPlugin, source, selectionKind);
 }
 
+export function selectedContentWithMcp(
+  pluginIds: readonly string[],
+  mcpServersByPlugin: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+  source: NativeMarketplaceSource = {
+    kind: "git",
+    repositoryUrl: REPOSITORY_URL,
+    revision: NATIVE_SOURCE_REVISION,
+    sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"],
+  },
+  selectionKind: SelectedContent["selectionKind"] = "complete-set"
+): SelectedContent {
+  return buildSelectedContent(pluginIds, {}, source, selectionKind, undefined, mcpServersByPlugin);
+}
+
 function buildSelectedContent(
   pluginNames: readonly string[],
   aliasesByPlugin: Readonly<Record<string, readonly string[]>>,
   source: NativeMarketplaceSource,
   selectionKind: SelectedContent["selectionKind"],
-  executableScriptPlugin?: string
+  executableScriptPlugin?: string,
+  mcpServersByPlugin: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {}
 ): SelectedContent {
   const repositoryUrl = source.kind === "git" ? source.repositoryUrl : null;
   const members = pluginNames.map((pluginName) =>
@@ -176,7 +192,8 @@ function buildSelectedContent(
       pluginName,
       aliasesByPlugin[pluginName] ?? [],
       pluginName === executableScriptPlugin,
-      repositoryUrl
+      repositoryUrl,
+      mcpServersByPlugin[pluginName]
     )
   );
   const payloads = members.map((entry) => {
@@ -185,7 +202,9 @@ function buildSelectedContent(
         entry.manifest.map((manifestEntry) => ({
           path: manifestEntry.path,
           mode: manifestEntry.mode,
-          bytes: expectedBytes(entry.pluginId, manifestEntry.path),
+          bytes:
+            memberRawBytes.get(entry)?.get(manifestEntry.path) ??
+            expectedBytes(entry.pluginId, manifestEntry.path),
         }))
       )
     );
@@ -242,23 +261,25 @@ function buildSelectedContent(
     releaseInputDigest: releaseInput.releaseInputDigest,
     marketplace: Object.freeze({ identity: CONTENT_AUTHORITY, source }),
     members: Object.freeze(
-      releases.map((release) =>
-        Object.freeze({
+      releases.map((release) => {
+        const antigravity = antigravityFactsForEntries(
+          release.payload.entries.map((entry) => ({
+            path: entry.path,
+            mode: entry.mode,
+            bytes: payloadEntryBytes(entry),
+          })),
+          repositoryUrl
+        );
+        return Object.freeze({
           pluginId: release.body.pluginId,
           aliases: release.body.aliases,
           payloadDigest: release.body.payloadDigest,
           releaseDigest: release.releaseDigest,
           manifest: release.body.payloadManifest,
-          antigravityManifest: antigravityManifestForEntries(
-            release.payload.entries.map((entry) => ({
-              path: entry.path,
-              mode: entry.mode,
-              bytes: payloadEntryBytes(entry),
-            })),
-            repositoryUrl
-          ),
-        })
-      )
+          antigravityManifest: antigravity.manifest,
+          antigravityOmittedMcpServers: antigravity.omittedMcpServers,
+        });
+      })
     ),
   });
   const content: SelectedContent =
@@ -280,7 +301,8 @@ export function member(
   pluginName: string,
   aliases: readonly string[] = [],
   includeExecutableScript = false,
-  repositoryUrl: string | null = REPOSITORY_URL
+  repositoryUrl: string | null = REPOSITORY_URL,
+  mcpServers?: Readonly<Record<string, unknown>>
 ) {
   const pluginId = requirePluginId(pluginName);
   const codexManifest = encoder.encode(`{"name":"${pluginId}","provider":"codex"}\n`);
@@ -291,9 +313,20 @@ export function member(
   const executableEntries = includeExecutableScript
     ? [{ path: "scripts/setup.sh", mode: 0o755 as const, bytes: setupScript }]
     : [];
+  const mcpEntries =
+    mcpServers === undefined
+      ? []
+      : [
+          {
+            path: ".mcp.json",
+            mode: 0o644 as const,
+            bytes: encoder.encode(`${JSON.stringify({ mcpServers }, null, 2)}\n`),
+          },
+        ];
   const rawEntries = [
     { path: ".claude-plugin/plugin.json", mode: 0o644 as const, bytes: claudeManifest },
     { path: ".codex-plugin/plugin.json", mode: 0o644 as const, bytes: codexManifest },
+    ...mcpEntries,
     { path: `skills/${pluginId}/SKILL.md`, mode: 0o644 as const, bytes: skill },
     {
       path: `skills/${pluginId}/references/guide.md`,
@@ -301,24 +334,23 @@ export function member(
       bytes: reference,
     },
     ...executableEntries,
-  ];
+  ].sort((left, right) => compareText(left.path, right.path));
+  const rawBytesByPath = new Map(rawEntries.map((entry) => [entry.path, entry.bytes] as const));
   const payload = requireParsed(createAgentPluginPayload(rawEntries));
-  return Object.freeze({
+  const antigravity = antigravityFactsForEntries(rawEntries, repositoryUrl);
+  const constructed = Object.freeze({
     pluginId,
     aliases: Object.freeze(aliases.map(requireOwnershipIdentity)),
     payloadDigest: payload.payloadDigest,
     releaseDigest: requireParsed(
       parseReleaseDigest(`rd1_${(pluginName === "cognition" ? "b" : "d").repeat(64)}`)
     ),
-    manifest: Object.freeze([
-      file(".claude-plugin/plugin.json", claudeManifest),
-      file(".codex-plugin/plugin.json", codexManifest),
-      file(`skills/${pluginId}/SKILL.md`, skill),
-      file(`skills/${pluginId}/references/guide.md`, reference),
-      ...executableEntries.map((entry) => file(entry.path, entry.bytes, entry.mode)),
-    ]),
-    antigravityManifest: antigravityManifestForEntries(rawEntries, repositoryUrl),
+    manifest: Object.freeze(rawEntries.map((entry) => file(entry.path, entry.bytes, entry.mode))),
+    antigravityManifest: antigravity.manifest,
+    antigravityOmittedMcpServers: antigravity.omittedMcpServers,
   });
+  memberRawBytes.set(constructed, rawBytesByPath);
+  return constructed;
 }
 
 export function createCurrentMainSelection(
@@ -488,11 +520,8 @@ function createProviderWorkspaceFixture(
     )
   );
   for (const { pluginId, payload } of payloads) {
-    for (const entry of payload.manifest) {
-      bytesByPath.set(
-        `plugins/agents/${pluginId}/${entry.path}`,
-        expectedBytes(pluginId, entry.path)
-      );
+    for (const entry of payload.entries) {
+      bytesByPath.set(`plugins/agents/${pluginId}/${entry.path}`, payloadEntryBytes(entry));
       modeByPath.set(
         `plugins/agents/${pluginId}/${entry.path}`,
         entry.mode === 0o755 ? "100755" : "100644"
@@ -1200,11 +1229,15 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         this.content.marketplace.source.kind === "git"
           ? this.content.marketplace.source.repositoryUrl
           : null;
+      const workspaceFixture = workspaceFixtures.get(this.content);
       const projected = projectAntigravityPluginBundle({
         entries: selected.manifest.map((entry) => ({
           path: entry.path,
           mode: entry.mode,
-          bytes: expectedBytes(selected.pluginId, entry.path),
+          bytes:
+            workspaceFixture?.marketplaceEntries.find(
+              (candidate) => candidate.path === `plugins/agents/${selected.pluginId}/${entry.path}`
+            )?.bytes ?? expectedBytes(selected.pluginId, entry.path),
         })),
         repositoryUrl,
       });
@@ -1471,17 +1504,29 @@ function plugin(name: string, provider: ProviderTarget["provider"], enabled: boo
   });
 }
 
-function antigravityManifestForEntries(
+function antigravityFactsForEntries(
   entries: readonly Readonly<{ path: string; mode: 0o644 | 0o755; bytes: Uint8Array }>[],
   repositoryUrl: string | null
 ) {
   const projected = projectAntigravityPluginBundle({ entries, repositoryUrl });
-  if (!projected.ok) return null;
-  return Object.freeze(
-    projected.entries
-      .map((entry) => file(entry.path, entry.bytes, entry.mode))
-      .sort((left, right) => compareText(left.path, right.path))
-  );
+  if (!projected.ok) {
+    return Object.freeze({
+      manifest: null,
+      omittedMcpServers: Object.freeze([]),
+    });
+  }
+  return Object.freeze({
+    manifest: Object.freeze(
+      projected.entries
+        .map((entry) => file(entry.path, entry.bytes, entry.mode))
+        .sort((left, right) => compareText(left.path, right.path))
+    ),
+    omittedMcpServers: Object.freeze(
+      projected.omittedMcpServers.map((item) =>
+        Object.freeze({ name: item.name, reason: item.reason })
+      )
+    ),
+  });
 }
 
 function file(path: string, bytes: Uint8Array, mode: 0o644 | 0o755 = 0o644) {

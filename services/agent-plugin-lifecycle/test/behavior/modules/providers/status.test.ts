@@ -6,6 +6,7 @@ import {
   FakeNativeProviders,
   fakeNativeSession,
   selectedContent,
+  selectedContentWithMcp,
   wrongRepositoryChannelRequest,
 } from "../../../support/modules/providers/fixture";
 import { testInvocation } from "../../../support/service/client";
@@ -85,8 +86,15 @@ describe("provider status and preflight", () => {
     expect(result.targets[0]?.operations).toEqual([]);
   });
 
-  it("converges Antigravity over projected files, preserves unrelated uppercase plugins, and blocks whole-tree or case-colliding foreign installs", async () => {
-    const content = selectedContent();
+  it("converges Antigravity over projected files, surfaces non-blocking mcp-omitted facts, preserves unrelated uppercase plugins, and blocks whole-tree or case-colliding foreign installs", async () => {
+    const content = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        loopback: { url: "http://127.0.0.1:8096/mcp" },
+        sseLegacy: { type: "sse", url: "https://sse.example.com/events" },
+        tokenGated: { url: "https://${API_HOST:-}/mcp" },
+        linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+      },
+    });
     const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
     const session = fakeNativeSession({
       target,
@@ -103,7 +111,28 @@ describe("provider status and preflight", () => {
 
     expect(converged.classification).toBe("Converged");
     expect(converged.targets[0]?.operations).toEqual([]);
+    expect(converged.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")).toEqual([
+      expect.objectContaining({
+        kind: "mcp-omitted",
+        pluginId: "cognition",
+        name: "loopback",
+        reason: "non-remote-https-url",
+      }),
+      expect.objectContaining({
+        kind: "mcp-omitted",
+        pluginId: "cognition",
+        name: "sseLegacy",
+        reason: "unsupported-transport",
+      }),
+      expect.objectContaining({
+        kind: "mcp-omitted",
+        pluginId: "cognition",
+        name: "tokenGated",
+        reason: "requires-variables",
+      }),
+    ]);
     expect(session.fileReadRequests[0]?.files.map((file) => file.relativePath)).toEqual([
+      "mcp_config.json",
       "plugin.json",
       "skills/cognition/SKILL.md",
       "skills/cognition/references/guide.md",

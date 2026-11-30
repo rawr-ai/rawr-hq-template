@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   channelRequest,
   createProviderLifecycleClient,
-  selectedContent,
+  selectedContentWithMcp,
 } from "../support/modules/providers/fixture";
 import { testInvocation, unavailableProviderResources } from "../support/service/client";
 import {
@@ -107,12 +107,21 @@ describe("Antigravity real native provider lifecycle integration", () => {
       antigravity: makeNodeAntigravityNativeAgentProviderResource({ command: fakeAgyPath }),
     });
 
-    const contentV1 = selectedContent(["cognition", "docs"], {
-      kind: "git",
-      repositoryUrl: REPOSITORY_URL,
-      revision: "agent-plugins-v1",
-      sparsePaths: [...SPARSE_PATHS],
-    });
+    const contentV1 = selectedContentWithMcp(
+      ["cognition", "docs"],
+      {
+        cognition: {
+          "agent-bus": { url: "http://127.0.0.1:8096/mcp" },
+          linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+        },
+      },
+      {
+        kind: "git",
+        repositoryUrl: REPOSITORY_URL,
+        revision: "agent-plugins-v1",
+        sparsePaths: [...SPARSE_PATHS],
+      }
+    );
     const v1Fixture = createProviderLifecycleClient(contentV1, nativeProviders, {
       workspaceRoot,
     });
@@ -144,12 +153,21 @@ describe("Antigravity real native provider lifecycle integration", () => {
 
       // 2. Prepare v2 selection (which drops `docs`) BEFORE publishing git tag `agent-plugins-v2`
       //    so `marketplace-add` fails after `marketplace-remove`!
-      const contentV2 = selectedContent(["cognition"], {
-        kind: "git",
-        repositoryUrl: REPOSITORY_URL,
-        revision: "agent-plugins-v2",
-        sparsePaths: [...SPARSE_PATHS],
-      });
+      const contentV2 = selectedContentWithMcp(
+        ["cognition"],
+        {
+          cognition: {
+            "agent-bus": { url: "http://127.0.0.1:8096/mcp" },
+            linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+          },
+        },
+        {
+          kind: "git",
+          repositoryUrl: REPOSITORY_URL,
+          revision: "agent-plugins-v2",
+          sparsePaths: [...SPARSE_PATHS],
+        }
+      );
       const v2Fixture = createProviderLifecycleClient(contentV2, nativeProviders, {
         workspaceRoot,
       });
@@ -218,10 +236,20 @@ describe("Antigravity real native provider lifecycle integration", () => {
         { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
       ]);
 
-      // 5. Repeat `sync` converges with zero native mutations!
+      // 5. Repeat `sync` converges with zero native mutations while surfacing `mcp-omitted`!
       const convergedRepeat = await v2Fixture.client.providers.sync(request, testInvocation);
       expect(convergedRepeat.classification).toBe("Converged");
       expect(convergedRepeat.targets[0]?.operations).toEqual([]);
+      expect(
+        convergedRepeat.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")
+      ).toEqual([
+        expect.objectContaining({
+          kind: "mcp-omitted",
+          pluginId: "cognition",
+          name: "agent-bus",
+          reason: "non-remote-https-url",
+        }),
+      ]);
     });
   });
 });

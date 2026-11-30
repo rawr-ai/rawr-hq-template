@@ -13,7 +13,11 @@ import {
   sameSelectedContent,
   validateSelectedContent,
 } from "../../../../src/service/modules/providers/model/policy/selected-content";
-import { member, selectedContent } from "../../../support/modules/providers/fixture";
+import {
+  member,
+  selectedContent,
+  selectedContentWithMcp,
+} from "../../../support/modules/providers/fixture";
 
 describe("selected provider content", () => {
   it("derives one bounded full-payload verification set for each provider", () => {
@@ -48,6 +52,37 @@ describe("selected provider content", () => {
     expect(gitPluginJson).toBeDefined();
     expect(localPluginJson).toBeDefined();
     expect(gitPluginJson?.contentDigest).not.toBe(localPluginJson?.contentDigest);
+
+    const withMcp = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        loopback: { url: "http://127.0.0.1:8096/mcp" },
+        sseLegacy: { type: "sse", url: "https://sse.example.com/events" },
+        tokenGated: {
+          url: "https://api.example.com/mcp",
+          headers: { Authorization: "Bearer ${API_TOKEN}" },
+        },
+        linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+      },
+    });
+    expect(withMcp.members[0]?.antigravityOmittedMcpServers).toEqual([
+      { name: "loopback", reason: "non-remote-https-url" },
+      { name: "sseLegacy", reason: "unsupported-transport" },
+      { name: "tokenGated", reason: "requires-variables" },
+    ]);
+    expect(validateSelectedContent(withMcp)).toEqual([]);
+    expect(
+      validateSelectedContent({
+        ...withMcp,
+        members: [
+          {
+            ...withMcp.members[0]!,
+            antigravityOmittedMcpServers: [
+              ...withMcp.members[0]!.antigravityOmittedMcpServers,
+            ].reverse(),
+          },
+        ],
+      })
+    ).toContainEqual(expect.objectContaining({ code: "DesiredContentInvalid" }));
   });
 
   it("rejects duplicate ownership names before native inspection", () => {

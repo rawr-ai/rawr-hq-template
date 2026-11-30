@@ -365,6 +365,21 @@ export function assessNativeTarget(
   const members: NativeMemberAssessment[] = [];
   for (const member of content.members) {
     const selector = providerPluginSelector(member, identity);
+    if (target.provider === "antigravity") {
+      for (const omitted of member.antigravityOmittedMcpServers) {
+        pushRecordFact(
+          facts,
+          Object.freeze({
+            kind: "mcp-omitted",
+            pluginId: member.pluginId,
+            name: omitted.name,
+            reason: omitted.reason,
+            subject: `${selector}:${omitted.name}`,
+            detail: `Omitted MCP server ${omitted.name} from Antigravity projection (${omitted.reason}).`,
+          })
+        );
+      }
+    }
     const live = inventory.plugins.find(
       (plugin) => plugin.selector === selector && plugin.marketplaceIdentity === identity
     );
@@ -433,7 +448,7 @@ export function assessNativeTarget(
       members.push({ member, selector, installed: true, enabled, filesMatch: false });
       continue;
     }
-    for (const fact of verified.facts) pushFact(facts, fact.kind, fact.subject, fact.detail);
+    for (const fact of verified.facts) pushRecordFact(facts, fact);
     if (verified.failed) failed = true;
     if (!verified.matches) {
       needsMutation = true;
@@ -767,12 +782,16 @@ function maximumPlannedOperations(
 
 function pushFact(
   facts: VerificationFact[],
-  kind: VerificationFact["kind"],
+  kind: Exclude<VerificationFact["kind"], "mcp-omitted">,
   subject: string,
   detail: string
 ): void {
+  pushRecordFact(facts, Object.freeze({ kind, subject, detail }));
+}
+
+function pushRecordFact(facts: VerificationFact[], fact: VerificationFact): void {
   if (facts.length >= MAX_PROVIDER_FACTS) return;
-  facts.push(Object.freeze({ kind, subject, detail }));
+  facts.push(fact);
 }
 
 function compareText(left: string, right: string): number {

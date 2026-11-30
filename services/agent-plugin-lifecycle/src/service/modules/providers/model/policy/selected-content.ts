@@ -67,13 +67,15 @@ export function constructSelectedContent(
     input.marketplace.source.kind === "git" ? input.marketplace.source.repositoryUrl : null;
   const members = input.derivation.releases.map((release) => {
     const body = release.body;
+    const antigravity = deriveAntigravityBundleFacts(release.payload.entries, repositoryUrl);
     return Object.freeze({
       pluginId: body.pluginId,
       aliases: [...body.aliases],
       payloadDigest: body.payloadDigest,
       releaseDigest: release.releaseDigest,
       manifest: body.payloadManifest.map((entry) => Object.freeze({ ...entry })),
-      antigravityManifest: deriveAntigravityManifest(release.payload.entries, repositoryUrl),
+      antigravityManifest: antigravity.manifest,
+      antigravityOmittedMcpServers: antigravity.omittedMcpServers,
     });
   });
   const releaseBody = firstRelease.body;
@@ -288,6 +290,15 @@ export function validateSelectedContent(content: SelectedContent): readonly Prov
         );
       }
     }
+    if (!isCanonicalDistinctOrder(member.antigravityOmittedMcpServers.map((entry) => entry.name))) {
+      issues.push(
+        providerIssue(
+          "DesiredContentInvalid",
+          "Selected Antigravity omitted MCP server names must be distinct and canonically ordered.",
+          member.pluginId
+        )
+      );
+    }
     collectOwnedName(ownedNames, member.pluginId, member.pluginId, issues);
     for (const alias of member.aliases)
       collectOwnedName(ownedNames, alias, member.pluginId, issues);
@@ -381,16 +392,23 @@ function sameMembers(
         ((member.antigravityManifest === null && other.antigravityManifest === null) ||
           (member.antigravityManifest !== null &&
             other.antigravityManifest !== null &&
-            sameSelectedContentManifest(member.antigravityManifest, other.antigravityManifest)))
+            sameSelectedContentManifest(member.antigravityManifest, other.antigravityManifest))) &&
+        sameOmittedMcpServers(
+          member.antigravityOmittedMcpServers,
+          other.antigravityOmittedMcpServers
+        )
       );
     })
   );
 }
 
-function deriveAntigravityManifest(
+function deriveAntigravityBundleFacts(
   entries: readonly PayloadEntry[],
   repositoryUrl: string | null
-): readonly SelectedContentFile[] | null {
+): Readonly<{
+  manifest: readonly SelectedContentFile[] | null;
+  omittedMcpServers: SelectedContentMember["antigravityOmittedMcpServers"];
+}> {
   const projected = projectAntigravityPluginBundle({
     entries: entries.map((entry) => ({
       path: entry.path,
@@ -404,12 +422,14 @@ function deriveAntigravityManifest(
     projected.entries.length === 0 ||
     projected.entries.length > MAX_PAYLOAD_ENTRIES_PER_MEMBER
   ) {
-    return null;
+    return Object.freeze({ manifest: null, omittedMcpServers: Object.freeze([]) });
   }
   const files: SelectedContentFile[] = [];
   for (const entry of projected.entries) {
     const parsedPath = parseReleaseRelativePath(entry.path);
-    if (!parsedPath.ok) return null;
+    if (!parsedPath.ok) {
+      return Object.freeze({ manifest: null, omittedMcpServers: Object.freeze([]) });
+    }
     files.push(
       Object.freeze({
         path: parsedPath.value,
@@ -420,7 +440,31 @@ function deriveAntigravityManifest(
     );
   }
   files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
-  return isCanonicalDistinctOrder(files.map((file) => file.path)) ? Object.freeze(files) : null;
+  if (!isCanonicalDistinctOrder(files.map((file) => file.path))) {
+    return Object.freeze({ manifest: null, omittedMcpServers: Object.freeze([]) });
+  }
+  const omittedMcpServers = Object.freeze(
+    projected.omittedMcpServers.map((item) =>
+      Object.freeze({ name: item.name, reason: item.reason })
+    )
+  );
+  return Object.freeze({
+    manifest: Object.freeze(files),
+    omittedMcpServers,
+  });
+}
+
+function sameOmittedMcpServers(
+  left: SelectedContentMember["antigravityOmittedMcpServers"],
+  right: SelectedContentMember["antigravityOmittedMcpServers"]
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => {
+      const other = right[index];
+      return other !== undefined && entry.name === other.name && entry.reason === other.reason;
+    })
+  );
 }
 
 function sameSelectedContentManifest(

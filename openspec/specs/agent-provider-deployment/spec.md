@@ -18,12 +18,17 @@ staging and selected-file verification MUST derive from the same pure projection
 function over the selected Git objects, including deterministic translation of
 Claude subagent `tools` grants (expanding omitted `tools` into the explicit
 native tool allowlist without subagent-spawning escalation, plus `subagent: true`
-and `mainAgent: false`) and headless-safe remote HTTPS MCP configuration
-(expanding `${VAR:-default}` defaults while omitting loopback endpoints and
-servers with unresolved `${VAR}` placeholders that would block headless
-enablement). Native observation MUST win over any prior evidence, cache, or test
-record. Canonical status and sync MUST NOT read or write any receipt, sidecar, or
-lifecycle-specific provenance file inside an installed plugin directory.
+and `mainAgent: false`) and headless-safe remote HTTPS `http`-transport MCP
+configuration (expanding non-empty `${VAR:-default}` defaults while omitting
+non-`http` transports, loopback or authority-empty endpoints, and servers with
+unresolved `${VAR}` placeholders that would block headless enablement, and
+reporting each omitted MCP server as a non-blocking target fact). Any source
+subagent `disallowedTools` entries MUST be mapped to native tool identifiers and
+subtracted fail-closed from the declared or default `tools` set without emitting
+an unsupported `disallowedTools` key. Native observation MUST win over any prior
+evidence, cache, or test record. Canonical status and sync MUST NOT read or
+write any receipt, sidecar, or lifecycle-specific provenance file inside an
+installed plugin directory.
 
 #### Scenario: Recorded and live state disagree
 - **WHEN** prior evidence or cache claims convergence but native state is missing,
@@ -178,12 +183,13 @@ through the provider's native command, verify it absent, install and enable the
 selected member through native commands, and verify its declared
 provider-visible files before retiring omitted managed members. Fresh catalog
 or list metadata MUST NOT substitute for the native refresh transition.
-Canonical apply MUST publish no lifecycle receipt, evidence, export record, or
-undo state, and MUST NOT write any sidecar or provenance file inside installed
-plugin directories; where a flat-namespace provider CLI exposes no native
-per-plugin marketplace provenance, only the bounded adapter-owned configuration
-ledger specified under "Verified native provenance bounds all retirement" MAY
-record installed whole-tree digests.
+Canonical apply MUST publish no receipt, sidecar, evidence, export record, or
+undo state for providers with native per-plugin marketplace provenance (`claude`,
+`codex`), and MUST NEVER write any receipt, sidecar, or provenance file inside
+installed plugin directories; for Antigravity, the sole permitted provider-owned
+state outside installed plugin directories is `<geminiRoot>/config/.habitat-plugin-ledger.json`
+and `<geminiRoot>/config/marketplaces/<identity>/` as bounded under "Verified
+native provenance bounds all retirement".
 
 #### Scenario: Successful same-ID replacement orders mutations
 
@@ -207,13 +213,17 @@ home. Where the provider CLI natively tracks per-plugin marketplace provenance
 installed-ownership fact; no receipt, sidecar, or self-embedded lifecycle
 attestation may replace it. Where the provider CLI exposes only a flat
 local-install namespace with no native per-plugin marketplace provenance
-(`antigravity`), the provider adapter establishes same-home marketplace
-association exclusively through its bounded configuration ledger outside
-installed plugin directories paired with live whole-tree SHA-256 verification,
-as specified below. Names, paths, byte similarity, repository URLs inside
-manifests, another home's record, export state, or the channel record alone MUST
-NOT prove installed ownership. Unmanaged and ambiguous collisions MUST be
-preserved and block before mutation.
+(`antigravity`), the provider establishes same-home marketplace and source
+association solely through its two bounded provider-owned records outside
+installed plugin directories—`<geminiRoot>/config/.habitat-plugin-ledger.json`
+(binding installed plugin names and whole-tree SHA-256 digests to marketplace
+identity) and `<geminiRoot>/config/marketplaces/<identity>/marketplace.json`
+(recording that staged marketplace's repository URL, revision, and projected
+plugin set)—paired with live whole-tree SHA-256 verification, as specified
+below. Names, paths, byte similarity, repository URLs inside manifests, another
+home's record, export state, or the channel record alone MUST NOT prove
+installed ownership. Unmanaged and ambiguous collisions MUST be preserved and
+block before mutation.
 
 For a Git marketplace, the native association MUST include the exact marketplace
 identity and canonical repository URL. A provider-reported revision MUST equal
@@ -235,19 +245,20 @@ retirement. An absent revision never excuses a conflicting URL, ambiguous
 marketplace observation, or selected-file mismatch.
 When a provider's native plugin inventory records only a generic local-install
 source (such as Antigravity's `source: "antigravity"`) without per-plugin
-marketplace provenance, the provider adapter MUST maintain a provider-owned
-ownership ledger in the provider configuration directory outside installed
-plugin directories (`<geminiRoot>/config/.habitat-plugin-ledger.json`), written
-before native plugin installation so interrupted installs cannot strand
-ownership, and MUST attribute marketplace ownership only while the canonical
-SHA-256 digest of all regular files in the live installed plugin directory
-(ignoring top-level `.in_use` runtime markers) matches an accepted whole-tree
-digest recorded for that plugin by the adapter. A same-name foreign or locally
-modified install whose live whole-tree digest is unrecorded or mismatched MUST
-be classified as foreign (`PluginCollision`) when desired and preserved
-untouched when omitted, while recorded plugins MUST retain their marketplace
-association across catalog re-staging that drops a member or across a failed
-marketplace refresh following marketplace removal.
+marketplace provenance, the provider MUST maintain only the provider-owned
+staged marketplace manifest (`<geminiRoot>/config/marketplaces/<identity>/marketplace.json`)
+and provider-owned ownership ledger (`<geminiRoot>/config/.habitat-plugin-ledger.json`)
+in the provider configuration directory outside installed plugin directories,
+writing the ledger before native plugin installation so interrupted installs
+cannot strand ownership, and MUST attribute marketplace ownership only while the
+canonical SHA-256 digest of all regular files in the live installed plugin
+directory (ignoring top-level `.in_use` runtime markers) matches an accepted
+whole-tree digest recorded in that provider-owned ledger. A same-name foreign or
+locally modified install whose live whole-tree digest is unrecorded or
+mismatched MUST be classified as foreign (`PluginCollision`) when desired and
+preserved untouched when omitted, while recorded plugins MUST retain their
+marketplace association across catalog re-staging that drops a member or across
+a failed marketplace refresh following marketplace removal.
 
 #### Scenario: Immutable-release admission remains external
 - **WHEN** approved-home sync is authorized for a selected Git tag
@@ -261,18 +272,18 @@ marketplace refresh following marketplace removal.
   exact same-home managed marketplace and source
 - **THEN** only that member retires after the selected set is visible
 
-#### Scenario: Adapter ledger and whole-tree digest preserve ownership across failed refresh and omitted retirement
+#### Scenario: Provider-owned ledger and whole-tree digest preserve ownership across failed refresh and omitted retirement
 - **WHEN** a flat-namespace provider removes its staged marketplace before a
   failed marketplace refresh or re-stages a newer catalog that omits a
   previously installed member
 - **THEN** inventory attributes recorded plugins whose live whole-tree SHA-256
-  still matches the adapter ledger to the managed marketplace so recovery avoids
-  false collisions and canonical sync retires the dropped member cleanly
+  still matches the provider-owned ledger to the managed marketplace so recovery
+  avoids false collisions and canonical sync retires the dropped member cleanly
 
 #### Scenario: Unrecorded or modified same-name flat-namespace install is treated as foreign
 - **WHEN** a flat-namespace provider observes an unrecorded same-name install
   (even with a matching manifest repository URL) or an install whose inner skill
-  or manifest files differ from the adapter ledger's whole-tree SHA-256
+  or manifest files differ from the provider-owned ledger's whole-tree SHA-256
 - **THEN** inventory classifies the plugin as foreign, blocking desired targets
   with `PluginCollision` and preserving omitted foreign plugins untouched
 
