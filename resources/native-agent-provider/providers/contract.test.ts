@@ -3,6 +3,7 @@ import type { Static } from "typebox";
 import { Value } from "typebox/value";
 
 import {
+  type AntigravityNativeAgentProviderSession,
   type ClaudeNativeAgentProviderSession,
   type CodexNativeAgentProviderSession,
   isNativeAgentProviderFailure,
@@ -15,6 +16,7 @@ import {
   NativeProviderPluginFilesReadInputSchema,
   NativeProviderPluginSelectorInputSchema,
   NativeProviderSessionInputSchema,
+  projectAntigravityPluginBundle,
 } from "../contract";
 
 type Equal<Left, Right> =
@@ -145,6 +147,39 @@ describe("native agent provider contract", () => {
         home: "/tmp/claude-home",
         version: "1.0.0",
         capabilities: ["marketplace-list", "plugin-list"],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderCapabilitiesSchema, {
+        provider: "antigravity",
+        home: "/tmp/antigravity-home",
+        version: "1.5.20",
+        capabilities: [
+          "marketplace-list",
+          "marketplace-add",
+          "marketplace-remove",
+          "plugin-list",
+          "plugin-install",
+          "plugin-enable",
+          "plugin-disable",
+          "plugin-remove",
+        ],
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(NativeProviderCapabilitiesSchema, {
+        provider: "antigravity",
+        home: "/tmp/antigravity-home",
+        version: "1.5.20",
+        capabilities: ["marketplace-list", "plugin-list"],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativeProviderCapabilitiesSchema, {
+        provider: "antigravity",
+        home: "/tmp/antigravity-home",
+        version: "1.5.20",
+        capabilities: ["plugin-enable", "plugin-update"],
       })
     ).toBe(false);
   });
@@ -299,7 +334,192 @@ describe("native agent provider contract", () => {
       ...codexMethods,
       enablePlugin: true,
     };
+    const antigravityMethods: Readonly<Record<keyof AntigravityNativeAgentProviderSession, true>> =
+      {
+        ...codexMethods,
+        enablePlugin: true,
+      };
     expect([...forbidden].some((name) => name in codexMethods)).toBe(false);
     expect([...forbidden].some((name) => name in claudeMethods)).toBe(false);
+    expect([...forbidden].some((name) => name in antigravityMethods)).toBe(false);
+  });
+
+  it("projects multi-provider plugin payloads deterministically into Antigravity bundles", () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const projected = projectAntigravityPluginBundle({
+      repositoryUrl: "https://github.com/rawr-ai/rawr-hq.git",
+      entries: [
+        {
+          path: ".claude-plugin/plugin.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            JSON.stringify({
+              name: "hyperresearch",
+              description: "Deep research skills.",
+              version: "1.2.0",
+              author: { name: "RAWR HQ", email: "ops@example.com" },
+              homepage: "https://example.com/docs",
+              license: "MIT",
+            })
+          ),
+        },
+        {
+          path: ".codex-plugin/plugin.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            JSON.stringify({
+              name: "hyperresearch",
+              version: "1.2.0",
+              interface: { displayName: "Hyperresearch", category: "agent" },
+            })
+          ),
+        },
+        {
+          path: ".mcp.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            JSON.stringify({
+              mcpServers: {
+                loopback: { url: "http://127.0.0.1:8096/mcp" },
+                localhost: { url: "http://localhost:8096/mcp" },
+                ipv6loopback: { url: "http://[::1]:8096/mcp" },
+                linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+              },
+            })
+          ),
+        },
+        {
+          path: "hooks/hooks.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            JSON.stringify({
+              hooks: {
+                PreToolUse: [
+                  {
+                    matcher: "^Bash$",
+                    hooks: [
+                      { type: "command", command: "bun ${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts" },
+                    ],
+                  },
+                ],
+              },
+            })
+          ),
+        },
+        {
+          path: "hooks/guard.ts",
+          mode: 0o644,
+          bytes: encoder.encode(
+            'if (!payload.session_id) throw new Error("missing session_id");\n'
+          ),
+        },
+        {
+          path: "agents/critic.md",
+          mode: 0o644,
+          bytes: encoder.encode(
+            "---\nname: critic\ndescription: |\n  Multi-line description\nmodel: opus\ntools: Bash, Read, Write\ncolor: red\n---\n\n# Critic\n"
+          ),
+        },
+        {
+          path: "skills/research/SKILL.md",
+          mode: 0o644,
+          bytes: encoder.encode("---\nname: research\ndescription: Research\n---\n"),
+        },
+        {
+          path: "scripts/run.sh",
+          mode: 0o755,
+          bytes: encoder.encode("#!/bin/sh\necho ok\n"),
+        },
+        {
+          path: "AGENTS.md",
+          mode: 0o644,
+          bytes: encoder.encode("# Contributor doc\n"),
+        },
+        {
+          path: "package.json",
+          mode: 0o644,
+          bytes: encoder.encode('{"name":"ignored"}\n'),
+        },
+        {
+          path: "workflows/legacy.md",
+          mode: 0o644,
+          bytes: encoder.encode("# Legacy workflow\n"),
+        },
+      ],
+    });
+
+    expect(projected.ok).toBe(true);
+    if (!projected.ok) throw new Error(projected.detail);
+    expect(projected.entries.map((entry) => [entry.path, entry.mode])).toEqual([
+      ["agents/critic.md", 0o644],
+      ["mcp_config.json", 0o644],
+      ["plugin.json", 0o644],
+      ["scripts/run.sh", 0o755],
+      ["skills/research/SKILL.md", 0o644],
+    ]);
+
+    const pluginJson = JSON.parse(
+      decoder.decode(projected.entries.find((entry) => entry.path === "plugin.json")!.bytes)
+    );
+    expect(pluginJson).toEqual({
+      name: "hyperresearch",
+      displayName: "Hyperresearch",
+      description: "Deep research skills.",
+      version: "1.2.0",
+      author: { name: "RAWR HQ" },
+      homepage: "https://example.com/docs",
+      repository: "https://github.com/rawr-ai/rawr-hq.git",
+    });
+
+    const mcpJson = JSON.parse(
+      decoder.decode(projected.entries.find((entry) => entry.path === "mcp_config.json")!.bytes)
+    );
+    expect(mcpJson).toEqual({
+      mcpServers: {
+        linear: { url: "https://mcp.linear.app/mcp" },
+      },
+    });
+
+    const agentText = decoder.decode(
+      projected.entries.find((entry) => entry.path === "agents/critic.md")!.bytes
+    );
+    expect(agentText).toBe(
+      "---\nname: critic\ndescription: |\n  Multi-line description\nmodel: pro\ntools:\n  - Bash\n  - Read\n  - Write\ncolor: red\nmainAgent: false\n---\n\n# Critic\n"
+    );
+
+    const loopbackOnly = projectAntigravityPluginBundle({
+      repositoryUrl: null,
+      entries: [
+        {
+          path: ".claude-plugin/plugin.json",
+          mode: 0o644,
+          bytes: encoder.encode(JSON.stringify({ name: "agent-bus", version: "1.0.0" })),
+        },
+        {
+          path: ".mcp.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            JSON.stringify({
+              mcpServers: { "agent-bus": { url: "http://127.0.0.1:8096/mcp" } },
+            })
+          ),
+        },
+        {
+          path: "hooks.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            JSON.stringify({
+              "claude-wake": {
+                Stop: [{ type: "command", command: "./hooks/wake.sh", asyncRewake: true }],
+              },
+            })
+          ),
+        },
+      ],
+    });
+    expect(loopbackOnly.ok).toBe(true);
+    if (!loopbackOnly.ok) throw new Error(loopbackOnly.detail);
+    expect(loopbackOnly.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
   });
 });

@@ -24,3 +24,15 @@ export const ClaudeNativeAgentProviderRuntimeResource = defineRuntimeResource<
   defaultLifetime: "process",
   allowedLifetimes: ["process"],
 });
+
+/** A cold process-lifetime capability; operations retain their own native scopes. */
+export const AntigravityNativeAgentProviderRuntimeResource = defineRuntimeResource<
+  "native-agent-provider.antigravity",
+  NonNullable<NativeAgentProviderResources["antigravity"]>
+>({
+  id: "native-agent-provider.antigravity",
+  title: "Antigravity native agent provider",
+  purpose: "Explicit-home Antigravity plugin operations",
+  defaultLifetime: "process",
+  allowedLifetimes: ["process"],
+});

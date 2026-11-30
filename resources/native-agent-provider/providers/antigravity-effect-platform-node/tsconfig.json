@@ -1,0 +1,13 @@
+{
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "files": [
+    "../../antigravity-projection.ts",
+    "../../contract.ts",
+    "../effect-platform-node-shared.ts",
+    "index.ts",
+    "runtime.ts"
+  ]
+}

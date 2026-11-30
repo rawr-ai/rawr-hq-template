@@ -9,13 +9,16 @@
   },
   "files": [
     "dist",
+    "antigravity-projection.ts",
     "contract.ts",
     "runtime.ts",
     "providers/effect-platform-node-shared.ts",
     "providers/codex-effect-platform-node/index.ts",
     "providers/codex-effect-platform-node/runtime.ts",
     "providers/claude-effect-platform-node/index.ts",
-    "providers/claude-effect-platform-node/runtime.ts"
+    "providers/claude-effect-platform-node/runtime.ts",
+    "providers/antigravity-effect-platform-node/index.ts",
+    "providers/antigravity-effect-platform-node/runtime.ts"
   ],
   "type": "module",
   "imports": {
@@ -34,6 +37,10 @@
       "types": "./dist/providers/claude-effect-platform-node/runtime.d.ts",
       "default": "./dist/providers/claude-effect-platform-node/runtime.js"
     },
+    "./providers/antigravity-effect-platform-node/runtime": {
+      "types": "./dist/providers/antigravity-effect-platform-node/runtime.d.ts",
+      "default": "./dist/providers/antigravity-effect-platform-node/runtime.js"
+    },
     ".": {
       "types": "./contract.ts",
       "default": "./contract.ts"
@@ -45,6 +52,10 @@
     "./providers/claude-effect-platform-node": {
       "types": "./providers/claude-effect-platform-node/index.ts",
       "default": "./providers/claude-effect-platform-node/index.ts"
+    },
+    "./providers/antigravity-effect-platform-node": {
+      "types": "./providers/antigravity-effect-platform-node/index.ts",
+      "default": "./providers/antigravity-effect-platform-node/index.ts"
     }
   },
   "scripts": {

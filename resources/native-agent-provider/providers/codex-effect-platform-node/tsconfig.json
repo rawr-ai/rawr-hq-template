@@ -3,5 +3,11 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "files": ["../../contract.ts", "../effect-platform-node-shared.ts", "index.ts", "runtime.ts"]
+  "files": [
+    "../../antigravity-projection.ts",
+    "../../contract.ts",
+    "../effect-platform-node-shared.ts",
+    "index.ts",
+    "runtime.ts"
+  ]
 }

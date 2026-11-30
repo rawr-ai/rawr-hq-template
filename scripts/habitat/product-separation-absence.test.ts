@@ -40,6 +40,8 @@ const EXPECTED_PROJECT_ROOTS = {
   "@habitat-ai/dev-service": "services/dev",
   "provider-agent-plugin-package-output-cowork-v1-effect-platform-node":
     "resources/agent-plugin-package-output/providers/cowork-v1-effect-platform-node",
+  "provider-native-agent-provider-antigravity-effect-platform-node":
+    "resources/native-agent-provider/providers/antigravity-effect-platform-node",
   "provider-native-agent-provider-claude-effect-platform-node":
     "resources/native-agent-provider/providers/claude-effect-platform-node",
   "provider-native-agent-provider-codex-effect-platform-node":
@@ -116,6 +118,7 @@ const EXPECTED_SDK_DEPENDENTS = [
   "provider-child-process-effect-platform-node",
   "provider-content-workspace-git-effect-platform-node",
   "provider-filesystem-effect-platform-node",
+  "provider-native-agent-provider-antigravity-effect-platform-node",
   "provider-native-agent-provider-claude-effect-platform-node",
   "provider-native-agent-provider-codex-effect-platform-node",
   "provider-rule-evaluation-grit-effect-platform-node",
