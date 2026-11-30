@@ -86,10 +86,13 @@ roots. The reserved child MAY remain stable until the caller removes the
 disposable root. It is derived test material, not Habitat channel, repository,
 or provider authority. Lifecycle services MUST own no persistent projection root;
 for Antigravity (`agy 1.5.20`, which lacks a native `marketplace add` CLI
-command), the Antigravity provider adapter itself owns fetching and staging its
-sparse source checkout and projected bundle tree under
-`<geminiRoot>/config/marketplaces/<identity>/` (`marketplace.json` and
-`plugins/<name>/`) and installing projected bundles via `agy plugin install`.
+command), the Antigravity provider adapter itself performs a transient shallow
+(`--depth 1`) Git checkout into an OS temporary directory
+(`habitat-antigravity-git-*`) outside the provider home—removed on release—and
+persists under the explicit provider home only
+`<geminiRoot>/config/marketplaces/<identity>/marketplace.json` and the projected
+bundle trees at `<geminiRoot>/config/marketplaces/<identity>/plugins/<name>/`,
+installing projected bundles via `agy plugin install`.
 
 #### Scenario: Converged status and sync are read-only
 
@@ -104,11 +107,12 @@ sparse source checkout and projected bundle tree under
 - **WHEN** canonical sync must install or refresh a selected member
 - **THEN** it supplies the selected Marketplace repository identity and immutable
   revision to the target provider (`claude` and `codex` via native marketplace
-  CLI commands, or `antigravity` via provider-owned Git staging and bundle
-  projection under `<geminiRoot>/config/marketplaces/<identity>/` paired with
-  `agy plugin install`), verifies the provider-owned snapshot and visible state,
-  and creates no lifecycle-owned marketplace tree outside the explicit provider
-  home
+  CLI commands, or `antigravity` via a transient shallow Git checkout in an OS
+  temp directory outside the home that stages `<geminiRoot>/config/marketplaces/<identity>/marketplace.json`
+  and projected bundle trees at `<geminiRoot>/config/marketplaces/<identity>/plugins/<name>/`
+  paired with `agy plugin install`), verifies the provider-owned snapshot and
+  visible state, and creates no persistent lifecycle-owned marketplace tree
+  outside the explicit provider home
 
 #### Scenario: Disposable local source shares the caller-root lifetime
 

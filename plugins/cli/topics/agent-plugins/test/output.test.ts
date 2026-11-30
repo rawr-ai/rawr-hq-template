@@ -465,7 +465,7 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
     convergedWithOmittedMcp.result
   );
   expect(formatOmittedMcpNotices(convergedWithOmittedMcp)).toBe(
-    'note [antigravity=/private/tmp/antigravity-home]: omitted MCP server "agent-bus" in plugin "agent-bus" (non-remote-https-url)\n'
+    'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "agent-bus" in plugin "agent-bus" (non-remote-https-url)\n'
   );
 
   const injectionAttempt: LifecycleOutcome = {
@@ -477,14 +477,17 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
       selection,
       targets: [
         {
-          target: { provider: "antigravity", home: "/private/tmp/antigravity-home" },
+          target: {
+            provider: "antigravity",
+            home: '/private/tmp/home\u202e\u2028"spoof\ufeff',
+          },
           classification: "Converged",
           operations: [],
           facts: [
             {
               kind: "mcp-omitted",
               pluginId: "agent-bus",
-              name: '\u001b[31mred\ninjected"quote\u009b[2J',
+              name: '\u001b[31mred\ninjected"quote\u009b[2J\u202e\u2066\u2028\u2029\u200b\ufeff',
               reason: "invalid-config",
               subject: "agent-bus@rawr-hq:escaped",
               detail: "Omitted MCP server from Antigravity projection (invalid-config).",
@@ -507,8 +510,14 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
   const escapedNotice = formatOmittedMcpNotices(injectionAttempt);
   expect(escapedNotice).not.toContain("\u001b");
   expect(escapedNotice).not.toContain("\u009b");
+  expect(escapedNotice).not.toContain("\u202e");
+  expect(escapedNotice).not.toContain("\u2066");
+  expect(escapedNotice).not.toContain("\u2028");
+  expect(escapedNotice).not.toContain("\u2029");
+  expect(escapedNotice).not.toContain("\u200b");
+  expect(escapedNotice).not.toContain("\ufeff");
   expect(escapedNotice).toBe(
-    'note [antigravity=/private/tmp/antigravity-home]: omitted MCP server "\\u001b[31mred\\ninjected\\"quote\\u009b[2J" in plugin "agent-bus" (invalid-config)\n' +
-      'note [antigravity=/private/tmp/antigravity-home]: omitted MCP server "" in plugin "agent-bus" (invalid-config)\n'
+    'note [antigravity="/private/tmp/home\\u202e\\u2028\\"spoof\\ufeff"]: omitted MCP server "\\u001b[31mred\\ninjected\\"quote\\u009b[2J\\u202e\\u2066\\u2028\\u2029\\u200b\\ufeff" in plugin "agent-bus" (invalid-config)\n' +
+      'note [antigravity="/private/tmp/home\\u202e\\u2028\\"spoof\\ufeff"]: omitted MCP server "" in plugin "agent-bus" (invalid-config)\n'
   );
 });
