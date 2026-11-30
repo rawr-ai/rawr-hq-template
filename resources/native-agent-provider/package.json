@@ -22,6 +22,7 @@
     "providers/claude-effect-platform-node/runtime.ts",
     "providers/antigravity-effect-platform-node/index.ts",
     "providers/antigravity-effect-platform-node/ledger.ts",
+    "providers/antigravity-effect-platform-node/mcp.ts",
     "providers/antigravity-effect-platform-node/runtime.ts"
   ],
   "type": "module",

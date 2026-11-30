@@ -300,6 +300,8 @@ const AntigravityNativeProviderCapabilitySchema = Type.Union([
   Type.Literal("plugin-enable"),
   Type.Literal("plugin-disable"),
   Type.Literal("plugin-remove"),
+  Type.Literal("mcp-add"),
+  Type.Literal("mcp-remove"),
 ]);
 
 const nativeCapabilityProperties = {
@@ -344,7 +346,7 @@ export const NativeProviderCapabilitiesSchema = Type.Union([
       ...nativeCapabilityProperties,
       provider: Type.Literal("antigravity"),
       capabilities: Refine(
-        Type.Array(AntigravityNativeProviderCapabilitySchema, { maxItems: 8 }),
+        Type.Array(AntigravityNativeProviderCapabilitySchema, { maxItems: 10 }),
         (capabilities) =>
           capabilities.includes("plugin-enable") &&
           new Set(capabilities).size === capabilities.length,
@@ -438,7 +440,8 @@ export const NativeProviderMcpServerObservationSchema = Type.Readonly(
 
 /**
  * Validates one Habitat-managed host-scoped HTTP MCP ownership record persisted in
- * `<home>/.habitat-host-mcp-ledger.json` outside installed plugin directories.
+ * `<home>/.habitat-host-mcp-ledger.json` (or `<geminiRoot>/config/.habitat-host-mcp-ledger.json`
+ * on Antigravity) outside installed plugin directories.
  */
 export const NativeManagedMcpServerRecordSchema = Type.Readonly(
   Type.Object(
@@ -513,7 +516,8 @@ export const NativeProviderPluginSelectorInputSchema = Type.Readonly(
 /**
  * Admits the canonical server name, loopback HTTP URL, and owning plugin identity for one native
  * MCP add operation. Provider adapters record ownership in `<home>/.habitat-host-mcp-ledger.json`
- * before running their user-scoped HTTP MCP command.
+ * (or `<geminiRoot>/config/.habitat-host-mcp-ledger.json` on Antigravity) before running their
+ * user-scoped HTTP MCP command.
  */
 export const NativeProviderMcpServerAddInputSchema = Type.Readonly(
   Type.Object(

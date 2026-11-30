@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   MAX_NATIVE_PROVIDER_PLUGIN_FILE_BYTES,
   MAX_NATIVE_PROVIDER_PLUGIN_FILES,
@@ -9,7 +9,10 @@ import {
 import { Effect, type PlatformError } from "effect";
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
-import type { EffectPlatformNodeProviderKernel } from "#native-agent-provider-effect-platform-node";
+import {
+  type EffectPlatformNodeProviderKernel,
+  HOST_MCP_LEDGER_FILENAME,
+} from "#native-agent-provider-effect-platform-node";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const utf8Encoder = new TextEncoder();
@@ -425,8 +428,9 @@ export function deletePluginLedgerEntry(
 }
 
 /**
- * Sweeps crash-leftover `<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*` regular files
- * and `<geminiRoot>/config/marketplaces/.staging-*` entries at the start of serialized provider
+ * Sweeps crash-leftover `<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*` and
+ * `<geminiRoot>/config/.habitat-host-mcp-ledger.json.tmp-*` regular files and
+ * `<geminiRoot>/config/marketplaces/.staging-*` entries at the start of serialized provider
  * mutations without following symbolic links.
  */
 export function sweepAntigravityTransientArtifacts(
@@ -464,12 +468,15 @@ export function sweepAntigravityTransientArtifacts(
       .requireLocalDirectory(operation, configDir)
       .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
 
-    const ledgerTempPrefix = `${PLUGIN_LEDGER_FILENAME}.tmp-`;
+    const pluginLedgerTempPrefix = `${PLUGIN_LEDGER_FILENAME}.tmp-`;
+    const hostMcpLedgerTempPrefix = `${HOST_MCP_LEDGER_FILENAME}.tmp-`;
     const configEntries = yield* kernel.fs
       .readDirectory(verifiedConfigDir)
       .pipe(mapLedgerFs(operation, verifiedConfigDir, "not-started"));
     for (const name of [...configEntries].sort(compareText)) {
-      if (!name.startsWith(ledgerTempPrefix)) continue;
+      if (!name.startsWith(pluginLedgerTempPrefix) && !name.startsWith(hostMcpLedgerTempPrefix)) {
+        continue;
+      }
       const candidate = kernel.paths.join(verifiedConfigDir, name);
       if (!isContained(kernel.paths, verifiedConfigDir, candidate)) {
         return yield* Effect.fail(
@@ -499,6 +506,18 @@ export function sweepAntigravityTransientArtifacts(
         yield* kernel.fs
           .remove(candidate, { force: true })
           .pipe(mapLedgerFs(operation, candidate, "not-started"));
+      } else if (info.type === "Directory") {
+        const verifiedEmptyCandidate = yield* kernel
+          .requireLocalDirectory(operation, candidate)
+          .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
+        const children = yield* kernel.fs
+          .readDirectory(verifiedEmptyCandidate)
+          .pipe(mapLedgerFs(operation, verifiedEmptyCandidate, "not-started"));
+        if (children.length === 0) {
+          yield* kernel.fs
+            .remove(verifiedEmptyCandidate, { recursive: true, force: true })
+            .pipe(mapLedgerFs(operation, verifiedEmptyCandidate, "not-started"));
+        }
       }
     }
 
@@ -628,16 +647,16 @@ function writePluginLedger(
     const payload = utf8Encoder.encode(
       `${JSON.stringify({ schemaVersion: 1, plugins: sorted }, null, 2)}\n`
     );
-    const tempName = `${PLUGIN_LEDGER_FILENAME}.tmp-${process.pid}-${Date.now()}-${Math.random()
-      .toString(16)
-      .slice(2, 10)}`;
+    const tempName = `${PLUGIN_LEDGER_FILENAME}.tmp-${process.pid}-${Date.now()}-${randomUUID()}`;
     const tempPath = kernel.paths.join(verifiedConfigDir, tempName);
     const targetPath = kernel.paths.join(verifiedConfigDir, PLUGIN_LEDGER_FILENAME);
 
     return yield* Effect.acquireUseRelease(
-      kernel.fs
-        .writeFile(tempPath, payload)
-        .pipe(mapLedgerFs(operation, tempPath, phase), Effect.as(tempPath)),
+      kernel.fs.writeFile(tempPath, payload, { flag: "wx", mode: 0o644 }).pipe(
+        Effect.tapError(() => kernel.fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+        mapLedgerFs(operation, tempPath, phase),
+        Effect.as(tempPath)
+      ),
       () =>
         kernel.fs
           .chmod(tempPath, 0o644)

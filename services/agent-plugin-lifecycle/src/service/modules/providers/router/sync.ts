@@ -236,8 +236,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         [
           session.probe(),
           session.inventory({
-            observeMcpServers:
-              target.provider !== "antigravity" && content.hostMcpServers.length > 0,
+            observeMcpServers: content.hostMcpServers.length > 0,
           }),
         ] as const,
         { concurrency: 2 }
@@ -303,9 +302,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   ): Effect.Effect<readonly VerificationFact[]> =>
     Effect.result(
       observation.session.inventory({
-        observeMcpServers:
-          observation.assessment.target.provider !== "antigravity" &&
-          content.hostMcpServers.length > 0,
+        observeMcpServers: content.hostMcpServers.length > 0,
       })
     ).pipe(
       Effect.flatMap((attempt) => {
@@ -419,10 +416,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const inventoryAttempt = yield* Effect.result(
         observation.session.inventory({
           observeMcpServers:
-            observation.assessment.target.provider !== "antigravity" &&
-            (content.hostMcpServers.length > 0 ||
-              operation.kind === "mcp-added" ||
-              operation.kind === "mcp-removed"),
+            content.hostMcpServers.length > 0 ||
+            operation.kind === "mcp-added" ||
+            operation.kind === "mcp-removed",
         })
       );
       const inventory: NativeInventoryAttempt = Result.isFailure(inventoryAttempt)
@@ -485,8 +481,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         if (plan.kind === "GuardMarketplaceRemoval") {
           const guardAttempt = yield* Effect.result(
             session.inventory({
-              observeMcpServers:
-                assessment.target.provider !== "antigravity" && content.hostMcpServers.length > 0,
+              observeMcpServers: content.hostMcpServers.length > 0,
             })
           );
           if (Result.isFailure(guardAttempt)) {
@@ -593,11 +588,10 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const finalInventoryAttempt = yield* Effect.result(
         session.inventory({
           observeMcpServers:
-            assessment.target.provider !== "antigravity" &&
-            (content.hostMcpServers.length > 0 ||
-              operations.some(
-                (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
-              )),
+            content.hostMcpServers.length > 0 ||
+            operations.some(
+              (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
+            ),
         })
       );
       if (Result.isFailure(finalInventoryAttempt)) {

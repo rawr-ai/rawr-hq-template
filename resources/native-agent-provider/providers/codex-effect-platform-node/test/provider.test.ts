@@ -438,6 +438,12 @@ describe("codex-effect-platform-node", () => {
         await readFile(path.join(timeoutFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
       )
     ).toEqual({ schemaVersion: 1, servers: [] });
+    expect(
+      (await readdir(notStartedFixture.home)).filter((entry) => entry.includes(".tmp-"))
+    ).toEqual([]);
+    expect((await readdir(timeoutFixture.home)).filter((entry) => entry.includes(".tmp-"))).toEqual(
+      []
+    );
 
     // 3. Command writes desired config and THEN exits non-zero -> ledger MUST keep ownership!
     const matrixFixture = await makeFixture();
@@ -462,6 +468,9 @@ describe("codex-effect-platform-node", () => {
       },
     ]);
     await Effect.runPromise(matrixSession.removeMcpServer({ name: "wrote-then-failed-bus" }));
+    expect((await readdir(matrixFixture.home)).filter((entry) => entry.includes(".tmp-"))).toEqual(
+      []
+    );
 
     // 4. Live config.toml re-read fails after `mcp-add` fails -> ledger MUST keep write-ahead entry!
     const corruptOnFail = await Effect.runPromiseExit(

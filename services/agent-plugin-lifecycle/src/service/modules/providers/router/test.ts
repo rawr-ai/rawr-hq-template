@@ -609,8 +609,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         [
           session.probe(),
           session.inventory({
-            observeMcpServers:
-              target.provider !== "antigravity" && content.hostMcpServers.length > 0,
+            observeMcpServers: content.hostMcpServers.length > 0,
             relevantOwnerPluginIds: content.members.map((member) => member.pluginId),
           }),
         ] as const,
@@ -677,8 +676,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         content,
         observation.session,
         observation.assessment.target,
-        observation.assessment.target.provider !== "antigravity" &&
-          content.hostMcpServers.length > 0
+        content.hostMcpServers.length > 0
       );
       if (inventory.kind === "Failed") return Object.freeze([]);
       const assessment = yield* assessInventory(
@@ -765,10 +763,9 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
             content,
             session,
             assessment.target,
-            assessment.target.provider !== "antigravity" &&
-              (content.hostMcpServers.length > 0 ||
-                operation.kind === "mcp-added" ||
-                operation.kind === "mcp-removed")
+            content.hostMcpServers.length > 0 ||
+              operation.kind === "mcp-added" ||
+              operation.kind === "mcp-removed"
           );
           return classifyNativeMutationStep(
             content,
@@ -791,7 +788,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
               content,
               session,
               assessment.target,
-              assessment.target.provider !== "antigravity" && content.hostMcpServers.length > 0
+              content.hostMcpServers.length > 0
             );
             if (observed.kind === "Failed") {
               return failedMutationTarget(assessment, operations, Object.freeze([]), [
@@ -868,11 +865,10 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         content,
         session,
         assessment.target,
-        assessment.target.provider !== "antigravity" &&
-          (content.hostMcpServers.length > 0 ||
-            operations.some(
-              (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
-            ))
+        content.hostMcpServers.length > 0 ||
+          operations.some(
+            (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
+          )
       );
       if (finalInventory.kind === "Failed") {
         return failedMutationTarget(assessment, operations, Object.freeze([]), [

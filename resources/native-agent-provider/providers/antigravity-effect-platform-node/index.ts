@@ -11,6 +11,7 @@ import type {
   NativeProviderInventory,
   NativeProviderMarketplaceObservation,
   NativeProviderMarketplaceSourceObservation,
+  NativeProviderMcpServerObservation,
   NativeProviderMutationResult,
   NativeProviderPluginFileObservation,
   NativeProviderPluginFiles,
@@ -33,14 +34,14 @@ import {
   decodeProviderJson,
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
+  type NormalizedInventoryOptions,
   requireGitMarketplaceSource,
   requireInventoryOptions,
   requireMarketplaceIdentityInput,
   requireMarketplaceSource,
-  requireMcpServerAddInput,
-  requireMcpServerRemoveInput,
   requirePluginFilesReadInput,
   requirePluginSelectorInput,
+  shouldObserveProviderMcpConfig,
 } from "#native-agent-provider-effect-platform-node";
 
 import {
@@ -55,6 +56,11 @@ import {
   settlePluginInstall,
   sweepAntigravityTransientArtifacts,
 } from "./ledger.js";
+import {
+  addAntigravityMcpServer,
+  readAntigravityLiveMcpServers,
+  removeAntigravityMcpServer,
+} from "./mcp.js";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const utf8Encoder = new TextEncoder();
@@ -177,6 +183,8 @@ const ANTIGRAVITY_CAPABILITIES = [
   "plugin-enable",
   "plugin-disable",
   "plugin-remove",
+  "mcp-add",
+  "mcp-remove",
 ] satisfies Extract<NativeProviderCapabilities, { provider: "antigravity" }>["capabilities"];
 
 /** Overrides the ordinary Antigravity or Git command only for focused provider tests. */
@@ -214,14 +222,13 @@ export function makeAntigravityEffectPlatformNodeProvider(
               })
             );
 
-          const readInventory = () => antigravityInventory(kernel);
           const inventory: AntigravityNativeAgentProviderSession["inventory"] = (
             inventoryOptions
           ) =>
             kernel.serialized(
               "inventory",
               requireInventoryOptions("antigravity", inventoryOptions).pipe(
-                Effect.andThen(readInventory())
+                Effect.flatMap((validated) => antigravityInventory(kernel, validated))
               )
             );
 
@@ -235,9 +242,9 @@ export function makeAntigravityEffectPlatformNodeProvider(
                 "plugin-files-read",
                 requirePluginFilesReadInput("antigravity", "plugin-files-read", request).pipe(
                   Effect.flatMap((validated) =>
-                    readInventory().pipe(
-                      Effect.flatMap((live) =>
-                        selectPluginRoot(live.plugins, validated.selector).pipe(
+                    antigravityInstalledPlugins(kernel).pipe(
+                      Effect.flatMap((livePlugins) =>
+                        selectPluginRoot(livePlugins, validated.selector).pipe(
                           Effect.flatMap((root) =>
                             Effect.forEach(
                               validated.files,
@@ -341,38 +348,8 @@ export function makeAntigravityEffectPlatformNodeProvider(
                   )
                 )
               ),
-            addMcpServer: (request) =>
-              kernel.serialized(
-                "mcp-add",
-                requireMcpServerAddInput("antigravity", "mcp-add", request).pipe(
-                  Effect.flatMap(() =>
-                    Effect.fail(
-                      providerFailure(
-                        "mcp-add",
-                        "InvalidInput",
-                        "not-started",
-                        "Host MCP server convergence is not yet supported on Antigravity"
-                      )
-                    )
-                  )
-                )
-              ),
-            removeMcpServer: (request) =>
-              kernel.serialized(
-                "mcp-remove",
-                requireMcpServerRemoveInput("antigravity", "mcp-remove", request).pipe(
-                  Effect.flatMap(() =>
-                    Effect.fail(
-                      providerFailure(
-                        "mcp-remove",
-                        "InvalidInput",
-                        "not-started",
-                        "Host MCP server convergence is not yet supported on Antigravity"
-                      )
-                    )
-                  )
-                )
-              ),
+            addMcpServer: (request) => addAntigravityMcpServer(kernel, request),
+            removeMcpServer: (request) => removeAntigravityMcpServer(kernel, request),
           });
         })
       ),
@@ -392,9 +369,9 @@ export function makeNodeAntigravityNativeAgentProviderResource(
   });
 }
 
-function antigravityInventory(
+function antigravityInstalledPlugins(
   kernel: EffectPlatformNodeProviderKernel
-): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
+): Effect.Effect<readonly NativeProviderPluginObservation[], NativeAgentProviderFailure> {
   return Effect.gen(function* () {
     const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
     const pluginRecord = yield* decodeProviderJson(
@@ -419,13 +396,51 @@ function antigravityInventory(
       (entry) => normalizePlugin(kernel, ledgerByName, entry),
       { concurrency: 1 }
     );
-    yield* requireUniqueInventory(marketplaces, plugins);
+    yield* requireUniqueInventory(marketplaces, plugins, []);
+    return Object.freeze([...plugins].sort(bySelector));
+  });
+}
+
+function antigravityInventory(
+  kernel: EffectPlatformNodeProviderKernel,
+  options: NormalizedInventoryOptions
+): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    const pluginRecord = yield* decodeProviderJson(
+      "antigravity",
+      "inventory",
+      AntigravityPluginListSchema,
+      pluginOutput.stdout
+    );
+    const stagedMarketplaces = yield* readStagedMarketplaces(kernel);
+    const pluginLedger = yield* readPluginLedger(kernel, "inventory", "command-returned");
+    const managedMcpServers = yield* kernel.readManagedMcpLedger("inventory");
+    const shouldObserveMcp = shouldObserveProviderMcpConfig(options, managedMcpServers);
+    const mcpServers = shouldObserveMcp
+      ? yield* readAntigravityLiveMcpServers(kernel, "inventory", "not-started")
+      : Object.freeze([]);
+    const ledgerByName = new Map(pluginLedger.map((entry) => [entry.name, entry] as const));
+    const marketplaces: readonly NativeProviderMarketplaceObservation[] = stagedMarketplaces.map(
+      (entry) =>
+        Object.freeze({
+          identity: entry.identity,
+          source: entry.source,
+          installedRoot: entry.installedRoot,
+        })
+    );
+    const plugins = yield* Effect.forEach(
+      pluginRecord,
+      (entry) => normalizePlugin(kernel, ledgerByName, entry),
+      { concurrency: 1 }
+    );
+    yield* requireUniqueInventory(marketplaces, plugins, mcpServers);
     const normalized = Object.freeze({
       provider: "antigravity" as const,
       marketplaces: [...marketplaces].sort(byIdentity),
       plugins: [...plugins].sort(bySelector),
-      mcpServers: Object.freeze([]),
-      managedMcpServers: Object.freeze([]),
+      mcpServers: [...mcpServers].sort(byMcpName),
+      managedMcpServers,
     });
     return Value.Check(NativeProviderInventorySchema, normalized)
       ? normalized
@@ -1666,10 +1681,12 @@ function decodeJsonWithPhase<const Schema extends TSchema>(
 
 function requireUniqueInventory(
   marketplaces: readonly NativeProviderMarketplaceObservation[],
-  plugins: readonly NativeProviderPluginObservation[]
+  plugins: readonly NativeProviderPluginObservation[],
+  mcpServers: readonly NativeProviderMcpServerObservation[]
 ): Effect.Effect<void, NativeAgentProviderFailure> {
   return new Set(marketplaces.map((entry) => entry.identity)).size === marketplaces.length &&
-    new Set(plugins.map((entry) => entry.selector)).size === plugins.length
+    new Set(plugins.map((entry) => entry.selector)).size === plugins.length &&
+    new Set(mcpServers.map((entry) => entry.name)).size === mcpServers.length
     ? Effect.void
     : Effect.fail(
         providerFailure(
@@ -1812,6 +1829,13 @@ function bySelector(
   right: NativeProviderPluginObservation
 ): number {
   return compareText(left.selector, right.selector);
+}
+
+function byMcpName(
+  left: NativeProviderMcpServerObservation,
+  right: NativeProviderMcpServerObservation
+): number {
+  return compareText(left.name, right.name);
 }
 
 function compareText(left: string, right: string): number {

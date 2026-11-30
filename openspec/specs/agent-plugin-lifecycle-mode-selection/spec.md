@@ -31,12 +31,15 @@ caller MUST give the live call exclusive use of that root. A later call MAY
 reuse it only after the preceding call settles; overlapping calls MUST use
 distinct roots. The operation MUST derive the selected release state in memory,
 preserve omitted members, and return bounded inline verification facts without
-persisting a lifecycle receipt, identity sidecar inside installed plugins or on
-`claude`/`codex`, undo state, evidence handle, artifact, or channel claim, while
-Antigravity provider operations in the explicit disposable test home maintain the
-same provider-owned `<geminiRoot>/config/.habitat-plugin-ledger.json` and
-`<geminiRoot>/config/marketplaces/<identity>/` state outside
-`<geminiRoot>/config/plugins/`.
+persisting a lifecycle receipt, identity sidecar inside installed plugins, undo
+state, evidence handle, artifact, or channel claim, while provider operations in
+the explicit disposable test home maintain only their bounded provider-owned
+ledgers and staged catalogs outside installed plugin directories
+(`<home>/.habitat-host-mcp-ledger.json` on `claude` and `codex`; and
+`<geminiRoot>/config/.habitat-plugin-ledger.json`,
+`<geminiRoot>/config/.habitat-host-mcp-ledger.json`, and
+`<geminiRoot>/config/marketplaces/<identity>/` outside
+`<geminiRoot>/config/plugins/` on `antigravity`).
 
 #### Scenario: Targeted test preserves omitted members
 - **WHEN** selected members are tested in a disposable home containing another
@@ -52,12 +55,15 @@ give the live call exclusive use of that root. A later call MAY reuse it only
 after the preceding call settles; overlapping calls MUST use distinct roots.
 The operation MUST derive the exact closed set in memory, return bounded inline
 verification facts, and MUST NOT persist a lifecycle receipt, identity sidecar
-inside installed plugins or on `claude`/`codex`, undo state, custom evidence
-artifact, release artifact, accepted outcome, promotion, or channel record,
-while Antigravity provider operations in the explicit disposable test home
-maintain the same provider-owned `<geminiRoot>/config/.habitat-plugin-ledger.json`
-and `<geminiRoot>/config/marketplaces/<identity>/` state outside
-`<geminiRoot>/config/plugins/`.
+inside installed plugins, undo state, custom evidence artifact, release
+artifact, accepted outcome, promotion, or channel record, while provider
+operations in the explicit disposable test home maintain only their bounded
+provider-owned ledgers and staged catalogs outside installed plugin directories
+(`<home>/.habitat-host-mcp-ledger.json` on `claude` and `codex`; and
+`<geminiRoot>/config/.habitat-plugin-ledger.json`,
+`<geminiRoot>/config/.habitat-host-mcp-ledger.json`, and
+`<geminiRoot>/config/marketplaces/<identity>/` outside
+`<geminiRoot>/config/plugins/` on `antigravity`).
 
 #### Scenario: Complete test verifies the set
 - **WHEN** every selected member and declared provider-visible file verifies

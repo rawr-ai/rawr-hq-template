@@ -1044,6 +1044,9 @@ describe("claude-effect-platform-node", () => {
         await readFile(path.join(notStartedFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
       )
     ).toEqual({ schemaVersion: 1, servers: [] });
+    expect(
+      (await readdir(notStartedFixture.home)).filter((entry) => entry.includes(".tmp-"))
+    ).toEqual([]);
 
     // 2. started / timeout failure where config was NOT written rolls back write-ahead ledger.
     const timeoutFixture = await makeFixture();
@@ -1077,6 +1080,9 @@ describe("claude-effect-platform-node", () => {
         await readFile(path.join(timeoutFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
       )
     ).toEqual({ schemaVersion: 1, servers: [] });
+    expect((await readdir(timeoutFixture.home)).filter((entry) => entry.includes(".tmp-"))).toEqual(
+      []
+    );
 
     // 3. Command writes desired config and THEN exits non-zero -> ledger MUST keep ownership!
     const matrixFixture = await makeFixture();
@@ -1101,6 +1107,9 @@ describe("claude-effect-platform-node", () => {
       },
     ]);
     await Effect.runPromise(matrixSession.removeMcpServer({ name: "wrote-then-failed-bus" }));
+    expect((await readdir(matrixFixture.home)).filter((entry) => entry.includes(".tmp-"))).toEqual(
+      []
+    );
 
     // 4. Live config re-read fails after `mcp-add` fails -> ledger MUST keep write-ahead entry!
     const corruptOnFail = await Effect.runPromiseExit(
