@@ -83,12 +83,25 @@ export interface AntigravityProjectedEntry {
   readonly bytes: Uint8Array;
 }
 
+/** Classifies why an `.mcp.json` server entry was omitted from Antigravity's headless `mcp_config.json`. */
+export type AntigravityOmittedMcpServerReason =
+  | "unsupported-transport"
+  | "non-remote-https-url"
+  | "requires-variables";
+
+/** Identifies one `.mcp.json` server omitted during deterministic Antigravity projection. */
+export interface AntigravityOmittedMcpServer {
+  readonly name: string;
+  readonly reason: AntigravityOmittedMcpServerReason;
+}
+
 /** Reports either the canonically ordered projected bundle or a bounded refusal detail. */
 export type AntigravityBundleProjectionResult =
   | Readonly<{
       ok: true;
       pluginName: string;
       entries: readonly AntigravityProjectedEntry[];
+      omittedMcpServers: readonly AntigravityOmittedMcpServer[];
     }>
   | Readonly<{
       ok: false;
@@ -171,10 +184,12 @@ export function projectAntigravityPluginBundle(
     })
   );
 
+  let omittedMcpServers: readonly AntigravityOmittedMcpServer[] = Object.freeze([]);
   const mcpEntry = byPath.get(".mcp.json");
   if (mcpEntry !== undefined) {
     const mcpResult = buildMcpConfigJson(mcpEntry.bytes);
     if (!mcpResult.ok) return mcpResult;
+    omittedMcpServers = mcpResult.omittedMcpServers;
     if (mcpResult.bytes !== null) {
       output.set(
         "mcp_config.json",
@@ -247,6 +262,7 @@ export function projectAntigravityPluginBundle(
     ok: true,
     pluginName: manifestResult.pluginName,
     entries,
+    omittedMcpServers,
   });
 }
 
@@ -331,21 +347,21 @@ interface ProjectedMcpServer {
 }
 
 /**
- * Projects remote HTTPS MCP servers that can install and enable headlessly in Antigravity.
- *
- * Claude `.mcp.json` `${VAR:-default}` placeholders expand to `default` (leaving bare `$` query or
- * header literals untouched). Loopback URLs are checked after default expansion, and any server
- * whose URL or headers still require unresolved `${VAR}` configuration is omitted so `agy plugin`
- * installation and headless `plugin enable` never stall on interactive variable setup.
+ * Projects remote HTTPS HTTP-transport MCP servers that can install and enable headlessly in Antigravity,
+ * recording canonically ordered omission reasons for skipped entries.
  */
-function buildMcpConfigJson(
-  bytes: Uint8Array
-): Readonly<{ ok: true; bytes: Uint8Array | null }> | Readonly<{ ok: false; detail: string }> {
+function buildMcpConfigJson(bytes: Uint8Array):
+  | Readonly<{
+      ok: true;
+      bytes: Uint8Array | null;
+      omittedMcpServers: readonly AntigravityOmittedMcpServer[];
+    }>
+  | Readonly<{ ok: false; detail: string }> {
   const parsed = parseJsonRecord(bytes, ".mcp.json");
   if (!parsed.ok) return parsed;
   const rawServers = parsed.record.mcpServers;
   if (rawServers === undefined) {
-    return Object.freeze({ ok: true, bytes: null });
+    return Object.freeze({ ok: true, bytes: null, omittedMcpServers: Object.freeze([]) });
   }
   const serversRecord = asRecord(rawServers);
   if (serversRecord === null) {
@@ -353,6 +369,8 @@ function buildMcpConfigJson(
   }
 
   const remoteServers: Record<string, ProjectedMcpServer> = {};
+  const omitted: AntigravityOmittedMcpServer[] = [];
+
   for (const key of Object.keys(serversRecord).sort(compareText)) {
     if (key.length === 0) continue;
     const config = asRecord(serversRecord[key]);
@@ -366,11 +384,26 @@ function buildMcpConfigJson(
       }
     }
 
+    if (config.type !== undefined && config.type !== "http") {
+      omitted.push(Object.freeze({ name: key, reason: "unsupported-transport" }));
+      continue;
+    }
+
     const candidateUrl = nonEmptyString(config.url) ?? nonEmptyString(config.serverUrl);
-    if (candidateUrl === null) continue;
+    if (candidateUrl === null) {
+      omitted.push(Object.freeze({ name: key, reason: "unsupported-transport" }));
+      continue;
+    }
+
     const expandedUrl = expandClaudeDefaultPlaceholders(candidateUrl);
-    if (hasUnresolvedMcpPlaceholder(expandedUrl)) continue;
-    if (!isRemoteHttpsUrl(expandedUrl)) continue;
+    if (hasUnresolvedMcpPlaceholder(expandedUrl)) {
+      omitted.push(Object.freeze({ name: key, reason: "requires-variables" }));
+      continue;
+    }
+    if (!isRemoteHttpsUrl(expandedUrl)) {
+      omitted.push(Object.freeze({ name: key, reason: "non-remote-https-url" }));
+      continue;
+    }
 
     let normalizedHeaders: Record<string, string> | undefined;
     let hasUnresolvedHeader = false;
@@ -388,7 +421,10 @@ function buildMcpConfigJson(
           collectedHeaders[headerName] = expandedHeader;
         }
       }
-      if (hasUnresolvedHeader) continue;
+      if (hasUnresolvedHeader) {
+        omitted.push(Object.freeze({ name: key, reason: "requires-variables" }));
+        continue;
+      }
       if (Object.keys(collectedHeaders).length > 0) {
         normalizedHeaders = collectedHeaders;
       }
@@ -404,18 +440,20 @@ function buildMcpConfigJson(
     remoteServers[key] = serverEntry;
   }
 
+  const omittedMcpServers = Object.freeze(omitted);
   if (Object.keys(remoteServers).length === 0) {
-    return Object.freeze({ ok: true, bytes: null });
+    return Object.freeze({ ok: true, bytes: null, omittedMcpServers });
   }
 
   return Object.freeze({
     ok: true,
     bytes: utf8Encoder.encode(`${JSON.stringify({ mcpServers: remoteServers }, null, 2)}\n`),
+    omittedMcpServers,
   });
 }
 
 function expandClaudeDefaultPlaceholders(value: string): string {
-  return value.replace(/\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}/gu, "$1");
+  return value.replace(/\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}/gu, "$1");
 }
 
 function hasUnresolvedMcpPlaceholder(value: string): boolean {
@@ -476,7 +514,8 @@ function containsAsyncRewake(value: unknown): boolean {
 }
 
 /**
- * Translates one Claude/Codex agent markdown file into Antigravity's subagent schema.
+ * Translates one Claude/Codex agent markdown file into Antigravity's subagent schema,
+ * subtracting `disallowedTools` fail-closed from the declared or default tool set.
  */
 export function translateAgentMarkdown(markdown: string): string {
   const withoutBom = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
@@ -506,6 +545,9 @@ export function translateAgentMarkdown(markdown: string): string {
   let hasSubagent = false;
   let hasMainAgent = false;
   let hasTools = false;
+  let toolsInsertPosition: number | null = null;
+  const declaredToolTokens: string[] = [];
+  const disallowedToolTokens: string[] = [];
 
   let index = 0;
   while (index < lines.length) {
@@ -544,49 +586,19 @@ export function translateAgentMarkdown(markdown: string): string {
 
     if (key === "tools") {
       hasTools = true;
-      if (commentStrippedValue === "") {
-        const blockItems: string[] = [];
-        let cursor = index + 1;
-        while (cursor < lines.length) {
-          const candidate = lines[cursor]!;
-          if (candidate.trim().length > 0 && !/^[ \t]/u.test(candidate)) break;
-          const strippedCandidate = stripUnquotedYamlComment(candidate);
-          if (strippedCandidate.length > 0) {
-            const itemMatch = /^-\s*(.+?)\s*$/u.exec(strippedCandidate);
-            if (itemMatch !== null) {
-              const cleaned = stripYamlQuotes(itemMatch[1]!);
-              if (cleaned.length > 0) blockItems.push(cleaned);
-            } else {
-              for (const part of splitCommaRespectingQuotes(strippedCandidate)) {
-                const cleaned = stripYamlQuotes(part);
-                if (cleaned.length > 0) blockItems.push(cleaned);
-              }
-            }
-          }
-          cursor += 1;
-        }
-        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(blockItems));
-        index = cursor;
-        continue;
+      if (toolsInsertPosition === null) {
+        toolsInsertPosition = outLines.length;
       }
+      const parsedTools = parseYamlToolsField(lines, index, commentStrippedValue);
+      declaredToolTokens.push(...parsedTools.items);
+      index = parsedTools.nextIndex;
+      continue;
+    }
 
-      if (commentStrippedValue.startsWith("[")) {
-        const flowResult = collectFlowSequenceItems(lines, index, commentStrippedValue);
-        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(flowResult.items));
-        index = flowResult.nextIndex;
-        continue;
-      }
-
-      if (/^[|>][+-]?\d*$/u.test(commentStrippedValue)) {
-        const blockScalarResult = collectBlockScalarItems(lines, index);
-        emitToolsYaml(outLines, mapClaudeToolsToAntigravity(blockScalarResult.items));
-        index = blockScalarResult.nextIndex;
-        continue;
-      }
-
-      const plainScalarResult = collectPlainScalarItems(lines, index, commentStrippedValue);
-      emitToolsYaml(outLines, mapClaudeToolsToAntigravity(plainScalarResult.items));
-      index = plainScalarResult.nextIndex;
+    if (key === "disallowedTools") {
+      const parsedDenied = parseYamlToolsField(lines, index, commentStrippedValue);
+      disallowedToolTokens.push(...parsedDenied.items);
+      index = parsedDenied.nextIndex;
       continue;
     }
 
@@ -594,9 +606,21 @@ export function translateAgentMarkdown(markdown: string): string {
     index += 1;
   }
 
-  if (!hasTools) {
-    emitToolsYaml(outLines, DEFAULT_OMITTED_ANTIGRAVITY_TOOLS);
+  const baseTools: readonly string[] = hasTools
+    ? mapClaudeToolsToAntigravity(declaredToolTokens)
+    : DEFAULT_OMITTED_ANTIGRAVITY_TOOLS;
+  const deniedTools = new Set(mapClaudeToolsToAntigravity(disallowedToolTokens));
+  const effectiveTools =
+    deniedTools.size === 0 ? baseTools : baseTools.filter((tool) => !deniedTools.has(tool));
+
+  const renderedToolsLines: string[] = [];
+  emitToolsYaml(renderedToolsLines, effectiveTools);
+  if (toolsInsertPosition !== null) {
+    outLines.splice(toolsInsertPosition, 0, ...renderedToolsLines);
+  } else {
+    outLines.push(...renderedToolsLines);
   }
+
   if (!hasSubagent) {
     outLines.push("subagent: true");
   }
@@ -605,6 +629,41 @@ export function translateAgentMarkdown(markdown: string): string {
   }
 
   return `---\n${outLines.join("\n")}\n---${afterClosing}`;
+}
+
+function parseYamlToolsField(
+  lines: readonly string[],
+  startIndex: number,
+  commentStrippedValue: string
+): Readonly<{ items: readonly string[]; nextIndex: number }> {
+  if (commentStrippedValue === "") {
+    const rawItems: string[] = [];
+    let cursor = startIndex + 1;
+    while (cursor < lines.length) {
+      const candidate = lines[cursor]!;
+      if (candidate.trim().length > 0 && !/^[ \t]/u.test(candidate)) break;
+      const strippedCandidate = stripUnquotedYamlComment(candidate);
+      if (strippedCandidate.length > 0) {
+        const itemMatch = /^-\s*(.+?)\s*$/u.exec(strippedCandidate);
+        rawItems.push(itemMatch !== null ? itemMatch[1]! : strippedCandidate);
+      }
+      cursor += 1;
+    }
+    return Object.freeze({
+      items: expandRawToolTokens(rawItems),
+      nextIndex: cursor,
+    });
+  }
+
+  if (commentStrippedValue.startsWith("[")) {
+    return collectFlowSequenceItems(lines, startIndex, commentStrippedValue);
+  }
+
+  if (/^[|>][+-]?\d*$/u.test(commentStrippedValue)) {
+    return collectBlockScalarItems(lines, startIndex);
+  }
+
+  return collectPlainScalarItems(lines, startIndex, commentStrippedValue);
 }
 
 function collectFlowSequenceItems(
@@ -652,7 +711,7 @@ function collectBlockScalarItems(
   lines: readonly string[],
   startIndex: number
 ): Readonly<{ items: readonly string[]; nextIndex: number }> {
-  const collected: string[] = [];
+  const rawSegments: string[] = [];
   let cursor = startIndex + 1;
   while (cursor < lines.length) {
     const candidate = lines[cursor]!;
@@ -661,15 +720,11 @@ function collectBlockScalarItems(
     }
     const stripped = stripUnquotedYamlComment(candidate);
     if (stripped.length > 0) {
-      const withoutBullet = stripped.replace(/^-\s+/u, "");
-      for (const part of splitCommaRespectingQuotes(withoutBullet)) {
-        const cleaned = stripYamlQuotes(part);
-        if (cleaned.length > 0) collected.push(cleaned);
-      }
+      rawSegments.push(stripped.replace(/^-\s+/u, ""));
     }
     cursor += 1;
   }
-  return Object.freeze({ items: Object.freeze(collected), nextIndex: cursor });
+  return Object.freeze({ items: expandRawToolTokens(rawSegments), nextIndex: cursor });
 }
 
 function collectPlainScalarItems(
@@ -690,19 +745,29 @@ function collectPlainScalarItems(
     }
     cursor += 1;
   }
-  const items = splitCommaRespectingQuotes(segments.join(" "))
-    .map(stripYamlQuotes)
-    .filter((item) => item.length > 0);
-  return Object.freeze({ items: Object.freeze(items), nextIndex: cursor });
+  return Object.freeze({ items: expandRawToolTokens([segments.join(" ")]), nextIndex: cursor });
 }
 
 function parseFlowInnerItems(inner: string): readonly string[] {
   if (inner === "") return Object.freeze([]);
-  return Object.freeze(
-    splitCommaRespectingQuotes(inner)
-      .map(stripYamlQuotes)
-      .filter((item) => item.length > 0)
-  );
+  return expandRawToolTokens([inner]);
+}
+
+function expandRawToolTokens(segments: readonly string[]): readonly string[] {
+  const items: string[] = [];
+  for (const segment of segments) {
+    for (const quotedOrBare of splitCommaRespectingQuotes(segment)) {
+      const unquoted = stripYamlQuotes(quotedOrBare);
+      if (unquoted.length === 0) continue;
+      for (const atom of splitCommasOutsideParens(unquoted)) {
+        const cleaned = stripYamlQuotes(atom);
+        if (cleaned.length > 0) {
+          items.push(cleaned);
+        }
+      }
+    }
+  }
+  return Object.freeze(items);
 }
 
 function findUnquotedClosingBracket(input: string): number {
@@ -848,6 +913,33 @@ function splitCommaRespectingQuotes(input: string): string[] {
   return parts;
 }
 
+function splitCommasOutsideParens(input: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let parenDepth = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    const ch = input[index]!;
+    if (ch === "(") {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")" && parenDepth > 0) {
+      parenDepth -= 1;
+      current += ch;
+      continue;
+    }
+    if (ch === "," && parenDepth === 0) {
+      parts.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  parts.push(current.trim());
+  return parts;
+}
+
 function stripYamlQuotes(input: string): string {
   const trimmed = input.trim();
   if (
@@ -902,6 +994,7 @@ function isValidLogoPath(candidate: string, projectedAssets: ReadonlySet<string>
 function httpsUrlString(value: unknown): string | null {
   const candidate = nonEmptyString(value);
   if (candidate === null) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\/(?:[/?#]|$)/iu.test(candidate)) return null;
   try {
     const parsed = new URL(candidate);
     return parsed.protocol === "https:" ? candidate : null;
@@ -911,6 +1004,7 @@ function httpsUrlString(value: unknown): string | null {
 }
 
 function isRemoteHttpsUrl(candidate: string): boolean {
+  if (/^[a-z][a-z0-9+.-]*:\/\/(?:[/?#]|$)/iu.test(candidate)) return false;
   let parsed: URL;
   try {
     parsed = new URL(candidate);

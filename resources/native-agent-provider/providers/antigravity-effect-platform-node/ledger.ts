@@ -208,12 +208,18 @@ export function computeDirectoryTreeSha256(
 }
 
 /**
- * Best-effort whole-tree SHA-256 read for an installed plugin root during inventory classification.
+ * Computes the whole-tree SHA-256 for a ledger-known installed plugin directory.
+ *
+ * Missing, aliased, or non-directory roots return `null` so inventory treats the slot as
+ * unmanaged, while `FilesystemFailed` (such as `EACCES`) and `LimitExceeded` propagate as
+ * typed provider failures rather than misclassifying I/O errors as foreign collisions.
  */
-export function readInstalledPluginTreeSha256(
+export function readLedgerKnownPluginTreeSha256(
   kernel: EffectPlatformNodeProviderKernel,
-  pluginRootCandidate: string | null
-): Effect.Effect<string | null, never> {
+  operation: NativeAgentProviderOperation,
+  pluginRootCandidate: string | null,
+  phase: NativeProviderCommandPhase
+): Effect.Effect<string | null, NativeAgentProviderFailure> {
   if (
     pluginRootCandidate === null ||
     !isContained(kernel.paths, kernel.home, pluginRootCandidate)
@@ -222,11 +228,19 @@ export function readInstalledPluginTreeSha256(
   }
   return computeDirectoryTreeSha256(
     kernel,
-    "inventory",
+    operation,
     kernel.home,
     pluginRootCandidate,
-    "command-returned"
-  ).pipe(Effect.catch(() => Effect.succeed(null)));
+    phase
+  ).pipe(
+    Effect.catchIf(
+      (error) =>
+        error.reason === "Missing" ||
+        error.reason === "Aliased" ||
+        error.reason === "UnsupportedEntry",
+      () => Effect.succeed(null)
+    )
+  );
 }
 
 /**

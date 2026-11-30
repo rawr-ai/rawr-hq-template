@@ -195,13 +195,22 @@ describe("antigravity-effect-platform-node", () => {
 
       const geminiRoot = path.join(fixture.home, ".gemini");
       const foreignPluginRoot = path.join(geminiRoot, "config", "plugins", "foreign-agy");
+      const messyForeignRoot = path.join(geminiRoot, "config", "plugins", "messy-version-plugin");
       await mkdir(foreignPluginRoot, { recursive: true });
+      await mkdir(messyForeignRoot, { recursive: true });
       await writeFile(
         path.join(foreignPluginRoot, "plugin.json"),
         JSON.stringify({
           name: "foreign-agy",
           version: "1.0.0",
           repository: "https://example.invalid/other.git",
+        })
+      );
+      await writeFile(
+        path.join(messyForeignRoot, "plugin.json"),
+        JSON.stringify({
+          name: "messy-version-plugin",
+          version: "1.0 beta",
         })
       );
 
@@ -238,6 +247,13 @@ describe("antigravity-effect-platform-node", () => {
           path: foreignPluginRoot,
         },
         {
+          name: "messy-version-plugin",
+          enabled: true,
+          version: "1.0 beta",
+          source: "antigravity",
+          path: messyForeignRoot,
+        },
+        {
           name: "manual-local",
           enabled: true,
           path: path.join(geminiRoot, "config", "plugins", "manual-local"),
@@ -248,78 +264,115 @@ describe("antigravity-effect-platform-node", () => {
         `${JSON.stringify(currentPlugins, null, 2)}\n`
       );
 
-      const live = await Effect.runPromise(session.inventory());
-      expect(live).toEqual({
-        provider: "antigravity",
-        marketplaces: [
-          {
-            identity: "local-hq",
-            source: { kind: "local", root: localMarketplace },
-            installedRoot: path.join(geminiRoot, "config", "marketplaces", "local-hq"),
-          },
-          {
-            identity: "rawr-hq",
-            source: { kind: "git", repositoryUrl: repoUrl, revision: "v2026.2.8" },
-            installedRoot: path.join(geminiRoot, "config", "marketplaces", "rawr-hq"),
-          },
-        ],
-        plugins: [
-          {
-            selector: "MyPlugin@antigravity-marketplace",
-            marketplaceIdentity: "antigravity-marketplace",
-            name: "MyPlugin",
-            installed: true,
-            enabled: true,
-            version: "2.0.0",
-            root: path.join(geminiRoot, "config", "plugins", "MyPlugin"),
-          },
-          {
-            selector: "claude-imported@imported-claude-code",
-            marketplaceIdentity: "imported-claude-code",
-            name: "claude-imported",
-            installed: true,
-            enabled: true,
-            version: "1.0.0",
-            root: path.join(geminiRoot, "config", "plugins", "claude-imported"),
-          },
-          {
-            selector: "cognition@rawr-hq",
-            marketplaceIdentity: "rawr-hq",
-            name: "cognition",
-            installed: true,
-            enabled: true,
-            version: "1.2.3",
-            root: path.join(geminiRoot, "config", "plugins", "cognition"),
-          },
-          {
-            selector: "foreign-agy@antigravity-marketplace",
-            marketplaceIdentity: "antigravity-marketplace",
-            name: "foreign-agy",
-            installed: true,
-            enabled: true,
-            version: "1.0.0",
-            root: foreignPluginRoot,
-          },
-          {
-            selector: "gemini-imported@imported-gemini-cli",
-            marketplaceIdentity: "imported-gemini-cli",
-            name: "gemini-imported",
-            installed: true,
-            enabled: false,
-            version: "1.0.0",
-            root: path.join(geminiRoot, "config", "plugins", "gemini-imported"),
-          },
-          {
-            selector: "manual-local@unmanaged-local",
-            marketplaceIdentity: "unmanaged-local",
-            name: "manual-local",
-            installed: true,
-            enabled: true,
-            version: null,
-            root: path.join(geminiRoot, "config", "plugins", "manual-local"),
-          },
-        ],
-      });
+      // A6.1: Make unledgered `messy-version-plugin` unreadable (0o000) to prove unledgered plugins
+      // skip whole-tree hashing completely and map non-canonical `"1.0 beta"` to `version: null`!
+      await chmod(messyForeignRoot, 0o000);
+      try {
+        const live = await Effect.runPromise(session.inventory());
+        expect(live).toEqual({
+          provider: "antigravity",
+          marketplaces: [
+            {
+              identity: "local-hq",
+              source: { kind: "local", root: localMarketplace },
+              installedRoot: path.join(geminiRoot, "config", "marketplaces", "local-hq"),
+            },
+            {
+              identity: "rawr-hq",
+              source: { kind: "git", repositoryUrl: repoUrl, revision: "v2026.2.8" },
+              installedRoot: path.join(geminiRoot, "config", "marketplaces", "rawr-hq"),
+            },
+          ],
+          plugins: [
+            {
+              selector: "MyPlugin@antigravity-marketplace",
+              marketplaceIdentity: "antigravity-marketplace",
+              name: "MyPlugin",
+              installed: true,
+              enabled: true,
+              version: "2.0.0",
+              root: path.join(geminiRoot, "config", "plugins", "MyPlugin"),
+            },
+            {
+              selector: "claude-imported@imported-claude-code",
+              marketplaceIdentity: "imported-claude-code",
+              name: "claude-imported",
+              installed: true,
+              enabled: true,
+              version: "1.0.0",
+              root: path.join(geminiRoot, "config", "plugins", "claude-imported"),
+            },
+            {
+              selector: "cognition@rawr-hq",
+              marketplaceIdentity: "rawr-hq",
+              name: "cognition",
+              installed: true,
+              enabled: true,
+              version: "1.2.3",
+              root: path.join(geminiRoot, "config", "plugins", "cognition"),
+            },
+            {
+              selector: "foreign-agy@antigravity-marketplace",
+              marketplaceIdentity: "antigravity-marketplace",
+              name: "foreign-agy",
+              installed: true,
+              enabled: true,
+              version: "1.0.0",
+              root: foreignPluginRoot,
+            },
+            {
+              selector: "gemini-imported@imported-gemini-cli",
+              marketplaceIdentity: "imported-gemini-cli",
+              name: "gemini-imported",
+              installed: true,
+              enabled: false,
+              version: "1.0.0",
+              root: path.join(geminiRoot, "config", "plugins", "gemini-imported"),
+            },
+            {
+              selector: "manual-local@unmanaged-local",
+              marketplaceIdentity: "unmanaged-local",
+              name: "manual-local",
+              installed: true,
+              enabled: true,
+              version: null,
+              root: path.join(geminiRoot, "config", "plugins", "manual-local"),
+            },
+            {
+              selector: "messy-version-plugin@antigravity-marketplace",
+              marketplaceIdentity: "antigravity-marketplace",
+              name: "messy-version-plugin",
+              installed: true,
+              enabled: true,
+              version: null,
+              root: messyForeignRoot,
+            },
+          ],
+        });
+      } finally {
+        await chmod(messyForeignRoot, 0o755);
+      }
+
+      // A6.2: For a ledger-known plugin (`cognition@rawr-hq`), `chmod 0o000` on an inner subdirectory
+      // MUST propagate `FilesystemFailed` instead of silently misclassifying as foreign!
+      const cognitionSkillDir = path.join(
+        geminiRoot,
+        "config",
+        "plugins",
+        "cognition",
+        "skills",
+        "framing-design"
+      );
+      await chmod(cognitionSkillDir, 0o000);
+      try {
+        const unreadableLedgerKnown = await Effect.runPromiseExit(session.inventory());
+        expect(failure(unreadableLedgerKnown)).toMatchObject({
+          reason: "FilesystemFailed",
+          commandPhase: "command-returned",
+        });
+      } finally {
+        await chmod(cognitionSkillDir, 0o755);
+      }
 
       const batch = await Effect.runPromise(
         session.readPluginFiles({

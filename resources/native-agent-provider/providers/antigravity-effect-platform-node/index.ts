@@ -22,6 +22,7 @@ import {
   MAX_NATIVE_PROVIDER_PLUGIN_FILE_BYTES,
   MAX_NATIVE_PROVIDER_PLUGIN_FILES,
   NativeProviderInventorySchema,
+  PluginVersionSchema,
   projectAntigravityPluginBundle,
 } from "@habitat-ai/resource-native-agent-provider";
 import { Effect, type PlatformError } from "effect";
@@ -45,7 +46,7 @@ import {
   deletePluginLedgerEntry,
   isLedgerAcceptedDigest,
   type PluginLedgerEntry,
-  readInstalledPluginTreeSha256,
+  readLedgerKnownPluginTreeSha256,
   readPluginLedger,
   recordPendingPluginInstall,
   settlePluginInstall,
@@ -504,10 +505,19 @@ function normalizePlugin(
         marketplaceIdentity = "antigravity-marketplace";
       } else {
         const ledgerEntry = pluginLedgerByName.get(entry.name);
-        const liveTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, entry.path ?? null);
-        marketplaceIdentity = isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256)
-          ? ledgerEntry.marketplaceIdentity
-          : "antigravity-marketplace";
+        if (ledgerEntry === undefined) {
+          marketplaceIdentity = "antigravity-marketplace";
+        } else {
+          const liveTreeSha256 = yield* readLedgerKnownPluginTreeSha256(
+            kernel,
+            "inventory",
+            entry.path ?? null,
+            "command-returned"
+          );
+          marketplaceIdentity = isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256)
+            ? ledgerEntry.marketplaceIdentity
+            : "antigravity-marketplace";
+        }
       }
     } else if (source === null || source === "") {
       marketplaceIdentity = "unmanaged-local";
@@ -522,6 +532,10 @@ function normalizePlugin(
       );
     }
 
+    const rawVersion = entry.version ?? null;
+    const version =
+      rawVersion !== null && Value.Check(PluginVersionSchema, rawVersion) ? rawVersion : null;
+
     const selector = `${entry.name}@${marketplaceIdentity}`;
     return Object.freeze({
       selector,
@@ -529,7 +543,7 @@ function normalizePlugin(
       name: entry.name,
       installed: true,
       enabled: entry.enabled ?? null,
-      version: entry.version ?? null,
+      version,
       root: entry.path ?? null,
     });
   });
@@ -611,14 +625,29 @@ function verifyInstallSlotOwnership(
     let previousOwnedTreeSha256: string | null = null;
 
     for (const match of listMatches) {
-      const liveTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, match.path ?? null);
-      const ownedByMarketplace =
-        match.name === parsed.name &&
-        (match.source ?? null) === "antigravity" &&
-        ledgerEntry !== undefined &&
-        ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
-        isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256);
-      if (!ownedByMarketplace) {
+      if (
+        match.name !== parsed.name ||
+        (match.source ?? null) !== "antigravity" ||
+        ledgerEntry === undefined ||
+        ledgerEntry.marketplaceIdentity !== parsed.marketplaceIdentity
+      ) {
+        return yield* Effect.fail(
+          providerFailure(
+            "plugin-install",
+            "InvalidInput",
+            "not-started",
+            "Refusing to overwrite unmanaged Antigravity plugin",
+            match.path ?? undefined
+          )
+        );
+      }
+      const liveTreeSha256 = yield* readLedgerKnownPluginTreeSha256(
+        kernel,
+        "plugin-install",
+        match.path ?? null,
+        "not-started"
+      );
+      if (!isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256)) {
         return yield* Effect.fail(
           providerFailure(
             "plugin-install",
@@ -637,13 +666,28 @@ function verifyInstallSlotOwnership(
       const collidingDirs = dirNames.filter((name) => name.toLowerCase() === targetLower);
       for (const dirName of collidingDirs) {
         const dirPath = kernel.paths.join(kernel.geminiRoot, "config", "plugins", dirName);
-        const dirTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, dirPath);
-        const ownedByMarketplace =
-          dirName === parsed.name &&
-          ledgerEntry !== undefined &&
-          ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
-          isLedgerAcceptedDigest(ledgerEntry, dirTreeSha256);
-        if (!ownedByMarketplace) {
+        if (
+          dirName !== parsed.name ||
+          ledgerEntry === undefined ||
+          ledgerEntry.marketplaceIdentity !== parsed.marketplaceIdentity
+        ) {
+          return yield* Effect.fail(
+            providerFailure(
+              "plugin-install",
+              "InvalidInput",
+              "not-started",
+              "Refusing to overwrite unmanaged Antigravity plugin",
+              dirPath
+            )
+          );
+        }
+        const dirTreeSha256 = yield* readLedgerKnownPluginTreeSha256(
+          kernel,
+          "plugin-install",
+          dirPath,
+          "not-started"
+        );
+        if (!isLedgerAcceptedDigest(ledgerEntry, dirTreeSha256)) {
           return yield* Effect.fail(
             providerFailure(
               "plugin-install",
@@ -675,14 +719,29 @@ function verifyRemoveSlotOwnership(
     const listMatches = liveList.filter((entry) => entry.name.toLowerCase() === targetLower);
 
     for (const match of listMatches) {
-      const liveTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, match.path ?? null);
-      const ownedByMarketplace =
-        match.name === parsed.name &&
-        (match.source ?? null) === "antigravity" &&
-        ledgerEntry !== undefined &&
-        ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
-        isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256);
-      if (!ownedByMarketplace) {
+      if (
+        match.name !== parsed.name ||
+        (match.source ?? null) !== "antigravity" ||
+        ledgerEntry === undefined ||
+        ledgerEntry.marketplaceIdentity !== parsed.marketplaceIdentity
+      ) {
+        return yield* Effect.fail(
+          providerFailure(
+            "plugin-remove",
+            "InvalidInput",
+            "not-started",
+            "Refusing to uninstall unmanaged Antigravity plugin",
+            match.path ?? undefined
+          )
+        );
+      }
+      const liveTreeSha256 = yield* readLedgerKnownPluginTreeSha256(
+        kernel,
+        "plugin-remove",
+        match.path ?? null,
+        "not-started"
+      );
+      if (!isLedgerAcceptedDigest(ledgerEntry, liveTreeSha256)) {
         return yield* Effect.fail(
           providerFailure(
             "plugin-remove",
@@ -700,13 +759,28 @@ function verifyRemoveSlotOwnership(
       const collidingDirs = dirNames.filter((name) => name.toLowerCase() === targetLower);
       for (const dirName of collidingDirs) {
         const dirPath = kernel.paths.join(kernel.geminiRoot, "config", "plugins", dirName);
-        const dirTreeSha256 = yield* readInstalledPluginTreeSha256(kernel, dirPath);
-        const ownedByMarketplace =
-          dirName === parsed.name &&
-          ledgerEntry !== undefined &&
-          ledgerEntry.marketplaceIdentity === parsed.marketplaceIdentity &&
-          isLedgerAcceptedDigest(ledgerEntry, dirTreeSha256);
-        if (!ownedByMarketplace) {
+        if (
+          dirName !== parsed.name ||
+          ledgerEntry === undefined ||
+          ledgerEntry.marketplaceIdentity !== parsed.marketplaceIdentity
+        ) {
+          return yield* Effect.fail(
+            providerFailure(
+              "plugin-remove",
+              "InvalidInput",
+              "not-started",
+              "Refusing to uninstall unmanaged Antigravity plugin",
+              dirPath
+            )
+          );
+        }
+        const dirTreeSha256 = yield* readLedgerKnownPluginTreeSha256(
+          kernel,
+          "plugin-remove",
+          dirPath,
+          "not-started"
+        );
+        if (!isLedgerAcceptedDigest(ledgerEntry, dirTreeSha256)) {
           return yield* Effect.fail(
             providerFailure(
               "plugin-remove",

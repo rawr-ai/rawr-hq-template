@@ -5,6 +5,8 @@ import { Value } from "typebox/value";
 export type {
   AntigravityBundleInputEntry,
   AntigravityBundleProjectionResult,
+  AntigravityOmittedMcpServer,
+  AntigravityOmittedMcpServerReason,
   AntigravityProjectedEntry,
 } from "./antigravity-projection.js";
 export {
@@ -64,10 +66,14 @@ const SparsePathsSchema = Type.Unsafe<readonly Static<typeof SparsePathSchema>[]
   )
 );
 const NullablePathSchema = Type.Union([CanonicalProviderPathSchema, Type.Null()]);
-const NullablePluginVersionSchema = Type.Union([
-  Type.String({ pattern: "^[0-9A-Za-z][0-9A-Za-z.+_-]*$", maxLength: 256 }),
-  Type.Null(),
-]);
+
+/** Admits a canonical provider-reported plugin version string. */
+export const PluginVersionSchema = Type.String({
+  pattern: "^[0-9A-Za-z][0-9A-Za-z.+_-]*$",
+  maxLength: 256,
+});
+
+const NullablePluginVersionSchema = Type.Union([PluginVersionSchema, Type.Null()]);
 
 /**
  * Admits credential-free HTTPS Git locators that native marketplace adapters can reproduce exactly.

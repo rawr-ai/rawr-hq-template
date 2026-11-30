@@ -432,6 +432,16 @@ describe("native agent provider contract", () => {
                 ipv6MappedLoopback: { url: "https://[::ffff:127.0.0.1]/mcp" },
                 ipv6Unspecified: { url: "https://[::]/mcp" },
                 ipv6MappedZero: { url: "https://[::ffff:0:0]/mcp" },
+                emptyAuthority: { url: "https:///mcp" },
+                emptyDefaultHost: { url: "https://${EMPTY_HOST:-}/mcp" },
+                emptyDefaultHeader: {
+                  url: "https://api.example.com/mcp",
+                  headers: {
+                    Authorization: "Bearer ${EMPTY_TOKEN:-}",
+                  },
+                },
+                sseLegacy: { type: "sse", url: "https://sse.example.com/events" },
+                stdioServer: { command: "npx", args: ["-y", "@example/mcp"] },
                 defaultedLoopback: { url: "https://${HOST:-localhost}/mcp" },
                 unresolvedHost: { url: "https://${API_HOST}/mcp" },
                 unresolvedHeader: {
@@ -551,6 +561,24 @@ describe("native agent provider contract", () => {
         linear: { url: "https://mcp.linear.app/mcp" },
       },
     });
+    expect(projected.omittedMcpServers).toEqual([
+      { name: "defaultedLoopback", reason: "non-remote-https-url" },
+      { name: "emptyAuthority", reason: "non-remote-https-url" },
+      { name: "emptyDefaultHeader", reason: "requires-variables" },
+      { name: "emptyDefaultHost", reason: "requires-variables" },
+      { name: "ipv6MappedLoopback", reason: "non-remote-https-url" },
+      { name: "ipv6MappedZero", reason: "non-remote-https-url" },
+      { name: "ipv6Unspecified", reason: "non-remote-https-url" },
+      { name: "ipv6loopback", reason: "non-remote-https-url" },
+      { name: "localhost", reason: "non-remote-https-url" },
+      { name: "localhostDot", reason: "non-remote-https-url" },
+      { name: "loopback", reason: "non-remote-https-url" },
+      { name: "sseLegacy", reason: "unsupported-transport" },
+      { name: "stdioServer", reason: "unsupported-transport" },
+      { name: "subLocalhostDot", reason: "non-remote-https-url" },
+      { name: "unresolvedHeader", reason: "requires-variables" },
+      { name: "unresolvedHost", reason: "requires-variables" },
+    ]);
 
     const agentText = decoder.decode(
       projected.entries.find((entry) => entry.path === "agents/critic.md")!.bytes
@@ -559,10 +587,51 @@ describe("native agent provider contract", () => {
       "---\nname: critic\ndescription: |\n  Multi-line description\nmodel: pro\ntools:\n  - run_command\n  - manage_task\n  - read_file\n  - write_file\ncolor: red\nsubagent: true\nmainAgent: false\n---\n\n# Critic\n"
     );
 
-    expect(
-      translateAgentMarkdown("--- \nname: steward\nmodel: opus # tier comment\n--- \n# Steward\n")
-    ).toBe(
+    const stewardTranslated = translateAgentMarkdown(
+      "--- \nname: steward\nmodel: opus # tier comment\n--- \n# Steward\n"
+    );
+    expect(stewardTranslated).not.toContain("invoke_subagent");
+    expect(stewardTranslated).toBe(
       "---\nname: steward\nmodel: pro\ntools:\n  - read_file\n  - edit_file\n  - write_file\n  - run_command\n  - manage_task\n  - search_web\n  - grep_search\n  - find_by_name\n  - list_dir\n  - read_url_content\nsubagent: true\nmainAgent: false\n---\n# Steward\n"
+    );
+
+    // A2: `disallowedTools` subtraction on omitted `tools:`, explicit `tools:`, and `Bash(rm:*)`
+    const omittedWithDisallowed = translateAgentMarkdown(
+      "---\nname: safe-steward\ndisallowedTools: Bash, Write\n---\nBody\n"
+    );
+    expect(omittedWithDisallowed).not.toContain("disallowedTools");
+    expect(omittedWithDisallowed).toBe(
+      "---\nname: safe-steward\ntools:\n  - read_file\n  - edit_file\n  - search_web\n  - grep_search\n  - find_by_name\n  - list_dir\n  - read_url_content\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    const explicitWithBashDisallowed = translateAgentMarkdown(
+      "---\nname: explicit-denied\ndisallowedTools:\n  - Bash(rm:*)\n  - Write\ntools: Read, Write, Bash(git status:*), BashOutput\ncolor: blue\n---\nBody\n"
+    );
+    expect(explicitWithBashDisallowed).not.toContain("disallowedTools");
+    expect(explicitWithBashDisallowed).toBe(
+      "---\nname: explicit-denied\ntools:\n  - read_file\ncolor: blue\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    expect(
+      translateAgentMarkdown(
+        "---\nname: subtract-all\ntools: view_file\ndisallowedTools: [view_file]\n---\nBody\n"
+      )
+    ).toBe("---\nname: subtract-all\ntools: []\nsubagent: true\nmainAgent: false\n---\nBody\n");
+
+    // A3: double-quoted and single-quoted comma-separated `tools:` and `disallowedTools:`
+    expect(
+      translateAgentMarkdown(
+        '---\nname: double-quoted-tools\ntools: "Read, Grep, Bash"\ndisallowedTools: "Bash"\n---\nBody\n'
+      )
+    ).toBe(
+      "---\nname: double-quoted-tools\ntools:\n  - read_file\n  - grep_search\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+    expect(
+      translateAgentMarkdown(
+        "---\nname: single-quoted-tools\ntools: 'Read, Grep, Bash'\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: single-quoted-tools\ntools:\n  - read_file\n  - grep_search\n  - run_command\n  - manage_task\nsubagent: true\nmainAgent: false\n---\nBody\n"
     );
 
     expect(
