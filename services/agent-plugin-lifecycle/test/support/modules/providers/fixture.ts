@@ -6,6 +6,7 @@ import type {
   MaterializeContentTreeInput,
 } from "@habitat-ai/resource-content-workspace";
 import type {
+  AntigravityNativeAgentProviderSession,
   ClaudeNativeAgentProviderSession,
   CodexNativeAgentProviderSession,
   NativeAgentProviderFailure,
@@ -17,6 +18,7 @@ import type {
   NativeProviderPluginFilesReadInput,
   NativeProviderPluginObservation,
 } from "@habitat-ai/resource-native-agent-provider";
+import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
 import type {
   ObserveRemoteInput,
   VersionedContentFailure,
@@ -33,7 +35,10 @@ import {
 } from "../../../../src/service/model/dto/current-main-record";
 import type { CurrentMainSelectionResult } from "../../../../src/service/model/dto/current-main-selection";
 import type { PluginId } from "../../../../src/service/model/dto/release-identity";
-import { createAgentPluginPayload } from "../../../../src/service/model/policy/agent-plugin-payload";
+import {
+  createAgentPluginPayload,
+  payloadEntryBytes,
+} from "../../../../src/service/model/policy/agent-plugin-payload";
 import { createAgentPluginRelease } from "../../../../src/service/model/policy/agent-plugin-release";
 import { createAgentPluginReleaseSet } from "../../../../src/service/model/policy/agent-plugin-release-set";
 import { canonicalSerializeCurrentMainRecord } from "../../../../src/service/model/policy/current-main-record";
@@ -164,8 +169,14 @@ function buildSelectedContent(
   selectionKind: SelectedContent["selectionKind"],
   executableScriptPlugin?: string
 ): SelectedContent {
+  const repositoryUrl = source.kind === "git" ? source.repositoryUrl : null;
   const members = pluginNames.map((pluginName) =>
-    member(pluginName, aliasesByPlugin[pluginName] ?? [], pluginName === executableScriptPlugin)
+    member(
+      pluginName,
+      aliasesByPlugin[pluginName] ?? [],
+      pluginName === executableScriptPlugin,
+      repositoryUrl
+    )
   );
   const payloads = members.map((entry) => {
     const payload = requireParsed(
@@ -237,6 +248,14 @@ function buildSelectedContent(
           payloadDigest: release.body.payloadDigest,
           releaseDigest: release.releaseDigest,
           manifest: release.body.payloadManifest,
+          antigravityManifest: antigravityManifestForEntries(
+            release.payload.entries.map((entry) => ({
+              path: entry.path,
+              mode: entry.mode,
+              bytes: payloadEntryBytes(entry),
+            })),
+            repositoryUrl
+          ),
         })
       )
     ),
@@ -259,7 +278,8 @@ function buildSelectedContent(
 export function member(
   pluginName: string,
   aliases: readonly string[] = [],
-  includeExecutableScript = false
+  includeExecutableScript = false,
+  repositoryUrl: string | null = REPOSITORY_URL
 ) {
   const pluginId = requirePluginId(pluginName);
   const codexManifest = encoder.encode(`{"name":"${pluginId}","provider":"codex"}\n`);
@@ -270,19 +290,18 @@ export function member(
   const executableEntries = includeExecutableScript
     ? [{ path: "scripts/setup.sh", mode: 0o755 as const, bytes: setupScript }]
     : [];
-  const payload = requireParsed(
-    createAgentPluginPayload([
-      { path: ".claude-plugin/plugin.json", mode: 0o644, bytes: claudeManifest },
-      { path: ".codex-plugin/plugin.json", mode: 0o644, bytes: codexManifest },
-      { path: `skills/${pluginId}/SKILL.md`, mode: 0o644, bytes: skill },
-      {
-        path: `skills/${pluginId}/references/guide.md`,
-        mode: 0o644,
-        bytes: reference,
-      },
-      ...executableEntries,
-    ])
-  );
+  const rawEntries = [
+    { path: ".claude-plugin/plugin.json", mode: 0o644 as const, bytes: claudeManifest },
+    { path: ".codex-plugin/plugin.json", mode: 0o644 as const, bytes: codexManifest },
+    { path: `skills/${pluginId}/SKILL.md`, mode: 0o644 as const, bytes: skill },
+    {
+      path: `skills/${pluginId}/references/guide.md`,
+      mode: 0o644 as const,
+      bytes: reference,
+    },
+    ...executableEntries,
+  ];
+  const payload = requireParsed(createAgentPluginPayload(rawEntries));
   return Object.freeze({
     pluginId,
     aliases: Object.freeze(aliases.map(requireOwnershipIdentity)),
@@ -297,6 +316,7 @@ export function member(
       file(`skills/${pluginId}/references/guide.md`, reference),
       ...executableEntries.map((entry) => file(entry.path, entry.bytes, entry.mode)),
     ]),
+    antigravityManifest: antigravityManifestForEntries(rawEntries, repositoryUrl),
   });
 }
 
@@ -780,23 +800,39 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
               "plugin-remove",
             ],
           } satisfies NativeProviderCapabilities)
-        : ({
-            provider: "claude",
-            home: this.home,
-            version: "fixture-1",
-            capabilities: [
-              "marketplace-list",
-              "marketplace-add",
-              "marketplace-remove",
-              "marketplace-update",
-              "plugin-list",
-              "plugin-install",
-              "plugin-enable",
-              "plugin-disable",
-              "plugin-remove",
-              "plugin-update",
-            ],
-          } satisfies NativeProviderCapabilities);
+        : this.provider === "antigravity"
+          ? ({
+              provider: "antigravity",
+              home: this.home,
+              version: "fixture-1",
+              capabilities: [
+                "marketplace-list",
+                "marketplace-add",
+                "marketplace-remove",
+                "plugin-list",
+                "plugin-install",
+                "plugin-enable",
+                "plugin-disable",
+                "plugin-remove",
+              ],
+            } satisfies NativeProviderCapabilities)
+          : ({
+              provider: "claude",
+              home: this.home,
+              version: "fixture-1",
+              capabilities: [
+                "marketplace-list",
+                "marketplace-add",
+                "marketplace-remove",
+                "marketplace-update",
+                "plugin-list",
+                "plugin-install",
+                "plugin-enable",
+                "plugin-disable",
+                "plugin-remove",
+                "plugin-update",
+              ],
+            } satisfies NativeProviderCapabilities);
     if (this.malformedCapabilities) {
       Reflect.deleteProperty(capabilities, "home");
     }
@@ -1030,6 +1066,28 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
 
   private writeSelectedFiles(selected: SelectedContent["members"][number], stale: boolean): void {
     const selector = `${selected.pluginId}@rawr-hq`;
+    if (this.provider === "antigravity") {
+      const repositoryUrl =
+        this.content.marketplace.source.kind === "git"
+          ? this.content.marketplace.source.repositoryUrl
+          : null;
+      const projected = projectAntigravityPluginBundle({
+        entries: selected.manifest.map((entry) => ({
+          path: entry.path,
+          mode: entry.mode,
+          bytes: expectedBytes(selected.pluginId, entry.path),
+        })),
+        repositoryUrl,
+      });
+      if (!projected.ok) {
+        throw new Error(`Invalid Antigravity fixture projection: ${projected.detail}`);
+      }
+      for (const entry of projected.entries) {
+        const bytes = stale ? encoder.encode("stale\n") : entry.bytes;
+        this.files.set(`${selector}\u0000${entry.path}`, bytes);
+      }
+      return;
+    }
     for (const entry of selected.manifest) {
       const bytes = stale
         ? encoder.encode("stale\n")
@@ -1074,7 +1132,36 @@ class FakeClaudeNativeSession
   }
 }
 
-type FakeNativeSession = FakeCodexNativeSession | FakeClaudeNativeSession;
+class FakeAntigravityNativeSession
+  extends FakeNativeSessionBase<"antigravity">
+  implements AntigravityNativeAgentProviderSession
+{
+  constructor(input: FakeNativeSessionInput) {
+    super("antigravity", input);
+  }
+
+  enablePlugin(input: Readonly<{ selector: string }>) {
+    return Effect.suspend(() => {
+      this.onMutation?.();
+      this.calls.push(`mutate:plugin-enable:${input.selector}`);
+      const live = this.inventoryValue.plugins.find((entry) => entry.selector === input.selector);
+      if (live === undefined) {
+        return Effect.die(new Error("Cannot enable an absent fixture plugin"));
+      }
+      this.upsertPlugin({ ...live, enabled: true });
+      return Effect.succeed({
+        provider: this.provider,
+        operation: "plugin-enable" as const,
+        commandPhase: "command-returned" as const,
+      });
+    });
+  }
+}
+
+type FakeNativeSession =
+  | FakeCodexNativeSession
+  | FakeClaudeNativeSession
+  | FakeAntigravityNativeSession;
 
 /** Selects a provider-discriminated fake whose method surface matches the native contract. */
 export function fakeNativeSession(input: FakeNativeSessionInput): FakeNativeSession {
@@ -1083,6 +1170,8 @@ export function fakeNativeSession(input: FakeNativeSessionInput): FakeNativeSess
       return new FakeCodexNativeSession(input);
     case "claude":
       return new FakeClaudeNativeSession(input);
+    case "antigravity":
+      return new FakeAntigravityNativeSession(input);
   }
 }
 
@@ -1093,6 +1182,7 @@ function compareText(left: string, right: string): number {
 export class FakeNativeProviders implements NativeAgentProviderResources {
   readonly codex;
   readonly claude;
+  readonly antigravity;
   readonly acquisitionCalls: string[] = [];
 
   constructor(
@@ -1101,6 +1191,7 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
   ) {
     const codexSessions: FakeCodexNativeSession[] = [];
     const claudeSessions: FakeClaudeNativeSession[] = [];
+    const antigravitySessions: FakeAntigravityNativeSession[] = [];
     for (const session of sessions) {
       switch (session.provider) {
         case "codex":
@@ -1108,6 +1199,9 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
           break;
         case "claude":
           claudeSessions.push(session);
+          break;
+        case "antigravity":
+          antigravitySessions.push(session);
           break;
       }
     }
@@ -1134,6 +1228,20 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
           return acquireFakeSession(
             "claude",
             claudeSessions,
+            home,
+            this.acquisitionCalls.filter((call) => call === key).length - 1
+          );
+        }),
+    });
+    this.antigravity = Object.freeze({
+      acquire: ({ home }: Readonly<{ home: string }>) =>
+        Effect.suspend(() => {
+          const key = `antigravity:${home}`;
+          this.acquisitionCalls.push(key);
+          onAcquire?.({ provider: "antigravity", home });
+          return acquireFakeSession(
+            "antigravity",
+            antigravitySessions,
             home,
             this.acquisitionCalls.filter((call) => call === key).length - 1
           );
@@ -1215,6 +1323,19 @@ function plugin(name: string, provider: ProviderTarget["provider"], enabled: boo
     version: "fixture",
     root: `/tmp/${provider}-home/plugins/${name}`,
   });
+}
+
+function antigravityManifestForEntries(
+  entries: readonly Readonly<{ path: string; mode: 0o644 | 0o755; bytes: Uint8Array }>[],
+  repositoryUrl: string | null
+) {
+  const projected = projectAntigravityPluginBundle({ entries, repositoryUrl });
+  if (!projected.ok) return null;
+  return Object.freeze(
+    projected.entries
+      .map((entry) => file(entry.path, entry.bytes, entry.mode))
+      .sort((left, right) => compareText(left.path, right.path))
+  );
 }
 
 function file(path: string, bytes: Uint8Array, mode: 0o644 | 0o755 = 0o644) {

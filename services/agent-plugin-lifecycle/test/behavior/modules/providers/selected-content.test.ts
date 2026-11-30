@@ -31,6 +31,23 @@ describe("selected provider content", () => {
       "skills/cognition/SKILL.md",
       "skills/cognition/references/guide.md",
     ]);
+    expect(
+      verificationFiles(selected.members[0]!, "antigravity")?.map((file) => file.path)
+    ).toEqual(["plugin.json", "skills/cognition/SKILL.md", "skills/cognition/references/guide.md"]);
+
+    const localSelected = selectedContent(["cognition"], {
+      kind: "local",
+      root: "/tmp/rawr-provider-test/.rawr-agent-plugin-marketplace",
+    });
+    const gitPluginJson = verificationFiles(selected.members[0]!, "antigravity")?.find(
+      (entry) => entry.path === "plugin.json"
+    );
+    const localPluginJson = verificationFiles(localSelected.members[0]!, "antigravity")?.find(
+      (entry) => entry.path === "plugin.json"
+    );
+    expect(gitPluginJson).toBeDefined();
+    expect(localPluginJson).toBeDefined();
+    expect(gitPluginJson?.contentDigest).not.toBe(localPluginJson?.contentDigest);
   });
 
   it("rejects duplicate ownership names before native inspection", () => {
@@ -121,6 +138,18 @@ describe("selected provider content", () => {
       {
         ...selectedContent(),
         members: [{ ...cognition, manifest: [...cognition.manifest].reverse() }],
+      },
+      {
+        ...selectedContent(),
+        members: [
+          {
+            ...cognition,
+            antigravityManifest:
+              cognition.antigravityManifest === null
+                ? null
+                : [...cognition.antigravityManifest].reverse(),
+          },
+        ],
       },
     ];
 

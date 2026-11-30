@@ -85,6 +85,43 @@ describe("provider status and preflight", () => {
     expect(result.targets[0]?.operations).toEqual([]);
   });
 
+  it("converges Antigravity over projected plugin.json and skill files and blocks imported collisions", async () => {
+    const content = selectedContent();
+    const target = { provider: "antigravity" as const, home: "/tmp/antigravity-home" };
+    const session = fakeNativeSession({
+      target,
+      content,
+      installed: ["cognition"],
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const converged = await client.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+
+    expect(converged.classification).toBe("Converged");
+    expect(converged.targets[0]?.operations).toEqual([]);
+    expect(session.fileReadRequests[0]?.files.map((file) => file.relativePath)).toEqual([
+      "plugin.json",
+      "skills/cognition/SKILL.md",
+      "skills/cognition/references/guide.md",
+    ]);
+
+    session.setForeignPlugin("cognition", "imported-claude-code", true);
+    const blocked = await client.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+    expect(blocked.classification).toBe("Blocked");
+    expect(blocked.issues).toContainEqual(
+      expect.objectContaining({
+        code: "PluginCollision",
+        pluginId: "cognition",
+      })
+    );
+  });
+
   it("blocks every target before mutation when any target has an ownership collision", async () => {
     const content = selectedContent();
     const targets = [

@@ -194,6 +194,23 @@ const cases = [
     },
   },
   {
+    name: "antigravity target projection",
+    command: statusCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "antigravity=/homes/antigravity",
+    ],
+    operation: "providers.status",
+    input: {
+      channel: "current-main",
+      locator,
+      targets: [{ provider: "antigravity", home: "/homes/antigravity" }],
+    },
+  },
+  {
     name: "explicit vendor update",
     command: vendorsUpdateCommand,
     argv: [

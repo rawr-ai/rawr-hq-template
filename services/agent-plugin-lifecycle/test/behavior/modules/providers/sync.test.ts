@@ -806,6 +806,58 @@ describe("provider sync", () => {
     expect(result.selection?.releaseInputDigest).not.toBe(changedContent.releaseInputDigest);
     expect(session.mutationCalls()).toEqual([]);
   });
+
+  it("converges Antigravity, repairs projected plugin.json drift, retires omitted members, and repeats without mutation", async () => {
+    const content = selectedContent();
+    const target = { provider: "antigravity" as const, home: "/tmp/antigravity-home" };
+    const request = { ...channelRequest, targets: [target] as const };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "absent",
+      omitted: ["docs"],
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const first = await client.providers.sync(request, testInvocation);
+    expect(first.classification).toBe("Changed");
+    expect(first.targets[0]?.operations).toEqual([
+      { kind: "marketplace-added", identity: "rawr-hq" },
+      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
+      { kind: "plugin-removed", selector: "docs@rawr-hq" },
+    ]);
+    expect(session.hasPlugin("cognition")).toBe(true);
+    expect(session.hasPluginObservation("docs")).toBe(false);
+
+    const mutationsAfterFirst = session.mutationCalls().length;
+    const second = await client.providers.sync(request, testInvocation);
+    expect(second.classification).toBe("Converged");
+    expect(second.targets[0]?.operations).toEqual([]);
+    expect(session.mutationCalls()).toHaveLength(mutationsAfterFirst);
+
+    session.setPluginFile(
+      "cognition",
+      "plugin.json",
+      new TextEncoder().encode('{"name":"cognition","version":"0.0.0"}\n')
+    );
+    const repaired = await client.providers.sync(request, testInvocation);
+    expect(repaired.classification).toBe("Changed");
+    expect(repaired.targets[0]?.operations).toEqual([
+      { kind: "plugin-removed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
+    ]);
+
+    const mutationsAfterRepair = session.mutationCalls().length;
+    session.setForeignPlugin("cognition", "imported-claude-code", true);
+    const collided = await client.providers.sync(request, testInvocation);
+    expect(collided.classification).toBe("Blocked");
+    expect(collided.issues).toContainEqual(
+      expect.objectContaining({ code: "PluginCollision", pluginId: "cognition" })
+    );
+    expect(session.mutationCalls()).toHaveLength(mutationsAfterRepair);
+  });
 });
 
 const CURRENT_MAIN_SELECTION_CALLS = [

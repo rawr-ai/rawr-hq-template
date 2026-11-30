@@ -53,6 +53,14 @@ export const SelectedContentMemberSchema = ReadonlyObject(
       maxItems: MAX_PAYLOAD_ENTRIES_PER_MEMBER,
       uniqueItems: true,
     }),
+    antigravityManifest: Type.Union([
+      ReadonlyObject(Type.Array(SelectedContentFileSchema), {
+        minItems: 1,
+        maxItems: MAX_PAYLOAD_ENTRIES_PER_MEMBER,
+        uniqueItems: true,
+      }),
+      Type.Null(),
+    ]),
   }),
   { additionalProperties: false }
 );

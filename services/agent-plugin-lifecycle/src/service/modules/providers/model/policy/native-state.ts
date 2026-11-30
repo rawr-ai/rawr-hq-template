@@ -138,6 +138,17 @@ export function verificationFiles(
   member: SelectedContentMember,
   provider: ProviderId
 ): readonly SelectedContentFile[] | null {
+  if (provider === "antigravity") {
+    if (
+      member.antigravityManifest === null ||
+      member.antigravityManifest.length > MAX_PROVIDER_VERIFICATION_FILES
+    ) {
+      return null;
+    }
+    return Object.freeze(
+      [...member.antigravityManifest].sort((left, right) => compareText(left.path, right.path))
+    );
+  }
   const manifestPath =
     provider === "codex" ? ".codex-plugin/plugin.json" : ".claude-plugin/plugin.json";
   if (!member.manifest.some((file) => file.path === manifestPath)) return null;
@@ -375,13 +386,16 @@ export function assessNativeTarget(
       "Plugin is installed from the selected marketplace."
     );
     const enabled = live.enabled;
-    if (enabled === false || (target.provider === "claude" && enabled === null)) {
+    if (
+      enabled === false ||
+      ((target.provider === "claude" || target.provider === "antigravity") && enabled === null)
+    ) {
       needsMutation = true;
       issues.push(
         providerIssue(
           "PluginDisabled",
           enabled === null
-            ? `Claude did not report enabled state for ${selector}.`
+            ? `${target.provider === "claude" ? "Claude" : "Antigravity"} did not report enabled state for ${selector}.`
             : `Plugin ${selector} is disabled.`,
           member.pluginId
         )
@@ -713,7 +727,8 @@ function missingMutationCapabilities(
       required.add("plugin-remove");
     }
     if (
-      (target.provider === "claude" && (member.enabled !== true || !member.installed)) ||
+      ((target.provider === "claude" || target.provider === "antigravity") &&
+        (member.enabled !== true || !member.installed)) ||
       (target.provider === "codex" && member.enabled === false)
     ) {
       required.add("plugin-enable");
@@ -737,7 +752,10 @@ function maximumPlannedOperations(
   for (const member of members) {
     if (!member.installed) operations += 1;
     else if (!member.filesMatch || marketplaceRefreshRequired) operations += 2;
-    if (target.provider === "claude" && (member.enabled !== true || !member.installed)) {
+    if (
+      (target.provider === "claude" || target.provider === "antigravity") &&
+      (member.enabled !== true || !member.installed)
+    ) {
       operations += 1;
     }
   }

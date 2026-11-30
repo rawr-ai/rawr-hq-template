@@ -1,4 +1,7 @@
-import { MAX_NATIVE_PROVIDER_PLUGINS } from "@habitat-ai/resource-native-agent-provider";
+import {
+  MAX_NATIVE_PROVIDER_PLUGINS,
+  NativeAgentProviderIdSchema,
+} from "@habitat-ai/resource-native-agent-provider";
 import { ReadonlyObject, type Static, Type } from "typebox";
 import { ContentWorkspacePolicySchema } from "../../../../model/dto/content-workspace";
 import { CurrentMainSelectionLocatorSchema } from "../../../../model/dto/current-main-selection";
@@ -24,9 +27,7 @@ export const MAX_PROVIDER_FACTS = 4_096;
 export const MAX_PROVIDER_ISSUES = 256;
 const MAX_DETAIL_LENGTH = 4_096;
 
-export const ProviderIdSchema = Type.Union([Type.Literal("claude"), Type.Literal("codex")], {
-  description: "Identity of one supported native agent provider.",
-});
+export const ProviderIdSchema = NativeAgentProviderIdSchema;
 /** Publishes the structural wire shape of an explicit native-provider home. */
 export const ProviderHomeSchema = Type.String({
   minLength: 2,

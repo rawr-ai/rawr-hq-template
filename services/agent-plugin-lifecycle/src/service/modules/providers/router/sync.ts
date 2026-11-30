@@ -200,9 +200,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
           ? context.nativeProviders.codex
               .acquire({ home: target.home })
               .pipe(Effect.map((session): NativeAgentProviderSession => session))
-          : context.nativeProviders.claude
-              .acquire({ home: target.home })
-              .pipe(Effect.map((session): NativeAgentProviderSession => session));
+          : target.provider === "claude"
+            ? context.nativeProviders.claude
+                .acquire({ home: target.home })
+                .pipe(Effect.map((session): NativeAgentProviderSession => session))
+            : context.nativeProviders.antigravity
+                .acquire({ home: target.home })
+                .pipe(Effect.map((session): NativeAgentProviderSession => session));
       const acquisition = yield* Effect.result(acquire);
       if (Result.isFailure(acquisition)) {
         return Object.freeze({
@@ -245,7 +249,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         capabilities.provider !== target.provider ||
         inventory.provider !== target.provider ||
         capabilities.home !== target.home ||
-        (session.provider === "claude" &&
+        ((session.provider === "claude" || session.provider === "antigravity") &&
           (typeof session.enablePlugin !== "function" ||
             !new Set<string>(capabilities.capabilities).has("plugin-enable")))
       ) {
@@ -340,7 +344,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
           effect: session.removePlugin({ selector: operation.selector }),
         });
       case "plugin-enabled":
-        return session.provider === "claude"
+        return session.provider === "claude" || session.provider === "antigravity"
           ? Object.freeze({
               kind: "Ready",
               effect: session.enablePlugin({ selector: operation.selector }),

@@ -1,11 +1,18 @@
 import type { NativeMarketplaceSource } from "@habitat-ai/resource-native-agent-provider";
+import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
 import { Value } from "typebox/value";
+import {
+  MAX_PAYLOAD_ENTRIES_PER_MEMBER,
+  type PayloadEntry,
+} from "../../../../model/dto/agent-plugin-payload";
 import type { SourceEligibilityIssue } from "../../../../model/dto/content-workspace";
 import { MAX_OWNERSHIP_CLAIMS } from "../../../../model/dto/distribution-ownership";
 import type {
   DerivedReleaseSelection,
   ReleaseDerivationFailure,
 } from "../../../../model/dto/release-derivation";
+import { payloadEntryBytes } from "../../../../model/policy/agent-plugin-payload";
+import { contentDigest } from "../../../../model/policy/release-digest";
 import { parseReleaseRelativePath } from "../../../../model/policy/release-identity";
 import type {
   ProviderIssue,
@@ -56,6 +63,8 @@ export function constructSelectedContent(
       "Release derivation does not match the Provider selection kind."
     );
   }
+  const repositoryUrl =
+    input.marketplace.source.kind === "git" ? input.marketplace.source.repositoryUrl : null;
   const members = input.derivation.releases.map((release) => {
     const body = release.body;
     return Object.freeze({
@@ -64,6 +73,7 @@ export function constructSelectedContent(
       payloadDigest: body.payloadDigest,
       releaseDigest: release.releaseDigest,
       manifest: body.payloadManifest.map((entry) => Object.freeze({ ...entry })),
+      antigravityManifest: deriveAntigravityManifest(release.payload.entries, repositoryUrl),
     });
   });
   const releaseBody = firstRelease.body;
@@ -258,6 +268,26 @@ export function validateSelectedContent(content: SelectedContent): readonly Prov
         )
       );
     }
+    if (member.antigravityManifest !== null) {
+      if (!isCanonicalDistinctOrder(member.antigravityManifest.map((file) => file.path))) {
+        issues.push(
+          providerIssue(
+            "DesiredContentInvalid",
+            "Selected Antigravity manifest paths must be distinct and canonically ordered.",
+            member.pluginId
+          )
+        );
+      }
+      if (member.antigravityManifest.some((file) => !parseReleaseRelativePath(file.path).ok)) {
+        issues.push(
+          providerIssue(
+            "DesiredContentInvalid",
+            "Selected Antigravity manifest paths must be canonical release-relative paths.",
+            member.pluginId
+          )
+        );
+      }
+    }
     collectOwnedName(ownedNames, member.pluginId, member.pluginId, issues);
     for (const alias of member.aliases)
       collectOwnedName(ownedNames, alias, member.pluginId, issues);
@@ -347,10 +377,50 @@ function sameMembers(
         member.payloadDigest === other.payloadDigest &&
         member.releaseDigest === other.releaseDigest &&
         sameTextArray(member.aliases, other.aliases) &&
-        sameSelectedContentManifest(member.manifest, other.manifest)
+        sameSelectedContentManifest(member.manifest, other.manifest) &&
+        ((member.antigravityManifest === null && other.antigravityManifest === null) ||
+          (member.antigravityManifest !== null &&
+            other.antigravityManifest !== null &&
+            sameSelectedContentManifest(member.antigravityManifest, other.antigravityManifest)))
       );
     })
   );
+}
+
+function deriveAntigravityManifest(
+  entries: readonly PayloadEntry[],
+  repositoryUrl: string | null
+): readonly SelectedContentFile[] | null {
+  const projected = projectAntigravityPluginBundle({
+    entries: entries.map((entry) => ({
+      path: entry.path,
+      mode: entry.mode,
+      bytes: payloadEntryBytes(entry),
+    })),
+    repositoryUrl,
+  });
+  if (
+    !projected.ok ||
+    projected.entries.length === 0 ||
+    projected.entries.length > MAX_PAYLOAD_ENTRIES_PER_MEMBER
+  ) {
+    return null;
+  }
+  const files: SelectedContentFile[] = [];
+  for (const entry of projected.entries) {
+    const parsedPath = parseReleaseRelativePath(entry.path);
+    if (!parsedPath.ok) return null;
+    files.push(
+      Object.freeze({
+        path: parsedPath.value,
+        mode: entry.mode,
+        byteLength: entry.bytes.byteLength,
+        contentDigest: contentDigest(entry.bytes),
+      })
+    );
+  }
+  files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+  return isCanonicalDistinctOrder(files.map((file) => file.path)) ? Object.freeze(files) : null;
 }
 
 function sameSelectedContentManifest(

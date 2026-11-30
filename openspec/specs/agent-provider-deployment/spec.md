@@ -1,18 +1,24 @@
 # agent-provider-deployment Specification
 
 ## Purpose
-Define live-native observation and target-scoped reconciliation for Codex and
-Claude homes, including collision safety, partial outcomes, retry, and
-idempotence.
+Define live-native observation and target-scoped reconciliation for Codex,
+Claude, and Antigravity homes, including deterministic bundle projection for
+providers that require native single-manifest layout, collision safety, partial
+outcomes, retry, and idempotence.
 ## Requirements
 ### Requirement: Live provider truth is read for every operation
 
 Each selected provider home MUST be inventoried through its native adapter on
 every status, test, and sync operation. Inventory MUST include native plugin
 identity, enablement/configuration, provider-visible selected files, and relevant
-marketplace/source identity. Native observation MUST win over any prior evidence,
-cache, or test record. Canonical status and sync MUST NOT require a receipt,
-sidecar, or lifecycle-specific provenance file inside an installed plugin.
+marketplace/source identity. Where a provider consumes a deterministic
+provider-native bundle projection of the curated release payload rather than
+multi-provider `.claude-plugin/` and `.codex-plugin/` directories directly, both
+staging and selected-file verification MUST derive from the same pure projection
+function over the selected Git objects. Native observation MUST win over any
+prior evidence, cache, or test record. Canonical status and sync MUST NOT
+require a receipt, sidecar, or lifecycle-specific provenance file inside an
+installed plugin.
 
 #### Scenario: Recorded and live state disagree
 - **WHEN** prior evidence or cache claims convergence but native state is missing,
