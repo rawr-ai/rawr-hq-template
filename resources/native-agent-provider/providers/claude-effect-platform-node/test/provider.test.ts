@@ -10,6 +10,7 @@ import {
   rm,
   symlink,
   truncate,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1243,6 +1244,147 @@ describe("claude-effect-platform-node", () => {
     } finally {
       await chmod(matrixFixture.home, 0o755);
     }
+  });
+
+  it("sweeps leaked 6-char mkdtemp and dead-PID .tmp-* MCP ledger artifacts non-blockingly on mutations while preserving live-PID, non-empty, regular-file, lookalike, and symlink entries", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const deadPid = (() => {
+      for (let candidate = 999_999_999; candidate > 1_000_000; candidate -= 1) {
+        try {
+          process.kill(candidate, 0);
+        } catch (cause) {
+          if (
+            typeof cause === "object" &&
+            cause !== null &&
+            Reflect.get(cause, "code") === "ESRCH"
+          ) {
+            return candidate;
+          }
+        }
+      }
+      throw new Error("Could not find an unused PID");
+    })();
+
+    const emptyLegacyDir = path.join(fixture.home, ".habitat-host-mcp-ledger-Ab12Cd");
+    const nonEmptyLegacyDir = path.join(fixture.home, ".habitat-host-mcp-ledger-Ef34Gh");
+    const regularFileMatching6Char = path.join(fixture.home, ".habitat-host-mcp-ledger-Mn78Op");
+    const lookalikeShortDir = path.join(fixture.home, ".habitat-host-mcp-ledger-abcde");
+    const lookalikeLongDir = path.join(fixture.home, ".habitat-host-mcp-ledger-backups");
+    const lookalikeDotDir = path.join(fixture.home, ".habitat-host-mcp-ledger.bak");
+    const emptySiblingTempDir = path.join(fixture.home, ".habitat-host-mcp-ledger.json.tmp-empty");
+    const nonEmptySiblingTempDir = path.join(
+      fixture.home,
+      ".habitat-host-mcp-ledger.json.tmp-nonempty"
+    );
+    const deadPidTempFileName = `.habitat-host-mcp-ledger.json.tmp-${deadPid}-1000-crash`;
+    const livePidTempFileName = `.habitat-host-mcp-ledger.json.tmp-${process.pid}-${Date.now()}-inflight`;
+    const pid1TempFileName =
+      typeof process.getuid === "function" && process.getuid() !== 0
+        ? `.habitat-host-mcp-ledger.json.tmp-1-${Date.now()}-pid1`
+        : null;
+    const staleNonPidTempFileName = ".habitat-host-mcp-ledger.json.tmp-stale";
+    const freshNonPidTempFileName = ".habitat-host-mcp-ledger.json.tmp-fresh";
+
+    await mkdir(emptyLegacyDir);
+    await mkdir(nonEmptyLegacyDir);
+    await writeFile(path.join(nonEmptyLegacyDir, "keep.txt"), "keep\n");
+    await writeFile(regularFileMatching6Char, "user-note\n");
+    await mkdir(lookalikeShortDir);
+    await mkdir(lookalikeLongDir);
+    await mkdir(lookalikeDotDir);
+    await mkdir(emptySiblingTempDir);
+    await mkdir(nonEmptySiblingTempDir);
+    await writeFile(path.join(nonEmptySiblingTempDir, "keep.txt"), "keep\n");
+    await writeFile(path.join(fixture.home, deadPidTempFileName), '{"partial":true');
+    await writeFile(path.join(fixture.home, livePidTempFileName), '{"inflight":true');
+    if (pid1TempFileName !== null) {
+      let pid1KillCode: unknown = null;
+      try {
+        process.kill(1, 0);
+      } catch (cause) {
+        pid1KillCode =
+          typeof cause === "object" && cause !== null ? Reflect.get(cause, "code") : null;
+      }
+      expect(pid1KillCode).toBe("EPERM");
+      await writeFile(path.join(fixture.home, pid1TempFileName), '{"pid1":true');
+    }
+    const stalePath = path.join(fixture.home, staleNonPidTempFileName);
+    await writeFile(stalePath, '{"stale":true');
+    const oldTime = new Date(Date.now() - 15 * 60_000);
+    await utimes(stalePath, oldTime, oldTime);
+    await writeFile(path.join(fixture.home, freshNonPidTempFileName), '{"fresh":true');
+
+    // Symlinks matching swept patterns MUST be skipped non-blockingly without following or deleting target!
+    const outsideProtected = path.join(fixture.root, "outside-claude-protected");
+    await mkdir(outsideProtected);
+    await writeFile(path.join(outsideProtected, "keep.txt"), "safe\n");
+    const aliased6Char = path.join(fixture.home, ".habitat-host-mcp-ledger-Ij56Kl");
+    const aliasedTmp = path.join(fixture.home, ".habitat-host-mcp-ledger.json.tmp-aliased");
+    await symlink(outsideProtected, aliased6Char);
+    await symlink(path.join(outsideProtected, "keep.txt"), aliasedTmp);
+
+    // Read-only `inventory()` MUST NOT sweep any entries!
+    await Effect.runPromise(session.inventory({ observeMcpServers: true }));
+    expect(await readdir(fixture.home)).toEqual(
+      expect.arrayContaining([
+        ".habitat-host-mcp-ledger-Ab12Cd",
+        ".habitat-host-mcp-ledger.json.tmp-empty",
+        deadPidTempFileName,
+      ])
+    );
+
+    // Serialized `addMcpServer` and `removeMcpServer` succeed while sweeping ONLY dead-PID/stale files and empty matched dirs!
+    await Effect.runPromise(
+      session.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    const remaining = await readdir(fixture.home);
+    expect(remaining).not.toContain(".habitat-host-mcp-ledger-Ab12Cd");
+    expect(remaining).not.toContain(".habitat-host-mcp-ledger.json.tmp-empty");
+    expect(remaining).not.toContain(deadPidTempFileName);
+    expect(remaining).not.toContain(staleNonPidTempFileName);
+    expect(remaining).toEqual(
+      expect.arrayContaining([
+        livePidTempFileName,
+        ...(pid1TempFileName !== null ? [pid1TempFileName] : []),
+        freshNonPidTempFileName,
+        ".habitat-host-mcp-ledger-Ef34Gh",
+        ".habitat-host-mcp-ledger-Mn78Op",
+        ".habitat-host-mcp-ledger-abcde",
+        ".habitat-host-mcp-ledger-backups",
+        ".habitat-host-mcp-ledger.bak",
+        ".habitat-host-mcp-ledger.json.tmp-nonempty",
+        ".habitat-host-mcp-ledger-Ij56Kl",
+        ".habitat-host-mcp-ledger.json.tmp-aliased",
+      ])
+    );
+    expect(await readFile(path.join(fixture.home, livePidTempFileName), "utf8")).toBe(
+      '{"inflight":true'
+    );
+    if (pid1TempFileName !== null) {
+      expect(await readFile(path.join(fixture.home, pid1TempFileName), "utf8")).toBe(
+        '{"pid1":true'
+      );
+    }
+    expect(await readFile(path.join(nonEmptyLegacyDir, "keep.txt"), "utf8")).toBe("keep\n");
+    expect(await readFile(path.join(nonEmptySiblingTempDir, "keep.txt"), "utf8")).toBe("keep\n");
+    expect(await readFile(regularFileMatching6Char, "utf8")).toBe("user-note\n");
+
+    const deadPidBeforeRemoveName = `.habitat-host-mcp-ledger.json.tmp-${deadPid}-2000-before-remove`;
+    await writeFile(path.join(fixture.home, deadPidBeforeRemoveName), '{"deadBeforeRemove":true');
+    await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
+    const afterRemove = await readdir(fixture.home);
+    expect(afterRemove).not.toContain(deadPidBeforeRemoveName);
+    if (pid1TempFileName !== null) {
+      expect(afterRemove).toContain(pid1TempFileName);
+    }
+    expect((await lstat(aliased6Char)).isSymbolicLink()).toBe(true);
+    expect((await lstat(aliasedTmp)).isSymbolicLink()).toBe(true);
+    expect(await readFile(path.join(outsideProtected, "keep.txt"), "utf8")).toBe("safe\n");
   });
 
   it("rolls back write-ahead ledger entries on failed mcp-add and refuses unmanaged live MCP overwrites or removals", async () => {

@@ -51,6 +51,7 @@ export function addCodexMcpServer(
     requireMcpServerAddInput("codex", "mcp-add", request).pipe(
       Effect.flatMap(({ name, url, ownerPluginId }) =>
         Effect.gen(function* () {
+          yield* kernel.sweepTransientMcpLedger("mcp-add", "not-started");
           const previousLedger = yield* kernel.readManagedMcpLedger("mcp-add");
           const liveBefore = yield* readCodexLiveMcpServers(kernel, "mcp-add", "not-started");
           const previousEntry = previousLedger.find((entry) => entry.name === name);
@@ -127,6 +128,7 @@ export function removeCodexMcpServer(
     requireMcpServerRemoveInput("codex", "mcp-remove", request).pipe(
       Effect.flatMap((name) =>
         Effect.gen(function* () {
+          yield* kernel.sweepTransientMcpLedger("mcp-remove", "not-started");
           const currentLedger = yield* kernel.readManagedMcpLedger("mcp-remove");
           const liveBefore = yield* readCodexLiveMcpServers(kernel, "mcp-remove", "not-started");
           const ledgerEntry = currentLedger.find((entry) => entry.name === name);

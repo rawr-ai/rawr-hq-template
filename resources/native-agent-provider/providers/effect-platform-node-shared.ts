@@ -35,24 +35,34 @@ import {
 } from "../contract";
 import {
   HOST_MCP_LEDGER_FILENAME,
+  isAlreadyExistsPlatformError,
+  isProcessAlive,
   type NormalizedInventoryOptions,
   readBoundedOptionalHomeJson,
   readProviderManagedMcpLedger,
   readResilientAntigravityMcpConfigJson,
   readResilientCodexConfigToml,
+  removeEmptyDirectoryNonRecursive,
   requireSupportedClaudeOAuthEnvironment,
   resolveActiveClaudeUserConfigJson,
   rollbackWriteAheadMcpLedger,
   shouldObserveProviderMcpConfig,
+  shouldSweepLedgerTempFile,
+  sweepTransientMcpLedgerArtifacts,
   writeProviderManagedMcpLedger,
 } from "./host-mcp-ledger";
 
 export {
   HOST_MCP_LEDGER_FILENAME,
+  isAlreadyExistsPlatformError,
+  isProcessAlive,
   type NormalizedInventoryOptions,
+  removeEmptyDirectoryNonRecursive,
   requireSupportedClaudeOAuthEnvironment,
   rollbackWriteAheadMcpLedger,
   shouldObserveProviderMcpConfig,
+  shouldSweepLedgerTempFile,
+  sweepTransientMcpLedgerArtifacts,
 };
 
 const MAX_PROCESS_OUTPUT_BYTES = 4 * 1_024 * 1_024;
@@ -135,6 +145,10 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
   writeManagedMcpLedger: (
     operation: NativeAgentProviderOperation,
     servers: readonly NativeManagedMcpServerRecord[],
+    commandPhase?: NativeProviderCommandPhase
+  ) => Effect.Effect<void, NativeAgentProviderFailure>;
+  sweepTransientMcpLedger: (
+    operation: NativeAgentProviderOperation,
     commandPhase?: NativeProviderCommandPhase
   ) => Effect.Effect<void, NativeAgentProviderFailure>;
   homePath: (...segments: readonly string[]) => string;
@@ -353,6 +367,19 @@ export function acquireEffectPlatformNodeProvider(
         geminiRoot
       );
 
+    const sweepTransientMcpLedger: EffectPlatformNodeProviderKernel["sweepTransientMcpLedger"] = (
+      operation,
+      commandPhase = "not-started"
+    ) =>
+      sweepTransientMcpLedgerArtifacts(
+        fs,
+        paths,
+        provider,
+        operation,
+        provider === "antigravity" ? paths.join(geminiRoot, "config") : home,
+        commandPhase
+      );
+
     return Object.freeze({
       provider,
       home,
@@ -371,6 +398,7 @@ export function acquireEffectPlatformNodeProvider(
       readAntigravityMcpConfigJson,
       readManagedMcpLedger,
       writeManagedMcpLedger,
+      sweepTransientMcpLedger,
       homePath: (...segments: readonly string[]) => paths.join(home, ...segments),
     });
   });

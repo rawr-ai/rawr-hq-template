@@ -6,12 +6,16 @@ import {
   type NativeAgentProviderOperation,
   type NativeProviderCommandPhase,
 } from "@habitat-ai/resource-native-agent-provider";
-import { Effect, type PlatformError } from "effect";
+import { Effect, Option, type PlatformError } from "effect";
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import {
   type EffectPlatformNodeProviderKernel,
-  HOST_MCP_LEDGER_FILENAME,
+  isAlreadyExistsPlatformError,
+  isProcessAlive,
+  removeEmptyDirectoryNonRecursive,
+  shouldSweepLedgerTempFile,
+  sweepTransientMcpLedgerArtifacts,
 } from "#native-agent-provider-effect-platform-node";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -468,56 +472,47 @@ export function sweepAntigravityTransientArtifacts(
       .requireLocalDirectory(operation, configDir)
       .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
 
+    yield* sweepTransientMcpLedgerArtifacts(
+      kernel.fs,
+      kernel.paths,
+      "antigravity",
+      operation,
+      verifiedConfigDir,
+      "not-started"
+    );
+
     const pluginLedgerTempPrefix = `${PLUGIN_LEDGER_FILENAME}.tmp-`;
-    const hostMcpLedgerTempPrefix = `${HOST_MCP_LEDGER_FILENAME}.tmp-`;
-    const configEntries = yield* kernel.fs
-      .readDirectory(verifiedConfigDir)
-      .pipe(mapLedgerFs(operation, verifiedConfigDir, "not-started"));
+    const configEntries = yield* kernel.fs.readDirectory(verifiedConfigDir).pipe(
+      mapLedgerFs(operation, verifiedConfigDir, "not-started"),
+      Effect.catchIf(
+        (error) => error.reason === "Missing",
+        () => Effect.succeed([] as string[])
+      )
+    );
+    const nowMs = Date.now();
     for (const name of [...configEntries].sort(compareText)) {
-      if (!name.startsWith(pluginLedgerTempPrefix) && !name.startsWith(hostMcpLedgerTempPrefix)) {
+      if (!name.startsWith(pluginLedgerTempPrefix)) {
         continue;
       }
       const candidate = kernel.paths.join(verifiedConfigDir, name);
       if (!isContained(kernel.paths, verifiedConfigDir, candidate)) {
-        return yield* Effect.fail(
-          ledgerFailure(
-            operation,
-            "Aliased",
-            "not-started",
-            "Transient ledger temp file escaped config directory",
-            candidate
-          )
-        );
+        continue;
       }
       const info = yield* lstatOptional(kernel, operation, candidate);
-      if (info === null) continue;
-      if (info.type === "SymbolicLink") {
-        return yield* Effect.fail(
-          ledgerFailure(
-            operation,
-            "Aliased",
-            "not-started",
-            "Transient ledger temp path is aliased",
-            candidate
-          )
-        );
-      }
+      if (info === null || info.type === "SymbolicLink") continue;
       if (info.type === "File") {
-        yield* kernel.fs
-          .remove(candidate, { force: true })
-          .pipe(mapLedgerFs(operation, candidate, "not-started"));
-      } else if (info.type === "Directory") {
-        const verifiedEmptyCandidate = yield* kernel
-          .requireLocalDirectory(operation, candidate)
-          .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
-        const children = yield* kernel.fs
-          .readDirectory(verifiedEmptyCandidate)
-          .pipe(mapLedgerFs(operation, verifiedEmptyCandidate, "not-started"));
-        if (children.length === 0) {
-          yield* kernel.fs
-            .remove(verifiedEmptyCandidate, { recursive: true, force: true })
-            .pipe(mapLedgerFs(operation, verifiedEmptyCandidate, "not-started"));
+        const mtimeMs = Option.isSome(info.mtime) ? info.mtime.value.getTime() : null;
+        if (shouldSweepLedgerTempFile(name, pluginLedgerTempPrefix, mtimeMs, nowMs)) {
+          yield* kernel.fs.remove(candidate).pipe(
+            mapLedgerFs(operation, candidate, "not-started"),
+            Effect.catchIf(
+              (error) => error.reason === "Missing",
+              () => Effect.void
+            )
+          );
         }
+      } else if (info.type === "Directory") {
+        yield* removeEmptyDirectoryNonRecursive("antigravity", operation, candidate, "not-started");
       }
     }
 
@@ -531,11 +526,23 @@ export function sweepAntigravityTransientArtifacts(
       .requireLocalDirectory(operation, marketplacesDir)
       .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
 
-    const marketplaceEntries = yield* kernel.fs
-      .readDirectory(verifiedMarketplacesDir)
-      .pipe(mapLedgerFs(operation, verifiedMarketplacesDir, "not-started"));
+    const stagingLivePidPattern = /^\.staging-[a-z0-9][a-z0-9_-]*-([1-9][0-9]{0,9})-[0-9]+-/u;
+    const marketplaceEntries = yield* kernel.fs.readDirectory(verifiedMarketplacesDir).pipe(
+      mapLedgerFs(operation, verifiedMarketplacesDir, "not-started"),
+      Effect.catchIf(
+        (error) => error.reason === "Missing",
+        () => Effect.succeed([] as string[])
+      )
+    );
     for (const name of [...marketplaceEntries].sort(compareText)) {
       if (!name.startsWith(".staging-")) continue;
+      const stagingPidMatch = stagingLivePidPattern.exec(name);
+      if (stagingPidMatch !== null) {
+        const stagingPid = Number(stagingPidMatch[1]);
+        if (Number.isSafeInteger(stagingPid) && stagingPid > 0 && isProcessAlive(stagingPid)) {
+          continue;
+        }
+      }
       const candidate = kernel.paths.join(verifiedMarketplacesDir, name);
       yield* removeContainedTransientEntry(kernel, operation, verifiedMarketplacesDir, candidate);
     }
@@ -550,33 +557,18 @@ function removeContainedTransientEntry(
 ): Effect.Effect<void, NativeAgentProviderFailure> {
   return Effect.gen(function* () {
     if (!isContained(kernel.paths, containmentRoot, candidate)) {
-      return yield* Effect.fail(
-        ledgerFailure(
-          operation,
-          "Aliased",
-          "not-started",
-          "Transient staging entry escaped marketplaces directory",
-          candidate
-        )
-      );
+      return;
     }
     const info = yield* lstatOptional(kernel, operation, candidate);
-    if (info === null) return;
-    if (info.type === "SymbolicLink") {
-      return yield* Effect.fail(
-        ledgerFailure(
-          operation,
-          "Aliased",
-          "not-started",
-          "Transient staging entry is aliased",
-          candidate
+    if (info === null || info.type === "SymbolicLink") return;
+    if (info.type === "Directory") {
+      const children = yield* kernel.fs.readDirectory(candidate).pipe(
+        mapLedgerFs(operation, candidate, "not-started"),
+        Effect.catchIf(
+          (error) => error.reason === "Missing",
+          () => Effect.succeed([] as string[])
         )
       );
-    }
-    if (info.type === "Directory") {
-      const children = yield* kernel.fs
-        .readDirectory(candidate)
-        .pipe(mapLedgerFs(operation, candidate, "not-started"));
       for (const child of [...children].sort(compareText)) {
         yield* removeContainedTransientEntry(
           kernel,
@@ -585,14 +577,16 @@ function removeContainedTransientEntry(
           kernel.paths.join(candidate, child)
         );
       }
-      yield* kernel.fs
-        .remove(candidate, { recursive: true, force: true })
-        .pipe(mapLedgerFs(operation, candidate, "not-started"));
+      yield* removeEmptyDirectoryNonRecursive("antigravity", operation, candidate, "not-started");
       return;
     }
-    yield* kernel.fs
-      .remove(candidate, { force: true })
-      .pipe(mapLedgerFs(operation, candidate, "not-started"));
+    yield* kernel.fs.remove(candidate).pipe(
+      mapLedgerFs(operation, candidate, "not-started"),
+      Effect.catchIf(
+        (error) => error.reason === "Missing",
+        () => Effect.void
+      )
+    );
   });
 }
 
@@ -653,7 +647,11 @@ function writePluginLedger(
 
     return yield* Effect.acquireUseRelease(
       kernel.fs.writeFile(tempPath, payload, { flag: "wx", mode: 0o644 }).pipe(
-        Effect.tapError(() => kernel.fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+        Effect.tapError((cause) =>
+          isAlreadyExistsPlatformError(cause)
+            ? Effect.void
+            : kernel.fs.remove(tempPath, { force: true }).pipe(Effect.ignore)
+        ),
         mapLedgerFs(operation, tempPath, phase),
         Effect.as(tempPath)
       ),

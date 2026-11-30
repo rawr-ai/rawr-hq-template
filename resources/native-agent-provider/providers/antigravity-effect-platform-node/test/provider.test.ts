@@ -11,6 +11,7 @@ import {
   realpath,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -19,7 +20,7 @@ import { pathToFileURL } from "node:url";
 
 import { NodeServices } from "@effect/platform-node";
 import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
-import { Cause, Effect, Exit, Fiber } from "effect";
+import { Cause, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
@@ -1062,46 +1063,116 @@ describe("antigravity-effect-platform-node", () => {
     }
   );
 
-  it("ignores crash-leftover transient files in inventory and sweeps them safely on the next mutation without following symlinks", async () => {
+  it("ignores crash-leftover transient files in inventory and sweeps dead-PID/empty entries non-blockingly while preserving live-PID temp files, non-empty dirs, and symlinks", async () => {
     const fixture = await makeFixture();
     const marketplaceDir = await createSampleMarketplace(
       path.join(fixture.root, "src-sweep"),
       "rawr-hq",
       ["cognition"]
     );
+    const deadPid = findUnusedDeadPid();
     const geminiRoot = path.join(fixture.home, ".gemini");
-    const staleStagingDir = path.join(geminiRoot, "config", "marketplaces", ".staging-crash123");
-    const staleLedgerTemp = path.join(
-      geminiRoot,
-      "config",
-      ".habitat-plugin-ledger.json.tmp-crash123"
+    const configDir = path.join(geminiRoot, "config");
+
+    const staleStagingDir = path.join(configDir, "marketplaces", ".staging-crash123");
+    const livePidStagingDir = path.join(
+      configDir,
+      "marketplaces",
+      `.staging-rawr-hq-${process.pid}-${Date.now()}-abcdef12`
     );
-    const staleMcpLedgerTemp = path.join(
-      geminiRoot,
-      "config",
-      ".habitat-host-mcp-ledger.json.tmp-crash456"
+    const deadPidPluginTemp = path.join(
+      configDir,
+      `.habitat-plugin-ledger.json.tmp-${deadPid}-1000-crash`
     );
-    const staleEmptyMcpTempDir = path.join(
-      geminiRoot,
-      "config",
-      ".habitat-host-mcp-ledger.json.tmp-legacy"
+    const livePidPluginTemp = path.join(
+      configDir,
+      `.habitat-plugin-ledger.json.tmp-${process.pid}-${Date.now()}-inflight`
     );
+    const emptyPluginTempDir = path.join(configDir, ".habitat-plugin-ledger.json.tmp-emptydir");
+    const nonEmptyPluginTempDir = path.join(configDir, ".habitat-plugin-ledger.json.tmp-nonempty");
+    const deadPidMcpTemp = path.join(
+      configDir,
+      `.habitat-host-mcp-ledger.json.tmp-${deadPid}-1000-crash`
+    );
+    const livePidMcpTemp = path.join(
+      configDir,
+      `.habitat-host-mcp-ledger.json.tmp-${process.pid}-${Date.now()}-inflight`
+    );
+    const staleNonPidMcpTemp = path.join(configDir, ".habitat-host-mcp-ledger.json.tmp-stale");
+    const freshNonPidMcpTemp = path.join(configDir, ".habitat-host-mcp-ledger.json.tmp-fresh");
+    const staleEmptyMcpTempDir = path.join(configDir, ".habitat-host-mcp-ledger.json.tmp-legacy");
     const nonEmptyUnexpectedTempDir = path.join(
-      geminiRoot,
-      "config",
+      configDir,
       ".habitat-host-mcp-ledger.json.tmp-nonempty"
     );
+    const antigravityUntouched6CharDir = path.join(configDir, ".habitat-host-mcp-ledger-Ab12Cd");
 
     await mkdir(path.join(staleStagingDir, "plugins", "cognition"), { recursive: true });
+    await mkdir(livePidStagingDir, { recursive: true });
+    await writeFile(path.join(livePidStagingDir, "inflight.txt"), "inflight\n");
+    await mkdir(emptyPluginTempDir, { recursive: true });
+    await mkdir(nonEmptyPluginTempDir, { recursive: true });
+    await writeFile(path.join(nonEmptyPluginTempDir, "keep.txt"), "plugin-nonempty\n");
     await mkdir(staleEmptyMcpTempDir, { recursive: true });
     await mkdir(nonEmptyUnexpectedTempDir, { recursive: true });
     await writeFile(path.join(nonEmptyUnexpectedTempDir, "keep.txt"), "unexpected-content\n");
+    await mkdir(antigravityUntouched6CharDir, { recursive: true });
     await writeFile(
       path.join(staleStagingDir, "plugins", "cognition", "plugin.json"),
       '{"name":"cognition"}\n'
     );
-    await writeFile(staleLedgerTemp, '{"partial":true');
-    await writeFile(staleMcpLedgerTemp, '{"partialMcp":true');
+    await writeFile(deadPidPluginTemp, '{"partial":true');
+    await writeFile(livePidPluginTemp, '{"inflightPlugin":true');
+    await writeFile(deadPidMcpTemp, '{"partialMcp":true');
+    await writeFile(livePidMcpTemp, '{"inflightMcp":true');
+    await writeFile(staleNonPidMcpTemp, '{"stale":true');
+    const oldTime = new Date(Date.now() - 15 * 60_000);
+    await utimes(staleNonPidMcpTemp, oldTime, oldTime);
+    await writeFile(freshNonPidMcpTemp, '{"fresh":true');
+
+    // Symlinked transient entries (both direct and nested inside dead `.staging-*`) MUST be skipped non-blockingly without following or deleting targets!
+    const outsideTarget = path.join(fixture.root, "outside-protected");
+    await mkdir(outsideTarget, { recursive: true });
+    const protectedFile = path.join(outsideTarget, "keep.txt");
+    await writeFile(protectedFile, "do-not-delete\n");
+    const symlinkedMcpTemp = path.join(configDir, ".habitat-host-mcp-ledger.json.tmp-aliased");
+    const symlinkedPluginTemp = path.join(configDir, ".habitat-plugin-ledger.json.tmp-aliased");
+    const symlinkedStaging = path.join(configDir, "marketplaces", ".staging-aliased");
+    const nestedSymlinkStagingDir = path.join(configDir, "marketplaces", ".staging-nested-link");
+    await mkdir(path.join(nestedSymlinkStagingDir, "plugins", "cognition"), { recursive: true });
+    await writeFile(
+      path.join(nestedSymlinkStagingDir, "plugins", "cognition", "plugin.json"),
+      '{"name":"cognition"}\n'
+    );
+    await symlink(outsideTarget, path.join(nestedSymlinkStagingDir, "nested-link"));
+    await symlink(protectedFile, symlinkedMcpTemp);
+    await symlink(protectedFile, symlinkedPluginTemp);
+    await symlink(outsideTarget, symlinkedStaging);
+
+    const isNonRoot = typeof process.getuid === "function" && process.getuid() !== 0;
+    const pid1McpTemp = isNonRoot
+      ? path.join(configDir, `.habitat-host-mcp-ledger.json.tmp-1-${Date.now()}-pid1`)
+      : null;
+    const pid1PluginTemp = isNonRoot
+      ? path.join(configDir, `.habitat-plugin-ledger.json.tmp-1-${Date.now()}-pid1`)
+      : null;
+    const pid1StagingDir = isNonRoot
+      ? path.join(configDir, "marketplaces", `.staging-rawr-hq-1-${Date.now()}-pid1`)
+      : null;
+    if (pid1McpTemp !== null && pid1PluginTemp !== null && pid1StagingDir !== null) {
+      let pid1KillCode: unknown = null;
+      try {
+        process.kill(1, 0);
+      } catch (cause) {
+        pid1KillCode =
+          typeof cause === "object" && cause !== null ? Reflect.get(cause, "code") : null;
+      }
+      expect(pid1KillCode).toBe("EPERM");
+      await writeFile(pid1McpTemp, '{"pid1Mcp":true');
+      await writeFile(pid1PluginTemp, '{"pid1Plugin":true');
+      await mkdir(pid1StagingDir, { recursive: true });
+      await writeFile(path.join(pid1StagingDir, "inflight.txt"), "pid1-inflight\n");
+    }
 
     const session = await acquire(fixture);
     const beforeInventory = await Effect.runPromise(session.inventory());
@@ -1113,61 +1184,52 @@ describe("antigravity-effect-platform-node", () => {
       managedMcpServers: [],
     });
     expect(existsSync(staleStagingDir)).toBe(true);
-    expect(existsSync(staleLedgerTemp)).toBe(true);
-    expect(existsSync(staleMcpLedgerTemp)).toBe(true);
+    expect(existsSync(deadPidPluginTemp)).toBe(true);
+    expect(existsSync(deadPidMcpTemp)).toBe(true);
+    expect(existsSync(emptyPluginTempDir)).toBe(true);
     expect(existsSync(staleEmptyMcpTempDir)).toBe(true);
 
+    // Mutations succeed while sweeping dead-PID / stale / empty entries and preserving live-PID, non-empty, 6-char, and symlinks!
     await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
-    expect(existsSync(staleStagingDir)).toBe(false);
-    expect(existsSync(staleLedgerTemp)).toBe(false);
-    expect(existsSync(staleMcpLedgerTemp)).toBe(false);
-    expect(existsSync(staleEmptyMcpTempDir)).toBe(false);
-    expect(existsSync(path.join(nonEmptyUnexpectedTempDir, "keep.txt"))).toBe(true);
-    await rm(nonEmptyUnexpectedTempDir, { recursive: true, force: true });
-
-    // Ensure symlinked transient entries fail closed without touching the symlink target
-    const outsideTarget = path.join(fixture.root, "outside-protected");
-    await mkdir(outsideTarget, { recursive: true });
-    const protectedFile = path.join(outsideTarget, "keep.txt");
-    await writeFile(protectedFile, "do-not-delete\n");
-    const symlinkedMcpTemp = path.join(
-      geminiRoot,
-      "config",
-      ".habitat-host-mcp-ledger.json.tmp-aliased"
-    );
-    await symlink(protectedFile, symlinkedMcpTemp);
-
-    const aliasedMcpTempExit = await Effect.runPromiseExit(
+    await Effect.runPromise(
       session.addMcpServer({
         name: "agent-bus",
         url: "http://127.0.0.1:8096/mcp",
         ownerPluginId: "agent-bus",
       })
     );
-    expect(failure(aliasedMcpTempExit)).toMatchObject({
-      _tag: "NativeAgentProviderFailure",
-      provider: "antigravity",
-      operation: "mcp-add",
-      reason: "Aliased",
-      commandPhase: "not-started",
-    });
-    expect(existsSync(protectedFile)).toBe(true);
-    await rm(symlinkedMcpTemp);
+    await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
 
-    const symlinkedStaging = path.join(geminiRoot, "config", "marketplaces", ".staging-aliased");
-    await symlink(outsideTarget, symlinkedStaging);
+    expect(existsSync(staleStagingDir)).toBe(false);
+    expect(existsSync(deadPidPluginTemp)).toBe(false);
+    expect(existsSync(deadPidMcpTemp)).toBe(false);
+    expect(existsSync(staleNonPidMcpTemp)).toBe(false);
+    expect(existsSync(emptyPluginTempDir)).toBe(false);
+    expect(existsSync(staleEmptyMcpTempDir)).toBe(false);
 
-    const aliasedExit = await Effect.runPromiseExit(
-      session.installPlugin({ selector: "cognition@rawr-hq" })
+    // Dead `.staging-nested-link` has its regular files/empty subdirs cleaned, skips `nested-link` (leaving it and external target intact), and succeeds!
+    expect(existsSync(path.join(nestedSymlinkStagingDir, "plugins"))).toBe(false);
+    expect((await lstat(path.join(nestedSymlinkStagingDir, "nested-link"))).isSymbolicLink()).toBe(
+      true
     );
-    expect(failure(aliasedExit)).toMatchObject({
-      _tag: "NativeAgentProviderFailure",
-      provider: "antigravity",
-      operation: "plugin-install",
-      reason: "Aliased",
-      commandPhase: "not-started",
-    });
-    expect(existsSync(protectedFile)).toBe(true);
+
+    // Live-PID in-flight files/dirs (including EPERM PID 1), fresh non-PID temp, non-empty `.tmp-*` dirs, 6-char dir on Antigravity, and symlinks + targets all survive!
+    expect(existsSync(livePidPluginTemp)).toBe(true);
+    expect(existsSync(livePidMcpTemp)).toBe(true);
+    expect(existsSync(freshNonPidMcpTemp)).toBe(true);
+    expect(existsSync(path.join(livePidStagingDir, "inflight.txt"))).toBe(true);
+    if (pid1McpTemp !== null && pid1PluginTemp !== null && pid1StagingDir !== null) {
+      expect(existsSync(pid1McpTemp)).toBe(true);
+      expect(existsSync(pid1PluginTemp)).toBe(true);
+      expect(existsSync(path.join(pid1StagingDir, "inflight.txt"))).toBe(true);
+    }
+    expect(existsSync(path.join(nonEmptyPluginTempDir, "keep.txt"))).toBe(true);
+    expect(existsSync(path.join(nonEmptyUnexpectedTempDir, "keep.txt"))).toBe(true);
+    expect(existsSync(antigravityUntouched6CharDir)).toBe(true);
+    expect((await lstat(symlinkedMcpTemp)).isSymbolicLink()).toBe(true);
+    expect((await lstat(symlinkedPluginTemp)).isSymbolicLink()).toBe(true);
+    expect((await lstat(symlinkedStaging)).isSymbolicLink()).toBe(true);
+    expect(await readFile(protectedFile, "utf8")).toBe("do-not-delete\n");
   });
 
   it("enforces R2 write-ahead ledger rollback, offline mcp_config.json normalization, 0-byte retry, and symlink guards", {
@@ -1382,6 +1444,16 @@ describe("antigravity-effect-platform-node", () => {
               serverUrl: "http://127.0.0.1:8096/mcp",
               url: "http://127.0.0.1:8097/mcp",
             },
+            "explicit-http-type-bus": {
+              type: "http",
+              serverUrl: "http://127.0.0.1:8096/mcp",
+              disabled: false,
+            },
+            "equal-dual-url-bus": {
+              serverUrl: "http://127.0.0.1:8096/mcp",
+              url: "http://127.0.0.1:8096/mcp",
+              disabled: false,
+            },
             "url-only-bus": { disabled: true, url: "http://127.0.0.1:8098/mcp" },
           },
         },
@@ -1393,6 +1465,18 @@ describe("antigravity-effect-platform-node", () => {
     expect(normalizedInv.mcpServers).toEqual([
       { name: "bad-disabled-bus", transport: "other", url: null, enabled: null },
       { name: "empty-header-bus", transport: "other", url: null, enabled: true },
+      {
+        name: "equal-dual-url-bus",
+        transport: "http",
+        url: "http://127.0.0.1:8096/mcp",
+        enabled: true,
+      },
+      {
+        name: "explicit-http-type-bus",
+        transport: "http",
+        url: "http://127.0.0.1:8096/mcp",
+        enabled: true,
+      },
       { name: "header-bus", transport: "other", url: null, enabled: true },
       { name: "mismatch-url-bus", transport: "other", url: null, enabled: true },
       { name: "other-bus", transport: "http", url: "http://127.0.0.1:8099/mcp", enabled: true },
@@ -1747,28 +1831,345 @@ describe("antigravity-effect-platform-node", () => {
           },
         ]);
 
-        // 6. Real `agy` + adapter both treat a whitespace-only `mcp_config.json` as absent and leave zero `*.tmp-*` files/dirs!
-        await writeFile(path.join(layout.geminiRoot, "config", "mcp_config.json"), "  \n\t ");
-        expect(
-          (await Effect.runPromise(session.inventory({ observeMcpServers: true }))).mcpServers
-        ).toEqual([]);
-        await Effect.runPromise(
-          session.addMcpServer({
-            name: "agent-bus",
-            url: "http://127.0.0.1:8096/mcp",
-            ownerPluginId: "agent-bus",
-          })
-        );
-        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
-        expect(
-          (await readdir(path.join(layout.geminiRoot, "config"))).filter((entry) =>
-            entry.includes(".tmp-")
-          )
-        ).toEqual([]);
+        // 6. Real `agy` + adapter both treat 0-byte `""` and whitespace-only `"  \n\t "` `mcp_config.json`
+        //    as absent, observe newly added HTTP servers cleanly, and leave zero `*.tmp-*` files/dirs!
+        for (const blankText of ["", "  \n\t "] as const) {
+          await writeFile(path.join(layout.geminiRoot, "config", "mcp_config.json"), blankText);
+          expect(
+            (await Effect.runPromise(session.inventory({ observeMcpServers: true }))).mcpServers
+          ).toEqual([]);
+          await Effect.runPromise(
+            session.addMcpServer({
+              name: "agent-bus",
+              url: "http://127.0.0.1:8096/mcp",
+              ownerPluginId: "agent-bus",
+            })
+          );
+          const afterBlankAdd = await Effect.runPromise(
+            session.inventory({ observeMcpServers: true })
+          );
+          expect(afterBlankAdd.mcpServers).toEqual([
+            {
+              name: "agent-bus",
+              transport: "http",
+              url: "http://127.0.0.1:8096/mcp",
+              enabled: true,
+            },
+          ]);
+          expect(afterBlankAdd.managedMcpServers).toEqual([
+            {
+              name: "agent-bus",
+              url: "http://127.0.0.1:8096/mcp",
+              ownerPluginId: "agent-bus",
+            },
+          ]);
+          await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
+          expect(
+            (await readdir(path.join(layout.geminiRoot, "config"))).filter((entry) =>
+              entry.includes(".tmp-")
+            )
+          ).toEqual([]);
+        }
         expect(await readdir(layout.processHome)).toEqual([".gemini"]);
       }
     }
   );
+
+  it("preserves pre-existing files when exclusive wx temp write fails with AlreadyExists across host MCP and plugin ledgers", async () => {
+    const fixture = await makeFixture();
+    const marketplaceDir = await createSampleMarketplace(
+      path.join(fixture.root, "marketplace-wx"),
+      "rawr-hq",
+      ["cognition"]
+    );
+    const baselineSession = await acquire(fixture);
+    await Effect.runPromise(
+      baselineSession.addMarketplace({ kind: "local", root: marketplaceDir })
+    );
+
+    const removeCalls: string[] = [];
+    let simulateMode: "already-exists" | "eexist-cause" | "partial-write" = "already-exists";
+
+    const wrappedFsLayer = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        return {
+          ...baseFs,
+          writeFileString: (
+            filePath: string,
+            data: string,
+            options?: { readonly flag?: FileSystem.OpenFlag; readonly mode?: number }
+          ) =>
+            Effect.suspend(() => {
+              if (!filePath.includes(".habitat-host-mcp-ledger.json.tmp-")) {
+                return baseFs.writeFileString(filePath, data, options);
+              }
+              if (simulateMode === "already-exists") {
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "AlreadyExists",
+                    module: "FileSystem",
+                    method: "writeFileString",
+                    description: "File already exists",
+                    pathOrDescriptor: filePath,
+                  })
+                );
+              }
+              if (simulateMode === "eexist-cause") {
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "writeFileString",
+                    description: "EEXIST",
+                    pathOrDescriptor: filePath,
+                    cause: Object.assign(new Error("EEXIST"), { code: "EEXIST" }),
+                  })
+                );
+              }
+              return baseFs.writeFileString(filePath, "partial", options).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Unknown",
+                      module: "FileSystem",
+                      method: "writeFileString",
+                      description: "ENOSPC mid-write",
+                      pathOrDescriptor: filePath,
+                    })
+                  )
+                )
+              );
+            }),
+          writeFile: (
+            filePath: string,
+            data: Uint8Array,
+            options?: { readonly flag?: FileSystem.OpenFlag; readonly mode?: number }
+          ) =>
+            Effect.suspend(() => {
+              if (!filePath.includes(".habitat-plugin-ledger.json.tmp-")) {
+                return baseFs.writeFile(filePath, data, options);
+              }
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "AlreadyExists",
+                  module: "FileSystem",
+                  method: "writeFile",
+                  description: "File already exists",
+                  pathOrDescriptor: filePath,
+                })
+              );
+            }),
+          remove: (
+            filePath: string,
+            options?: { readonly recursive?: boolean; readonly force?: boolean }
+          ) =>
+            Effect.suspend(() => {
+              if (filePath.includes(".tmp-")) removeCalls.push(filePath);
+              return baseFs.remove(filePath, options);
+            }),
+        };
+      })
+    ).pipe(Layer.provide(NodeServices.layer));
+
+    const wrappedSession = await Effect.runPromise(
+      makeAntigravityEffectPlatformNodeProvider({ command: fixture.command })
+        .acquire({ home: fixture.home })
+        .pipe(Effect.provide(Layer.merge(NodeServices.layer, wrappedFsLayer)))
+    );
+
+    // 1. `_tag: "AlreadyExists"` on `.habitat-host-mcp-ledger.json.tmp-*` NEVER calls `fs.remove`!
+    const mcpAlreadyExists = await Effect.runPromiseExit(
+      wrappedSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(Exit.isFailure(mcpAlreadyExists)).toBe(true);
+    expect(removeCalls).toEqual([]);
+
+    // 2. Underlying `cause.code === "EEXIST"` ALSO never calls `fs.remove`!
+    simulateMode = "eexist-cause";
+    const mcpEexist = await Effect.runPromiseExit(
+      wrappedSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(Exit.isFailure(mcpEexist)).toBe(true);
+    expect(removeCalls).toEqual([]);
+
+    // 3. `_tag: "AlreadyExists"` on `.habitat-plugin-ledger.json.tmp-*` NEVER calls `fs.remove`!
+    const pluginAlreadyExists = await Effect.runPromiseExit(
+      wrappedSession.installPlugin({ selector: "cognition@rawr-hq" })
+    );
+    expect(Exit.isFailure(pluginAlreadyExists)).toBe(true);
+    expect(removeCalls).toEqual([]);
+
+    // 4. Non-`AlreadyExists` mid-write failure DOES call `fs.remove` to clean up our partial file!
+    simulateMode = "partial-write";
+    const partialWriteExit = await Effect.runPromiseExit(
+      wrappedSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(Exit.isFailure(partialWriteExit)).toBe(true);
+    expect(removeCalls).toHaveLength(1);
+    expect(existsSync(removeCalls[0]!)).toBe(false);
+  });
+
+  it("fails closed as Aliased on a live .habitat-plugin-ledger.json symlink while treating a dangling symlink as absent and atomically replacing it without following it", async () => {
+    const fixture = await makeFixture();
+    const marketplaceDir = await createSampleMarketplace(
+      path.join(fixture.root, "marketplace-dangling"),
+      "rawr-hq",
+      ["cognition"]
+    );
+    const session = await acquire(fixture);
+    await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
+
+    const configDir = path.join(fixture.home, ".gemini", "config");
+    const pluginLedgerPath = path.join(configDir, ".habitat-plugin-ledger.json");
+    const liveOutsideFile = path.join(fixture.root, "live-outside-plugin-ledger.json");
+    await writeFile(liveOutsideFile, "[]\n");
+
+    // 1. Live symlink at `.habitat-plugin-ledger.json` fails closed as `Aliased` on both read and write!
+    await symlink(liveOutsideFile, pluginLedgerPath);
+    const liveReadExit = await Effect.runPromiseExit(session.inventory());
+    expect(failure(liveReadExit)).toMatchObject({
+      operation: "inventory",
+      reason: "Aliased",
+      commandPhase: "command-returned",
+    });
+    const liveInstallExit = await Effect.runPromiseExit(
+      session.installPlugin({ selector: "cognition@rawr-hq" })
+    );
+    expect(failure(liveInstallExit)).toMatchObject({
+      operation: "plugin-install",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    expect(await readFile(liveOutsideFile, "utf8")).toBe("[]\n");
+    await rm(pluginLedgerPath);
+
+    // 2. Dangling symlink at `.habitat-plugin-ledger.json` is treated as absent and replaced by a regular file via atomic rename without following!
+    const danglingTarget = path.join(fixture.root, "nonexistent-dangling-plugin-ledger.json");
+    await symlink(danglingTarget, pluginLedgerPath);
+    expect((await lstat(pluginLedgerPath)).isSymbolicLink()).toBe(true);
+    expect(existsSync(danglingTarget)).toBe(false);
+
+    const beforeInstallInv = await Effect.runPromise(session.inventory());
+    expect(beforeInstallInv.plugins).toEqual([]);
+
+    await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
+    expect(existsSync(danglingTarget)).toBe(false);
+    const ledgerStat = await lstat(pluginLedgerPath);
+    expect(ledgerStat.isSymbolicLink()).toBe(false);
+    expect(ledgerStat.isFile()).toBe(true);
+
+    const afterInstallInv = await Effect.runPromise(session.inventory());
+    expect(afterInstallInv.plugins).toMatchObject([
+      {
+        name: "cognition",
+        selector: "cognition@rawr-hq",
+        marketplaceIdentity: "rawr-hq",
+        installed: true,
+        enabled: true,
+      },
+    ]);
+  });
+
+  it("tolerates concurrent ENOENT (NotFound) between readDirectory/lstat and remove when sweeping dead-PID temp files", async () => {
+    const fixture = await makeFixture();
+    const marketplaceDir = await createSampleMarketplace(
+      path.join(fixture.root, "marketplace-enoent"),
+      "rawr-hq",
+      ["cognition"]
+    );
+    const baselineSession = await acquire(fixture);
+    await Effect.runPromise(
+      baselineSession.addMarketplace({ kind: "local", root: marketplaceDir })
+    );
+
+    const deadPid = findUnusedDeadPid();
+    const configDir = path.join(fixture.home, ".gemini", "config");
+    const vanishedRemoveCalls: string[] = [];
+
+    const wrappedFsLayer = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        return {
+          ...baseFs,
+          remove: (
+            filePath: string,
+            options?: { readonly recursive?: boolean; readonly force?: boolean }
+          ) =>
+            Effect.suspend(() => {
+              if (!filePath.includes("-vanish")) {
+                return baseFs.remove(filePath, options);
+              }
+              vanishedRemoveCalls.push(filePath);
+              return baseFs.remove(filePath, options).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "NotFound",
+                      module: "FileSystem",
+                      method: "remove",
+                      description: "ENOENT: concurrently unlinked",
+                      pathOrDescriptor: filePath,
+                    })
+                  )
+                )
+              );
+            }),
+        };
+      })
+    ).pipe(Layer.provide(NodeServices.layer));
+
+    const wrappedSession = await Effect.runPromise(
+      makeAntigravityEffectPlatformNodeProvider({ command: fixture.command })
+        .acquire({ home: fixture.home })
+        .pipe(Effect.provide(Layer.merge(NodeServices.layer, wrappedFsLayer)))
+    );
+
+    await writeFile(
+      path.join(configDir, `.habitat-host-mcp-ledger.json.tmp-${deadPid}-1000-vanish1`),
+      '{"vanish":1'
+    );
+    await Effect.runPromise(
+      wrappedSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+
+    await writeFile(
+      path.join(configDir, `.habitat-host-mcp-ledger.json.tmp-${deadPid}-1000-vanish2`),
+      '{"vanish":2'
+    );
+    await Effect.runPromise(wrappedSession.removeMcpServer({ name: "agent-bus" }));
+
+    await writeFile(
+      path.join(configDir, `.habitat-plugin-ledger.json.tmp-${deadPid}-1000-vanish3`),
+      '{"vanish":3'
+    );
+    await mkdir(path.join(configDir, "marketplaces", ".staging-vanish"), { recursive: true });
+    await writeFile(
+      path.join(configDir, "marketplaces", ".staging-vanish", "entry-vanish4.json"),
+      '{"vanish":4}\n'
+    );
+    await Effect.runPromise(wrappedSession.installPlugin({ selector: "cognition@rawr-hq" }));
+
+    expect(vanishedRemoveCalls).toHaveLength(4);
+  });
 });
 
 async function createSampleMarketplace(
@@ -1974,6 +2375,19 @@ async function lines(file: string): Promise<readonly string[]> {
 
 async function commandLines(geminiRoot: string): Promise<readonly string[]> {
   return lines(path.join(geminiRoot, "commands.log"));
+}
+
+function findUnusedDeadPid(): number {
+  for (let candidate = 999_999_999; candidate > 1_000_000; candidate -= 1) {
+    try {
+      process.kill(candidate, 0);
+    } catch (cause) {
+      if (typeof cause === "object" && cause !== null && Reflect.get(cause, "code") === "ESRCH") {
+        return candidate;
+      }
+    }
+  }
+  throw new Error("Could not find an unused PID");
 }
 
 function failure<A>(exit: Exit.Exit<A, unknown>): Readonly<Record<string, unknown>> | undefined {
