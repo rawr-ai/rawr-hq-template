@@ -61,6 +61,7 @@ const CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly string[]>> =
   Bash: ["run_command", "manage_task"],
   BashOutput: ["manage_task"],
   KillShell: ["manage_task"],
+  KillBash: ["manage_task"],
   WebSearch: ["search_web"],
   WebFetch: ["read_url_content"],
   Task: ["invoke_subagent"],
@@ -81,6 +82,7 @@ const DENIED_CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly strin
   Bash: ["run_command", "manage_task"],
   BashOutput: ["manage_task"],
   KillShell: ["manage_task"],
+  KillBash: ["manage_task"],
   WebSearch: ["search_web", "read_url_content"],
   WebFetch: ["search_web", "read_url_content"],
   Task: ["invoke_subagent"],
@@ -89,6 +91,7 @@ const DENIED_CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly strin
   TodoWrite: ["update_steps"],
 };
 const MAX_MCP_SERVER_NAME_CODE_UNITS = 256;
+const HTTP_HEADER_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 
 /** Describes one source file supplied to deterministic Antigravity bundle projection. */
 export interface AntigravityBundleInputEntry {
@@ -423,12 +426,12 @@ function buildMcpConfigJson(bytes: Uint8Array):
     return invalid(".mcp.json mcpServers field must be a JSON object");
   }
 
-  const remoteServers: Record<string, ProjectedMcpServer> = {};
+  const remoteServers = Object.create(null) as Record<string, ProjectedMcpServer>;
   const omitted: AntigravityOmittedMcpServer[] = [];
 
   for (const key of Object.keys(serversRecord).sort(compareText)) {
     const boundedName = boundOmittedMcpServerName(key);
-    if (key.length === 0 || key.length > MAX_MCP_SERVER_NAME_CODE_UNITS) {
+    if (key.length === 0 || key.length > MAX_MCP_SERVER_NAME_CODE_UNITS || key === "__proto__") {
       omitted.push(Object.freeze({ name: boundedName, reason: "invalid-config" }));
       continue;
     }
@@ -450,8 +453,11 @@ function buildMcpConfigJson(bytes: Uint8Array):
         const rawHeaderValue = headersRecord[headerName];
         if (
           headerName.length === 0 ||
+          headerName === "__proto__" ||
+          !HTTP_HEADER_TOKEN_PATTERN.test(headerName) ||
           typeof rawHeaderValue !== "string" ||
-          rawHeaderValue.trim().length === 0
+          rawHeaderValue.trim().length === 0 ||
+          /[\r\n\u0000]/u.test(rawHeaderValue)
         ) {
           hasInvalidHeader = true;
           break;
@@ -491,16 +497,25 @@ function buildMcpConfigJson(bytes: Uint8Array):
 
     let normalizedHeaders: Record<string, string> | undefined;
     let hasUnresolvedHeader = false;
+    let hasInvalidExpandedHeader = false;
     if (headersRecord !== null) {
-      const collectedHeaders: Record<string, string> = {};
+      const collectedHeaders = Object.create(null) as Record<string, string>;
       for (const headerName of Object.keys(headersRecord).sort(compareText)) {
         const headerValue = (headersRecord[headerName] as string).trim();
         const expandedHeader = expandClaudeDefaultPlaceholders(headerValue);
+        if (/[\r\n\u0000]/u.test(expandedHeader)) {
+          hasInvalidExpandedHeader = true;
+          break;
+        }
         if (hasUnresolvedMcpPlaceholder(expandedHeader)) {
           hasUnresolvedHeader = true;
           break;
         }
         collectedHeaders[headerName] = expandedHeader;
+      }
+      if (hasInvalidExpandedHeader) {
+        omitted.push(Object.freeze({ name: boundedName, reason: "invalid-config" }));
+        continue;
       }
       if (hasUnresolvedHeader) {
         omitted.push(Object.freeze({ name: boundedName, reason: "requires-variables" }));
@@ -511,10 +526,11 @@ function buildMcpConfigJson(bytes: Uint8Array):
       }
     }
 
-    const serverEntry: {
+    const serverEntry = Object.create(null) as {
       url: string;
       headers?: Readonly<Record<string, string>>;
-    } = { url: expandedUrl };
+    };
+    serverEntry.url = expandedUrl;
     if (normalizedHeaders !== undefined) {
       serverEntry.headers = normalizedHeaders;
     }
@@ -725,12 +741,19 @@ function parseYamlToolsField(
     let cursor = startIndex + 1;
     while (cursor < lines.length) {
       const candidate = lines[cursor]!;
-      const trimmedCandidate = candidate.trim();
-      if (
-        trimmedCandidate.length > 0 &&
-        !/^[ \t]/u.test(candidate) &&
-        !/^-(?:$|[ \t])/u.test(candidate)
-      ) {
+      if (/^\s*(?:#.*)?$/u.test(candidate)) {
+        let lookahead = cursor + 1;
+        while (lookahead < lines.length && /^\s*(?:#.*)?$/u.test(lines[lookahead]!)) {
+          lookahead += 1;
+        }
+        const nextLine = lookahead < lines.length ? lines[lookahead]! : null;
+        if (nextLine !== null && (/^[ \t]+/u.test(nextLine) || /^-(?:$|[ \t])/u.test(nextLine))) {
+          cursor = lookahead;
+          continue;
+        }
+        break;
+      }
+      if (!/^[ \t]/u.test(candidate) && !/^-(?:$|[ \t])/u.test(candidate)) {
         break;
       }
       const strippedCandidate = stripUnquotedYamlComment(candidate);

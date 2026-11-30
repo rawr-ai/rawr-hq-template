@@ -887,5 +887,78 @@ describe("native agent provider contract", () => {
       { name: "badTabSlash", reason: "non-remote-https-url" },
       { name: "z".repeat(256), reason: "invalid-config" },
     ]);
+
+    // Comments and blank lines inside block sequences, plus KillBash grant and denial
+    expect(
+      translateAgentMarkdown(
+        "---\nname: comment-in-disallowed\ntools: [Read, Bash, Write]\ndisallowedTools:\n- Read\n# keep\n- Bash\n# trailing comment\nmodel: opus\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: comment-in-disallowed\ntools:\n  - write_file\n# trailing comment\nmodel: pro\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+    expect(
+      translateAgentMarkdown(
+        "---\nname: comment-in-tools\ntools:\n- Read\n\n# comment\n- Task\nmodel: sonnet\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: comment-in-tools\ntools:\n  - read_file\n  - invoke_subagent\nmodel: inherit\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+    expect(translateAgentMarkdown("---\nname: killbash-grant\ntools: KillBash\n---\nBody\n")).toBe(
+      "---\nname: killbash-grant\ntools:\n  - manage_task\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+    expect(
+      translateAgentMarkdown(
+        "---\nname: killbash-deny\ntools: [Bash, Read]\ndisallowedTools: [KillBash]\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: killbash-deny\ntools:\n  - run_command\n  - read_file\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    // __proto__ prototype safety and RFC 9110 header token / CR-LF validation
+    const protoAndHeaderCases = projectAntigravityPluginBundle({
+      repositoryUrl: null,
+      entries: [
+        {
+          path: ".claude-plugin/plugin.json",
+          mode: 0o644,
+          bytes: encoder.encode(JSON.stringify({ name: "proto-headers", version: "1.0.0" })),
+        },
+        {
+          path: ".mcp.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            `{\n  "mcpServers": {\n` +
+              `    "__proto__": { "url": "https://mcp.linear.app/mcp" },\n` +
+              `    "protoHeader": { "url": "https://mcp.linear.app/mcp", "headers": { "__proto__": "val" } },\n` +
+              `    "badHeaderToken": { "url": "https://mcp.linear.app/mcp", "headers": { "Bad Header": "val" } },\n` +
+              `    "badHeaderCrLf": { "url": "https://mcp.linear.app/mcp", "headers": { "X-Test": "a\\r\\nb" } },\n` +
+              `    "validTokenHeader": { "url": "https://mcp.linear.app/mcp", "headers": { "X-Valid_Token!#$%&'*+-.^|\`~": "ok" } }\n` +
+              `  }\n}\n`
+          ),
+        },
+      ],
+    });
+    expect(({} as Record<string, unknown>).url).toBeUndefined();
+    expect(protoAndHeaderCases.ok).toBe(true);
+    if (!protoAndHeaderCases.ok) throw new Error(protoAndHeaderCases.detail);
+    expect(protoAndHeaderCases.omittedMcpServers).toEqual([
+      { name: "__proto__", reason: "invalid-config" },
+      { name: "badHeaderCrLf", reason: "invalid-config" },
+      { name: "badHeaderToken", reason: "invalid-config" },
+      { name: "protoHeader", reason: "invalid-config" },
+    ]);
+    const validHeaderMcp = JSON.parse(
+      decoder.decode(
+        protoAndHeaderCases.entries.find((entry) => entry.path === "mcp_config.json")!.bytes
+      )
+    );
+    expect(validHeaderMcp).toEqual({
+      mcpServers: {
+        validTokenHeader: {
+          url: "https://mcp.linear.app/mcp",
+          headers: { "X-Valid_Token!#$%&'*+-.^|`~": "ok" },
+        },
+      },
+    });
   });
 });
