@@ -77,14 +77,19 @@ Failed closure MUST leave no durable lifecycle output.
 Status MUST compare in-memory derived identity with live native state without
 materializing provider package bytes. Canonical sync MUST give the native
 provider an immutable Git marketplace source at the selected Marketplace
-revision; the provider owns any clone or cache below its explicit home. A
-disposable test MAY expose the selected Git bytes through one reserved
-marketplace child below its explicit disposable root. The caller MUST give each
-live test call exclusive use of that root. Sequential calls MAY reuse the root
-after the preceding call settles; concurrent calls MUST use distinct roots. The
-reserved child MAY remain stable until the caller removes the disposable root.
-It is derived test material, not Habitat channel, repository, or provider
-authority. No Habitat-owned persistent projection root may participate.
+revision; the provider owns any clone, staged projection, or cache below its
+explicit home. A disposable test MAY expose the selected Git bytes through one
+reserved marketplace child below its explicit disposable root. The caller MUST
+give each live test call exclusive use of that root. Sequential calls MAY reuse
+the root after the preceding call settles; concurrent calls MUST use distinct
+roots. The reserved child MAY remain stable until the caller removes the
+disposable root. It is derived test material, not Habitat channel, repository,
+or provider authority. Lifecycle services MUST own no persistent projection root;
+for Antigravity (`agy 1.5.20`, which lacks a native `marketplace add` CLI
+command), the Antigravity provider adapter itself owns fetching and staging its
+sparse source checkout and projected bundle tree under
+`<geminiRoot>/config/marketplaces/<identity>/` (`marketplace.json` and
+`plugins/<name>/`) and installing projected bundles via `agy plugin install`.
 
 #### Scenario: Converged status and sync are read-only
 
@@ -97,10 +102,13 @@ authority. No Habitat-owned persistent projection root may participate.
 #### Scenario: Canonical mutation uses native Git distribution
 
 - **WHEN** canonical sync must install or refresh a selected member
-- **THEN** it passes the selected Marketplace repository identity and immutable
-  revision through the provider's native marketplace command, verifies the
-  provider-owned snapshot and visible state, and creates no Habitat-owned
-  marketplace tree
+- **THEN** it supplies the selected Marketplace repository identity and immutable
+  revision to the target provider (`claude` and `codex` via native marketplace
+  CLI commands, or `antigravity` via provider-owned Git staging and bundle
+  projection under `<geminiRoot>/config/marketplaces/<identity>/` paired with
+  `agy plugin install`), verifies the provider-owned snapshot and visible state,
+  and creates no lifecycle-owned marketplace tree outside the explicit provider
+  home
 
 #### Scenario: Disposable local source shares the caller-root lifetime
 

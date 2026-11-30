@@ -467,4 +467,48 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
   expect(formatOmittedMcpNotices(convergedWithOmittedMcp)).toBe(
     'note [antigravity=/private/tmp/antigravity-home]: omitted MCP server "agent-bus" in plugin "agent-bus" (non-remote-https-url)\n'
   );
+
+  const injectionAttempt: LifecycleOutcome = {
+    operation: "providers.status",
+    json: false,
+    result: {
+      operation: "status",
+      classification: "Converged",
+      selection,
+      targets: [
+        {
+          target: { provider: "antigravity", home: "/private/tmp/antigravity-home" },
+          classification: "Converged",
+          operations: [],
+          facts: [
+            {
+              kind: "mcp-omitted",
+              pluginId: "agent-bus",
+              name: '\u001b[31mred\ninjected"quote\u009b[2J',
+              reason: "invalid-config",
+              subject: "agent-bus@rawr-hq:escaped",
+              detail: "Omitted MCP server from Antigravity projection (invalid-config).",
+            },
+            {
+              kind: "mcp-omitted",
+              pluginId: "agent-bus",
+              name: "",
+              reason: "invalid-config",
+              subject: "agent-bus@rawr-hq:",
+              detail: 'Omitted MCP server "" from Antigravity projection (invalid-config).',
+            },
+          ],
+          issues: [],
+        },
+      ],
+      issues: [],
+    },
+  };
+  const escapedNotice = formatOmittedMcpNotices(injectionAttempt);
+  expect(escapedNotice).not.toContain("\u001b");
+  expect(escapedNotice).not.toContain("\u009b");
+  expect(escapedNotice).toBe(
+    'note [antigravity=/private/tmp/antigravity-home]: omitted MCP server "\\u001b[31mred\\ninjected\\"quote\\u009b[2J" in plugin "agent-bus" (invalid-config)\n' +
+      'note [antigravity=/private/tmp/antigravity-home]: omitted MCP server "" in plugin "agent-bus" (invalid-config)\n'
+  );
 });

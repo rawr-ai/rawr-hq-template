@@ -19,16 +19,20 @@ function over the selected Git objects, including deterministic translation of
 Claude subagent `tools` grants (expanding omitted `tools` into the explicit
 native tool allowlist without subagent-spawning escalation, plus `subagent: true`
 and `mainAgent: false`) and headless-safe remote HTTPS `http`-transport MCP
-configuration (expanding non-empty `${VAR:-default}` defaults while omitting
-non-`http` transports, loopback or authority-empty endpoints, and servers with
-unresolved `${VAR}` placeholders that would block headless enablement, and
-reporting each omitted MCP server as a non-blocking target fact). Any source
-subagent `disallowedTools` entries MUST be mapped to native tool identifiers and
-subtracted fail-closed from the declared or default `tools` set without emitting
-an unsupported `disallowedTools` key. Native observation MUST win over any prior
-evidence, cache, or test record. Canonical status and sync MUST NOT read or
-write any receipt, sidecar, or lifecycle-specific provenance file inside an
-installed plugin directory.
+configuration (requiring strict canonical `https://` URLs with no whitespace or
+backslashes, expanding non-empty `${VAR:-default}` defaults while omitting
+non-`http` transports, loopback or malformed/authority-empty endpoints, invalid
+server or header entries, and servers with unresolved `${VAR}` placeholders that
+would block headless enablement, and reporting each omitted MCP server with its
+bounded name and reason as a non-blocking target fact). Any source subagent
+`disallowedTools` or `disallowed-tools` entries (including scoped `Name(...)`
+denials) MUST be mapped fail-closed to their native tool identifiers and
+aliases—with `Read` subtracting both `read_file` and `view_file`—and subtracted
+from the declared or default `tools` set without emitting `disallowedTools` or
+`disallowed-tools` keys. Native observation MUST win over any prior evidence,
+cache, or test record. Canonical status and sync MUST NOT read or write any
+receipt, sidecar, or lifecycle-specific provenance file inside an installed
+plugin directory.
 
 #### Scenario: Recorded and live state disagree
 - **WHEN** prior evidence or cache claims convergence but native state is missing,
@@ -183,13 +187,20 @@ through the provider's native command, verify it absent, install and enable the
 selected member through native commands, and verify its declared
 provider-visible files before retiring omitted managed members. Fresh catalog
 or list metadata MUST NOT substitute for the native refresh transition.
-Canonical apply MUST publish no receipt, sidecar, evidence, export record, or
-undo state for providers with native per-plugin marketplace provenance (`claude`,
-`codex`), and MUST NEVER write any receipt, sidecar, or provenance file inside
-installed plugin directories; for Antigravity, the sole permitted provider-owned
-state outside installed plugin directories is `<geminiRoot>/config/.habitat-plugin-ledger.json`
-and `<geminiRoot>/config/marketplaces/<identity>/` as bounded under "Verified
-native provenance bounds all retirement".
+Canonical apply MUST publish no lifecycle receipt, evidence, export record, or
+undo state on any provider, and MUST NEVER write any receipt, sidecar, or
+provenance file inside installed plugin directories. For providers with native
+per-plugin marketplace provenance (`claude`, `codex`), the provider adapter
+writes no state outside native CLI commands; for Antigravity, the sole permitted
+provider-owned paths under `<geminiRoot>/config/` (never inside
+`<geminiRoot>/config/plugins/`) are `<geminiRoot>/config/.habitat-plugin-ledger.json`
+and `<geminiRoot>/config/marketplaces/<identity>/` (`marketplace.json` and
+projected bundle trees at `<geminiRoot>/config/marketplaces/<identity>/plugins/<name>/`),
+with transient staging directories (`<geminiRoot>/config/marketplaces/.staging-*`)
+and atomic ledger write temp files (`<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*`)
+permitted only as crash-recoverable intermediates that are ignored by read-only
+inventory and swept on the next serialized provider mutation, as bounded under
+"Verified native provenance bounds all retirement".
 
 #### Scenario: Successful same-ID replacement orders mutations
 
@@ -214,16 +225,17 @@ installed-ownership fact; no receipt, sidecar, or self-embedded lifecycle
 attestation may replace it. Where the provider CLI exposes only a flat
 local-install namespace with no native per-plugin marketplace provenance
 (`antigravity`), the provider establishes same-home marketplace and source
-association solely through its two bounded provider-owned records outside
-installed plugin directories—`<geminiRoot>/config/.habitat-plugin-ledger.json`
-(binding installed plugin names and whole-tree SHA-256 digests to marketplace
-identity) and `<geminiRoot>/config/marketplaces/<identity>/marketplace.json`
-(recording that staged marketplace's repository URL, revision, and projected
-plugin set)—paired with live whole-tree SHA-256 verification, as specified
-below. Names, paths, byte similarity, repository URLs inside manifests, another
-home's record, export state, or the channel record alone MUST NOT prove
-installed ownership. Unmanaged and ambiguous collisions MUST be preserved and
-block before mutation.
+association through its bounded provider-owned state under `<geminiRoot>/config/`
+outside `<geminiRoot>/config/plugins/`—`<geminiRoot>/config/.habitat-plugin-ledger.json`
+(binding installed plugin names and accepted whole-tree SHA-256 digests to
+marketplace identity) and `<geminiRoot>/config/marketplaces/<identity>/`
+(`marketplace.json` recording that staged marketplace's repository URL,
+revision, and projected plugin set, plus projected bundle trees at
+`<geminiRoot>/config/marketplaces/<identity>/plugins/<name>/`)—paired with live
+whole-tree SHA-256 verification, as specified below. Names, paths, byte
+similarity, repository URLs inside manifests, another home's record, export
+state, or the channel record alone MUST NOT prove installed ownership. Unmanaged
+and ambiguous collisions MUST be preserved and block before mutation.
 
 For a Git marketplace, the native association MUST include the exact marketplace
 identity and canonical repository URL. A provider-reported revision MUST equal
@@ -245,11 +257,16 @@ retirement. An absent revision never excuses a conflicting URL, ambiguous
 marketplace observation, or selected-file mismatch.
 When a provider's native plugin inventory records only a generic local-install
 source (such as Antigravity's `source: "antigravity"`) without per-plugin
-marketplace provenance, the provider MUST maintain only the provider-owned
-staged marketplace manifest (`<geminiRoot>/config/marketplaces/<identity>/marketplace.json`)
-and provider-owned ownership ledger (`<geminiRoot>/config/.habitat-plugin-ledger.json`)
-in the provider configuration directory outside installed plugin directories,
-writing the ledger before native plugin installation so interrupted installs
+marketplace provenance, the provider MUST restrict its provider-owned persistent
+state under `<geminiRoot>/config/` (outside `<geminiRoot>/config/plugins/`) to
+`<geminiRoot>/config/.habitat-plugin-ledger.json` and
+`<geminiRoot>/config/marketplaces/<identity>/` (`marketplace.json` and projected
+bundle trees at `<geminiRoot>/config/marketplaces/<identity>/plugins/<name>/`),
+with transient staging directories (`<geminiRoot>/config/marketplaces/.staging-*`)
+and atomic ledger write temp files (`<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*`)
+acting only as crash-recoverable intermediates that read-only inventory ignores
+and the next serialized provider mutation sweeps. The provider MUST write the
+pending ledger entry before native plugin installation so interrupted installs
 cannot strand ownership, and MUST attribute marketplace ownership only while the
 canonical SHA-256 digest of all regular files in the live installed plugin
 directory (ignoring top-level `.in_use` runtime markers) matches an accepted

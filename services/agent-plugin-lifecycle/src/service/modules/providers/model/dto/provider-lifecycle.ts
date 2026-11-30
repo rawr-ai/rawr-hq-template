@@ -178,6 +178,7 @@ export const AntigravityOmittedMcpServerReasonSchema = Type.Union([
   Type.Literal("unsupported-transport"),
   Type.Literal("non-remote-https-url"),
   Type.Literal("requires-variables"),
+  Type.Literal("invalid-config"),
 ]);
 
 export const VerificationFactSchema = Type.Union([
@@ -199,7 +200,7 @@ export const VerificationFactSchema = Type.Union([
     Type.Object({
       kind: Type.Literal("mcp-omitted"),
       pluginId: PluginIdSchema,
-      name: Type.String({ minLength: 1, maxLength: 256 }),
+      name: Type.String({ maxLength: 256 }),
       reason: AntigravityOmittedMcpServerReasonSchema,
       subject: Type.String({ minLength: 1, maxLength: 2_048 }),
       detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),

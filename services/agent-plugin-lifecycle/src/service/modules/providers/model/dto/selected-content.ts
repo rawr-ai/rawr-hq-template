@@ -39,7 +39,7 @@ export const SelectedContentFileSchema = PayloadManifestEntrySchema;
 /** Identifies one `.mcp.json` server omitted from Antigravity's projected `mcp_config.json`. */
 export const AntigravityOmittedMcpServerSchema = ReadonlyObject(
   Type.Object({
-    name: Type.String({ minLength: 1, maxLength: 256 }),
+    name: Type.String({ maxLength: 256 }),
     reason: AntigravityOmittedMcpServerReasonSchema,
   }),
   { additionalProperties: false }

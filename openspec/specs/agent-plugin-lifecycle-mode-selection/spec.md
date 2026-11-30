@@ -31,8 +31,12 @@ caller MUST give the live call exclusive use of that root. A later call MAY
 reuse it only after the preceding call settles; overlapping calls MUST use
 distinct roots. The operation MUST derive the selected release state in memory,
 preserve omitted members, and return bounded inline verification facts without
-persisting a receipt, identity sidecar, evidence handle, artifact, or channel
-claim.
+persisting a lifecycle receipt, identity sidecar inside installed plugins or on
+`claude`/`codex`, undo state, evidence handle, artifact, or channel claim, while
+Antigravity provider operations in the explicit disposable test home maintain the
+same provider-owned `<geminiRoot>/config/.habitat-plugin-ledger.json` and
+`<geminiRoot>/config/marketplaces/<identity>/` state outside
+`<geminiRoot>/config/plugins/`.
 
 #### Scenario: Targeted test preserves omitted members
 - **WHEN** selected members are tested in a disposable home containing another
@@ -47,8 +51,13 @@ provider homes beneath one explicit non-root disposable root. The caller MUST
 give the live call exclusive use of that root. A later call MAY reuse it only
 after the preceding call settles; overlapping calls MUST use distinct roots.
 The operation MUST derive the exact closed set in memory, return bounded inline
-verification facts, and MUST NOT persist a receipt, sidecar, custom evidence
-artifact, release artifact, accepted outcome, promotion, or channel record.
+verification facts, and MUST NOT persist a lifecycle receipt, identity sidecar
+inside installed plugins or on `claude`/`codex`, undo state, custom evidence
+artifact, release artifact, accepted outcome, promotion, or channel record,
+while Antigravity provider operations in the explicit disposable test home
+maintain the same provider-owned `<geminiRoot>/config/.habitat-plugin-ledger.json`
+and `<geminiRoot>/config/marketplaces/<identity>/` state outside
+`<geminiRoot>/config/plugins/`.
 
 #### Scenario: Complete test verifies the set
 - **WHEN** every selected member and declared provider-visible file verifies

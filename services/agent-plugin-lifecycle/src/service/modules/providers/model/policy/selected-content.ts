@@ -1,5 +1,8 @@
 import type { NativeMarketplaceSource } from "@habitat-ai/resource-native-agent-provider";
-import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
+import {
+  boundOmittedMcpServerName,
+  projectAntigravityPluginBundle,
+} from "@habitat-ai/resource-native-agent-provider";
 import { Value } from "typebox/value";
 import {
   MAX_PAYLOAD_ENTRIES_PER_MEMBER,
@@ -443,11 +446,23 @@ function deriveAntigravityBundleFacts(
   if (!isCanonicalDistinctOrder(files.map((file) => file.path))) {
     return Object.freeze({ manifest: null, omittedMcpServers: Object.freeze([]) });
   }
-  const omittedMcpServers = Object.freeze(
-    projected.omittedMcpServers.map((item) =>
-      Object.freeze({ name: item.name, reason: item.reason })
+  const normalizedOmitted = projected.omittedMcpServers
+    .map((item) =>
+      Object.freeze({ name: boundOmittedMcpServerName(item.name), reason: item.reason })
     )
-  );
+    .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  const distinctOmitted: {
+    readonly name: string;
+    readonly reason: SelectedContentMember["antigravityOmittedMcpServers"][number]["reason"];
+  }[] = [];
+  const seenOmittedNames = new Set<string>();
+  for (const item of normalizedOmitted) {
+    if (seenOmittedNames.has(item.name)) continue;
+    seenOmittedNames.add(item.name);
+    distinctOmitted.push(item);
+    if (distinctOmitted.length >= MAX_PAYLOAD_ENTRIES_PER_MEMBER) break;
+  }
+  const omittedMcpServers = Object.freeze(distinctOmitted);
   return Object.freeze({
     manifest: Object.freeze(files),
     omittedMcpServers,

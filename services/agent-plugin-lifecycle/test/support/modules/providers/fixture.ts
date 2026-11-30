@@ -19,7 +19,10 @@ import type {
   NativeProviderPluginFilesReadInput,
   NativeProviderPluginObservation,
 } from "@habitat-ai/resource-native-agent-provider";
-import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
+import {
+  boundOmittedMcpServerName,
+  projectAntigravityPluginBundle,
+} from "@habitat-ai/resource-native-agent-provider";
 import type {
   ObserveRemoteInput,
   VersionedContentFailure,
@@ -1266,10 +1269,13 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       }
       return;
     }
+    const workspaceFixture = workspaceFixtures.get(this.content);
     for (const entry of selected.manifest) {
       const bytes = stale
         ? encoder.encode("stale\n")
-        : expectedBytes(selected.pluginId, entry.path);
+        : (workspaceFixture?.marketplaceEntries.find(
+            (candidate) => candidate.path === `plugins/agents/${selected.pluginId}/${entry.path}`
+          )?.bytes ?? expectedBytes(selected.pluginId, entry.path));
       this.files.set(`${selector}\u0000${entry.path}`, bytes);
       this.fileModes.set(`${selector}\u0000${entry.path}`, entry.mode);
     }
@@ -1515,17 +1521,24 @@ function antigravityFactsForEntries(
       omittedMcpServers: Object.freeze([]),
     });
   }
+  const seenNames = new Set<string>();
+  const distinctOmitted: {
+    readonly name: string;
+    readonly reason: SelectedContent["members"][number]["antigravityOmittedMcpServers"][number]["reason"];
+  }[] = [];
+  for (const item of projected.omittedMcpServers) {
+    const bounded = boundOmittedMcpServerName(item.name);
+    if (seenNames.has(bounded)) continue;
+    seenNames.add(bounded);
+    distinctOmitted.push(Object.freeze({ name: bounded, reason: item.reason }));
+  }
   return Object.freeze({
     manifest: Object.freeze(
       projected.entries
         .map((entry) => file(entry.path, entry.bytes, entry.mode))
         .sort((left, right) => compareText(left.path, right.path))
     ),
-    omittedMcpServers: Object.freeze(
-      projected.omittedMcpServers.map((item) =>
-        Object.freeze({ name: item.name, reason: item.reason })
-      )
-    ),
+    omittedMcpServers: Object.freeze(distinctOmitted),
   });
 }
 

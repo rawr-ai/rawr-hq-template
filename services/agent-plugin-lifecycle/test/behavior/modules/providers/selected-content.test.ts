@@ -70,6 +70,21 @@ describe("selected provider content", () => {
       { name: "tokenGated", reason: "requires-variables" },
     ]);
     expect(validateSelectedContent(withMcp)).toEqual([]);
+
+    const oversizedAndEmptyMcp = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        "": { url: "https://mcp.linear.app/mcp" },
+        [`${"k".repeat(300)}`]: { url: "https://mcp.linear.app/mcp" },
+        [`${"k".repeat(256)}other`]: { url: "https://mcp.linear.app/mcp" },
+        badHeader: { url: "https://mcp.linear.app/mcp", headers: { Authorization: 123 } },
+      },
+    });
+    expect(oversizedAndEmptyMcp.members[0]?.antigravityOmittedMcpServers).toEqual([
+      { name: "", reason: "invalid-config" },
+      { name: "badHeader", reason: "invalid-config" },
+      { name: "k".repeat(256), reason: "invalid-config" },
+    ]);
+    expect(validateSelectedContent(oversizedAndEmptyMcp)).toEqual([]);
     expect(
       validateSelectedContent({
         ...withMcp,

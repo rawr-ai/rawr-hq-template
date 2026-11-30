@@ -86,6 +86,67 @@ describe("provider status and preflight", () => {
     expect(result.targets[0]?.operations).toEqual([]);
   });
 
+  it("keeps Claude-only status converged when .mcp.json has a 300-char or empty server key and surfaces bounded invalid-config facts on Antigravity", async () => {
+    const content = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        "": { url: "https://mcp.linear.app/mcp" },
+        [`${"m".repeat(300)}`]: { url: "https://mcp.linear.app/mcp" },
+        linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+      },
+    });
+    const claudeTarget = { provider: "claude" as const, home: "/tmp/claude-home" };
+    const antigravityTarget = {
+      provider: "antigravity" as const,
+      home: "/private/tmp/antigravity-home",
+    };
+    const claudeSession = fakeNativeSession({
+      target: claudeTarget,
+      content,
+      installed: ["cognition"],
+    });
+    const antigravitySession = fakeNativeSession({
+      target: antigravityTarget,
+      content,
+      installed: ["cognition"],
+    });
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([claudeSession, antigravitySession])
+    );
+
+    const claudeOnly = await client.providers.status(
+      { ...channelRequest, targets: [claudeTarget] },
+      testInvocation
+    );
+    expect(claudeOnly.classification).toBe("Converged");
+    expect(claudeOnly.issues).toEqual([]);
+    expect(claudeOnly.targets[0]?.issues).toEqual([]);
+    expect(claudeOnly.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")).toEqual([]);
+
+    const antigravityOnly = await client.providers.status(
+      { ...channelRequest, targets: [antigravityTarget] },
+      testInvocation
+    );
+    expect(antigravityOnly.classification).toBe("Converged");
+    expect(antigravityOnly.issues).toEqual([]);
+    expect(antigravityOnly.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")).toEqual(
+      [
+        expect.objectContaining({
+          kind: "mcp-omitted",
+          pluginId: "cognition",
+          name: "",
+          reason: "invalid-config",
+        }),
+        expect.objectContaining({
+          kind: "mcp-omitted",
+          pluginId: "cognition",
+          name: "m".repeat(256),
+          reason: "invalid-config",
+        }),
+      ]
+    );
+  });
+
   it("converges Antigravity over projected files, surfaces non-blocking mcp-omitted facts, preserves unrelated uppercase plugins, and blocks whole-tree or case-colliding foreign installs", async () => {
     const content = selectedContentWithMcp(["cognition"], {
       cognition: {
