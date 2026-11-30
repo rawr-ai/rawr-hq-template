@@ -38,6 +38,7 @@ import {
   type NormalizedInventoryOptions,
   readBoundedOptionalHomeJson,
   readProviderManagedMcpLedger,
+  readResilientAntigravityMcpConfigJson,
   readResilientCodexConfigToml,
   requireSupportedClaudeOAuthEnvironment,
   resolveActiveClaudeUserConfigJson,
@@ -121,6 +122,10 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
     commandPhase?: NativeProviderCommandPhase
   ) => Effect.Effect<unknown, NativeAgentProviderFailure>;
   readCodexConfigToml: (
+    operation: NativeAgentProviderOperation,
+    commandPhase?: NativeProviderCommandPhase
+  ) => Effect.Effect<unknown, NativeAgentProviderFailure>;
+  readAntigravityMcpConfigJson: (
     operation: NativeAgentProviderOperation,
     commandPhase?: NativeProviderCommandPhase
   ) => Effect.Effect<unknown, NativeAgentProviderFailure>;
@@ -316,15 +321,37 @@ export function acquireEffectPlatformNodeProvider(
       commandPhase = "not-started"
     ) => readResilientCodexConfigToml(fs, paths, provider, operation, home, commandPhase);
 
+    const readAntigravityMcpConfigJson: EffectPlatformNodeProviderKernel["readAntigravityMcpConfigJson"] =
+      (operation, commandPhase = "not-started") =>
+        readResilientAntigravityMcpConfigJson(
+          fs,
+          paths,
+          provider,
+          operation,
+          home,
+          geminiRoot,
+          commandPhase
+        );
+
     const readManagedMcpLedger: EffectPlatformNodeProviderKernel["readManagedMcpLedger"] = (
       operation
-    ) => readProviderManagedMcpLedger(fs, paths, provider, operation, home);
+    ) => readProviderManagedMcpLedger(fs, paths, provider, operation, home, geminiRoot);
 
     const writeManagedMcpLedger: EffectPlatformNodeProviderKernel["writeManagedMcpLedger"] = (
       operation,
       servers,
       commandPhase = "not-started"
-    ) => writeProviderManagedMcpLedger(fs, paths, provider, operation, home, servers, commandPhase);
+    ) =>
+      writeProviderManagedMcpLedger(
+        fs,
+        paths,
+        provider,
+        operation,
+        home,
+        servers,
+        commandPhase,
+        geminiRoot
+      );
 
     return Object.freeze({
       provider,
@@ -341,6 +368,7 @@ export function acquireEffectPlatformNodeProvider(
       readOptionalHomeJson,
       readClaudeUserConfigJson,
       readCodexConfigToml,
+      readAntigravityMcpConfigJson,
       readManagedMcpLedger,
       writeManagedMcpLedger,
       homePath: (...segments: readonly string[]) => paths.join(home, ...segments),

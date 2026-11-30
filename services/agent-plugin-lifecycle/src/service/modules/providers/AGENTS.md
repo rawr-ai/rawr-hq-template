@@ -41,15 +41,15 @@
   not a competing authority. Host-scoped loopback HTTP MCP declarations derive
   solely from curated plugin `package.json` (`rawr.pluginContent.hostMcpServers`)
   so native plugin loaders never double-register `<pluginRoot>/.mcp.json`;
-  user-scope MCP ownership is converged on `claude` and `codex` through the
-  provider session's `<home>/.habitat-host-mcp-ledger.json` outside plugin
-  directories (rolling back write-ahead entries on failed adds with confirmed
-  absence) and requires live HTTP URL parity
+  user-scope MCP ownership is converged across `claude`, `codex`, and
+  `antigravity` through the provider session's host-MCP ownership ledger
+  (`<home>/.habitat-host-mcp-ledger.json` on `claude` and `codex`, or
+  `<geminiRoot>/config/.habitat-host-mcp-ledger.json` on `antigravity`, always
+  outside plugin directories, rolling back write-ahead entries on failed adds
+  with confirmed absence) and requires live HTTP URL parity
   (`live.transport === "http" && live.url === ledgerEntry.url`) before any drift
   replacement or stale/omitted retirement, while unmanaged or user-repointed MCP
-  entries remain preserved untouched (`McpServerCollision`) and `antigravity`
-  targets emit a non-blocking `mcp-omitted` (`unsupported-provider`) fact
-  without blocking plugin convergence.
+  entries remain preserved untouched (`McpServerCollision`).
 - Disposable test convergence never retires unrelated installed content or
   omitted plugins' MCP entries; canonical sync may retire omitted managed
   plugins and stale ledger-owned MCP entries according to its declared policy.

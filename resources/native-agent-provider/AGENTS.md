@@ -13,8 +13,10 @@
 - This resource owns the provider-neutral session contract for probing native
   agent tools, observing marketplaces, plugins, user-scope MCP servers, and the
   provider home's host-MCP ownership ledger
-  (`<home>/.habitat-host-mcp-ledger.json` outside plugin directories), reading
-  installed plugin files, and invoking native mutations.
+  (`<home>/.habitat-host-mcp-ledger.json` on Claude and Codex, or
+  `<geminiRoot>/config/.habitat-host-mcp-ledger.json` on Antigravity, outside
+  plugin directories), reading installed plugin files, and invoking native
+  mutations.
 
 ## Boundaries
 
@@ -39,7 +41,9 @@
 ## Behavior
 
 - A session probes provider capabilities, reports live marketplace, plugin, and
-  user-scope MCP inventory alongside `<home>/.habitat-host-mcp-ledger.json`,
+  user-scope MCP inventory alongside the provider home's host-MCP ownership
+  ledger (`<home>/.habitat-host-mcp-ledger.json` on Claude and Codex, or
+  `<geminiRoot>/config/.habitat-host-mcp-ledger.json` on Antigravity),
   reads selected installed content, and performs only explicitly requested
   native marketplace, plugin, or user-scope HTTP MCP mutations.
 

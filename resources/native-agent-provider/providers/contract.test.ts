@@ -185,6 +185,8 @@ describe("native agent provider contract", () => {
           "plugin-enable",
           "plugin-disable",
           "plugin-remove",
+          "mcp-add",
+          "mcp-remove",
         ],
       })
     ).toBe(true);
@@ -209,7 +211,7 @@ describe("native agent provider contract", () => {
         provider: "antigravity",
         home: "/tmp/antigravity-home",
         version: "1.5.20",
-        capabilities: ["plugin-enable", "mcp-add"],
+        capabilities: ["plugin-enable", "mcp-list"],
       })
     ).toBe(false);
     expect(

@@ -142,8 +142,7 @@ export const status = module.status.effect(function* ({ context, errors, input }
         [
           session.probe(),
           session.inventory({
-            observeMcpServers:
-              target.provider !== "antigravity" && content.hostMcpServers.length > 0,
+            observeMcpServers: content.hostMcpServers.length > 0,
           }),
         ] as const,
         { concurrency: 2 }

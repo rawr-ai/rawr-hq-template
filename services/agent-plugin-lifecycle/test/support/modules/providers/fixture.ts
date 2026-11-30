@@ -1003,6 +1003,8 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
                 "plugin-enable",
                 "plugin-disable",
                 "plugin-remove",
+                "mcp-add",
+                "mcp-remove",
               ],
             } satisfies NativeProviderCapabilities)
           : ({
@@ -1047,6 +1049,24 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       if (this.malformedInventory) {
         Reflect.deleteProperty(this.inventoryValue, "provider");
       }
+      const observeMcp =
+        (options?.observeMcpServers ?? true) ||
+        (options?.relevantOwnerPluginIds === undefined
+          ? this.inventoryValue.managedMcpServers.length > 0
+          : this.inventoryValue.managedMcpServers.some((entry) =>
+              options.relevantOwnerPluginIds!.includes(entry.ownerPluginId)
+            ));
+      if (!this.malformedInventory && observeMcp && this.mcpConfigFailure) {
+        return Effect.fail(
+          failure(
+            this.provider,
+            "inventory",
+            "not-started",
+            "fixture MCP config failure",
+            "InvalidJson"
+          )
+        );
+      }
       if (this.provider === "antigravity") {
         if (this.malformedInventory) return Effect.succeed(this.inventoryValue);
         const reconciledPlugins = this.inventoryValue.plugins
@@ -1083,27 +1103,8 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         return Effect.succeed({
           ...this.inventoryValue,
           plugins: reconciledPlugins,
-          mcpServers: [],
-          managedMcpServers: [],
+          mcpServers: observeMcp ? this.inventoryValue.mcpServers : [],
         });
-      }
-      const observeMcp =
-        (options?.observeMcpServers ?? true) ||
-        (options?.relevantOwnerPluginIds === undefined
-          ? this.inventoryValue.managedMcpServers.length > 0
-          : this.inventoryValue.managedMcpServers.some((entry) =>
-              options.relevantOwnerPluginIds!.includes(entry.ownerPluginId)
-            ));
-      if (observeMcp && this.mcpConfigFailure) {
-        return Effect.fail(
-          failure(
-            this.provider,
-            "inventory",
-            "not-started",
-            "fixture MCP config failure",
-            "InvalidJson"
-          )
-        );
       }
       return Effect.succeed(
         observeMcp ? this.inventoryValue : { ...this.inventoryValue, mcpServers: [] }
@@ -1384,7 +1385,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         name: input.name,
         transport: "http",
         url: input.url,
-        enabled: this.provider === "codex" ? true : null,
+        enabled: this.provider === "codex" || this.provider === "antigravity" ? true : null,
       });
       if (this.inventoryFailureAfterMcpAdd) {
         this.inventoryFailureAfterMcpAdd = false;
@@ -1743,38 +1744,6 @@ class FakeAntigravityNativeSession
         operation: "plugin-enable" as const,
         commandPhase: "command-returned" as const,
       });
-    });
-  }
-
-  override addMcpServer(input: Readonly<{ name: string; url: string; ownerPluginId: string }>) {
-    return Effect.suspend(() => {
-      this.onMutation?.();
-      this.calls.push(`mutate:mcp-add:${input.name}:${input.url}:${input.ownerPluginId}`);
-      return Effect.fail(
-        failure(
-          "antigravity",
-          "mcp-add",
-          "not-started",
-          "Host MCP server convergence is not yet supported on Antigravity",
-          "InvalidInput"
-        )
-      );
-    });
-  }
-
-  override removeMcpServer(input: Readonly<{ name: string }>) {
-    return Effect.suspend(() => {
-      this.onMutation?.();
-      this.calls.push(`mutate:mcp-remove:${input.name}`);
-      return Effect.fail(
-        failure(
-          "antigravity",
-          "mcp-remove",
-          "not-started",
-          "Host MCP server convergence is not yet supported on Antigravity",
-          "InvalidInput"
-        )
-      );
     });
   }
 }

@@ -204,13 +204,12 @@ export const NativeOperationAttemptSchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
-/** Identifies why an MCP server declaration was omitted on an Antigravity target. */
+/** Identifies why a `.mcp.json` server entry was omitted from Antigravity's bundle projection. */
 export const AntigravityOmittedMcpServerReasonSchema = Type.Union([
   Type.Literal("unsupported-transport"),
   Type.Literal("non-remote-https-url"),
   Type.Literal("requires-variables"),
   Type.Literal("invalid-config"),
-  Type.Literal("unsupported-provider"),
 ]);
 
 /** Validates one inline target verification fact returned by status, test, or sync. */

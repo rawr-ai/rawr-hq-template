@@ -490,7 +490,7 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
     'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "agent-bus" in plugin "agent-bus" (non-remote-https-url)\n'
   );
 
-  const unsupportedProviderHostMcp: LifecycleOutcome = {
+  const bundleOmittedMcp: LifecycleOutcome = {
     operation: "providers.sync",
     json: false,
     result: {
@@ -501,16 +501,24 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
         {
           target: { provider: "antigravity", home: "/private/tmp/antigravity-home" },
           classification: "Changed",
-          operations: [{ kind: "plugin-installed", selector: "agent-bus@rawr-hq" }],
+          operations: [
+            { kind: "plugin-installed", selector: "agent-bus@rawr-hq" },
+            { kind: "mcp-added", name: "agent-bus", url: "http://127.0.0.1:8096/mcp" },
+          ],
           facts: [
+            {
+              kind: "mcp-configured",
+              subject: "agent-bus",
+              detail: "http://127.0.0.1:8096/mcp",
+            },
             {
               kind: "mcp-omitted",
               pluginId: "agent-bus",
-              name: "agent-bus",
-              reason: "unsupported-provider",
-              subject: "agent-bus@rawr-hq:agent-bus",
+              name: "legacy-sse",
+              reason: "unsupported-transport",
+              subject: "agent-bus@rawr-hq:legacy-sse",
               detail:
-                "Omitted host MCP server agent-bus (http://127.0.0.1:8096/mcp) on Antigravity (unsupported-provider).",
+                "Omitted MCP server legacy-sse from Antigravity projection (unsupported-transport).",
             },
           ],
           issues: [],
@@ -519,13 +527,13 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
       issues: [],
     },
   };
-  expect(exitCode(unsupportedProviderHostMcp)).toBe(0);
-  expect(formatOmittedMcpNotices(unsupportedProviderHostMcp)).toBe(
-    'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "agent-bus" in plugin "agent-bus" (unsupported-provider)\n'
+  expect(exitCode(bundleOmittedMcp)).toBe(0);
+  expect(formatOmittedMcpNotices(bundleOmittedMcp)).toBe(
+    'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "legacy-sse" in plugin "agent-bus" (unsupported-transport)\n'
   );
-  expect(
-    JSON.parse(String(formatOutcome({ ...unsupportedProviderHostMcp, json: true }))).result
-  ).toEqual(unsupportedProviderHostMcp.result);
+  expect(JSON.parse(String(formatOutcome({ ...bundleOmittedMcp, json: true }))).result).toEqual(
+    bundleOmittedMcp.result
+  );
 
   const stdoutChunks: string[] = [];
   const stderrChunks: string[] = [];
@@ -548,19 +556,19 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
         exitedCode = code ?? 0;
       },
     } as never;
-    await present(unsupportedProviderHostMcp, commandStub);
+    await present(bundleOmittedMcp, commandStub);
     expect(exitedCode).toBeNull();
     expect(stderrChunks.join("")).toBe(
-      'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "agent-bus" in plugin "agent-bus" (unsupported-provider)\n'
+      'note [antigravity="/private/tmp/antigravity-home"]: omitted MCP server "legacy-sse" in plugin "agent-bus" (unsupported-transport)\n'
     );
-    expect(JSON.parse(stdoutChunks.join("")).result).toEqual(unsupportedProviderHostMcp.result);
+    expect(JSON.parse(stdoutChunks.join("")).result).toEqual(bundleOmittedMcp.result);
 
     stdoutChunks.length = 0;
     stderrChunks.length = 0;
-    await present({ ...unsupportedProviderHostMcp, json: true }, commandStub);
+    await present({ ...bundleOmittedMcp, json: true }, commandStub);
     expect(exitedCode).toBeNull();
     expect(stderrChunks.join("")).toBe("");
-    expect(JSON.parse(stdoutChunks.join("")).result).toEqual(unsupportedProviderHostMcp.result);
+    expect(JSON.parse(stdoutChunks.join("")).result).toEqual(bundleOmittedMcp.result);
   } finally {
     process.stdout.write = originalStdoutWrite;
     process.stderr.write = originalStderrWrite;

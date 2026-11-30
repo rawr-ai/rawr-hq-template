@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -254,7 +254,7 @@ describe("Antigravity real native provider lifecycle integration", () => {
     });
   });
 
-  it("converges real Antigravity plugins when package.json declares hostMcpServers and emits non-blocking unsupported-provider mcp-omitted facts", async () => {
+  it("converges real Antigravity hostMcpServers through mcp_config.json and .habitat-host-mcp-ledger.json, replaces port/disabled drift, refuses foreign collisions, and retires on omission", async () => {
     fixtureRoot = await createOwnedFixtureRoot();
     const workspaceRoot = path.join(fixtureRoot.path, "content-workspace");
     const antigravityHome = path.join(fixtureRoot.path, "antigravity-home");
@@ -264,10 +264,28 @@ describe("Antigravity real native provider lifecycle integration", () => {
     const fakeAgyPath = path.join(fixtureRoot.path, "fake-agy");
 
     await mkdir(workspaceRoot, { recursive: true });
-    await mkdir(geminiRoot, { recursive: true });
+    await mkdir(path.join(geminiRoot, "config"), { recursive: true });
     await writeFile(gitConfig, "", { mode: 0o600 });
     await writeFile(fakeAgyPath, fakeAgyScript(), { mode: 0o755 });
     await chmod(fakeAgyPath, 0o755);
+
+    // Pre-populate an unrelated foreign HTTP MCP server in `<geminiRoot>/config/mcp_config.json`.
+    const mcpConfigPath = path.join(geminiRoot, "config", "mcp_config.json");
+    await writeFile(
+      mcpConfigPath,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            "foreign-http": {
+              disabled: false,
+              serverUrl: "https://mcp.linear.app/mcp",
+            },
+          },
+        },
+        null,
+        2
+      )}\n`
+    );
 
     const gitEnv = {
       GIT_CONFIG_GLOBAL: gitConfig,
@@ -290,12 +308,12 @@ describe("Antigravity real native provider lifecycle integration", () => {
       ...unavailableProviderResources().nativeProviders,
       antigravity: makeNodeAntigravityNativeAgentProviderResource({ command: fakeAgyPath }),
     });
-    const content = selectedContentWithHostMcp(
-      ["agent-bus"],
+    const contentV1 = selectedContentWithHostMcp(
+      ["agent-bus", "cognition"],
       {
         "agent-bus": {
           hostMcpServers: {
-            "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" },
+            "agent-bus": { type: "http", url: "http://127.0.0.1:8095/mcp" },
           },
         },
       },
@@ -306,10 +324,10 @@ describe("Antigravity real native provider lifecycle integration", () => {
         sparsePaths: [...SPARSE_PATHS],
       }
     );
-    const fixture = createProviderLifecycleClient(content, nativeProviders, { workspaceRoot });
+    const fixtureV1 = createProviderLifecycleClient(contentV1, nativeProviders, { workspaceRoot });
     await commitMarketplaceTreeTag(
       gitRepoDir,
-      fixture.gitMarketplaceEntries,
+      fixtureV1.gitMarketplaceEntries,
       "agent-plugins-v1",
       gitEnv
     );
@@ -324,27 +342,236 @@ describe("Antigravity real native provider lifecycle integration", () => {
     };
 
     await withEnvironment(gitEnv, async () => {
-      const synced = await fixture.client.providers.sync(request, testInvocation);
+      // 1. Initial sync installs plugins and registers `agent-bus` in `<geminiRoot>/config/mcp_config.json` + `.habitat-host-mcp-ledger.json`.
+      const synced = await fixtureV1.client.providers.sync(request, testInvocation);
       expect(synced.classification).toBe("Changed");
       expect(synced.issues).toEqual([]);
       expect(synced.targets[0]?.operations).toEqual([
         { kind: "marketplace-added", identity: "rawr-hq" },
         { kind: "plugin-installed", selector: "agent-bus@rawr-hq" },
+        { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+        { kind: "mcp-added", name: "agent-bus", url: "http://127.0.0.1:8095/mcp" },
       ]);
       expect(synced.targets[0]?.facts).toContainEqual({
-        kind: "mcp-omitted",
-        pluginId: "agent-bus",
-        name: "agent-bus",
-        reason: "unsupported-provider",
-        subject: "agent-bus@rawr-hq:agent-bus",
-        detail:
-          "Omitted host MCP server agent-bus (http://127.0.0.1:8096/mcp) on Antigravity (unsupported-provider).",
+        kind: "mcp-configured",
+        subject: "agent-bus",
+        detail: "http://127.0.0.1:8095/mcp",
       });
 
-      const repeat = await fixture.client.providers.sync(request, testInvocation);
+      const mcpLedgerPath = path.join(geminiRoot, "config", ".habitat-host-mcp-ledger.json");
+      expect(JSON.parse(await readFile(mcpLedgerPath, "utf8"))).toEqual({
+        schemaVersion: 1,
+        servers: [
+          {
+            name: "agent-bus",
+            url: "http://127.0.0.1:8095/mcp",
+            ownerPluginId: "agent-bus",
+          },
+        ],
+      });
+      expect(JSON.parse(await readFile(mcpConfigPath, "utf8"))).toEqual({
+        mcpServers: {
+          "foreign-http": {
+            disabled: false,
+            serverUrl: "https://mcp.linear.app/mcp",
+          },
+          "agent-bus": {
+            disabled: false,
+            serverUrl: "http://127.0.0.1:8095/mcp",
+          },
+        },
+      });
+
+      // 2. Repeat sync converges with zero operations.
+      const repeat = await fixtureV1.client.providers.sync(request, testInvocation);
       expect(repeat.classification).toBe("Converged");
       expect(repeat.issues).toEqual([]);
       expect(repeat.targets[0]?.operations).toEqual([]);
+
+      // 3. Disable `agent-bus` in `mcp_config.json` and upgrade desired port `:8095 -> :8096`:
+      //    sync removes and re-adds `:8096` with `disabled: false`!
+      await writeFile(
+        mcpConfigPath,
+        `${JSON.stringify(
+          {
+            mcpServers: {
+              "foreign-http": {
+                disabled: false,
+                serverUrl: "https://mcp.linear.app/mcp",
+              },
+              "agent-bus": {
+                disabled: true,
+                serverUrl: "http://127.0.0.1:8095/mcp",
+              },
+            },
+          },
+          null,
+          2
+        )}\n`
+      );
+      const contentV2 = selectedContentWithHostMcp(
+        ["agent-bus", "cognition"],
+        {
+          "agent-bus": {
+            hostMcpServers: {
+              "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" },
+            },
+          },
+        },
+        {
+          kind: "git",
+          repositoryUrl: REPOSITORY_URL,
+          revision: "agent-plugins-v2",
+          sparsePaths: [...SPARSE_PATHS],
+        }
+      );
+      const fixtureV2 = createProviderLifecycleClient(contentV2, nativeProviders, {
+        workspaceRoot,
+      });
+      await commitMarketplaceTreeTag(
+        gitRepoDir,
+        fixtureV2.gitMarketplaceEntries,
+        "agent-plugins-v2",
+        gitEnv
+      );
+
+      const upgraded = await fixtureV2.client.providers.sync(request, testInvocation);
+      expect(upgraded.classification).toBe("Changed");
+      expect(upgraded.issues).toEqual([]);
+      expect(upgraded.targets[0]?.operations).toContainEqual({
+        kind: "mcp-removed",
+        name: "agent-bus",
+      });
+      expect(upgraded.targets[0]?.operations).toContainEqual({
+        kind: "mcp-added",
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+      });
+
+      // 4. User repoints `agent-bus` in `mcp_config.json` to `:9999` -> unmanaged collision blocks without overwriting!
+      await writeFile(
+        mcpConfigPath,
+        `${JSON.stringify(
+          {
+            mcpServers: {
+              "foreign-http": {
+                disabled: false,
+                serverUrl: "https://mcp.linear.app/mcp",
+              },
+              "agent-bus": {
+                disabled: false,
+                serverUrl: "http://127.0.0.1:9999/mcp",
+              },
+            },
+          },
+          null,
+          2
+        )}\n`
+      );
+      const blocked = await fixtureV2.client.providers.sync(request, testInvocation);
+      expect(blocked.classification).toBe("Blocked");
+      expect(blocked.issues).toContainEqual(
+        expect.objectContaining({ code: "McpServerCollision" })
+      );
+
+      // 4b. User adds `disabledTools` to the exact `:8096` ledger-managed entry -> closed allowlist triggers `McpServerCollision` (`Blocked`) without deleting user customization!
+      await writeFile(
+        mcpConfigPath,
+        `${JSON.stringify(
+          {
+            mcpServers: {
+              "foreign-http": {
+                disabled: false,
+                serverUrl: "https://mcp.linear.app/mcp",
+              },
+              "agent-bus": {
+                disabled: false,
+                serverUrl: "http://127.0.0.1:8096/mcp",
+                disabledTools: ["bus_takeover"],
+              },
+            },
+          },
+          null,
+          2
+        )}\n`
+      );
+      const blockedCustomized = await fixtureV2.client.providers.sync(request, testInvocation);
+      expect(blockedCustomized.classification).toBe("Blocked");
+      expect(blockedCustomized.issues).toContainEqual(
+        expect.objectContaining({ code: "McpServerCollision" })
+      );
+
+      // Restore `:8096`, then omit `agent-bus` in v3 -> retires both `agent-bus` MCP and plugin while keeping `foreign-http`!
+      await writeFile(
+        mcpConfigPath,
+        `${JSON.stringify(
+          {
+            mcpServers: {
+              "foreign-http": {
+                disabled: false,
+                serverUrl: "https://mcp.linear.app/mcp",
+              },
+              "agent-bus": {
+                disabled: false,
+                serverUrl: "http://127.0.0.1:8096/mcp",
+              },
+            },
+          },
+          null,
+          2
+        )}\n`
+      );
+      const contentV3 = selectedContentWithHostMcp(
+        ["cognition"],
+        {},
+        {
+          kind: "git",
+          repositoryUrl: REPOSITORY_URL,
+          revision: "agent-plugins-v3",
+          sparsePaths: [...SPARSE_PATHS],
+        }
+      );
+      const fixtureV3 = createProviderLifecycleClient(contentV3, nativeProviders, {
+        workspaceRoot,
+      });
+      await commitMarketplaceTreeTag(
+        gitRepoDir,
+        fixtureV3.gitMarketplaceEntries,
+        "agent-plugins-v3",
+        gitEnv
+      );
+
+      const retired = await fixtureV3.client.providers.sync(request, testInvocation);
+      expect(retired.classification).toBe("Changed");
+      expect(retired.issues).toEqual([]);
+      expect(retired.targets[0]?.operations).toContainEqual({
+        kind: "mcp-removed",
+        name: "agent-bus",
+      });
+      expect(retired.targets[0]?.operations).toContainEqual({
+        kind: "plugin-removed",
+        selector: "agent-bus@rawr-hq",
+      });
+      expect(retired.targets[0]?.facts).toContainEqual({
+        kind: "mcp-absent",
+        subject: "agent-bus",
+        detail: "Host-scoped HTTP MCP server was retired.",
+      });
+      expect(JSON.parse(await readFile(mcpLedgerPath, "utf8"))).toEqual({
+        schemaVersion: 1,
+        servers: [],
+      });
+      expect(JSON.parse(await readFile(mcpConfigPath, "utf8"))).toEqual({
+        mcpServers: {
+          "foreign-http": {
+            disabled: false,
+            serverUrl: "https://mcp.linear.app/mcp",
+          },
+        },
+      });
+      expect(
+        (await readdir(path.join(geminiRoot, "config"))).filter((entry) => entry.includes(".tmp-"))
+      ).toEqual([]);
     });
   });
 });
@@ -475,6 +702,52 @@ if (args[0] === "plugin" && args[1] === "uninstall") {
   const name = args[2]!;
   fs.rmSync(path.join(pwd, "config", "plugins", name), { recursive: true, force: true });
   writePlugins(readPlugins().filter((entry: { name: string }) => entry.name !== name));
+  process.exit(0);
+}
+
+if (args[0] === "mcp" && args[1] === "list") {
+  process.stderr.write("forbidden mcp list network probe\\n");
+  process.exit(64);
+}
+
+const mcpConfigFile = path.join(pwd, "config", "mcp_config.json");
+const readMcpConfig = () => {
+  if (!fs.existsSync(mcpConfigFile)) return { mcpServers: {} };
+  const raw = fs.readFileSync(mcpConfigFile, "utf8");
+  return raw.trim().length === 0 ? { mcpServers: {} } : JSON.parse(raw);
+};
+const writeMcpConfig = (doc: unknown) => {
+  fs.mkdirSync(path.dirname(mcpConfigFile), { recursive: true });
+  fs.writeFileSync(mcpConfigFile, \`\${JSON.stringify(doc, null, 2)}\\n\`);
+};
+
+if (
+  args[0] === "mcp" &&
+  args[1] === "add" &&
+  args[2] === "--type" &&
+  args[3] === "http" &&
+  args.length === 6
+) {
+  const name = args[4]!;
+  const url = args[5]!;
+  const doc = readMcpConfig();
+  doc.mcpServers = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+  doc.mcpServers[name] = { disabled: false, serverUrl: url };
+  writeMcpConfig(doc);
+  process.exit(0);
+}
+
+if (args[0] === "mcp" && args[1] === "remove" && args.length === 3) {
+  const name = args[2]!;
+  const doc = readMcpConfig();
+  const servers = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+  if (!Object.prototype.hasOwnProperty.call(servers, name)) {
+    process.stderr.write(\`Error: MCP server "\${name}" not found\\n\`);
+    process.exit(1);
+  }
+  delete servers[name];
+  doc.mcpServers = servers;
+  writeMcpConfig(doc);
   process.exit(0);
 }
 

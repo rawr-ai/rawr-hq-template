@@ -258,21 +258,19 @@ export function planOmittedRetirement(
   }
   const desiredMcpNames = new Set<string>(content.hostMcpServers.map((server) => server.name));
   const retiredMcpNames: string[] = [];
-  if (inventory.provider !== "antigravity") {
-    for (const record of inventory.managedMcpServers) {
-      if (desiredMcpNames.has(record.name)) continue;
-      const live = inventory.mcpServers.find((entry) => entry.name === record.name);
-      if (live !== undefined && (live.transport !== "http" || live.url !== record.url)) {
-        return Object.freeze({
-          ok: false,
-          issue: providerIssue(
-            "McpServerCollision",
-            `MCP server ${record.name} was modified outside Habitat and cannot be retired.`
-          ),
-        });
-      }
-      retiredMcpNames.push(record.name);
+  for (const record of inventory.managedMcpServers) {
+    if (desiredMcpNames.has(record.name)) continue;
+    const live = inventory.mcpServers.find((entry) => entry.name === record.name);
+    if (live !== undefined && (live.transport !== "http" || live.url !== record.url)) {
+      return Object.freeze({
+        ok: false,
+        issue: providerIssue(
+          "McpServerCollision",
+          `MCP server ${record.name} was modified outside Habitat and cannot be retired.`
+        ),
+      });
     }
+    retiredMcpNames.push(record.name);
   }
   const mcpNames = Object.freeze([...new Set(retiredMcpNames)].sort(compareText));
   if (

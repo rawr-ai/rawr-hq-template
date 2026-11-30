@@ -508,202 +508,181 @@ export function assessNativeTarget(
   const mcpServers: NativeHostMcpAssessment[] = [];
   const selectedStaleNames: string[] = [];
   const omittedStaleNames: string[] = [];
-  if (target.provider === "antigravity") {
-    for (const desired of content.hostMcpServers) {
-      const ownerSelector = `${desired.ownerPluginId}@${identity}`;
-      pushRecordFact(
-        facts,
-        Object.freeze({
-          kind: "mcp-omitted",
-          pluginId: desired.ownerPluginId,
-          name: desired.name,
-          reason: "unsupported-provider",
-          subject: `${ownerSelector}:${desired.name}`,
-          detail: `Omitted host MCP server ${desired.name} (${desired.url}) on Antigravity (unsupported-provider).`,
-        })
+  const ledgerByName = new Map(
+    inventory.managedMcpServers.map((record) => [record.name, record] as const)
+  );
+  for (const desired of content.hostMcpServers) {
+    const liveMcp = inventory.mcpServers.find((entry) => entry.name === desired.name);
+    const ledgerEntry = ledgerByName.get(desired.name);
+    const isManaged =
+      ledgerEntry !== undefined &&
+      liveMcp !== undefined &&
+      liveMcp.transport === "http" &&
+      liveMcp.url === ledgerEntry.url;
+    if (liveMcp === undefined) {
+      needsMutation = true;
+      issues.push(
+        providerIssue(
+          "McpServerMissing",
+          `Host MCP server ${desired.name} is not configured.`,
+          desired.ownerPluginId
+        )
       );
+      mcpServers.push(
+        Object.freeze({ server: desired, present: false, exact: false, replace: false })
+      );
+      continue;
     }
-  } else {
-    const ledgerByName = new Map(
-      inventory.managedMcpServers.map((record) => [record.name, record] as const)
-    );
-    for (const desired of content.hostMcpServers) {
-      const liveMcp = inventory.mcpServers.find((entry) => entry.name === desired.name);
-      const ledgerEntry = ledgerByName.get(desired.name);
-      const isManaged =
-        ledgerEntry !== undefined &&
-        liveMcp !== undefined &&
-        liveMcp.transport === "http" &&
-        liveMcp.url === ledgerEntry.url;
-      if (liveMcp === undefined) {
-        needsMutation = true;
-        issues.push(
-          providerIssue(
-            "McpServerMissing",
-            `Host MCP server ${desired.name} is not configured.`,
-            desired.ownerPluginId
-          )
-        );
-        mcpServers.push(
-          Object.freeze({ server: desired, present: false, exact: false, replace: false })
-        );
-        continue;
-      }
-      if (
-        liveMcp.transport !== "http" ||
-        liveMcp.url === null ||
-        parseCanonicalLoopbackHttpUrl(liveMcp.url) === undefined
-      ) {
+    if (
+      liveMcp.transport !== "http" ||
+      liveMcp.url === null ||
+      parseCanonicalLoopbackHttpUrl(liveMcp.url) === undefined
+    ) {
+      collision = true;
+      issues.push(
+        providerIssue(
+          "McpServerCollision",
+          `MCP server ${desired.name} uses a non-loopback or non-HTTP configuration.`,
+          desired.ownerPluginId
+        )
+      );
+      mcpServers.push(
+        Object.freeze({ server: desired, present: true, exact: false, replace: false })
+      );
+      continue;
+    }
+
+    if (liveMcp.url !== desired.url) {
+      if (!isManaged) {
         collision = true;
         issues.push(
           providerIssue(
             "McpServerCollision",
-            `MCP server ${desired.name} uses a non-loopback or non-HTTP configuration.`,
+            `MCP server ${desired.name} is configured with unmanaged URL ${liveMcp.url}.`,
             desired.ownerPluginId
           )
         );
         mcpServers.push(
           Object.freeze({ server: desired, present: true, exact: false, replace: false })
         );
-        continue;
-      }
-
-      if (liveMcp.url !== desired.url) {
-        if (!isManaged) {
-          collision = true;
-          issues.push(
-            providerIssue(
-              "McpServerCollision",
-              `MCP server ${desired.name} is configured with unmanaged URL ${liveMcp.url}.`,
-              desired.ownerPluginId
-            )
-          );
-          mcpServers.push(
-            Object.freeze({ server: desired, present: true, exact: false, replace: false })
-          );
-        } else {
-          needsMutation = true;
-          issues.push(
-            providerIssue(
-              "McpServerDrift",
-              `Host MCP server ${desired.name} points to ${liveMcp.url} instead of ${desired.url}.`,
-              desired.ownerPluginId
-            )
-          );
-          mcpServers.push(
-            Object.freeze({ server: desired, present: true, exact: false, replace: true })
-          );
-        }
-        continue;
-      }
-
-      if (liveMcp.enabled === false) {
-        if (!isManaged) {
-          collision = true;
-          issues.push(
-            providerIssue(
-              "McpServerCollision",
-              `MCP server ${desired.name} is disabled by unmanaged configuration.`,
-              desired.ownerPluginId
-            )
-          );
-          mcpServers.push(
-            Object.freeze({ server: desired, present: true, exact: false, replace: false })
-          );
-        } else {
-          needsMutation = true;
-          issues.push(
-            providerIssue(
-              "McpServerDisabled",
-              `Host MCP server ${desired.name} is disabled.`,
-              desired.ownerPluginId
-            )
-          );
-          mcpServers.push(
-            Object.freeze({ server: desired, present: true, exact: false, replace: true })
-          );
-        }
-        continue;
-      }
-
-      if (isManaged && ledgerEntry.ownerPluginId !== desired.ownerPluginId) {
+      } else {
         needsMutation = true;
         issues.push(
           providerIssue(
             "McpServerDrift",
-            `Host MCP server ${desired.name} ownership moved from ${ledgerEntry.ownerPluginId} to ${desired.ownerPluginId}.`,
+            `Host MCP server ${desired.name} points to ${liveMcp.url} instead of ${desired.url}.`,
             desired.ownerPluginId
           )
         );
         mcpServers.push(
           Object.freeze({ server: desired, present: true, exact: false, replace: true })
         );
-        continue;
       }
-
-      pushFact(facts, "mcp-configured", desired.name, desired.url);
-      mcpServers.push(
-        Object.freeze({ server: desired, present: true, exact: true, replace: false })
-      );
+      continue;
     }
 
-    const desiredMcpNames = new Set<string>(content.hostMcpServers.map((server) => server.name));
-    const selectedPluginIds = new Set<string>(content.members.map((member) => member.pluginId));
+    if (liveMcp.enabled === false) {
+      if (!isManaged) {
+        collision = true;
+        issues.push(
+          providerIssue(
+            "McpServerCollision",
+            `MCP server ${desired.name} is disabled by unmanaged configuration.`,
+            desired.ownerPluginId
+          )
+        );
+        mcpServers.push(
+          Object.freeze({ server: desired, present: true, exact: false, replace: false })
+        );
+      } else {
+        needsMutation = true;
+        issues.push(
+          providerIssue(
+            "McpServerDisabled",
+            `Host MCP server ${desired.name} is disabled.`,
+            desired.ownerPluginId
+          )
+        );
+        mcpServers.push(
+          Object.freeze({ server: desired, present: true, exact: false, replace: true })
+        );
+      }
+      continue;
+    }
+
+    if (isManaged && ledgerEntry.ownerPluginId !== desired.ownerPluginId) {
+      needsMutation = true;
+      issues.push(
+        providerIssue(
+          "McpServerDrift",
+          `Host MCP server ${desired.name} ownership moved from ${ledgerEntry.ownerPluginId} to ${desired.ownerPluginId}.`,
+          desired.ownerPluginId
+        )
+      );
+      mcpServers.push(
+        Object.freeze({ server: desired, present: true, exact: false, replace: true })
+      );
+      continue;
+    }
+
+    pushFact(facts, "mcp-configured", desired.name, desired.url);
+    mcpServers.push(Object.freeze({ server: desired, present: true, exact: true, replace: false }));
+  }
+
+  const desiredMcpNames = new Set<string>(content.hostMcpServers.map((server) => server.name));
+  const selectedPluginIds = new Set<string>(content.members.map((member) => member.pluginId));
+  for (const record of inventory.managedMcpServers) {
+    if (desiredMcpNames.has(record.name) || !selectedPluginIds.has(record.ownerPluginId)) {
+      continue;
+    }
+    const ownerMember = content.members.find((member) => member.pluginId === record.ownerPluginId);
+    const liveMcp = inventory.mcpServers.find((entry) => entry.name === record.name);
+    if (liveMcp !== undefined && (liveMcp.transport !== "http" || liveMcp.url !== record.url)) {
+      collision = true;
+      issues.push(
+        providerIssue(
+          "McpServerCollision",
+          `MCP server ${record.name} was modified outside Habitat and cannot be retired.`,
+          ownerMember?.pluginId
+        )
+      );
+      continue;
+    }
+    needsMutation = true;
+    selectedStaleNames.push(record.name);
+    issues.push(
+      providerIssue(
+        "OmittedMcpServerPresent",
+        `Managed host MCP server ${record.name} is no longer declared by selected plugin ${record.ownerPluginId}.`,
+        ownerMember?.pluginId
+      )
+    );
+  }
+
+  if (policy.retireOmitted) {
     for (const record of inventory.managedMcpServers) {
-      if (desiredMcpNames.has(record.name) || !selectedPluginIds.has(record.ownerPluginId)) {
+      if (desiredMcpNames.has(record.name) || selectedPluginIds.has(record.ownerPluginId)) {
         continue;
       }
-      const ownerMember = content.members.find(
-        (member) => member.pluginId === record.ownerPluginId
-      );
       const liveMcp = inventory.mcpServers.find((entry) => entry.name === record.name);
       if (liveMcp !== undefined && (liveMcp.transport !== "http" || liveMcp.url !== record.url)) {
         collision = true;
         issues.push(
           providerIssue(
             "McpServerCollision",
-            `MCP server ${record.name} was modified outside Habitat and cannot be retired.`,
-            ownerMember?.pluginId
+            `MCP server ${record.name} was modified outside Habitat and cannot be retired.`
           )
         );
         continue;
       }
       needsMutation = true;
-      selectedStaleNames.push(record.name);
+      omittedStaleNames.push(record.name);
       issues.push(
         providerIssue(
           "OmittedMcpServerPresent",
-          `Managed host MCP server ${record.name} is no longer declared by selected plugin ${record.ownerPluginId}.`,
-          ownerMember?.pluginId
+          `Managed host MCP server ${record.name} belongs to an omitted plugin.`
         )
       );
-    }
-
-    if (policy.retireOmitted) {
-      for (const record of inventory.managedMcpServers) {
-        if (desiredMcpNames.has(record.name) || selectedPluginIds.has(record.ownerPluginId)) {
-          continue;
-        }
-        const liveMcp = inventory.mcpServers.find((entry) => entry.name === record.name);
-        if (liveMcp !== undefined && (liveMcp.transport !== "http" || liveMcp.url !== record.url)) {
-          collision = true;
-          issues.push(
-            providerIssue(
-              "McpServerCollision",
-              `MCP server ${record.name} was modified outside Habitat and cannot be retired.`
-            )
-          );
-          continue;
-        }
-        needsMutation = true;
-        omittedStaleNames.push(record.name);
-        issues.push(
-          providerIssue(
-            "OmittedMcpServerPresent",
-            `Managed host MCP server ${record.name} belongs to an omitted plugin.`
-          )
-        );
-      }
     }
   }
   const selectedStaleMcpServers = Object.freeze(selectedStaleNames.sort(compareText));

@@ -1249,7 +1249,7 @@ describe("host-scoped HTTP MCP convergence", () => {
     });
   });
 
-  it("converges claude + codex + antigravity together when a plugin declares hostMcpServers, omitting Antigravity MCP with unsupported-provider and enforcing disposableRoot", async () => {
+  it("converges claude + codex + antigravity together when a plugin declares hostMcpServers, handles Antigravity drift/collisions/omission, and enforces disposableRoot", async () => {
     const multiContent = selectedContentWithHostMcp(["agent-bus", "cognition"], {
       "agent-bus": {
         hostMcpServers: {
@@ -1294,17 +1294,8 @@ describe("host-scoped HTTP MCP convergence", () => {
     const initialAgyStatus = initialStatus.targets.find(
       (entry) => entry.target.provider === "antigravity"
     );
-    expect(initialAgyStatus?.issues.map((issue) => issue.code)).not.toContain("McpServerMissing");
+    expect(initialAgyStatus?.issues.map((issue) => issue.code)).toContain("McpServerMissing");
     expect(initialAgyStatus?.issues.map((issue) => issue.code)).not.toContain("CapabilityMissing");
-    expect(initialAgyStatus?.facts).toContainEqual({
-      kind: "mcp-omitted",
-      pluginId: "agent-bus",
-      name: "agent-bus",
-      reason: "unsupported-provider",
-      subject: "agent-bus@rawr-hq:agent-bus",
-      detail:
-        "Omitted host MCP server agent-bus (http://127.0.0.1:8096/mcp) on Antigravity (unsupported-provider).",
-    });
 
     const syncResult = await multiClient.client.providers.sync(
       { ...PRIVATE_CHANNEL_REQUEST, targets: multiTargets },
@@ -1313,47 +1304,21 @@ describe("host-scoped HTTP MCP convergence", () => {
     expect(syncResult.classification).toBe("Changed");
     expect(syncResult.issues).toEqual([]);
 
-    const syncedAgy = syncResult.targets.find((entry) => entry.target.provider === "antigravity");
-    const syncedClaude = syncResult.targets.find((entry) => entry.target.provider === "claude");
-    const syncedCodex = syncResult.targets.find((entry) => entry.target.provider === "codex");
-
-    expect(syncedAgy?.classification).toBe("Changed");
-    expect(syncedAgy?.issues).toEqual([]);
-    expect(syncedAgy?.operations.some((op) => op.kind === "mcp-added")).toBe(false);
-    expect(syncedAgy?.operations.some((op) => op.kind === "mcp-removed")).toBe(false);
-    expect(syncedAgy?.facts).toContainEqual({
-      kind: "mcp-omitted",
-      pluginId: "agent-bus",
-      name: "agent-bus",
-      reason: "unsupported-provider",
-      subject: "agent-bus@rawr-hq:agent-bus",
-      detail:
-        "Omitted host MCP server agent-bus (http://127.0.0.1:8096/mcp) on Antigravity (unsupported-provider).",
-    });
-
-    expect(syncedClaude?.classification).toBe("Changed");
-    expect(syncedClaude?.operations).toContainEqual({
-      kind: "mcp-added",
-      name: "agent-bus",
-      url: "http://127.0.0.1:8096/mcp",
-    });
-    expect(syncedClaude?.facts).toContainEqual({
-      kind: "mcp-configured",
-      subject: "agent-bus",
-      detail: "http://127.0.0.1:8096/mcp",
-    });
-
-    expect(syncedCodex?.classification).toBe("Changed");
-    expect(syncedCodex?.operations).toContainEqual({
-      kind: "mcp-added",
-      name: "agent-bus",
-      url: "http://127.0.0.1:8096/mcp",
-    });
-    expect(syncedCodex?.facts).toContainEqual({
-      kind: "mcp-configured",
-      subject: "agent-bus",
-      detail: "http://127.0.0.1:8096/mcp",
-    });
+    for (const providerName of ["antigravity", "claude", "codex"] as const) {
+      const synced = syncResult.targets.find((entry) => entry.target.provider === providerName);
+      expect(synced?.classification).toBe("Changed");
+      expect(synced?.issues).toEqual([]);
+      expect(synced?.operations).toContainEqual({
+        kind: "mcp-added",
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+      });
+      expect(synced?.facts).toContainEqual({
+        kind: "mcp-configured",
+        subject: "agent-bus",
+        detail: "http://127.0.0.1:8096/mcp",
+      });
+    }
 
     const agyMutationsAfterFirstSync = antigravitySession.mutationCalls().length;
     const claudeMutationsAfterFirstSync = claudeSession.mutationCalls().length;
@@ -1368,6 +1333,79 @@ describe("host-scoped HTTP MCP convergence", () => {
     expect(antigravitySession.mutationCalls()).toHaveLength(agyMutationsAfterFirstSync);
     expect(claudeSession.mutationCalls()).toHaveLength(claudeMutationsAfterFirstSync);
     expect(codexSession.mutationCalls()).toHaveLength(codexMutationsAfterFirstSync);
+
+    // Antigravity port drift + disabled replacement, unmanaged collision, and omitted retirement
+    const driftedPortContent = selectedContentWithHostMcp(["agent-bus", "cognition"], {
+      "agent-bus": {
+        hostMcpServers: {
+          "agent-bus": { type: "http", url: "http://127.0.0.1:8097/mcp" },
+        },
+      },
+    });
+    const agyDriftClient = createProviderLifecycleClient(
+      driftedPortContent,
+      new FakeNativeProviders([antigravitySession])
+    );
+    const agyReplaced = await agyDriftClient.client.providers.sync(
+      { ...PRIVATE_CHANNEL_REQUEST, targets: [multiTargets[0]] },
+      testInvocation
+    );
+    expect(agyReplaced.classification).toBe("Changed");
+    expect(agyReplaced.targets[0]?.operations).toEqual([
+      { kind: "mcp-removed", name: "agent-bus" },
+      { kind: "mcp-added", name: "agent-bus", url: "http://127.0.0.1:8097/mcp" },
+    ]);
+
+    // Unmanaged collision on Antigravity blocks with McpServerCollision and zero mutations
+    const collisionAgySession = fakeNativeSession({
+      target: multiTargets[0],
+      content: driftedPortContent,
+      marketplace: "exact",
+      installed: ["agent-bus", "cognition"],
+      mcpServers: [
+        {
+          name: "agent-bus",
+          transport: "http",
+          url: "http://127.0.0.1:9999/mcp",
+          enabled: true,
+        },
+      ],
+      managedMcpServers: [],
+    });
+    const collisionClient = createProviderLifecycleClient(
+      driftedPortContent,
+      new FakeNativeProviders([collisionAgySession])
+    );
+    const blockedAgy = await collisionClient.client.providers.sync(
+      { ...PRIVATE_CHANNEL_REQUEST, targets: [multiTargets[0]] },
+      testInvocation
+    );
+    expect(blockedAgy.classification).toBe("Blocked");
+    expect(blockedAgy.issues).toContainEqual(
+      expect.objectContaining({ code: "McpServerCollision" })
+    );
+    expect(collisionAgySession.mutationCalls()).toEqual([]);
+
+    // Omitting `agent-bus` from canonical sync retires both the MCP server and the plugin on Antigravity
+    const omittedContent = selectedContentWithHostMcp(["cognition"], {});
+    const omittedClient = createProviderLifecycleClient(
+      omittedContent,
+      new FakeNativeProviders([antigravitySession])
+    );
+    const retiredAgy = await omittedClient.client.providers.sync(
+      { ...PRIVATE_CHANNEL_REQUEST, targets: [multiTargets[0]] },
+      testInvocation
+    );
+    expect(retiredAgy.classification).toBe("Changed");
+    expect(retiredAgy.targets[0]?.operations).toEqual([
+      { kind: "mcp-removed", name: "agent-bus" },
+      { kind: "plugin-removed", selector: "agent-bus@rawr-hq" },
+    ]);
+    expect(retiredAgy.targets[0]?.facts).toContainEqual({
+      kind: "mcp-absent",
+      subject: "agent-bus",
+      detail: "Host-scoped HTTP MCP server was retired.",
+    });
 
     // Disposable `test` with both `<disposableRoot>/antigravity` and `<disposableRoot>/.gemini` layouts
     const localMultiContent = selectedContentWithHostMcp(
@@ -1413,14 +1451,16 @@ describe("host-scoped HTTP MCP convergence", () => {
     );
     expect(namedAgyTest.classification).toBe("Changed");
     expect(namedAgyTest.issues).toEqual([]);
-    expect(namedAgyTest.targets[0]?.facts).toContainEqual(
-      expect.objectContaining({
-        kind: "mcp-omitted",
-        pluginId: "agent-bus",
-        name: "agent-bus",
-        reason: "unsupported-provider",
-      })
-    );
+    expect(namedAgyTest.targets[0]?.operations).toContainEqual({
+      kind: "mcp-added",
+      name: "agent-bus",
+      url: "http://127.0.0.1:8096/mcp",
+    });
+    expect(namedAgyTest.targets[0]?.facts).toContainEqual({
+      kind: "mcp-configured",
+      subject: "agent-bus",
+      detail: "http://127.0.0.1:8096/mcp",
+    });
 
     const dotGeminiAgyTest = await agyTestClient.client.providers.test(
       { ...PRIVATE_TEST_REQUEST, targets: [dotGeminiAgyTarget] },
@@ -1428,13 +1468,15 @@ describe("host-scoped HTTP MCP convergence", () => {
     );
     expect(dotGeminiAgyTest.classification).toBe("Changed");
     expect(dotGeminiAgyTest.issues).toEqual([]);
-    expect(dotGeminiAgyTest.targets[0]?.facts).toContainEqual(
-      expect.objectContaining({
-        kind: "mcp-omitted",
-        pluginId: "agent-bus",
-        name: "agent-bus",
-        reason: "unsupported-provider",
-      })
-    );
+    expect(dotGeminiAgyTest.targets[0]?.operations).toContainEqual({
+      kind: "mcp-added",
+      name: "agent-bus",
+      url: "http://127.0.0.1:8096/mcp",
+    });
+    expect(dotGeminiAgyTest.targets[0]?.facts).toContainEqual({
+      kind: "mcp-configured",
+      subject: "agent-bus",
+      detail: "http://127.0.0.1:8096/mcp",
+    });
   });
 });

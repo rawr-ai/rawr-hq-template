@@ -17,10 +17,15 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { NodeServices } from "@effect/platform-node";
 import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 
-import { makeNodeAntigravityNativeAgentProviderResource } from "../index";
+import {
+  makeAntigravityEffectPlatformNodeProvider,
+  makeNodeAntigravityNativeAgentProviderResource,
+} from "../index";
 
 function resolveHostAgyBinary(): string | null {
   const pathEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
@@ -88,6 +93,8 @@ describe("antigravity-effect-platform-node", () => {
               "plugin-enable",
               "plugin-disable",
               "plugin-remove",
+              "mcp-add",
+              "mcp-remove",
             ],
           });
 
@@ -453,8 +460,8 @@ describe("antigravity-effect-platform-node", () => {
     ]);
 
     const capabilities = await Effect.runPromise(session.probe());
-    expect(capabilities.capabilities).not.toContain("mcp-add");
-    expect(capabilities.capabilities).not.toContain("mcp-remove");
+    expect(capabilities.capabilities).toContain("mcp-add");
+    expect(capabilities.capabilities).toContain("mcp-remove");
 
     const invalidInventoryOptions = await Effect.runPromiseExit(
       session.inventory({ extra: true } as never)
@@ -489,20 +496,20 @@ describe("antigravity-effect-platform-node", () => {
       detail: "MCP server add input is not canonical",
     });
 
-    const unsupportedMcpAdd = await Effect.runPromiseExit(
+    const nonLoopbackMcpAdd = await Effect.runPromiseExit(
       session.addMcpServer({
         name: "agent-bus",
-        url: "http://127.0.0.1:8096/mcp",
+        url: "https://example.com:8096/mcp",
         ownerPluginId: "agent-bus",
       })
     );
-    expect(failure(unsupportedMcpAdd)).toMatchObject({
+    expect(failure(nonLoopbackMcpAdd)).toMatchObject({
       _tag: "NativeAgentProviderFailure",
       provider: "antigravity",
       operation: "mcp-add",
       reason: "InvalidInput",
       commandPhase: "not-started",
-      detail: "Host MCP server convergence is not yet supported on Antigravity",
+      detail: "MCP server add input is not canonical",
     });
 
     const invalidMcpRemove = await Effect.runPromiseExit(
@@ -514,18 +521,6 @@ describe("antigravity-effect-platform-node", () => {
       reason: "InvalidInput",
       commandPhase: "not-started",
       detail: "MCP server name is not canonical",
-    });
-
-    const unsupportedMcpRemove = await Effect.runPromiseExit(
-      session.removeMcpServer({ name: "agent-bus" })
-    );
-    expect(failure(unsupportedMcpRemove)).toMatchObject({
-      _tag: "NativeAgentProviderFailure",
-      provider: "antigravity",
-      operation: "mcp-remove",
-      reason: "InvalidInput",
-      commandPhase: "not-started",
-      detail: "Host MCP server convergence is not yet supported on Antigravity",
     });
 
     const disposableRoot = path.join(fixture.root, "disposable-run");
@@ -1081,13 +1076,32 @@ describe("antigravity-effect-platform-node", () => {
       "config",
       ".habitat-plugin-ledger.json.tmp-crash123"
     );
+    const staleMcpLedgerTemp = path.join(
+      geminiRoot,
+      "config",
+      ".habitat-host-mcp-ledger.json.tmp-crash456"
+    );
+    const staleEmptyMcpTempDir = path.join(
+      geminiRoot,
+      "config",
+      ".habitat-host-mcp-ledger.json.tmp-legacy"
+    );
+    const nonEmptyUnexpectedTempDir = path.join(
+      geminiRoot,
+      "config",
+      ".habitat-host-mcp-ledger.json.tmp-nonempty"
+    );
 
     await mkdir(path.join(staleStagingDir, "plugins", "cognition"), { recursive: true });
+    await mkdir(staleEmptyMcpTempDir, { recursive: true });
+    await mkdir(nonEmptyUnexpectedTempDir, { recursive: true });
+    await writeFile(path.join(nonEmptyUnexpectedTempDir, "keep.txt"), "unexpected-content\n");
     await writeFile(
       path.join(staleStagingDir, "plugins", "cognition", "plugin.json"),
       '{"name":"cognition"}\n'
     );
     await writeFile(staleLedgerTemp, '{"partial":true');
+    await writeFile(staleMcpLedgerTemp, '{"partialMcp":true');
 
     const session = await acquire(fixture);
     const beforeInventory = await Effect.runPromise(session.inventory());
@@ -1100,16 +1114,46 @@ describe("antigravity-effect-platform-node", () => {
     });
     expect(existsSync(staleStagingDir)).toBe(true);
     expect(existsSync(staleLedgerTemp)).toBe(true);
+    expect(existsSync(staleMcpLedgerTemp)).toBe(true);
+    expect(existsSync(staleEmptyMcpTempDir)).toBe(true);
 
     await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
     expect(existsSync(staleStagingDir)).toBe(false);
     expect(existsSync(staleLedgerTemp)).toBe(false);
+    expect(existsSync(staleMcpLedgerTemp)).toBe(false);
+    expect(existsSync(staleEmptyMcpTempDir)).toBe(false);
+    expect(existsSync(path.join(nonEmptyUnexpectedTempDir, "keep.txt"))).toBe(true);
+    await rm(nonEmptyUnexpectedTempDir, { recursive: true, force: true });
 
     // Ensure symlinked transient entries fail closed without touching the symlink target
     const outsideTarget = path.join(fixture.root, "outside-protected");
     await mkdir(outsideTarget, { recursive: true });
     const protectedFile = path.join(outsideTarget, "keep.txt");
     await writeFile(protectedFile, "do-not-delete\n");
+    const symlinkedMcpTemp = path.join(
+      geminiRoot,
+      "config",
+      ".habitat-host-mcp-ledger.json.tmp-aliased"
+    );
+    await symlink(protectedFile, symlinkedMcpTemp);
+
+    const aliasedMcpTempExit = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(aliasedMcpTempExit)).toMatchObject({
+      _tag: "NativeAgentProviderFailure",
+      provider: "antigravity",
+      operation: "mcp-add",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    expect(existsSync(protectedFile)).toBe(true);
+    await rm(symlinkedMcpTemp);
+
     const symlinkedStaging = path.join(geminiRoot, "config", "marketplaces", ".staging-aliased");
     await symlink(outsideTarget, symlinkedStaging);
 
@@ -1125,6 +1169,606 @@ describe("antigravity-effect-platform-node", () => {
     });
     expect(existsSync(protectedFile)).toBe(true);
   });
+
+  it("enforces R2 write-ahead ledger rollback, offline mcp_config.json normalization, 0-byte retry, and symlink guards", {
+    timeout: 20_000,
+  }, async () => {
+    // 1. `not-started` failure (missing executable) rolls back write-ahead ledger inside `<geminiRoot>/config/`.
+    const notStartedFixture = await makeFixture();
+    const notStartedSession = await acquire(notStartedFixture);
+    const notStartedGemini = path.join(notStartedFixture.home, ".gemini");
+    await rm(notStartedFixture.command);
+    const notStartedExit = await Effect.runPromiseExit(
+      notStartedSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(notStartedExit)).toMatchObject({
+      operation: "mcp-add",
+      reason: "Missing",
+      commandPhase: "not-started",
+    });
+    expect(
+      JSON.parse(
+        await readFile(
+          path.join(notStartedGemini, "config", ".habitat-host-mcp-ledger.json"),
+          "utf8"
+        )
+      )
+    ).toEqual({ schemaVersion: 1, servers: [] });
+    expect(
+      (await readdir(path.join(notStartedGemini, "config"))).filter((entry) =>
+        entry.includes(".tmp-")
+      )
+    ).toEqual([]);
+    expect(await readdir(notStartedFixture.home)).toEqual([".gemini"]);
+
+    // 2. `started` / timeout failure where `mcp_config.json` was NOT written rolls back write-ahead ledger.
+    const timeoutFixture = await makeFixture();
+    const timeoutGemini = path.join(timeoutFixture.home, ".gemini");
+    const timedOutExit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const session = yield* makeAntigravityEffectPlatformNodeProvider({
+          command: timeoutFixture.command,
+        }).acquire({ home: timeoutFixture.home });
+        const fiber = yield* session
+          .addMcpServer({
+            name: "hang-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* waitForCommandStart(
+          timeoutGemini,
+          "mcp add --type http hang-bus http://127.0.0.1:8096/mcp"
+        );
+        yield* TestClock.adjust("3 minutes");
+        return yield* Fiber.await(fiber);
+      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+    );
+    expect(failure(timedOutExit)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandTimedOut",
+      commandPhase: "started",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(timeoutGemini, "config", ".habitat-host-mcp-ledger.json"), "utf8")
+      )
+    ).toEqual({ schemaVersion: 1, servers: [] });
+    expect(
+      (await readdir(path.join(timeoutGemini, "config"))).filter((entry) => entry.includes(".tmp-"))
+    ).toEqual([]);
+
+    // 3. Command writes desired config and THEN exits non-zero -> ledger MUST preserve ownership!
+    const matrixFixture = await makeFixture();
+    const matrixSession = await acquire(matrixFixture);
+    const matrixGemini = path.join(matrixFixture.home, ".gemini");
+    const mcpConfigPath = path.join(matrixGemini, "config", "mcp_config.json");
+    const mcpLedgerPath = path.join(matrixGemini, "config", ".habitat-host-mcp-ledger.json");
+
+    const wroteThenFailed = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "wrote-then-failed-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(wroteThenFailed)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([
+      {
+        name: "wrote-then-failed-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      },
+    ]);
+
+    // Post-removal non-zero exit where live server WAS removed still prunes ledger and succeeds!
+    await withEnvironment({ FAKE_AGY_REMOVE_THEN_FAIL: "wrote-then-failed-bus" }, async () => {
+      const removedDespiteExit = await Effect.runPromise(
+        matrixSession.removeMcpServer({ name: "wrote-then-failed-bus" })
+      );
+      expect(removedDespiteExit).toMatchObject({
+        provider: "antigravity",
+        operation: "mcp-remove",
+        commandPhase: "command-returned",
+      });
+    });
+    expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([]);
+
+    // 4. Live `mcp_config.json` re-read fails after `mcp-add` fails -> ledger MUST keep write-ahead entry!
+    const corruptOnFail = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "corrupt-on-fail-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(corruptOnFail)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect(JSON.parse(await readFile(mcpLedgerPath, "utf8"))).toEqual({
+      schemaVersion: 1,
+      servers: [
+        {
+          name: "corrupt-on-fail-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
+    });
+    await writeFile(mcpConfigPath, '{"mcpServers":{}}\n');
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "corrupt-on-fail-bus" }));
+
+    // 5. Restoring non-empty previous ledger + B3 port upgrade (:8095 -> :8096)!
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "other-bus",
+        url: "http://127.0.0.1:8099/mcp",
+        ownerPluginId: "cognition",
+      })
+    );
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8095/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    const failedOverwriteAttempt = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8094/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(failedOverwriteAttempt)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([
+      {
+        name: "agent-bus",
+        url: "http://127.0.0.1:8095/mcp",
+        ownerPluginId: "agent-bus",
+      },
+      {
+        name: "other-bus",
+        url: "http://127.0.0.1:8099/mcp",
+        ownerPluginId: "cognition",
+      },
+    ]);
+
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "agent-bus" }));
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(
+      (await readdir(path.join(matrixGemini, "config"))).filter((entry) => entry.includes(".tmp-"))
+    ).toEqual([]);
+
+    // 6. T3 + T4: Closed key allowlist (`serverUrl`, `url`, `disabled`, `type`) and `disabled`-only enablement:
+    await writeFile(
+      mcpConfigPath,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            "other-bus": { disabled: false, serverUrl: "http://127.0.0.1:8099/mcp" },
+            "stdio-bus": { command: "npx", args: ["-y", "srv"] },
+            "header-bus": {
+              serverUrl: "http://127.0.0.1:8096/mcp",
+              headers: { Authorization: "Bearer secret" },
+            },
+            "empty-header-bus": {
+              serverUrl: "http://127.0.0.1:8096/mcp",
+              headers: {},
+            },
+            "sse-bus": { type: "sse", url: "http://127.0.0.1:8096/mcp" },
+            "bad-disabled-bus": { disabled: "yes", serverUrl: "http://127.0.0.1:8096/mcp" },
+            "mismatch-url-bus": {
+              serverUrl: "http://127.0.0.1:8096/mcp",
+              url: "http://127.0.0.1:8097/mcp",
+            },
+            "url-only-bus": { disabled: true, url: "http://127.0.0.1:8098/mcp" },
+          },
+        },
+        null,
+        2
+      )}\n`
+    );
+    const normalizedInv = await Effect.runPromise(matrixSession.inventory());
+    expect(normalizedInv.mcpServers).toEqual([
+      { name: "bad-disabled-bus", transport: "other", url: null, enabled: null },
+      { name: "empty-header-bus", transport: "other", url: null, enabled: true },
+      { name: "header-bus", transport: "other", url: null, enabled: true },
+      { name: "mismatch-url-bus", transport: "other", url: null, enabled: true },
+      { name: "other-bus", transport: "http", url: "http://127.0.0.1:8099/mcp", enabled: true },
+      { name: "sse-bus", transport: "other", url: null, enabled: true },
+      { name: "stdio-bus", transport: "other", url: null, enabled: true },
+      { name: "url-only-bus", transport: "http", url: "http://127.0.0.1:8098/mcp", enabled: false },
+    ]);
+
+    for (const collidingName of [
+      "header-bus",
+      "empty-header-bus",
+      "stdio-bus",
+      "mismatch-url-bus",
+    ] as const) {
+      const refusedCustom = await Effect.runPromiseExit(
+        matrixSession.addMcpServer({
+          name: collidingName,
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(failure(refusedCustom)).toMatchObject({
+        operation: "mcp-add",
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+        detail: `Refusing to overwrite unmanaged MCP server ${collidingName}`,
+      });
+    }
+
+    // T4: User customizes a ledger-managed entry (`agent-bus`, recorded at `http://127.0.0.1:8096/mcp`)
+    // with extra keys (`disabledTools`, `timeoutSeconds`, `oauth`, `authProviderType`, `enabled`):
+    // each MUST normalize as `transport: "other"` and be refused by BOTH `addMcpServer` and `removeMcpServer`!
+    for (const customization of [
+      { disabledTools: ["foo"] },
+      { timeoutSeconds: 30 },
+      { oauth: {} },
+      { authProviderType: "google" },
+      { enabled: false },
+    ] as const) {
+      await writeFile(
+        mcpConfigPath,
+        `${JSON.stringify(
+          {
+            mcpServers: {
+              "agent-bus": {
+                disabled: false,
+                serverUrl: "http://127.0.0.1:8096/mcp",
+                ...customization,
+              },
+            },
+          },
+          null,
+          2
+        )}\n`
+      );
+      const customizedInv = await Effect.runPromise(matrixSession.inventory());
+      expect(customizedInv.mcpServers).toEqual([
+        { name: "agent-bus", transport: "other", url: null, enabled: true },
+      ]);
+      const refusedOverwrite = await Effect.runPromiseExit(
+        matrixSession.addMcpServer({
+          name: "agent-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(failure(refusedOverwrite)).toMatchObject({
+        operation: "mcp-add",
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+        detail: "Refusing to overwrite unmanaged MCP server agent-bus",
+      });
+      const refusedRemove = await Effect.runPromiseExit(
+        matrixSession.removeMcpServer({ name: "agent-bus" })
+      );
+      expect(failure(refusedRemove)).toMatchObject({
+        operation: "mcp-remove",
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+        detail: "Refusing to remove unmanaged MCP server agent-bus",
+      });
+    }
+
+    // 7a. T2: Persistently 0-byte `""` and whitespace-only `"  \n\t "` `mcp_config.json` are treated as absent (`[]`),
+    // allowing `inventory()` and `addMcpServer` to succeed without `InvalidJson`!
+    for (const blankText of ["", "  \n\t "] as const) {
+      await writeFile(mcpConfigPath, blankText);
+      const blankObserved = await Effect.runPromise(
+        matrixSession.inventory({ observeMcpServers: true })
+      );
+      expect(blankObserved.mcpServers).toEqual([]);
+      await Effect.runPromise(
+        matrixSession.addMcpServer({
+          name: "agent-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(
+        (await Effect.runPromise(matrixSession.inventory())).mcpServers.find(
+          (entry) => entry.name === "agent-bus"
+        )
+      ).toEqual({
+        name: "agent-bus",
+        transport: "http",
+        url: "http://127.0.0.1:8096/mcp",
+        enabled: true,
+      });
+      expect(
+        (await readdir(path.join(matrixGemini, "config"))).filter((entry) =>
+          entry.includes(".tmp-")
+        )
+      ).toEqual([]);
+    }
+
+    // 7b. 0-byte `mcp_config.json` caught mid-truncation sleeps 25ms and re-reads before treating servers as absent!
+    await writeFile(mcpConfigPath, "");
+    const midWriteTimer = setTimeout(() => {
+      void writeFile(
+        mcpConfigPath,
+        `${JSON.stringify({
+          mcpServers: {
+            "agent-bus": { disabled: false, serverUrl: "http://127.0.0.1:9000/mcp" },
+          },
+        })}\n`
+      );
+    }, 10);
+    try {
+      const guardedDuringMidWrite = await Effect.runPromiseExit(
+        matrixSession.removeMcpServer({ name: "agent-bus" })
+      );
+      expect(failure(guardedDuringMidWrite)).toMatchObject({
+        operation: "mcp-remove",
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+      });
+    } finally {
+      clearTimeout(midWriteTimer);
+    }
+
+    // 8. `observeMcpServers: false` with non-matching `relevantOwnerPluginIds` skips reading broken `mcp_config.json`!
+    await writeFile(mcpConfigPath, "{broken-json\n");
+    const skippedBrokenMcp = await Effect.runPromise(
+      matrixSession.inventory({ observeMcpServers: false, relevantOwnerPluginIds: ["docs"] })
+    );
+    expect(skippedBrokenMcp.mcpServers).toEqual([]);
+    expect(skippedBrokenMcp.managedMcpServers).toHaveLength(2);
+    await writeFile(mcpConfigPath, '{"mcpServers":{}}\n');
+
+    // 9. Symlinked `mcp_config.json` and symlinked `.habitat-host-mcp-ledger.json` fail closed with `Aliased`!
+    const outsideJson = path.join(matrixFixture.root, "outside-mcp.json");
+    await writeFile(outsideJson, '{"mcpServers":{}}\n');
+    await rm(mcpConfigPath);
+    await symlink(outsideJson, mcpConfigPath);
+    const aliasedMcpConfig = await Effect.runPromiseExit(
+      matrixSession.inventory({ observeMcpServers: true })
+    );
+    expect(failure(aliasedMcpConfig)).toMatchObject({
+      operation: "inventory",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    await rm(mcpConfigPath);
+    await writeFile(mcpConfigPath, '{"mcpServers":{}}\n');
+
+    const savedLedger = await readFile(mcpLedgerPath, "utf8");
+    await rm(mcpLedgerPath);
+    await symlink(outsideJson, mcpLedgerPath);
+    const aliasedMcpLedger = await Effect.runPromiseExit(matrixSession.inventory());
+    expect(failure(aliasedMcpLedger)).toMatchObject({
+      operation: "inventory",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    await rm(mcpLedgerPath);
+    await writeFile(mcpLedgerPath, savedLedger);
+
+    // 10. Rollback write failure (`readonly-fail-bus`) surfaces `"ledger rollback also failed:"`!
+    try {
+      const rollbackWriteFailed = await Effect.runPromiseExit(
+        matrixSession.addMcpServer({
+          name: "readonly-fail-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(failure(rollbackWriteFailed)).toMatchObject({
+        operation: "mcp-add",
+        reason: "CommandFailed",
+        commandPhase: "command-returned",
+      });
+      expect(String(failure(rollbackWriteFailed)?.detail)).toContain(
+        "ledger rollback also failed:"
+      );
+    } finally {
+      await chmod(path.join(matrixGemini, "config"), 0o755);
+    }
+  });
+
+  it.if(HOST_AGY_BINARY !== null)(
+    "converges host-scoped HTTP MCP servers end-to-end against real host agy across both disposable and .gemini home layouts",
+    { timeout: 25_000 },
+    async () => {
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
+      roots.push(root);
+
+      const namedHome = path.join(root, "antigravity");
+      const liveParent = path.join(root, "live-user");
+      const dotGeminiHome = path.join(liveParent, ".gemini");
+      await mkdir(namedHome, { recursive: true });
+      await mkdir(dotGeminiHome, { recursive: true });
+
+      const layouts = [
+        {
+          targetHome: namedHome,
+          processHome: namedHome,
+          geminiRoot: path.join(namedHome, ".gemini"),
+        },
+        {
+          targetHome: dotGeminiHome,
+          processHome: liveParent,
+          geminiRoot: dotGeminiHome,
+        },
+      ] as const;
+
+      for (const layout of layouts) {
+        const session = await Effect.runPromise(
+          makeNodeAntigravityNativeAgentProviderResource({
+            command: HOST_AGY_BINARY!,
+          }).acquire({ home: layout.targetHome, disposableRoot: root })
+        );
+
+        // 1. Add `agent-bus` (`:8095`) -> writes `<geminiRoot>/config/mcp_config.json` & `.habitat-host-mcp-ledger.json` with zero files outside `.gemini`!
+        await Effect.runPromise(
+          session.addMcpServer({
+            name: "agent-bus",
+            url: "http://127.0.0.1:8095/mcp",
+            ownerPluginId: "agent-bus",
+          })
+        );
+        expect(await readdir(layout.processHome)).toEqual([".gemini"]);
+        expect(
+          existsSync(path.join(layout.geminiRoot, "config", ".habitat-host-mcp-ledger.json"))
+        ).toBe(true);
+        expect(existsSync(path.join(layout.geminiRoot, "config", "mcp_config.json"))).toBe(true);
+
+        const addedInv = await Effect.runPromise(session.inventory());
+        expect(addedInv.mcpServers).toEqual([
+          {
+            name: "agent-bus",
+            transport: "http",
+            url: "http://127.0.0.1:8095/mcp",
+            enabled: true,
+          },
+        ]);
+        expect(addedInv.managedMcpServers).toEqual([
+          {
+            name: "agent-bus",
+            url: "http://127.0.0.1:8095/mcp",
+            ownerPluginId: "agent-bus",
+          },
+        ]);
+
+        // 2. Disable via real `agy mcp disable agent-bus` -> `enabled: false` -> recover via `removeMcpServer` + `addMcpServer`!
+        execFileSync(HOST_AGY_BINARY!, ["mcp", "disable", "agent-bus"], {
+          cwd: layout.geminiRoot,
+          env: { ...process.env, HOME: layout.processHome },
+        });
+        const disabledInv = await Effect.runPromise(session.inventory());
+        expect(disabledInv.mcpServers).toEqual([
+          {
+            name: "agent-bus",
+            transport: "http",
+            url: "http://127.0.0.1:8095/mcp",
+            enabled: false,
+          },
+        ]);
+        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
+        await Effect.runPromise(
+          session.addMcpServer({
+            name: "agent-bus",
+            url: "http://127.0.0.1:8095/mcp",
+            ownerPluginId: "agent-bus",
+          })
+        );
+
+        // 3. B3 port-change replacement (`:8095 -> :8096`)
+        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
+        await Effect.runPromise(
+          session.addMcpServer({
+            name: "agent-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+        );
+        expect((await Effect.runPromise(session.inventory())).mcpServers).toEqual([
+          {
+            name: "agent-bus",
+            transport: "http",
+            url: "http://127.0.0.1:8096/mcp",
+            enabled: true,
+          },
+        ]);
+
+        // 4. Unmanaged `agy mcp add` upsert-hazard refusal: operator adds `foreign-bus` directly via `agy mcp add`
+        execFileSync(
+          HOST_AGY_BINARY!,
+          ["mcp", "add", "--type", "http", "foreign-bus", "http://127.0.0.1:9000/mcp"],
+          {
+            cwd: layout.geminiRoot,
+            env: { ...process.env, HOME: layout.processHome },
+          }
+        );
+        const refusedUpsert = await Effect.runPromiseExit(
+          session.addMcpServer({
+            name: "foreign-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+        );
+        expect(failure(refusedUpsert)).toMatchObject({
+          provider: "antigravity",
+          operation: "mcp-add",
+          reason: "InvalidInput",
+          commandPhase: "not-started",
+          detail: "Refusing to overwrite unmanaged MCP server foreign-bus",
+        });
+        const preservedForeign = (await Effect.runPromise(session.inventory())).mcpServers.find(
+          (entry) => entry.name === "foreign-bus"
+        );
+        expect(preservedForeign).toEqual({
+          name: "foreign-bus",
+          transport: "http",
+          url: "http://127.0.0.1:9000/mcp",
+          enabled: true,
+        });
+
+        // 5. Operator removes `agent-bus` via real `agy mcp remove`; `removeMcpServer` prunes orphan ledger cleanly!
+        execFileSync(HOST_AGY_BINARY!, ["mcp", "remove", "agent-bus"], {
+          cwd: layout.geminiRoot,
+          env: { ...process.env, HOME: layout.processHome },
+        });
+        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
+        const finalInv = await Effect.runPromise(session.inventory({ observeMcpServers: true }));
+        expect(finalInv.managedMcpServers).toEqual([]);
+        expect(finalInv.mcpServers).toEqual([
+          {
+            name: "foreign-bus",
+            transport: "http",
+            url: "http://127.0.0.1:9000/mcp",
+            enabled: true,
+          },
+        ]);
+
+        // 6. Real `agy` + adapter both treat a whitespace-only `mcp_config.json` as absent and leave zero `*.tmp-*` files/dirs!
+        await writeFile(path.join(layout.geminiRoot, "config", "mcp_config.json"), "  \n\t ");
+        expect(
+          (await Effect.runPromise(session.inventory({ observeMcpServers: true }))).mcpServers
+        ).toEqual([]);
+        await Effect.runPromise(
+          session.addMcpServer({
+            name: "agent-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+        );
+        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
+        expect(
+          (await readdir(path.join(layout.geminiRoot, "config"))).filter((entry) =>
+            entry.includes(".tmp-")
+          )
+        ).toEqual([]);
+        expect(await readdir(layout.processHome)).toEqual([".gemini"]);
+      }
+    }
+  );
 });
 
 async function createSampleMarketplace(
@@ -1339,6 +1983,38 @@ function failure<A>(exit: Exit.Exit<A, unknown>): Readonly<Record<string, unknow
   return typeof value === "object" && value !== null ? value : undefined;
 }
 
+function waitForCommandStart(geminiRoot: string, command: string): Effect.Effect<void> {
+  return Effect.callback<void>((resume) => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const eventsPath = path.join(geminiRoot, "events.log");
+    const expected = `start:${command}\n`;
+
+    const poll = () => {
+      void readFile(eventsPath, "utf8").then(
+        (events) => {
+          if (!active) return;
+          if (events.includes(expected)) {
+            active = false;
+            resume(Effect.void);
+            return;
+          }
+          timer = setTimeout(poll, 5);
+        },
+        () => {
+          if (active) timer = setTimeout(poll, 5);
+        }
+      );
+    };
+
+    poll();
+    return Effect.sync(() => {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  });
+}
+
 function fakeAgyScript(): string {
   return `#!/usr/bin/env bun
 import fs from "node:fs";
@@ -1357,12 +2033,24 @@ fs.appendFileSync(
   path.join(pwd, "env.log"),
   \`\${home}|\${pwd}|\${process.env.CLAUDE_CONFIG_DIR ?? ""}|\${process.env.CODEX_HOME ?? ""}|\${process.env.PATH ? "set" : ""}\\n\`
 );
+fs.appendFileSync(path.join(pwd, "events.log"), \`start:\${args.join(" ")}\\n\`);
 
 const pluginsFile = path.join(pwd, "agy-plugins.json");
 const readPlugins = () =>
   fs.existsSync(pluginsFile) ? JSON.parse(fs.readFileSync(pluginsFile, "utf8")) : [];
 const writePlugins = (entries: unknown) =>
   fs.writeFileSync(pluginsFile, \`\${JSON.stringify(entries, null, 2)}\\n\`);
+
+const mcpConfigFile = path.join(pwd, "config", "mcp_config.json");
+const readMcpConfig = () => {
+  if (!fs.existsSync(mcpConfigFile)) return { mcpServers: {} };
+  const raw = fs.readFileSync(mcpConfigFile, "utf8");
+  return raw.trim().length === 0 ? { mcpServers: {} } : JSON.parse(raw);
+};
+const writeMcpConfig = (doc: unknown) => {
+  fs.mkdirSync(path.dirname(mcpConfigFile), { recursive: true });
+  fs.writeFileSync(mcpConfigFile, \`\${JSON.stringify(doc, null, 2)}\\n\`);
+};
 
 if (args.length === 1 && args[0] === "--version") {
   const sleepMs = Number(process.env.FAKE_AGY_SLEEP_MS ?? "0");
@@ -1372,6 +2060,74 @@ if (args.length === 1 && args[0] === "--version") {
     fs.appendFileSync(path.join(pwd, "spans.log"), "exit\\n");
   }
   process.stdout.write("1.5.20\\n");
+  process.exit(0);
+}
+
+if (args[0] === "mcp" && args[1] === "list") {
+  process.stderr.write("forbidden network-probing mcp list command\\n");
+  process.exit(64);
+}
+
+if (
+  args[0] === "mcp" &&
+  args[1] === "add" &&
+  args[2] === "--type" &&
+  args[3] === "http" &&
+  args.length === 6
+) {
+  const name = args[4]!;
+  const url = args[5]!;
+  if (name === "fail-bus" || url === "http://127.0.0.1:8094/mcp") {
+    process.stderr.write("failed\\n");
+    process.exit(9);
+  }
+  if (name === "hang-bus") {
+    await Bun.sleep(999_000);
+    process.exit(0);
+  }
+  if (name === "wrote-then-failed-bus") {
+    const doc = readMcpConfig();
+    doc.mcpServers = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+    doc.mcpServers[name] = { disabled: false, serverUrl: url };
+    writeMcpConfig(doc);
+    process.stderr.write("failed after write\\n");
+    process.exit(9);
+  }
+  if (name === "corrupt-on-fail-bus") {
+    fs.mkdirSync(path.dirname(mcpConfigFile), { recursive: true });
+    fs.writeFileSync(mcpConfigFile, "{corrupt\\n");
+    process.stderr.write("crashed\\n");
+    process.exit(9);
+  }
+  if (name === "readonly-fail-bus") {
+    fs.chmodSync(path.join(pwd, "config"), 0o555);
+    process.stderr.write("failed\\n");
+    process.exit(9);
+  }
+  const doc = readMcpConfig();
+  doc.mcpServers = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+  doc.mcpServers[name] = { disabled: false, serverUrl: url };
+  writeMcpConfig(doc);
+  process.stdout.write(\`Added MCP server "\${name}"\\n\`);
+  process.exit(0);
+}
+
+if (args[0] === "mcp" && args[1] === "remove" && args.length === 3) {
+  const name = args[2]!;
+  const doc = readMcpConfig();
+  const servers = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+  if (!Object.prototype.hasOwnProperty.call(servers, name)) {
+    process.stderr.write(\`Error: MCP server "\${name}" not found\\n\`);
+    process.exit(1);
+  }
+  delete servers[name];
+  doc.mcpServers = servers;
+  writeMcpConfig(doc);
+  if (process.env.FAKE_AGY_REMOVE_THEN_FAIL === name) {
+    process.stderr.write("failed after remove\\n");
+    process.exit(9);
+  }
+  process.stdout.write(\`Removed MCP server "\${name}"\\n\`);
   process.exit(0);
 }
 

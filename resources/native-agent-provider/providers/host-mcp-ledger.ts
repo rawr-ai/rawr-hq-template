@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Effect, type FileSystem, type Path, type PlatformError } from "effect";
 import { parse as parseToml } from "smol-toml";
 import { Type } from "typebox";
@@ -114,62 +115,75 @@ export function rollbackWriteAheadMcpLedger(
 }
 
 /**
- * Reads and validates `<home>/.habitat-host-mcp-ledger.json`, returning an empty list when absent
- * and failing closed on aliased, oversized, or schema-invalid files.
+ * Reads and validates `<home>/.habitat-host-mcp-ledger.json` (or
+ * `<geminiRoot>/config/.habitat-host-mcp-ledger.json` on Antigravity), returning an empty list
+ * when absent and failing closed on aliased, oversized, or schema-invalid files.
  */
 export function readProviderManagedMcpLedger(
   fs: FileSystem.FileSystem,
   paths: Path.Path,
   provider: NativeAgentProviderId,
   operation: NativeAgentProviderOperation,
-  home: string
+  home: string,
+  geminiRoot: string = home
 ): Effect.Effect<readonly NativeManagedMcpServerRecord[], NativeAgentProviderFailure> {
-  return readBoundedOptionalHomeJson(
-    fs,
-    paths,
-    provider,
-    operation,
-    home,
-    HOST_MCP_LEDGER_FILENAME
-  ).pipe(
-    Effect.flatMap((raw) => {
-      if (raw === null) return Effect.succeed(Object.freeze([]));
-      const ledgerPath = paths.join(home, HOST_MCP_LEDGER_FILENAME);
-      if (!Value.Check(HostMcpLedgerSchema, raw)) {
-        return fail(
-          provider,
-          operation,
-          "ProtocolFailed",
-          "not-started",
-          ledgerPath,
-          "Provider host MCP ledger did not match expected schema"
-        );
-      }
-      const names = raw.servers.map((entry) => entry.name);
-      if (new Set(names).size !== names.length) {
-        return fail(
-          provider,
-          operation,
-          "ProtocolFailed",
-          "not-started",
-          ledgerPath,
-          "Provider host MCP ledger contains duplicate server names"
-        );
-      }
-      return Effect.succeed(
-        Object.freeze(
-          [...raw.servers]
-            .map((entry) => Object.freeze({ ...entry }))
-            .sort((left, right) => compareText(left.name, right.name))
-        )
+  return Effect.gen(function* () {
+    const ledgerDir =
+      provider === "antigravity"
+        ? yield* resolveExistingAntigravityConfigDir(
+            fs,
+            paths,
+            provider,
+            operation,
+            home,
+            geminiRoot,
+            "not-started"
+          )
+        : home;
+    if (ledgerDir === null) return Object.freeze([]);
+    const raw = yield* readBoundedOptionalHomeJson(
+      fs,
+      paths,
+      provider,
+      operation,
+      ledgerDir,
+      HOST_MCP_LEDGER_FILENAME
+    );
+    if (raw === null) return Object.freeze([]);
+    const ledgerPath = paths.join(ledgerDir, HOST_MCP_LEDGER_FILENAME);
+    if (!Value.Check(HostMcpLedgerSchema, raw)) {
+      return yield* fail(
+        provider,
+        operation,
+        "ProtocolFailed",
+        "not-started",
+        ledgerPath,
+        "Provider host MCP ledger did not match expected schema"
       );
-    })
-  );
+    }
+    const names = raw.servers.map((entry) => entry.name);
+    if (new Set(names).size !== names.length) {
+      return yield* fail(
+        provider,
+        operation,
+        "ProtocolFailed",
+        "not-started",
+        ledgerPath,
+        "Provider host MCP ledger contains duplicate server names"
+      );
+    }
+    return Object.freeze(
+      [...raw.servers]
+        .map((entry) => Object.freeze({ ...entry }))
+        .sort((left, right) => compareText(left.name, right.name))
+    );
+  });
 }
 
 /**
- * Atomically writes `<home>/.habitat-host-mcp-ledger.json` within the explicit provider home while
- * preserving the caller's native command phase on any filesystem failure.
+ * Atomically writes `<home>/.habitat-host-mcp-ledger.json` (or
+ * `<geminiRoot>/config/.habitat-host-mcp-ledger.json` on Antigravity) within the explicit
+ * provider home while preserving the caller's native command phase on any filesystem failure.
  */
 export function writeProviderManagedMcpLedger(
   fs: FileSystem.FileSystem,
@@ -178,17 +192,19 @@ export function writeProviderManagedMcpLedger(
   operation: NativeAgentProviderOperation,
   home: string,
   servers: readonly NativeManagedMcpServerRecord[],
-  commandPhase: NativeProviderCommandPhase = "not-started"
+  commandPhase: NativeProviderCommandPhase = "not-started",
+  geminiRoot: string = home
 ): Effect.Effect<void, NativeAgentProviderFailure> {
   return Effect.gen(function* () {
-    const ledgerPath = paths.join(home, HOST_MCP_LEDGER_FILENAME);
-    if (!isContained(paths, home, ledgerPath)) {
+    const candidateLedgerDir = provider === "antigravity" ? paths.join(geminiRoot, "config") : home;
+    const candidateLedgerPath = paths.join(candidateLedgerDir, HOST_MCP_LEDGER_FILENAME);
+    if (!isContained(paths, home, candidateLedgerPath)) {
       return yield* fail(
         provider,
         operation,
         "Aliased",
         commandPhase,
-        ledgerPath,
+        candidateLedgerPath,
         "Provider host MCP ledger escaped the explicit provider home"
       );
     }
@@ -205,10 +221,23 @@ export function writeProviderManagedMcpLedger(
         operation,
         "InvalidInput",
         commandPhase,
-        ledgerPath,
+        candidateLedgerPath,
         "Provider host MCP ledger write payload is invalid"
       );
     }
+    const ledgerDir =
+      provider === "antigravity"
+        ? yield* ensureWritableAntigravityConfigDir(
+            fs,
+            paths,
+            provider,
+            operation,
+            home,
+            geminiRoot,
+            commandPhase
+          )
+        : home;
+    const ledgerPath = paths.join(ledgerDir, HOST_MCP_LEDGER_FILENAME);
     const existing = yield* fs.lstat(ledgerPath).pipe(
       mapPlatform(provider, operation, ledgerPath, commandPhase),
       Effect.catchIf(
@@ -252,17 +281,19 @@ export function writeProviderManagedMcpLedger(
       }
     }
     const serialized = `${JSON.stringify(candidatePayload, null, 2)}\n`;
-    const tempPath = yield* fs
-      .makeTempFile({
-        directory: home,
-        prefix: ".habitat-host-mcp-ledger-",
-        suffix: ".tmp",
-      })
-      .pipe(mapPlatform(provider, operation, home, commandPhase));
-    yield* fs.writeFileString(tempPath, serialized).pipe(
-      Effect.andThen(fs.rename(tempPath, ledgerPath)),
-      mapPlatform(provider, operation, ledgerPath, commandPhase),
-      Effect.tapError(() => fs.remove(tempPath, { force: true }).pipe(Effect.ignore))
+    const tempName = `${HOST_MCP_LEDGER_FILENAME}.tmp-${process.pid}-${Date.now()}-${randomUUID()}`;
+    const tempPath = paths.join(ledgerDir, tempName);
+    yield* Effect.acquireUseRelease(
+      fs.writeFileString(tempPath, serialized, { flag: "wx", mode: 0o600 }).pipe(
+        Effect.tapError(() => fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
+        mapPlatform(provider, operation, tempPath, commandPhase),
+        Effect.as(tempPath)
+      ),
+      (createdTemp) =>
+        fs
+          .rename(createdTemp, ledgerPath)
+          .pipe(mapPlatform(provider, operation, ledgerPath, commandPhase)),
+      (createdTemp) => fs.remove(createdTemp, { force: true }).pipe(Effect.ignore)
     );
   });
 }
@@ -522,6 +553,235 @@ export function readResilientCodexConfigToml(
           ),
       }),
   }).pipe(Effect.map((result) => (result.present ? result.value : null)));
+}
+
+/**
+ * Reads Antigravity's `<geminiRoot>/config/mcp_config.json` offline with a 4 MiB bound,
+ * non-symlink containment checks on `<geminiRoot>`, `<geminiRoot>/config`, and `mcp_config.json`,
+ * and bounded 25ms retries against `0`-byte or mid-write JSON truncation, treating persistently
+ * empty or whitespace-only files as absent (`null`).
+ */
+export function readResilientAntigravityMcpConfigJson(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  home: string,
+  geminiRoot: string,
+  commandPhase: NativeProviderCommandPhase = "not-started"
+): Effect.Effect<unknown, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const configDir = yield* resolveExistingAntigravityConfigDir(
+      fs,
+      paths,
+      provider,
+      operation,
+      home,
+      geminiRoot,
+      commandPhase
+    );
+    if (configDir === null) return null;
+    const candidate = paths.join(configDir, "mcp_config.json");
+    const result = yield* readResilientConfigFile({
+      fs,
+      paths,
+      provider,
+      operation,
+      configRoot: configDir,
+      candidate,
+      maxBytes: MAX_HOME_JSON_FILE_BYTES,
+      label: "Antigravity MCP configuration",
+      commandPhase,
+      treatZeroByteAsAbsent: false,
+      retryOnceOnEmptyText: true,
+      parse: (text) =>
+        text.trim().length === 0
+          ? Effect.succeed(null)
+          : Effect.try({
+              try: (): unknown => JSON.parse(text),
+              catch: (cause) =>
+                failure(
+                  provider,
+                  operation,
+                  "InvalidJson",
+                  commandPhase,
+                  candidate,
+                  errorMessage(cause)
+                ),
+            }),
+    });
+    return result.present ? result.value : null;
+  });
+}
+
+function resolveExistingAntigravityConfigDir(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  home: string,
+  geminiRoot: string,
+  commandPhase: NativeProviderCommandPhase
+): Effect.Effect<string | null, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const configDir = paths.join(geminiRoot, "config");
+    if (!isContained(paths, home, configDir)) {
+      return yield* fail(
+        provider,
+        operation,
+        "Aliased",
+        commandPhase,
+        configDir,
+        "Antigravity config directory escaped the explicit provider home"
+      );
+    }
+    const verifiedGeminiRoot = yield* verifyOptionalCanonicalDirectory(
+      fs,
+      provider,
+      operation,
+      geminiRoot,
+      "Antigravity .gemini directory",
+      commandPhase
+    );
+    if (verifiedGeminiRoot === null) return null;
+    return yield* verifyOptionalCanonicalDirectory(
+      fs,
+      provider,
+      operation,
+      configDir,
+      "Antigravity config directory",
+      commandPhase
+    );
+  });
+}
+
+function ensureWritableAntigravityConfigDir(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  home: string,
+  geminiRoot: string,
+  commandPhase: NativeProviderCommandPhase
+): Effect.Effect<string, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const configDir = paths.join(geminiRoot, "config");
+    if (!isContained(paths, home, configDir) || !isContained(paths, geminiRoot, configDir)) {
+      return yield* fail(
+        provider,
+        operation,
+        "Aliased",
+        commandPhase,
+        configDir,
+        "Antigravity config directory escaped the explicit provider home"
+      );
+    }
+    yield* verifyOptionalCanonicalDirectory(
+      fs,
+      provider,
+      operation,
+      geminiRoot,
+      "Antigravity .gemini directory",
+      commandPhase
+    );
+    yield* verifyOptionalCanonicalDirectory(
+      fs,
+      provider,
+      operation,
+      configDir,
+      "Antigravity config directory",
+      commandPhase
+    );
+    yield* fs
+      .makeDirectory(configDir, { recursive: true })
+      .pipe(mapPlatform(provider, operation, configDir, commandPhase));
+    const verifiedGeminiRoot = yield* verifyOptionalCanonicalDirectory(
+      fs,
+      provider,
+      operation,
+      geminiRoot,
+      "Antigravity .gemini directory",
+      commandPhase
+    );
+    const verifiedConfigDir = yield* verifyOptionalCanonicalDirectory(
+      fs,
+      provider,
+      operation,
+      configDir,
+      "Antigravity config directory",
+      commandPhase
+    );
+    if (verifiedGeminiRoot === null || verifiedConfigDir === null) {
+      return yield* fail(
+        provider,
+        operation,
+        "FilesystemFailed",
+        commandPhase,
+        configDir,
+        "Antigravity config directory could not be created"
+      );
+    }
+    return verifiedConfigDir;
+  });
+}
+
+function verifyOptionalCanonicalDirectory(
+  fs: FileSystem.FileSystem,
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  candidate: string,
+  label: string,
+  commandPhase: NativeProviderCommandPhase
+): Effect.Effect<string | null, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const linkStatus = yield* fs.lstat(candidate).pipe(
+      mapPlatform(provider, operation, candidate, commandPhase),
+      Effect.catchIf(
+        (error) => error.reason === "Missing",
+        () => Effect.succeed(null)
+      )
+    );
+    if (linkStatus === null) return null;
+    if (linkStatus.type === "SymbolicLink") {
+      return yield* fail(
+        provider,
+        operation,
+        "Aliased",
+        commandPhase,
+        candidate,
+        `${label} path is aliased`
+      );
+    }
+    if (linkStatus.type !== "Directory") {
+      return yield* fail(
+        provider,
+        operation,
+        "UnsupportedEntry",
+        commandPhase,
+        candidate,
+        `${label} entry is not a directory`
+      );
+    }
+    const resolved = yield* fs.realPath(candidate).pipe(
+      mapPlatform(provider, operation, candidate, commandPhase),
+      Effect.catchIf(
+        (error) => error.reason === "Missing",
+        () => Effect.succeed(null)
+      )
+    );
+    if (resolved === null) return null;
+    if (resolved !== candidate) {
+      return yield* fail(
+        provider,
+        operation,
+        "Aliased",
+        commandPhase,
+        candidate,
+        `${label} path is aliased`
+      );
+    }
+    return candidate;
+  });
 }
 
 interface ResilientConfigReadInput {
