@@ -24,8 +24,8 @@
 - `apps/habitat` is the public CLI package and its explicit self-host composition
   boundary, not an enclosure for downstream product source.
 - `habitat plugins ...` manages external Oclif extensions.
-- Curated agent-plugin lifecycle has no CLI projection until task 12.1 lands
-  its command, manifest, profile, and policy together.
+- `habitat agent plugins ...` projects the curated agent-plugin lifecycle
+  through the private `@habitat-ai/plugin-agent-plugins` topic the app selects.
 - Rawr product apps, web hosts, topics, and profiles belong in Rawr's
   independent repository.
 

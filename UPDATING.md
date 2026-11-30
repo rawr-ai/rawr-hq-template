@@ -32,9 +32,9 @@ custom installer, or cross-repository Git ancestry.
 ## Command Surfaces
 
 - `habitat plugins ...` is operational for external Oclif extensions.
-- Curated agent-plugin lifecycle has no current Habitat CLI projection. Task
-  12.1 must land its command, manifest, profile, and policy together.
-- No Rawr alias or premature `habitat agent plugins ...` route is supported.
+- `habitat agent plugins check|package|status|sync|test|vendors update` is
+  operational for the curated agent-plugin lifecycle.
+- No Rawr alias for either command surface is supported.
 
 See [[docs/process/CROSS_REPO_WORKFLOWS]] for repository boundaries and
 [[docs/process/GRAPHITE]] for Habitat stack operations.

@@ -60,13 +60,14 @@ pair.
 
 - Oclif owns external CLI extension mechanics; Habitat owns the foundational
   Oclif loader, runtime bridges, SDK contracts, generic provider mechanics, and
-  the agent-plugin lifecycle service. Its curated CLI projection lands only
-  when task 12.1 supplies the command, manifest, profile, and policy together.
-  Rawr owns only downstream product topics.
+  the agent-plugin lifecycle service. Rawr owns only downstream product topics.
 - Marketplace owns the closed curated agent-plugin content set and its governance records.
 - External Oclif extensions live only under `habitat plugins`.
-- Curated agent lifecycle currently has no CLI projection in Habitat.
-- Neither a Rawr alias nor a premature `habitat agent plugins` route is admitted.
+- Curated agent-plugin lifecycle belongs to `habitat agent plugins
+  check|package|status|sync|test|vendors update`, projected by the app-selected
+  private `@habitat-ai/plugin-agent-plugins` topic through its one managed
+  service.
+- No Rawr alias for either channel is admitted.
 - App composition is a consumer and never a lifecycle owner.
 
 ## Platform Distribution Ownership
