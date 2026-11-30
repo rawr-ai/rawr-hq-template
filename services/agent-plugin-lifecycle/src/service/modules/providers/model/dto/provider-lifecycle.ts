@@ -1,4 +1,5 @@
 import {
+  MAX_NATIVE_PROVIDER_MCP_SERVERS,
   MAX_NATIVE_PROVIDER_PLUGINS,
   NativeAgentProviderIdSchema,
 } from "@habitat-ai/resource-native-agent-provider";
@@ -17,10 +18,19 @@ import {
 } from "../../../../model/dto/release-identity";
 import { MAX_RELEASE_MEMBERS } from "../../../../model/dto/release-input";
 import { BoundedReadonlyArray, EmptyReadonlyArray } from "../../../../model/dto/structural";
+import {
+  HostMcpServerNameSchema,
+  HostMcpServerUrlSchema,
+  MAX_HOST_MCP_SERVERS,
+} from "./selected-content";
 
 const MAX_TARGETS = 16;
 export const MAX_CONFIRMED_NATIVE_OPERATIONS =
-  MAX_NATIVE_PROVIDER_PLUGINS + 3 * MAX_RELEASE_MEMBERS + 2;
+  MAX_NATIVE_PROVIDER_PLUGINS +
+  MAX_NATIVE_PROVIDER_MCP_SERVERS +
+  3 * MAX_RELEASE_MEMBERS +
+  2 * MAX_HOST_MCP_SERVERS +
+  2;
 /** Maximum public verification facts returned for one Provider target. */
 export const MAX_PROVIDER_FACTS = 4_096;
 /** Maximum public issues returned by one Provider operation or target. */
@@ -111,12 +121,17 @@ export const ProviderIssueCodeSchema = Type.Union([
   Type.Literal("CapabilityMissing"),
   Type.Literal("MarketplaceCollision"),
   Type.Literal("PluginCollision"),
+  Type.Literal("McpServerCollision"),
   Type.Literal("MarketplaceDrift"),
   Type.Literal("PluginMissing"),
   Type.Literal("PluginDisabled"),
   Type.Literal("OmittedPluginPresent"),
   Type.Literal("PluginFileMissing"),
   Type.Literal("PluginFileMismatch"),
+  Type.Literal("McpServerMissing"),
+  Type.Literal("McpServerDrift"),
+  Type.Literal("McpServerDisabled"),
+  Type.Literal("OmittedMcpServerPresent"),
   Type.Literal("NativeObservationFailed"),
   Type.Literal("NativeCommandFailed"),
   Type.Literal("VerificationFailed"),
@@ -164,6 +179,21 @@ export const ConfirmedNativeOperationSchema = Type.Union([
     Type.Object({ kind: Type.Literal("plugin-removed"), selector: PluginSelectorSchema }),
     { additionalProperties: false }
   ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("mcp-added"),
+      name: HostMcpServerNameSchema,
+      url: HostMcpServerUrlSchema,
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("mcp-removed"),
+      name: HostMcpServerNameSchema,
+    }),
+    { additionalProperties: false }
+  ),
 ]);
 
 export const NativeOperationAttemptSchema = ReadonlyObject(
@@ -174,13 +204,16 @@ export const NativeOperationAttemptSchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
+/** Identifies why an MCP server declaration was omitted on an Antigravity target. */
 export const AntigravityOmittedMcpServerReasonSchema = Type.Union([
   Type.Literal("unsupported-transport"),
   Type.Literal("non-remote-https-url"),
   Type.Literal("requires-variables"),
   Type.Literal("invalid-config"),
+  Type.Literal("unsupported-provider"),
 ]);
 
+/** Validates one inline target verification fact returned by status, test, or sync. */
 export const VerificationFactSchema = Type.Union([
   ReadonlyObject(
     Type.Object({
@@ -190,6 +223,8 @@ export const VerificationFactSchema = Type.Union([
         Type.Literal("plugin-enabled"),
         Type.Literal("plugin-file"),
         Type.Literal("plugin-absent"),
+        Type.Literal("mcp-configured"),
+        Type.Literal("mcp-absent"),
       ]),
       subject: Type.String({ minLength: 1, maxLength: 2_048 }),
       detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),

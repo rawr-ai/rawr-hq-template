@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   channelRequest,
   createProviderLifecycleClient,
+  selectedContentWithHostMcp,
   selectedContentWithMcp,
 } from "../support/modules/providers/fixture";
 import { testInvocation, unavailableProviderResources } from "../support/service/client";
@@ -250,6 +251,100 @@ describe("Antigravity real native provider lifecycle integration", () => {
           reason: "non-remote-https-url",
         }),
       ]);
+    });
+  });
+
+  it("converges real Antigravity plugins when package.json declares hostMcpServers and emits non-blocking unsupported-provider mcp-omitted facts", async () => {
+    fixtureRoot = await createOwnedFixtureRoot();
+    const workspaceRoot = path.join(fixtureRoot.path, "content-workspace");
+    const antigravityHome = path.join(fixtureRoot.path, "antigravity-home");
+    const geminiRoot = path.join(antigravityHome, ".gemini");
+    const gitRepoDir = path.join(fixtureRoot.path, "git-marketplace");
+    const gitConfig = path.join(fixtureRoot.path, "gitconfig");
+    const fakeAgyPath = path.join(fixtureRoot.path, "fake-agy");
+
+    await mkdir(workspaceRoot, { recursive: true });
+    await mkdir(geminiRoot, { recursive: true });
+    await writeFile(gitConfig, "", { mode: 0o600 });
+    await writeFile(fakeAgyPath, fakeAgyScript(), { mode: 0o755 });
+    await chmod(fakeAgyPath, 0o755);
+
+    const gitEnv = {
+      GIT_CONFIG_GLOBAL: gitConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ALLOW_PROTOCOL: "file",
+    };
+    execFileSync("git", ["config", "--global", "user.name", "Test"], {
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync("git", ["config", "--global", "user.email", "test@example.invalid"], {
+      env: { ...process.env, ...gitEnv },
+    });
+    execFileSync(
+      "git",
+      ["config", "--global", `url.${pathToFileURL(gitRepoDir).href}.insteadOf`, REPOSITORY_URL],
+      { env: { ...process.env, ...gitEnv } }
+    );
+
+    const nativeProviders = Object.freeze({
+      ...unavailableProviderResources().nativeProviders,
+      antigravity: makeNodeAntigravityNativeAgentProviderResource({ command: fakeAgyPath }),
+    });
+    const content = selectedContentWithHostMcp(
+      ["agent-bus"],
+      {
+        "agent-bus": {
+          hostMcpServers: {
+            "agent-bus": { type: "http", url: "http://127.0.0.1:8096/mcp" },
+          },
+        },
+      },
+      {
+        kind: "git",
+        repositoryUrl: REPOSITORY_URL,
+        revision: "agent-plugins-v1",
+        sparsePaths: [...SPARSE_PATHS],
+      }
+    );
+    const fixture = createProviderLifecycleClient(content, nativeProviders, { workspaceRoot });
+    await commitMarketplaceTreeTag(
+      gitRepoDir,
+      fixture.gitMarketplaceEntries,
+      "agent-plugins-v1",
+      gitEnv
+    );
+
+    const request = {
+      ...channelRequest,
+      locator: {
+        ...channelRequest.locator,
+        workspacePath: workspaceRoot,
+      },
+      targets: [{ provider: "antigravity" as const, home: antigravityHome }],
+    };
+
+    await withEnvironment(gitEnv, async () => {
+      const synced = await fixture.client.providers.sync(request, testInvocation);
+      expect(synced.classification).toBe("Changed");
+      expect(synced.issues).toEqual([]);
+      expect(synced.targets[0]?.operations).toEqual([
+        { kind: "marketplace-added", identity: "rawr-hq" },
+        { kind: "plugin-installed", selector: "agent-bus@rawr-hq" },
+      ]);
+      expect(synced.targets[0]?.facts).toContainEqual({
+        kind: "mcp-omitted",
+        pluginId: "agent-bus",
+        name: "agent-bus",
+        reason: "unsupported-provider",
+        subject: "agent-bus@rawr-hq:agent-bus",
+        detail:
+          "Omitted host MCP server agent-bus (http://127.0.0.1:8096/mcp) on Antigravity (unsupported-provider).",
+      });
+
+      const repeat = await fixture.client.providers.sync(request, testInvocation);
+      expect(repeat.classification).toBe("Converged");
+      expect(repeat.issues).toEqual([]);
+      expect(repeat.targets[0]?.operations).toEqual([]);
     });
   });
 });

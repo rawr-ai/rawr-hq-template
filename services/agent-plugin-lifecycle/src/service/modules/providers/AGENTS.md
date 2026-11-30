@@ -38,9 +38,21 @@
   collection, and target ordering are module policy. A router leaf authors an
   oRPC operation; it is not a destination for detached result helpers.
 - Native-provider sessions supply observation and mutation mechanics; they are
-  not a competing authority.
-- Disposable test convergence never retires unrelated installed content;
-  canonical sync may retire omitted targets according to its declared policy.
+  not a competing authority. Host-scoped loopback HTTP MCP declarations derive
+  solely from curated plugin `package.json` (`rawr.pluginContent.hostMcpServers`)
+  so native plugin loaders never double-register `<pluginRoot>/.mcp.json`;
+  user-scope MCP ownership is converged on `claude` and `codex` through the
+  provider session's `<home>/.habitat-host-mcp-ledger.json` outside plugin
+  directories (rolling back write-ahead entries on failed adds with confirmed
+  absence) and requires live HTTP URL parity
+  (`live.transport === "http" && live.url === ledgerEntry.url`) before any drift
+  replacement or stale/omitted retirement, while unmanaged or user-repointed MCP
+  entries remain preserved untouched (`McpServerCollision`) and `antigravity`
+  targets emit a non-blocking `mcp-omitted` (`unsupported-provider`) fact
+  without blocking plugin convergence.
+- Disposable test convergence never retires unrelated installed content or
+  omitted plugins' MCP entries; canonical sync may retire omitted managed
+  plugins and stale ledger-owned MCP entries according to its declared policy.
 - Disposable tests materialize one complete provider-native marketplace from
   exact Git bytes at one reserved child below the caller's disposable root.
   The child remains stable for that disposable root's lifetime so native

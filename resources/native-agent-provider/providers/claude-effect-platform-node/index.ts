@@ -7,6 +7,7 @@ import type {
   NativeProviderCapabilities,
   NativeProviderInventory,
   NativeProviderMarketplaceObservation,
+  NativeProviderMcpServerObservation,
   NativeProviderPluginFileObservation,
   NativeProviderPluginFiles,
   NativeProviderPluginObservation,
@@ -21,12 +22,17 @@ import {
   decodeProviderJson,
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
+  type NormalizedInventoryOptions,
   requireGitMarketplaceSource,
+  requireInventoryOptions,
   requireMarketplaceIdentityInput,
   requireMarketplaceSource,
   requirePluginFilesReadInput,
   requirePluginSelectorInput,
+  shouldObserveProviderMcpConfig,
 } from "#native-agent-provider-effect-platform-node";
+
+import { addClaudeMcpServer, readClaudeLiveMcpServers, removeClaudeMcpServer } from "./mcp";
 
 const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 const GitHubRepositorySchema = Type.String({
@@ -78,11 +84,15 @@ const CLAUDE_CAPABILITIES = [
   "plugin-disable",
   "plugin-remove",
   "plugin-update",
+  "mcp-list",
+  "mcp-add",
+  "mcp-remove",
 ] satisfies Extract<NativeProviderCapabilities, { provider: "claude" }>["capabilities"];
 
-/** Overrides the ordinary Claude command only for focused provider tests. */
+/** Overrides the ordinary Claude command or resolved host user home only for focused provider tests. */
 export interface ClaudeEffectPlatformNodeProviderOptions {
   readonly command?: string;
+  readonly hostUserHome?: string;
 }
 
 /**
@@ -94,7 +104,9 @@ export function makeClaudeEffectPlatformNodeProvider(
   const command = options.command ?? "claude";
   return Object.freeze({
     acquire: (input: NativeProviderSessionInput) =>
-      acquireEffectPlatformNodeProvider("claude", command, input).pipe(
+      acquireEffectPlatformNodeProvider("claude", command, input, {
+        hostUserHome: options.hostUserHome,
+      }).pipe(
         Effect.map((kernel): ClaudeNativeAgentProviderSession => {
           const probe: ClaudeNativeAgentProviderSession["probe"] = () =>
             kernel.serialized(
@@ -110,9 +122,13 @@ export function makeClaudeEffectPlatformNodeProvider(
               })
             );
 
-          const readInventory = () => claudeInventory(kernel);
-          const inventory: ClaudeNativeAgentProviderSession["inventory"] = () =>
-            kernel.serialized("inventory", readInventory());
+          const inventory: ClaudeNativeAgentProviderSession["inventory"] = (inventoryOptions) =>
+            kernel.serialized(
+              "inventory",
+              requireInventoryOptions("claude", inventoryOptions).pipe(
+                Effect.flatMap((normalized) => claudeInventory(kernel, normalized))
+              )
+            );
 
           return Object.freeze({
             provider: "claude",
@@ -124,9 +140,9 @@ export function makeClaudeEffectPlatformNodeProvider(
                 "plugin-files-read",
                 requirePluginFilesReadInput("claude", "plugin-files-read", request).pipe(
                   Effect.flatMap((validated) =>
-                    readInventory().pipe(
-                      Effect.flatMap((live) =>
-                        selectPluginRoot(live.plugins, validated.selector).pipe(
+                    claudeInstalledPlugins(kernel).pipe(
+                      Effect.flatMap((plugins) =>
+                        selectPluginRoot(plugins, validated.selector).pipe(
                           Effect.flatMap((root) =>
                             Effect.forEach(
                               validated.files,
@@ -214,6 +230,8 @@ export function makeClaudeEffectPlatformNodeProvider(
                   )
                 )
               ),
+            addMcpServer: (request) => addClaudeMcpServer(kernel, request),
+            removeMcpServer: (request) => removeClaudeMcpServer(kernel, request),
           });
         })
       ),
@@ -233,9 +251,9 @@ export function makeNodeClaudeNativeAgentProviderResource(
   });
 }
 
-function claudeInventory(
+function claudeInstalledPlugins(
   kernel: EffectPlatformNodeProviderKernel
-): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
+): Effect.Effect<readonly NativeProviderPluginObservation[], NativeAgentProviderFailure> {
   return Effect.gen(function* () {
     const marketplaceOutput = yield* kernel.run("inventory", [
       "plugin",
@@ -260,11 +278,51 @@ function claudeInventory(
       concurrency: 1,
     });
     const plugins = yield* Effect.forEach(pluginRecord, normalizePlugin, { concurrency: 1 });
-    yield* requireUniqueInventory(marketplaces, plugins);
+    yield* requireUniqueInventory(marketplaces, plugins, []);
+    return Object.freeze([...plugins].sort(bySelector));
+  });
+}
+
+function claudeInventory(
+  kernel: EffectPlatformNodeProviderKernel,
+  options: NormalizedInventoryOptions
+): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const marketplaceOutput = yield* kernel.run("inventory", [
+      "plugin",
+      "marketplace",
+      "list",
+      "--json",
+    ]);
+    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    const managedMcpServers = yield* kernel.readManagedMcpLedger("inventory");
+    const shouldReadClaudeJson = shouldObserveProviderMcpConfig(options, managedMcpServers);
+    const mcpServers = shouldReadClaudeJson
+      ? yield* readClaudeLiveMcpServers(kernel, "inventory", "not-started")
+      : Object.freeze([]);
+    const marketplaceRecord = yield* decodeProviderJson(
+      "claude",
+      "inventory",
+      ClaudeMarketplaceListSchema,
+      marketplaceOutput.stdout
+    );
+    const pluginRecord = yield* decodeProviderJson(
+      "claude",
+      "inventory",
+      ClaudePluginListSchema,
+      pluginOutput.stdout
+    );
+    const marketplaces = yield* Effect.forEach(marketplaceRecord, normalizeMarketplace, {
+      concurrency: 1,
+    });
+    const plugins = yield* Effect.forEach(pluginRecord, normalizePlugin, { concurrency: 1 });
+    yield* requireUniqueInventory(marketplaces, plugins, mcpServers);
     const normalized = Object.freeze({
       provider: "claude",
       marketplaces: [...marketplaces].sort(byIdentity),
       plugins: [...plugins].sort(bySelector),
+      mcpServers: [...mcpServers].sort(byMcpName),
+      managedMcpServers,
     });
     return Value.Check(NativeProviderInventorySchema, normalized)
       ? normalized
@@ -378,10 +436,12 @@ function normalizePlugin(
 
 function requireUniqueInventory(
   marketplaces: readonly NativeProviderMarketplaceObservation[],
-  plugins: readonly NativeProviderPluginObservation[]
+  plugins: readonly NativeProviderPluginObservation[],
+  mcpServers: readonly NativeProviderMcpServerObservation[]
 ): Effect.Effect<void, NativeAgentProviderFailure> {
   return new Set(marketplaces.map((entry) => entry.identity)).size === marketplaces.length &&
-    new Set(plugins.map((entry) => entry.selector)).size === plugins.length
+    new Set(plugins.map((entry) => entry.selector)).size === plugins.length &&
+    new Set(mcpServers.map((entry) => entry.name)).size === mcpServers.length
     ? Effect.void
     : Effect.fail(
         providerFailure(
@@ -499,6 +559,13 @@ function bySelector(
   right: NativeProviderPluginObservation
 ): number {
   return compareText(left.selector, right.selector);
+}
+
+function byMcpName(
+  left: NativeProviderMcpServerObservation,
+  right: NativeProviderMcpServerObservation
+): number {
+  return compareText(left.name, right.name);
 }
 
 function compareText(left: string, right: string): number {

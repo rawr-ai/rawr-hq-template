@@ -12,10 +12,13 @@
     "antigravity-projection.ts",
     "contract.ts",
     "runtime.ts",
+    "providers/host-mcp-ledger.ts",
     "providers/effect-platform-node-shared.ts",
     "providers/codex-effect-platform-node/index.ts",
+    "providers/codex-effect-platform-node/mcp.ts",
     "providers/codex-effect-platform-node/runtime.ts",
     "providers/claude-effect-platform-node/index.ts",
+    "providers/claude-effect-platform-node/mcp.ts",
     "providers/claude-effect-platform-node/runtime.ts",
     "providers/antigravity-effect-platform-node/index.ts",
     "providers/antigravity-effect-platform-node/ledger.ts",
@@ -68,6 +71,7 @@
     "@habitat-ai/sdk": "workspace:*",
     "@effect/platform-node": "4.1.4",
     "effect": "4.1.4",
+    "smol-toml": "1.7.0",
     "typebox": "1.3.8"
   },
   "devDependencies": {

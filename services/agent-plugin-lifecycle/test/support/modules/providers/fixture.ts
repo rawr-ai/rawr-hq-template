@@ -12,9 +12,12 @@ import type {
   CodexNativeAgentProviderSession,
   NativeAgentProviderFailure,
   NativeAgentProviderResources,
+  NativeManagedMcpServerRecord,
   NativeMarketplaceSource,
   NativeProviderCapabilities,
   NativeProviderInventory,
+  NativeProviderInventoryOptions,
+  NativeProviderMcpServerObservation,
   NativeProviderPluginFiles,
   NativeProviderPluginFilesReadInput,
   NativeProviderPluginObservation,
@@ -68,6 +71,7 @@ import type {
   ProviderTestRequest,
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import type { SelectedContent } from "../../../../src/service/modules/providers/model/dto/selected-content";
+import { extractPluginHostMcpServers } from "../../../../src/service/modules/providers/model/policy/selected-content";
 import {
   createLifecycleTestClient,
   unavailableContentWorkspace,
@@ -153,6 +157,16 @@ export function selectedContentWithExecutableScript(
   return buildSelectedContent(pluginIds, {}, source, selectionKind, pluginIds[0]);
 }
 
+export interface HostMcpFixturePluginConfig {
+  readonly hostMcpServers?: unknown;
+  readonly packageJson?: unknown;
+  readonly rawPackageText?: string;
+  readonly mcpJson?: unknown;
+  readonly rawMcpText?: string;
+  readonly claudePluginJson?: unknown;
+  readonly codexPluginJson?: unknown;
+}
+
 export function selectedContentWithAliases(
   pluginIds: readonly string[],
   aliasesByPlugin: Readonly<Record<string, readonly string[]>>,
@@ -178,7 +192,27 @@ export function selectedContentWithMcp(
   },
   selectionKind: SelectedContent["selectionKind"] = "complete-set"
 ): SelectedContent {
-  return buildSelectedContent(pluginIds, {}, source, selectionKind, undefined, mcpServersByPlugin);
+  const mcpByPlugin: Record<string, HostMcpFixturePluginConfig> = {};
+  for (const [pluginId, mcpServers] of Object.entries(mcpServersByPlugin)) {
+    mcpByPlugin[pluginId] = {
+      rawMcpText: `${JSON.stringify({ mcpServers }, null, 2)}\n`,
+    };
+  }
+  return buildSelectedContent(pluginIds, {}, source, selectionKind, undefined, mcpByPlugin);
+}
+
+export function selectedContentWithHostMcp(
+  pluginIds: readonly string[],
+  mcpByPlugin: Readonly<Record<string, HostMcpFixturePluginConfig>>,
+  source: NativeMarketplaceSource = {
+    kind: "git",
+    repositoryUrl: REPOSITORY_URL,
+    revision: NATIVE_SOURCE_REVISION,
+    sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"],
+  },
+  selectionKind: SelectedContent["selectionKind"] = "complete-set"
+): SelectedContent {
+  return buildSelectedContent(pluginIds, {}, source, selectionKind, undefined, mcpByPlugin);
 }
 
 function buildSelectedContent(
@@ -187,16 +221,18 @@ function buildSelectedContent(
   source: NativeMarketplaceSource,
   selectionKind: SelectedContent["selectionKind"],
   executableScriptPlugin?: string,
-  mcpServersByPlugin: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {}
+  mcpByPlugin: Readonly<Record<string, HostMcpFixturePluginConfig>> = {}
 ): SelectedContent {
   const repositoryUrl = source.kind === "git" ? source.repositoryUrl : null;
+  const customBytesByPluginPath = new Map<string, Uint8Array>();
   const members = pluginNames.map((pluginName) =>
     member(
       pluginName,
       aliasesByPlugin[pluginName] ?? [],
       pluginName === executableScriptPlugin,
       repositoryUrl,
-      mcpServersByPlugin[pluginName]
+      mcpByPlugin[pluginName],
+      customBytesByPluginPath
     )
   );
   const payloads = members.map((entry) => {
@@ -207,6 +243,7 @@ function buildSelectedContent(
           mode: manifestEntry.mode,
           bytes:
             memberRawBytes.get(entry)?.get(manifestEntry.path) ??
+            customBytesByPluginPath.get(`${entry.pluginId}\u0000${manifestEntry.path}`) ??
             expectedBytes(entry.pluginId, manifestEntry.path),
         }))
       )
@@ -256,6 +293,25 @@ function buildSelectedContent(
     )
   );
   const releaseSet = requireParsed(createAgentPluginReleaseSet({ releaseInput, releases }));
+  const hostMcpServers = members
+    .flatMap((entry) => {
+      const extracted = extractPluginHostMcpServers({
+        pluginId: entry.pluginId,
+        packageJsonBytes: customBytesByPluginPath.get(`${entry.pluginId}\u0000package.json`),
+        claudeManifestBytes:
+          customBytesByPluginPath.get(`${entry.pluginId}\u0000.claude-plugin/plugin.json`) ??
+          expectedBytes(entry.pluginId, ".claude-plugin/plugin.json"),
+        codexManifestBytes:
+          customBytesByPluginPath.get(`${entry.pluginId}\u0000.codex-plugin/plugin.json`) ??
+          expectedBytes(entry.pluginId, ".codex-plugin/plugin.json"),
+        mcpConfigBytes: customBytesByPluginPath.get(`${entry.pluginId}\u0000.mcp.json`),
+      });
+      return extracted.ok ? extracted.servers : [];
+    })
+    .sort(
+      (left, right) =>
+        compareText(left.name, right.name) || compareText(left.ownerPluginId, right.ownerPluginId)
+    );
   const common = Object.freeze({
     contentAuthority: CONTENT_AUTHORITY,
     repositoryIdentity: REPOSITORY_IDENTITY,
@@ -284,6 +340,7 @@ function buildSelectedContent(
         });
       })
     ),
+    hostMcpServers: Object.freeze(hostMcpServers),
   });
   const content: SelectedContent =
     selectionKind === "targeted"
@@ -295,7 +352,13 @@ function buildSelectedContent(
         });
   workspaceFixtures.set(
     content,
-    createProviderWorkspaceFixture(content, releaseInput, payloads, members)
+    createProviderWorkspaceFixture(
+      content,
+      releaseInput,
+      payloads,
+      members,
+      customBytesByPluginPath
+    )
   );
   return content;
 }
@@ -305,30 +368,71 @@ export function member(
   aliases: readonly string[] = [],
   includeExecutableScript = false,
   repositoryUrl: string | null = REPOSITORY_URL,
-  mcpServers?: Readonly<Record<string, unknown>>
+  mcpConfig?: HostMcpFixturePluginConfig,
+  customBytesByPluginPath?: Map<string, Uint8Array>
 ) {
   const pluginId = requirePluginId(pluginName);
-  const codexManifest = encoder.encode(`{"name":"${pluginId}","provider":"codex"}\n`);
-  const claudeManifest = encoder.encode(`{"name":"${pluginId}","provider":"claude"}\n`);
+  const codexManifest =
+    mcpConfig?.codexPluginJson !== undefined
+      ? encoder.encode(`${JSON.stringify(mcpConfig.codexPluginJson)}\n`)
+      : encoder.encode(`{"name":"${pluginId}","provider":"codex"}\n`);
+  const claudeManifest =
+    mcpConfig?.claudePluginJson !== undefined
+      ? encoder.encode(`${JSON.stringify(mcpConfig.claudePluginJson)}\n`)
+      : encoder.encode(`{"name":"${pluginId}","provider":"claude"}\n`);
+  const packageBytes =
+    mcpConfig?.rawPackageText !== undefined
+      ? encoder.encode(mcpConfig.rawPackageText)
+      : mcpConfig?.packageJson !== undefined
+        ? encoder.encode(`${JSON.stringify(mcpConfig.packageJson)}\n`)
+        : mcpConfig?.hostMcpServers !== undefined
+          ? encoder.encode(
+              `${JSON.stringify({
+                name: `@rawr-hq/plugin-${pluginId}`,
+                version: "0.0.0",
+                rawr: {
+                  kind: "agent",
+                  pluginContent: {
+                    version: 1,
+                    hostMcpServers: mcpConfig.hostMcpServers,
+                  },
+                  capability: pluginId,
+                },
+              })}\n`
+            )
+          : undefined;
+  const mcpBytes =
+    mcpConfig?.rawMcpText !== undefined
+      ? encoder.encode(mcpConfig.rawMcpText)
+      : mcpConfig?.mcpJson !== undefined
+        ? encoder.encode(`${JSON.stringify(mcpConfig.mcpJson)}\n`)
+        : undefined;
+  if (customBytesByPluginPath !== undefined) {
+    customBytesByPluginPath.set(`${pluginId}\u0000.claude-plugin/plugin.json`, claudeManifest);
+    customBytesByPluginPath.set(`${pluginId}\u0000.codex-plugin/plugin.json`, codexManifest);
+    if (packageBytes !== undefined) {
+      customBytesByPluginPath.set(`${pluginId}\u0000package.json`, packageBytes);
+    }
+    if (mcpBytes !== undefined) {
+      customBytesByPluginPath.set(`${pluginId}\u0000.mcp.json`, mcpBytes);
+    }
+  }
   const skill = encoder.encode(`# ${pluginId}\n`);
   const reference = encoder.encode(`Reference for ${pluginId}\n`);
   const setupScript = encoder.encode("#!/bin/sh\nset -eu\n");
   const executableEntries = includeExecutableScript
     ? [{ path: "scripts/setup.sh", mode: 0o755 as const, bytes: setupScript }]
     : [];
+  const packageEntries =
+    packageBytes !== undefined
+      ? [{ path: "package.json", mode: 0o644 as const, bytes: packageBytes }]
+      : [];
   const mcpEntries =
-    mcpServers === undefined
-      ? []
-      : [
-          {
-            path: ".mcp.json",
-            mode: 0o644 as const,
-            bytes: encoder.encode(`${JSON.stringify({ mcpServers }, null, 2)}\n`),
-          },
-        ];
+    mcpBytes !== undefined ? [{ path: ".mcp.json", mode: 0o644 as const, bytes: mcpBytes }] : [];
   const rawEntries = [
     { path: ".claude-plugin/plugin.json", mode: 0o644 as const, bytes: claudeManifest },
     { path: ".codex-plugin/plugin.json", mode: 0o644 as const, bytes: codexManifest },
+    ...packageEntries,
     ...mcpEntries,
     { path: `skills/${pluginId}/SKILL.md`, mode: 0o644 as const, bytes: skill },
     {
@@ -473,13 +577,15 @@ interface ProviderWorkspaceFixture {
   readonly treeEntries: readonly ContentTreeEntry[];
   readonly bytesByBlob: ReadonlyMap<string, Uint8Array>;
   readonly marketplaceEntries: readonly DisposableContentTreeEntry[];
+  readonly customBytesByPluginPath: ReadonlyMap<string, Uint8Array>;
 }
 
 function createProviderWorkspaceFixture(
   content: SelectedContent,
   releaseInput: Parameters<typeof canonicalSerializeAgentPluginReleaseInput>[0],
   payloads: readonly Readonly<{ pluginId: PluginId; payload: AgentPluginPayload }>[],
-  members: readonly ReturnType<typeof member>[]
+  members: readonly ReturnType<typeof member>[],
+  customBytesByPluginPath: ReadonlyMap<string, Uint8Array> = new Map()
 ): ProviderWorkspaceFixture {
   const bytesByPath = new Map<string, Uint8Array>();
   const modeByPath = new Map<string, DisposableContentTreeEntry["mode"]>();
@@ -577,6 +683,7 @@ function createProviderWorkspaceFixture(
     treeEntries: Object.freeze(treeEntries),
     bytesByBlob,
     marketplaceEntries: Object.freeze(marketplaceEntries),
+    customBytesByPluginPath,
   });
 }
 
@@ -755,6 +862,9 @@ interface FakeNativeSessionInput {
   readonly disabled?: readonly string[];
   readonly omitted?: readonly string[];
   readonly staleFiles?: readonly string[];
+  readonly mcpServers?: readonly NativeProviderMcpServerObservation[];
+  readonly managedMcpServers?: readonly NativeManagedMcpServerRecord[];
+  readonly cascadeRemovePluginsOnMarketplaceRemove?: boolean;
   readonly probeOverride?: () => Effect.Effect<
     NativeProviderCapabilities,
     NativeAgentProviderFailure
@@ -767,16 +877,23 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   readonly provider: Provider;
   readonly home: string;
   readonly calls: string[] = [];
+  readonly inventoryOptionsCalls: Array<NativeProviderInventoryOptions | undefined> = [];
   readonly fileReadRequests: NativeProviderPluginFilesReadInput[] = [];
   inventoryFailureCount = 0;
   inventoryFailureAfterInstall = false;
   inventoryFailureAfterMarketplaceRemove = false;
-  installFailure: "before" | "after" | null = null;
+  inventoryFailureAfterMcpAdd = false;
+  inventoryFailureAfterMcpRemove = false;
+  installFailure: "before" | "command-failed" | "after" | null = null;
   marketplaceAddFailure: "before" | "after" | null = null;
   marketplaceRemoveFailure: "before" | "after" | null = null;
+  mcpAddFailure: "before" | "command-failed" | "after" | null = null;
+  mcpRemoveFailure: "before" | "command-failed" | "after" | null = null;
+  cascadeRemovePluginsOnMarketplaceRemove = false;
   malformedCapabilities = false;
   malformedFileBatch = false;
   malformedInventory = false;
+  mcpConfigFailure = false;
   probeFailure = false;
   installBadFiles = false;
   protected inventoryValue: NativeProviderInventory;
@@ -805,6 +922,8 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     this.probeOverride = input.probeOverride;
     this.onMutation = input.onMutation;
     this.onInventory = input.onInventory;
+    this.cascadeRemovePluginsOnMarketplaceRemove =
+      input.cascadeRemovePluginsOnMarketplaceRemove ?? false;
     const marketplaces =
       input.marketplace === "absent"
         ? []
@@ -814,10 +933,18 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     const plugins = [...installed, ...omitted]
       .map((name) => plugin(name, this.provider, !(input.disabled ?? []).includes(name)))
       .sort((left, right) => compareText(left.selector, right.selector));
+    const mcpServers = [...(input.mcpServers ?? [])].sort((left, right) =>
+      compareText(left.name, right.name)
+    );
+    const managedMcpServers = [...(input.managedMcpServers ?? [])]
+      .map((entry) => Object.freeze({ ...entry }))
+      .sort((left, right) => compareText(left.name, right.name));
     this.inventoryValue = {
       provider: this.provider,
       marketplaces,
       plugins,
+      mcpServers,
+      managedMcpServers,
     };
     for (const name of installed) {
       const selected = input.content.members.find((entry) => entry.pluginId === name);
@@ -857,6 +984,9 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
               "plugin-list",
               "plugin-install",
               "plugin-remove",
+              "mcp-list",
+              "mcp-add",
+              "mcp-remove",
             ],
           } satisfies NativeProviderCapabilities)
         : this.provider === "antigravity"
@@ -890,6 +1020,9 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
                 "plugin-disable",
                 "plugin-remove",
                 "plugin-update",
+                "mcp-list",
+                "mcp-add",
+                "mcp-remove",
               ],
             } satisfies NativeProviderCapabilities);
     if (this.malformedCapabilities) {
@@ -898,10 +1031,13 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     return Effect.succeed(capabilities);
   }
 
-  inventory(): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
+  inventory(
+    options?: NativeProviderInventoryOptions
+  ): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
     return Effect.suspend(() => {
       this.onInventory?.();
       this.calls.push("inventory");
+      this.inventoryOptionsCalls.push(options);
       if (this.inventoryFailureCount > 0) {
         this.inventoryFailureCount -= 1;
         return Effect.fail(
@@ -911,7 +1047,8 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       if (this.malformedInventory) {
         Reflect.deleteProperty(this.inventoryValue, "provider");
       }
-      if (this.provider === "antigravity" && !this.malformedInventory) {
+      if (this.provider === "antigravity") {
+        if (this.malformedInventory) return Effect.succeed(this.inventoryValue);
         const reconciledPlugins = this.inventoryValue.plugins
           .map((entry) => {
             if (
@@ -946,9 +1083,31 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         return Effect.succeed({
           ...this.inventoryValue,
           plugins: reconciledPlugins,
+          mcpServers: [],
+          managedMcpServers: [],
         });
       }
-      return Effect.succeed(this.inventoryValue);
+      const observeMcp =
+        (options?.observeMcpServers ?? true) ||
+        (options?.relevantOwnerPluginIds === undefined
+          ? this.inventoryValue.managedMcpServers.length > 0
+          : this.inventoryValue.managedMcpServers.some((entry) =>
+              options.relevantOwnerPluginIds!.includes(entry.ownerPluginId)
+            ));
+      if (observeMcp && this.mcpConfigFailure) {
+        return Effect.fail(
+          failure(
+            this.provider,
+            "inventory",
+            "not-started",
+            "fixture MCP config failure",
+            "InvalidJson"
+          )
+        );
+      }
+      return Effect.succeed(
+        observeMcp ? this.inventoryValue : { ...this.inventoryValue, mcpServers: [] }
+      );
     });
   }
 
@@ -1036,7 +1195,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     });
   }
 
-  removeMarketplace() {
+  removeMarketplace(input: Readonly<{ identity: string }>) {
     return Effect.suspend(() => {
       this.onMutation?.();
       this.calls.push("mutate:marketplace-remove");
@@ -1045,7 +1204,24 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
           failure(this.provider, "marketplace-remove", "not-started", "fixture removal refusal")
         );
       }
-      this.inventoryValue = { ...this.inventoryValue, marketplaces: [] };
+      const remainingPlugins = this.cascadeRemovePluginsOnMarketplaceRemove
+        ? this.inventoryValue.plugins.filter(
+            (entry) => entry.marketplaceIdentity !== input.identity
+          )
+        : this.inventoryValue.plugins;
+      if (this.cascadeRemovePluginsOnMarketplaceRemove) {
+        for (const removed of this.inventoryValue.plugins) {
+          if (removed.marketplaceIdentity !== input.identity) continue;
+          for (const key of [...this.files.keys()]) {
+            if (key.startsWith(`${removed.selector}\u0000`)) this.files.delete(key);
+          }
+        }
+      }
+      this.inventoryValue = {
+        ...this.inventoryValue,
+        marketplaces: [],
+        plugins: remainingPlugins,
+      };
       if (this.inventoryFailureAfterMarketplaceRemove) {
         this.inventoryFailureAfterMarketplaceRemove = false;
         this.inventoryFailureCount += 1;
@@ -1076,6 +1252,12 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       if (this.installFailure === "before") {
         return Effect.fail(
           failure(this.provider, "plugin-install", "not-started", "fixture install refusal")
+        );
+      }
+      if (this.installFailure === "command-failed") {
+        this.installFailure = null;
+        return Effect.fail(
+          failure(this.provider, "plugin-install", "command-returned", "fixture install failure")
         );
       }
       const name = input.selector.slice(0, input.selector.indexOf("@"));
@@ -1133,6 +1315,200 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         commandPhase: "command-returned" as const,
       };
     });
+  }
+
+  addMcpServer(input: Readonly<{ name: string; url: string; ownerPluginId: string }>) {
+    return Effect.suspend(() => {
+      this.onMutation?.();
+      this.calls.push(`mutate:mcp-add:${input.name}:${input.url}:${input.ownerPluginId}`);
+      const previousLedger = [...this.inventoryValue.managedMcpServers];
+      const previousEntry = previousLedger.find((entry) => entry.name === input.name);
+      const existingLive = this.inventoryValue.mcpServers.find(
+        (entry) => entry.name === input.name
+      );
+      if (
+        existingLive !== undefined &&
+        (previousEntry === undefined ||
+          existingLive.transport !== "http" ||
+          existingLive.url !== previousEntry.url)
+      ) {
+        return Effect.fail(
+          failure(
+            this.provider,
+            "mcp-add",
+            "not-started",
+            `Refusing to overwrite unmanaged MCP server ${input.name}`,
+            "InvalidInput"
+          )
+        );
+      }
+      this.upsertManagedMcpServer({
+        name: input.name,
+        url: input.url,
+        ownerPluginId: input.ownerPluginId,
+      });
+      if (this.mcpAddFailure === "before") {
+        this.mcpAddFailure = null;
+        this.inventoryValue = { ...this.inventoryValue, managedMcpServers: previousLedger };
+        return Effect.fail(
+          failure(this.provider, "mcp-add", "not-started", "fixture mcp-add refusal")
+        );
+      }
+      if (this.mcpAddFailure === "command-failed") {
+        this.mcpAddFailure = null;
+        if (this.inventoryFailureAfterMcpAdd) {
+          this.inventoryFailureAfterMcpAdd = false;
+          this.inventoryFailureCount += 1;
+        } else {
+          this.inventoryValue = { ...this.inventoryValue, managedMcpServers: previousLedger };
+        }
+        return Effect.fail(
+          failure(this.provider, "mcp-add", "command-returned", "fixture mcp-add command failure")
+        );
+      }
+      if (
+        this.provider === "claude" &&
+        this.inventoryValue.mcpServers.some((entry) => entry.name === input.name)
+      ) {
+        this.inventoryValue = { ...this.inventoryValue, managedMcpServers: previousLedger };
+        return Effect.fail(
+          failure(
+            this.provider,
+            "mcp-add",
+            "command-returned",
+            `MCP server ${input.name} already exists in user config`
+          )
+        );
+      }
+      this.upsertMcpServer({
+        name: input.name,
+        transport: "http",
+        url: input.url,
+        enabled: this.provider === "codex" ? true : null,
+      });
+      if (this.inventoryFailureAfterMcpAdd) {
+        this.inventoryFailureAfterMcpAdd = false;
+        this.inventoryFailureCount += 1;
+      }
+      if (this.mcpAddFailure === "after") {
+        this.mcpAddFailure = null;
+        return Effect.fail(
+          failure(this.provider, "mcp-add", "command-returned", "fixture mcp-add uncertainty")
+        );
+      }
+      return Effect.succeed({
+        provider: this.provider,
+        operation: "mcp-add" as const,
+        commandPhase: "command-returned" as const,
+      });
+    });
+  }
+
+  removeMcpServer(input: Readonly<{ name: string }>) {
+    return Effect.suspend(() => {
+      this.onMutation?.();
+      this.calls.push(`mutate:mcp-remove:${input.name}`);
+      const liveEntry = this.inventoryValue.mcpServers.find((entry) => entry.name === input.name);
+      const ledgerEntry = this.inventoryValue.managedMcpServers.find(
+        (entry) => entry.name === input.name
+      );
+      if (liveEntry === undefined) {
+        if (this.mcpRemoveFailure === "before") {
+          this.mcpRemoveFailure = null;
+          return Effect.fail(
+            failure(this.provider, "mcp-remove", "not-started", "fixture mcp-remove refusal")
+          );
+        }
+        this.inventoryValue = {
+          ...this.inventoryValue,
+          managedMcpServers: this.inventoryValue.managedMcpServers.filter(
+            (entry) => entry.name !== input.name
+          ),
+        };
+        return Effect.succeed({
+          provider: this.provider,
+          operation: "mcp-remove" as const,
+          commandPhase: "command-returned" as const,
+        });
+      }
+      if (
+        ledgerEntry === undefined ||
+        liveEntry.transport !== "http" ||
+        liveEntry.url !== ledgerEntry.url
+      ) {
+        return Effect.fail(
+          failure(
+            this.provider,
+            "mcp-remove",
+            "not-started",
+            `Refusing to remove unmanaged MCP server ${input.name}`,
+            "InvalidInput"
+          )
+        );
+      }
+      if (this.mcpRemoveFailure === "before") {
+        this.mcpRemoveFailure = null;
+        return Effect.fail(
+          failure(this.provider, "mcp-remove", "not-started", "fixture mcp-remove refusal")
+        );
+      }
+      if (this.mcpRemoveFailure === "command-failed") {
+        this.mcpRemoveFailure = null;
+        if (this.inventoryFailureAfterMcpRemove) {
+          this.inventoryFailureAfterMcpRemove = false;
+          this.inventoryFailureCount += 1;
+        }
+        return Effect.fail(
+          failure(
+            this.provider,
+            "mcp-remove",
+            "command-returned",
+            "fixture mcp-remove command failure"
+          )
+        );
+      }
+      this.inventoryValue = {
+        ...this.inventoryValue,
+        mcpServers: this.inventoryValue.mcpServers.filter((entry) => entry.name !== input.name),
+      };
+      if (this.inventoryFailureAfterMcpRemove) {
+        this.inventoryFailureAfterMcpRemove = false;
+        this.inventoryFailureCount += 1;
+      }
+      if (this.mcpRemoveFailure === "after") {
+        this.mcpRemoveFailure = null;
+        return Effect.fail(
+          failure(this.provider, "mcp-remove", "command-returned", "fixture mcp-remove uncertainty")
+        );
+      }
+      this.inventoryValue = {
+        ...this.inventoryValue,
+        managedMcpServers: this.inventoryValue.managedMcpServers.filter(
+          (entry) => entry.name !== input.name
+        ),
+      };
+      return Effect.succeed({
+        provider: this.provider,
+        operation: "mcp-remove" as const,
+        commandPhase: "command-returned" as const,
+      });
+    });
+  }
+
+  mcpServers(): readonly NativeProviderMcpServerObservation[] {
+    return this.inventoryValue.mcpServers;
+  }
+
+  managedMcpServers(): readonly NativeManagedMcpServerRecord[] {
+    return this.inventoryValue.managedMcpServers;
+  }
+
+  setMcpServer(entry: NativeProviderMcpServerObservation): void {
+    this.upsertMcpServer(entry);
+  }
+
+  setManagedMcpServer(entry: NativeManagedMcpServerRecord): void {
+    this.upsertManagedMcpServer(entry);
   }
 
   mutationCalls(): readonly string[] {
@@ -1225,6 +1601,26 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     return hash.digest("hex");
   }
 
+  protected upsertMcpServer(next: NativeProviderMcpServerObservation): void {
+    this.inventoryValue = {
+      ...this.inventoryValue,
+      mcpServers: [
+        ...this.inventoryValue.mcpServers.filter((entry) => entry.name !== next.name),
+        Object.freeze(next),
+      ].sort((left, right) => compareText(left.name, right.name)),
+    };
+  }
+
+  protected upsertManagedMcpServer(next: NativeManagedMcpServerRecord): void {
+    this.inventoryValue = {
+      ...this.inventoryValue,
+      managedMcpServers: [
+        ...this.inventoryValue.managedMcpServers.filter((entry) => entry.name !== next.name),
+        Object.freeze({ ...next }),
+      ].sort((left, right) => compareText(left.name, right.name)),
+    };
+  }
+
   private writeSelectedFiles(selected: SelectedContent["members"][number], stale: boolean): void {
     const selector = `${selected.pluginId}@rawr-hq`;
     if (this.provider === "antigravity") {
@@ -1240,7 +1636,11 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
           bytes:
             workspaceFixture?.marketplaceEntries.find(
               (candidate) => candidate.path === `plugins/agents/${selected.pluginId}/${entry.path}`
-            )?.bytes ?? expectedBytes(selected.pluginId, entry.path),
+            )?.bytes ??
+            workspaceFixture?.customBytesByPluginPath.get(
+              `${selected.pluginId}\u0000${entry.path}`
+            ) ??
+            expectedBytes(selected.pluginId, entry.path),
         })),
         repositoryUrl,
       });
@@ -1275,7 +1675,11 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         ? encoder.encode("stale\n")
         : (workspaceFixture?.marketplaceEntries.find(
             (candidate) => candidate.path === `plugins/agents/${selected.pluginId}/${entry.path}`
-          )?.bytes ?? expectedBytes(selected.pluginId, entry.path));
+          )?.bytes ??
+          workspaceFixture?.customBytesByPluginPath.get(
+            `${selected.pluginId}\u0000${entry.path}`
+          ) ??
+          expectedBytes(selected.pluginId, entry.path));
       this.files.set(`${selector}\u0000${entry.path}`, bytes);
       this.fileModes.set(`${selector}\u0000${entry.path}`, entry.mode);
     }
@@ -1341,6 +1745,38 @@ class FakeAntigravityNativeSession
       });
     });
   }
+
+  override addMcpServer(input: Readonly<{ name: string; url: string; ownerPluginId: string }>) {
+    return Effect.suspend(() => {
+      this.onMutation?.();
+      this.calls.push(`mutate:mcp-add:${input.name}:${input.url}:${input.ownerPluginId}`);
+      return Effect.fail(
+        failure(
+          "antigravity",
+          "mcp-add",
+          "not-started",
+          "Host MCP server convergence is not yet supported on Antigravity",
+          "InvalidInput"
+        )
+      );
+    });
+  }
+
+  override removeMcpServer(input: Readonly<{ name: string }>) {
+    return Effect.suspend(() => {
+      this.onMutation?.();
+      this.calls.push(`mutate:mcp-remove:${input.name}`);
+      return Effect.fail(
+        failure(
+          "antigravity",
+          "mcp-remove",
+          "not-started",
+          "Host MCP server convergence is not yet supported on Antigravity",
+          "InvalidInput"
+        )
+      );
+    });
+  }
 }
 
 type FakeNativeSession =
@@ -1372,7 +1808,8 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
 
   constructor(
     sessions: readonly FakeNativeSession[],
-    onAcquire?: (target: ProviderTarget) => void
+    onAcquire?: (target: ProviderTarget) => void,
+    options?: Readonly<{ hostUserHome?: string }>
   ) {
     const codexSessions: FakeCodexNativeSession[] = [];
     const claudeSessions: FakeClaudeNativeSession[] = [];
@@ -1391,11 +1828,22 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
       }
     }
     this.codex = Object.freeze({
-      acquire: ({ home }: Readonly<{ home: string }>) =>
+      acquire: ({ home, disposableRoot }: Readonly<{ home: string; disposableRoot?: string }>) =>
         Effect.suspend(() => {
           const key = `codex:${home}`;
           this.acquisitionCalls.push(key);
           onAcquire?.({ provider: "codex", home });
+          if (disposableRoot !== undefined && !home.startsWith(`${disposableRoot}/`)) {
+            return Effect.fail(
+              failure(
+                "codex",
+                "acquire",
+                "not-started",
+                "OutsideDisposableRoot: Provider home escaped the explicit disposable root",
+                "InvalidInput"
+              )
+            );
+          }
           return acquireFakeSession(
             "codex",
             codexSessions,
@@ -1405,11 +1853,30 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
         }),
     });
     this.claude = Object.freeze({
-      acquire: ({ home }: Readonly<{ home: string }>) =>
+      acquire: ({ home, disposableRoot }: Readonly<{ home: string; disposableRoot?: string }>) =>
         Effect.suspend(() => {
           const key = `claude:${home}`;
           this.acquisitionCalls.push(key);
           onAcquire?.({ provider: "claude", home });
+          const isDefaultClaudeSubdir =
+            options?.hostUserHome !== undefined &&
+            home === `${options.hostUserHome}/.claude` &&
+            process.env.CLAUDE_CONFIG_DIR !== home;
+          if (
+            disposableRoot !== undefined &&
+            (!home.startsWith(`${disposableRoot}/`) ||
+              (isDefaultClaudeSubdir && !options.hostUserHome!.startsWith(`${disposableRoot}/`)))
+          ) {
+            return Effect.fail(
+              failure(
+                "claude",
+                "acquire",
+                "not-started",
+                "OutsideDisposableRoot: Claude .claude home resolves its user config outside an isolated disposable child home",
+                "InvalidInput"
+              )
+            );
+          }
           return acquireFakeSession(
             "claude",
             claudeSessions,
@@ -1419,11 +1886,32 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
         }),
     });
     this.antigravity = Object.freeze({
-      acquire: ({ home }: Readonly<{ home: string }>) =>
+      acquire: ({ home, disposableRoot }: Readonly<{ home: string; disposableRoot?: string }>) =>
         Effect.suspend(() => {
           const key = `antigravity:${home}`;
           this.acquisitionCalls.push(key);
           onAcquire?.({ provider: "antigravity", home });
+          if (disposableRoot !== undefined) {
+            const isGemini = home.endsWith("/.gemini");
+            const geminiRoot = isGemini ? home : `${home}/.gemini`;
+            const agyProcessHome = isGemini ? home.slice(0, -".gemini".length - 1) || "/" : home;
+            if (
+              !home.startsWith(`${disposableRoot}/`) ||
+              !geminiRoot.startsWith(`${disposableRoot}/`) ||
+              (agyProcessHome !== disposableRoot &&
+                !agyProcessHome.startsWith(`${disposableRoot}/`))
+            ) {
+              return Effect.fail(
+                failure(
+                  "antigravity",
+                  "acquire",
+                  "not-started",
+                  "OutsideDisposableRoot: Antigravity home layout escaped the explicit disposable root",
+                  "InvalidInput"
+                )
+              );
+            }
+          }
           return acquireFakeSession(
             "antigravity",
             antigravitySessions,

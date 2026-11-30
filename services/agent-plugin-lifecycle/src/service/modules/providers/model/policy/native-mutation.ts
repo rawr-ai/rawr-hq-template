@@ -32,7 +32,13 @@ import {
 } from "./native-state";
 import { providerIssue } from "./selected-content";
 
-type NativeCommandCondition = "Always" | "IfInstalled" | "IfMissing" | "IfPluginNotEnabled";
+type NativeCommandCondition =
+  | "Always"
+  | "IfInstalled"
+  | "IfMissing"
+  | "IfPluginNotEnabled"
+  | "IfMcpOrLedgerPresent"
+  | "IfMcpNotExact";
 
 interface NativeCommandPlan {
   readonly kind: "Command";
@@ -140,33 +146,70 @@ export function planNativeTargetMutation(
     }
   }
 
+  for (const mcp of assessment.mcpServers) {
+    if (mcp.replace) {
+      steps.push(
+        commandPlan({ kind: "mcp-removed", name: mcp.server.name }, "IfMcpOrLedgerPresent")
+      );
+    }
+    if (!mcp.exact) {
+      steps.push(
+        commandPlan(
+          { kind: "mcp-added", name: mcp.server.name, url: mcp.server.url },
+          "IfMcpNotExact"
+        )
+      );
+    }
+  }
+
+  for (const staleName of assessment.selectedStaleMcpServers) {
+    steps.push(commandPlan({ kind: "mcp-removed", name: staleName }, "IfMcpOrLedgerPresent"));
+  }
+
   if (policy.retireOmitted) steps.push(Object.freeze({ kind: "RetireOmitted" }));
   return Object.freeze(steps);
 }
 
 /** Determines whether the current inventory still requires one planned command. */
 export function nativeCommandIsRequired(
+  content: SelectedContent,
   plan: NativeCommandPlan,
   inventory: NativeProviderInventory
 ): boolean {
+  const { operation } = plan;
   switch (plan.condition) {
     case "Always":
       return true;
     case "IfInstalled":
       return (
-        plan.operation.kind === "plugin-removed" &&
-        installedPlugin(inventory, plan.operation.selector) !== undefined
+        operation.kind === "plugin-removed" &&
+        installedPlugin(inventory, operation.selector) !== undefined
       );
     case "IfMissing":
       return (
-        plan.operation.kind === "plugin-installed" &&
-        installedPlugin(inventory, plan.operation.selector) === undefined
+        operation.kind === "plugin-installed" &&
+        installedPlugin(inventory, operation.selector) === undefined
       );
     case "IfPluginNotEnabled":
       return (
-        plan.operation.kind === "plugin-enabled" &&
-        installedPlugin(inventory, plan.operation.selector)?.enabled !== true
+        operation.kind === "plugin-enabled" &&
+        installedPlugin(inventory, operation.selector)?.enabled !== true
       );
+    case "IfMcpOrLedgerPresent": {
+      if (operation.kind !== "mcp-removed") return false;
+      const ledger = inventory.managedMcpServers.find((entry) => entry.name === operation.name);
+      if (ledger === undefined) return false;
+      const live = inventory.mcpServers.find((entry) => entry.name === operation.name);
+      return live === undefined || (live.transport === "http" && live.url === ledger.url);
+    }
+    case "IfMcpNotExact": {
+      if (operation.kind !== "mcp-added") return false;
+      const desired = content.hostMcpServers.find((entry) => entry.name === operation.name);
+      return (
+        desired !== undefined &&
+        !hasExactManagedMcpServer(inventory, desired.name, desired.url, desired.ownerPluginId)
+      );
+    }
   }
 }
 
@@ -201,7 +244,7 @@ export function planOmittedRetirement(
   inventory: NativeProviderInventory,
   confirmedOperationCount: number
 ):
-  | Readonly<{ ok: true; selectors: readonly string[] }>
+  | Readonly<{ ok: true; mcpNames: readonly string[]; selectors: readonly string[] }>
   | Readonly<{ ok: false; issue: ProviderIssue }> {
   const selectors = exactManagedOmittedSelectors(content, inventory);
   if (selectors === null) {
@@ -213,7 +256,29 @@ export function planOmittedRetirement(
       ),
     });
   }
-  if (confirmedOperationCount + selectors.length > MAX_CONFIRMED_NATIVE_OPERATIONS) {
+  const desiredMcpNames = new Set<string>(content.hostMcpServers.map((server) => server.name));
+  const retiredMcpNames: string[] = [];
+  if (inventory.provider !== "antigravity") {
+    for (const record of inventory.managedMcpServers) {
+      if (desiredMcpNames.has(record.name)) continue;
+      const live = inventory.mcpServers.find((entry) => entry.name === record.name);
+      if (live !== undefined && (live.transport !== "http" || live.url !== record.url)) {
+        return Object.freeze({
+          ok: false,
+          issue: providerIssue(
+            "McpServerCollision",
+            `MCP server ${record.name} was modified outside Habitat and cannot be retired.`
+          ),
+        });
+      }
+      retiredMcpNames.push(record.name);
+    }
+  }
+  const mcpNames = Object.freeze([...new Set(retiredMcpNames)].sort(compareText));
+  if (
+    confirmedOperationCount + mcpNames.length + selectors.length >
+    MAX_CONFIRMED_NATIVE_OPERATIONS
+  ) {
     return Object.freeze({
       ok: false,
       issue: providerIssue(
@@ -222,7 +287,7 @@ export function planOmittedRetirement(
       ),
     });
   }
-  return Object.freeze({ ok: true, selectors });
+  return Object.freeze({ ok: true, mcpNames, selectors });
 }
 
 /**
@@ -396,6 +461,41 @@ export function finalNativeAssessmentIssue(
     : undefined;
 }
 
+/** Emits `mcp-absent` facts for stale host MCP servers retired and verified absent. */
+export function retiredOmittedMcpFacts(
+  content: SelectedContent,
+  operations: readonly ConfirmedNativeOperation[],
+  finalInventory: NativeProviderInventory
+): readonly VerificationFact[] {
+  const desiredNames = new Set<string>(content.hostMcpServers.map((server) => server.name));
+  const liveNames = new Set<string>(finalInventory.mcpServers.map((server) => server.name));
+  const managedNames = new Set<string>(
+    finalInventory.managedMcpServers.map((server) => server.name)
+  );
+  const names = [
+    ...new Set(
+      operations
+        .filter(
+          (operation): operation is Extract<ConfirmedNativeOperation, { kind: "mcp-removed" }> =>
+            operation.kind === "mcp-removed" &&
+            !desiredNames.has(operation.name) &&
+            !liveNames.has(operation.name) &&
+            !managedNames.has(operation.name)
+        )
+        .map((operation) => operation.name)
+    ),
+  ].sort(compareText);
+  return Object.freeze(
+    names.map((name) =>
+      Object.freeze({
+        kind: "mcp-absent" as const,
+        subject: name,
+        detail: "Host-scoped HTTP MCP server was retired.",
+      })
+    )
+  );
+}
+
 function commandPlan(
   operation: ConfirmedNativeOperation,
   condition: NativeCommandCondition
@@ -421,5 +521,42 @@ function nativeOperationPostcondition(
       return installedPlugin(inventory, operation.selector) !== undefined;
     case "plugin-enabled":
       return installedPlugin(inventory, operation.selector)?.enabled === true;
+    case "mcp-removed":
+      return (
+        !inventory.mcpServers.some((server) => server.name === operation.name) &&
+        !inventory.managedMcpServers.some((server) => server.name === operation.name)
+      );
+    case "mcp-added": {
+      const desired = content.hostMcpServers.find((entry) => entry.name === operation.name);
+      return desired === undefined
+        ? hasExactMcpServer(inventory, operation.name, operation.url)
+        : hasExactManagedMcpServer(inventory, operation.name, operation.url, desired.ownerPluginId);
+    }
   }
+}
+
+function hasExactMcpServer(inventory: NativeProviderInventory, name: string, url: string): boolean {
+  const live = inventory.mcpServers.find((entry) => entry.name === name);
+  return (
+    live !== undefined && live.transport === "http" && live.url === url && live.enabled !== false
+  );
+}
+
+function hasExactManagedMcpServer(
+  inventory: NativeProviderInventory,
+  name: string,
+  url: string,
+  ownerPluginId: string
+): boolean {
+  return (
+    hasExactMcpServer(inventory, name, url) &&
+    inventory.managedMcpServers.some(
+      (record) =>
+        record.name === name && record.url === url && record.ownerPluginId === ownerPluginId
+    )
+  );
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }

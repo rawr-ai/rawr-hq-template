@@ -63,6 +63,7 @@ import {
   nativeCommandIsRequired,
   notAttemptedAfterMutation,
   planNativeTargetMutation,
+  retiredOmittedMcpFacts,
   uncertainMutationTarget,
 } from "../model/policy/native-mutation";
 import {
@@ -428,14 +429,14 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
       const acquire: Effect.Effect<NativeAgentProviderSession, NativeAgentProviderFailure> =
         target.provider === "codex"
           ? context.nativeProviders.codex
-              .acquire({ home: target.home })
+              .acquire({ home: target.home, disposableRoot: canonicalRequest.disposableRoot })
               .pipe(Effect.map((session): NativeAgentProviderSession => session))
           : target.provider === "claude"
             ? context.nativeProviders.claude
-                .acquire({ home: target.home })
+                .acquire({ home: target.home, disposableRoot: canonicalRequest.disposableRoot })
                 .pipe(Effect.map((session): NativeAgentProviderSession => session))
             : context.nativeProviders.antigravity
-                .acquire({ home: target.home })
+                .acquire({ home: target.home, disposableRoot: canonicalRequest.disposableRoot })
                 .pipe(Effect.map((session): NativeAgentProviderSession => session));
       const acquisition = yield* Effect.result(acquire);
       if (Result.isFailure(acquisition)) {
@@ -472,13 +473,20 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
    * continue through the Effect cause channel.
    */
   const observeInventory = (
+    content: SelectedContent,
     session: NativeAgentProviderSession,
-    target: ProviderTarget
+    target: ProviderTarget,
+    observeMcpServers: boolean
   ): Effect.Effect<
     | Readonly<{ kind: "Observed"; inventory: NativeProviderInventory }>
     | Readonly<{ kind: "Failed"; detail: string }>
   > =>
-    Effect.result(session.inventory()).pipe(
+    Effect.result(
+      session.inventory({
+        observeMcpServers,
+        relevantOwnerPluginIds: content.members.map((member) => member.pluginId),
+      })
+    ).pipe(
       Effect.map((attempt) => {
         if (Result.isFailure(attempt)) {
           return Object.freeze({
@@ -571,19 +579,18 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
     inventory: NativeProviderInventory,
     mutationIntent: boolean
   ): Effect.Effect<NativeAvailableTargetAssessment> =>
-    assessPluginFiles(content, target, session, inventory).pipe(
-      Effect.map((fileAssessments) =>
-        assessNativeTarget(
-          content,
-          target,
-          capabilities,
-          inventory,
-          fileAssessments,
-          nativePolicy,
-          mutationIntent
-        )
-      )
-    );
+    Effect.gen(function* () {
+      const fileAssessments = yield* assessPluginFiles(content, target, session, inventory);
+      return assessNativeTarget(
+        content,
+        target,
+        capabilities,
+        inventory,
+        fileAssessments,
+        nativePolicy,
+        mutationIntent
+      );
+    });
 
   /** Completely observes one admitted disposable provider target. */
   const observeTarget = (
@@ -598,7 +605,17 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
       const inspection: Effect.Effect<
         readonly [NativeProviderCapabilities, NativeProviderInventory],
         NativeAgentProviderFailure
-      > = Effect.all([session.probe(), session.inventory()] as const, { concurrency: 2 });
+      > = Effect.all(
+        [
+          session.probe(),
+          session.inventory({
+            observeMcpServers:
+              target.provider !== "antigravity" && content.hostMcpServers.length > 0,
+            relevantOwnerPluginIds: content.members.map((member) => member.pluginId),
+          }),
+        ] as const,
+        { concurrency: 2 }
+      );
       const observed = yield* Effect.result(inspection);
       if (Result.isFailure(observed)) {
         return Object.freeze({
@@ -656,7 +673,13 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
     observation: Extract<NativeTargetObservation, { kind: "Available" }>
   ): Effect.Effect<readonly VerificationFact[]> =>
     Effect.gen(function* () {
-      const inventory = yield* observeInventory(observation.session, observation.assessment.target);
+      const inventory = yield* observeInventory(
+        content,
+        observation.session,
+        observation.assessment.target,
+        observation.assessment.target.provider !== "antigravity" &&
+          content.hostMcpServers.length > 0
+      );
       if (inventory.kind === "Failed") return Object.freeze([]);
       const assessment = yield* assessInventory(
         content,
@@ -715,9 +738,38 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
               }
               mutation = session.enablePlugin({ selector: operation.selector });
               break;
+            case "mcp-added": {
+              const desired = content.hostMcpServers.find((entry) => entry.name === operation.name);
+              if (desired === undefined) {
+                return {
+                  kind: "Failed" as const,
+                  issue: providerIssue(
+                    "DesiredContentInvalid",
+                    `Host MCP server ${operation.name} has no selected owner plugin.`
+                  ),
+                };
+              }
+              mutation = session.addMcpServer({
+                name: operation.name,
+                url: operation.url,
+                ownerPluginId: desired.ownerPluginId,
+              });
+              break;
+            }
+            case "mcp-removed":
+              mutation = session.removeMcpServer({ name: operation.name });
+              break;
           }
           const command = yield* Effect.result(mutation);
-          const observed = yield* observeInventory(session, assessment.target);
+          const observed = yield* observeInventory(
+            content,
+            session,
+            assessment.target,
+            assessment.target.provider !== "antigravity" &&
+              (content.hostMcpServers.length > 0 ||
+                operation.kind === "mcp-added" ||
+                operation.kind === "mcp-removed")
+          );
           return classifyNativeMutationStep(
             content,
             operation,
@@ -735,7 +787,12 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
       for (const plan of planNativeTargetMutation(content, assessment, nativePolicy)) {
         switch (plan.kind) {
           case "GuardMarketplaceRemoval": {
-            const observed = yield* observeInventory(session, assessment.target);
+            const observed = yield* observeInventory(
+              content,
+              session,
+              assessment.target,
+              assessment.target.provider !== "antigravity" && content.hostMcpServers.length > 0
+            );
             if (observed.kind === "Failed") {
               return failedMutationTarget(assessment, operations, Object.freeze([]), [
                 ...issues,
@@ -781,7 +838,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
               ]
             );
           case "Command": {
-            if (!nativeCommandIsRequired(plan, inventory)) break;
+            if (!nativeCommandIsRequired(content, plan, inventory)) break;
             const step = yield* executeCommand(plan.operation);
             if (step.kind === "Failed") {
               return failedMutationTarget(
@@ -807,7 +864,16 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         }
       }
 
-      const finalInventory = yield* observeInventory(session, assessment.target);
+      const finalInventory = yield* observeInventory(
+        content,
+        session,
+        assessment.target,
+        assessment.target.provider !== "antigravity" &&
+          (content.hostMcpServers.length > 0 ||
+            operations.some(
+              (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
+            ))
+      );
       if (finalInventory.kind === "Failed") {
         return failedMutationTarget(assessment, operations, Object.freeze([]), [
           ...issues,
@@ -826,8 +892,14 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         false
       );
       const finalIssue = finalNativeAssessmentIssue(finalAssessment);
+      const retiredFacts = retiredOmittedMcpFacts(content, operations, finalInventory.inventory);
       return finalIssue === undefined
-        ? completedMutationTarget(assessment, operations, finalAssessment.facts, issues)
+        ? completedMutationTarget(
+            assessment,
+            operations,
+            [...finalAssessment.facts, ...retiredFacts],
+            issues
+          )
         : failedMutationTarget(assessment, operations, finalAssessment.facts, [
             ...issues,
             ...finalAssessment.issues,

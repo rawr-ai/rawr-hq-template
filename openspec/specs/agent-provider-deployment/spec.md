@@ -10,15 +10,27 @@ outcomes, retry, and idempotence.
 
 Each selected provider home MUST be inventoried through its native adapter on
 every status, test, and sync operation. Inventory MUST include native plugin
-identity, enablement/configuration, provider-visible selected files, and relevant
-marketplace/source identity. Where a provider consumes a deterministic
-provider-native bundle projection of the curated release payload rather than
-multi-provider `.claude-plugin/` and `.codex-plugin/` directories directly, both
-staging and selected-file verification MUST derive from the same pure projection
-function over the selected Git objects, including deterministic translation of
-Claude subagent `tools` grants (expanding omitted `tools` into the explicit
-native tool allowlist without subagent-spawning escalation, plus `subagent: true`
-and `mainAgent: false`) and headless-safe remote HTTPS `http`-transport MCP
+identity, enablement/configuration, provider-visible selected files, relevant
+marketplace/source identity, and—for providers supporting host-scoped HTTP MCP
+convergence (`claude`, `codex`)—the provider home's host-MCP ownership ledger
+(`<home>/.habitat-host-mcp-ledger.json` outside installed plugin directories)
+plus user-scope MCP server entries in the explicit provider home (offline TOML
+inspection of `<CODEX_HOME>/config.toml` `[mcp_servers]` in `CODEX_HOME`;
+offline JSON inspection of Claude's active user-scope config — prioritizing a
+non-empty legacy `<home>/.config.json` before `<HOME>/.claude.json` when `home`
+matches `realPath(<hostUserHome>/.claude)` without `CLAUDE_CONFIG_DIR`
+explicitly resolving to `home`, or `<CLAUDE_CONFIG_DIR>/.claude.json`
+otherwise — whenever desired host MCP servers or relevant ledger-recorded
+managed MCP servers apply; Antigravity inventory reports empty `mcpServers` and
+`managedMcpServers` collections until native `agy mcp` host convergence lands).
+Where a provider consumes a deterministic provider-native bundle projection of
+the curated release payload rather than multi-provider `.claude-plugin/` and
+`.codex-plugin/` directories directly, both staging and selected-file
+verification MUST derive from the same pure projection function over the
+selected Git objects, including deterministic translation of Claude subagent
+`tools` grants (expanding omitted `tools` into the explicit native tool
+allowlist without subagent-spawning escalation, plus `subagent: true` and
+`mainAgent: false`) and headless-safe remote HTTPS `http`-transport MCP
 configuration (requiring strict canonical `https://` URLs with no whitespace or
 backslashes, expanding non-empty `${VAR:-default}` defaults while omitting
 non-`http` transports, loopback or malformed/authority-empty endpoints, invalid
@@ -57,8 +69,10 @@ The `providers` module of the one agent-plugin lifecycle service MUST
 canonicalize explicit provider homes and produce an independent deterministic
 plan for each target. Canonical planning MUST use only the
 governance-resolved selection, verified release model, observed capabilities,
-and live native inventory/provenance. It MUST perform no mutation and MUST NOT
-read or write receipts, sidecars, evidence, export, undo, hosted-governance,
+and live native inventory/provenance (including managed user-scope MCP records
+reported from `<home>/.habitat-host-mcp-ledger.json` outside plugin
+directories). It MUST perform no mutation and MUST NOT read or write
+plugin-embedded receipts, sidecars, evidence, export, undo, hosted-governance,
 promotion, Oclif-extension, or app/runtime state.
 
 #### Scenario: Same desired state yields independent plans
@@ -191,13 +205,17 @@ Canonical apply MUST publish no lifecycle receipt, evidence, export record, or
 undo state on any provider, and MUST NEVER write any receipt, sidecar, or
 provenance file inside installed plugin directories. For providers with native
 per-plugin marketplace provenance (`claude`, `codex`), the provider adapter
-writes no state outside native CLI commands; for Antigravity, the sole permitted
-provider-owned paths under `<geminiRoot>/config/` (never inside
-`<geminiRoot>/config/plugins/`) are `<geminiRoot>/config/.habitat-plugin-ledger.json`
-and `<geminiRoot>/config/marketplaces/<identity>/` (`marketplace.json` and
-projected bundle trees at `<geminiRoot>/config/marketplaces/<identity>/plugins/<name>/`),
-with transient staging directories (`<geminiRoot>/config/marketplaces/.staging-*`)
-and atomic ledger write temp files (`<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*`)
+writes no state outside native CLI commands other than the provider-owned
+host-MCP ownership ledger (`<home>/.habitat-host-mcp-ledger.json` outside
+installed plugin directories) recording Habitat-managed user-scope HTTP MCP
+entries; for Antigravity, the sole permitted provider-owned paths under
+`<geminiRoot>/config/` (never inside `<geminiRoot>/config/plugins/`) are
+`<geminiRoot>/config/.habitat-plugin-ledger.json` and
+`<geminiRoot>/config/marketplaces/<identity>/` (`marketplace.json` and
+projected bundle trees at
+`<geminiRoot>/config/marketplaces/<identity>/plugins/<name>/`), with transient
+staging directories (`<geminiRoot>/config/marketplaces/.staging-*`) and atomic
+ledger write temp files (`<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*`)
 permitted only as crash-recoverable intermediates that are ignored by read-only
 inventory and swept on the next serialized provider mutation, as bounded under
 "Verified native provenance bounds all retirement".
@@ -219,14 +237,18 @@ inventory and swept on the next serialized provider mutation, as bounded under
 
 Canonical retirement MUST affect only live native selectors that the provider
 associates with the exact managed marketplace and source in the same explicit
-home. Where the provider CLI natively tracks per-plugin marketplace provenance
-(`claude`, `codex`), that native marketplace association is the sole positive
-installed-ownership fact; no receipt, sidecar, or self-embedded lifecycle
-attestation may replace it. Where the provider CLI exposes only a flat
-local-install namespace with no native per-plugin marketplace provenance
-(`antigravity`), the provider establishes same-home marketplace and source
-association through its bounded provider-owned state under `<geminiRoot>/config/`
-outside `<geminiRoot>/config/plugins/`—`<geminiRoot>/config/.habitat-plugin-ledger.json`
+home, and—on providers supporting host-scoped HTTP MCP convergence (`claude`,
+`codex`)—only user-scope HTTP MCP entries recorded in that home's
+`<home>/.habitat-host-mcp-ledger.json` outside installed plugin directories and
+matching the live HTTP URL. Where the provider CLI natively tracks per-plugin
+marketplace provenance (`claude`, `codex`), that native marketplace association
+is the sole positive installed-ownership fact; no receipt, sidecar, or
+self-embedded lifecycle attestation may replace it. Where the provider CLI
+exposes only a flat local-install namespace with no native per-plugin
+marketplace provenance (`antigravity`), the provider establishes same-home
+marketplace and source association through its bounded provider-owned state
+under `<geminiRoot>/config/` outside
+`<geminiRoot>/config/plugins/`—`<geminiRoot>/config/.habitat-plugin-ledger.json`
 (binding installed plugin names and accepted whole-tree SHA-256 digests to
 marketplace identity) and `<geminiRoot>/config/marketplaces/<identity>/`
 (`marketplace.json` recording that staged marketplace's repository URL,
@@ -336,3 +358,144 @@ record without writing lifecycle state or adding app/runtime composition.
   persistent Desktop task still exposes the old catalog
 - **THEN** active-task settlement remains unproven and no fresh-process result is
   relabeled as that observation
+
+### Requirement: Host-scoped HTTP MCP servers converge through native user-scope configuration
+
+Curated plugin `package.json` (`rawr.pluginContent.hostMcpServers`) MUST be the
+sole source for host-scoped loopback HTTP MCP server declarations so native
+Claude and Codex plugin loaders never double-register `<pluginRoot>/.mcp.json`
+as `plugin:<plugin>:<server>`. When `package.json` is absent or
+`rawr.pluginContent.hostMcpServers` is omitted, provider selection derives zero
+host MCP servers for that plugin. When `rawr.pluginContent.hostMcpServers` is
+present, it MUST be a JSON object mapping canonical server names matching
+`^[a-z0-9][a-z0-9_-]*$` (`1`–`128` lowercase ASCII letters, digits, hyphens,
+and underscores; dots are forbidden because native Claude rejects dotted MCP
+names) to `{ "type": "http", "url": "<canonical loopback HTTP URL>" }` where
+`url` uses `http://127.0.0.1:<port>/...`, `http://localhost:<port>/...`, or
+`http://[::1]:<port>/...` with an explicit non-default port (`1`–`65535`,
+excluding default HTTP port `80`) and without credentials, query, or fragment.
+Provider selection MUST derive a deterministic `hostMcpServers` set (`name`,
+canonical loopback HTTP `url`, `ownerPluginId`). Any invalid
+`rawr.pluginContent.hostMcpServers` shape, non-`"http"` type, non-canonical or
+dotted server name, non-loopback or portless/port-80 URL, duplicate server name
+across selected plugins, or colliding MCP server name also declared in the same
+plugin's `.mcp.json`, `.claude-plugin/plugin.json` (`mcpServers`), or
+`.codex-plugin/plugin.json` (`mcpServers`) MUST be rejected before native
+mutation with `DesiredContentInvalid`.
+
+Provider inventory on providers supporting host-scoped HTTP MCP convergence
+(`claude`, `codex`) MUST read `<home>/.habitat-host-mcp-ledger.json`
+(`managedMcpServers`) in the explicit provider home (outside plugin
+directories) and observe live user-scope MCP server entries offline (TOML
+inspection of `<CODEX_HOME>/config.toml` `[mcp_servers]` without invoking
+`codex mcp list` network probes, re-reading once after a brief delay if a
+present `config.toml` is transiently `0` bytes; JSON inspection of Claude's
+active user-scope config — reading a non-empty legacy `<home>/.config.json`
+first and falling back when absent or `0` bytes to `<HOME>/.claude.json` with
+`HOME=<hostUserHome>` and `CLAUDE_CONFIG_DIR` unset strictly when the canonical
+Claude target home equals `realPath(<hostUserHome>/.claude)` and
+`CLAUDE_CONFIG_DIR` does not explicitly resolve to that home, or
+`<CLAUDE_CONFIG_DIR>/.claude.json` with `CLAUDE_CONFIG_DIR=<home>` and inherited
+`HOME` otherwise — without invoking `claude mcp list` live network health
+probes; in this split mode with a symlinked `<hostUserHome>/.claude -> home`,
+plugin-file reads MUST rewrite only the leading `<hostUserHome>/.claude` prefix
+of `installPath` to canonical `home`, and only while `<hostUserHome>/.claude`
+still resolves via `realPath` to `home` at read time, failing closed as
+`Aliased` on any other symlinked root or interior symlink). Until native
+`agy mcp` host convergence lands, `antigravity` inventory
+reports empty `mcpServers` and `managedMcpServers` collections, `antigravity`
+session `addMcpServer` and `removeMcpServer` calls fail closed (`InvalidInput`,
+`commandPhase: "not-started"`), and target assessment on `antigravity` targets
+emits a non-blocking `mcp-omitted` (`unsupported-provider`) fact for each
+selected `hostMcpServers` entry without requiring `mcp-add` / `mcp-remove`
+capabilities or blocking plugin convergence. When Claude MCP config observation
+or mutation runs while `CLAUDE_CODE_CUSTOM_OAUTH_URL` is non-empty (untrimmed)
+in the environment, the provider MUST fail closed (`InvalidInput`) rather than
+reading or writing an unsuffixed `.claude.json` path; plugin-only operations
+that skip MCP observation continue unaffected. Symlinked
+`.config.json`, `.claude.json`, or `config.toml` files MUST fail closed as
+`Aliased` when MCP config observation applies. When an operation neither selects
+`hostMcpServers` nor observes relevant `managedMcpServers` in
+`<home>/.habitat-host-mcp-ledger.json` (any ledger entry under `retireOmitted`,
+or a ledger entry owned by a selected member otherwise), inventory MUST skip
+reading `.config.json`, `.claude.json`, and `config.toml`; when read, malformed
+or oversized foreign MCP entries MUST normalize permissively without failing
+unrelated inventory. In disposable tests (`disposableRoot`), a Claude target
+home whose resolved user-config path is not contained within an isolated child
+directory under `disposableRoot` MUST be refused before reading or mutating.
+
+Managed versus foreign MCP ownership MUST derive strictly from
+`<home>/.habitat-host-mcp-ledger.json` (`managedMcpServers`) matched against
+both `name` and exact `url`: a live entry is Habitat-managed if and only if the
+ledger contains `name` AND the live entry has `transport === "http"` and
+`live.url === ledgerEntry.url` (never from `name` alone or whether
+`ownerPluginId` happens to be installed). Unmanaged foreign MCP entries MUST be
+preserved untouched: a pre-existing foreign HTTP entry matching the exact
+desired loopback URL and not disabled MUST satisfy `mcp-configured` with zero
+mutations and without ledger adoption so later plugin omission never deletes
+it, while any foreign or user-repointed entry with a desired or stale-managed
+`name` using a non-HTTP transport, a non-loopback URL, a URL differing from the
+ledger record, or unmanaged disabled state MUST report `McpServerCollision` and
+classify the target `Blocked` without mutating or removing user configuration.
+
+Admitted host MCP mutations MUST execute through native provider commands
+(`codex mcp add <name> --url <url>` and `codex mcp remove <name>` in
+`CODEX_HOME`; `claude mcp add --scope user --transport http <name> <url>` and
+`claude mcp remove --scope user <name>` with the target's resolved `HOME` /
+`CLAUDE_CONFIG_DIR` environment). Adding a server MUST refuse to overwrite an
+unmanaged live entry, atomically upsert `{ name, url, ownerPluginId }` into
+`<home>/.habitat-host-mcp-ledger.json` before running native `mcp add`, and
+roll back that ledger change if native `mcp add` fails and live observation
+confirms the server was not added (surfacing any rollback write error in the
+returned failure detail); removing a server MUST verify under the
+session lock that any present live entry still matches `{ transport: "http",
+url: ledgerEntry.url }`, run native `mcp remove` first (or skip straight to
+ledger pruning when the live entry is already absent), and delete `name` from
+`<home>/.habitat-host-mcp-ledger.json` only after native absence is confirmed.
+Owned URL drift, disabled state, or cross-plugin ownership transfer MUST remove
+and re-add the entry, re-observing live inventory immediately after each
+mutation and performing zero mutations on repeat convergence. Stale ledger
+entries dropped or renamed by a selected plugin MUST retire on convergence, and
+canonical `sync` MUST additionally retire any ledger entry whose `name` is
+absent from the complete selected `hostMcpServers` set (provided any present
+live entry still matches `ledgerEntry.url`), whereas noncanonical `test` MUST
+preserve omitted plugins and their MCP entries.
+
+#### Scenario: Selected plugin declares a loopback HTTP MCP server
+- **WHEN** a selected plugin payload declares a valid loopback HTTP server in
+  `package.json` `rawr.pluginContent.hostMcpServers` without a colliding plugin
+  MCP manifest entry
+- **THEN** selection derives the canonical `hostMcpServers` entry, `claude` and
+  `codex` targets record ownership in `<home>/.habitat-host-mcp-ledger.json`,
+  configure it in each explicit target home (including `<HOME>/.claude.json`
+  when the Claude target is `<HOME>/.claude`) via native MCP commands, and
+  confirm `mcp-configured`, `antigravity` targets converge the plugin and emit a
+  non-blocking `mcp-omitted` (`unsupported-provider`) fact with zero MCP
+  mutations, and a repeat operation returns `Converged` with zero mutations
+
+#### Scenario: Invalid or duplicate host MCP declarations are rejected
+- **WHEN** a selected plugin declares a malformed, non-`"http"`, portless/port-80,
+  non-loopback, or manifest-colliding `rawr.pluginContent.hostMcpServers`
+  entry, or two selected plugins declare the same host MCP server `name`
+- **THEN** selection fails with `DesiredContentInvalid` and every target is
+  `Blocked` before native mutation
+
+#### Scenario: Foreign or non-HTTP MCP collision blocks without clobbering
+- **WHEN** a provider home already contains an unmanaged MCP entry (absent from
+  `<home>/.habitat-host-mcp-ledger.json`) with the same `name` using a non-HTTP
+  transport, a non-loopback URL, a different URL, or disabled state — even if
+  `ownerPluginId` is already installed — alongside unrelated foreign MCP
+  entries
+- **THEN** assessment reports `McpServerCollision` (`Blocked`), preserves all
+  existing MCP entries untouched, and performs zero native mutations; whereas a
+  pre-existing exact-URL foreign entry converges with zero mutations without
+  ledger adoption and is preserved if the plugin is later omitted
+
+#### Scenario: Ledger-owned drift, server rename, and omitted plugin retirement converge cleanly
+- **WHEN** a ledger-owned host MCP entry changes URL, transfers to another
+  selected plugin, is dropped or renamed by a still-selected plugin, or belongs
+  to a plugin omitted from canonical `sync` (even after an interrupted plugin
+  reinstall or cascading marketplace refresh)
+- **THEN** owned drift removes and re-adds the updated loopback HTTP entry,
+  dropped or omitted ledger-owned MCP entries are retired cleanly with
+  `mcp-absent`, and unrelated foreign MCP entries remain preserved untouched

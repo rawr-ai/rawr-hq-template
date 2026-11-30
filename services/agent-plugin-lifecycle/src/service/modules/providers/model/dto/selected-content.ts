@@ -21,17 +21,49 @@ import {
   RepositoryIdentitySchema,
 } from "../../../../model/dto/release-identity";
 import { MAX_RELEASE_MEMBERS } from "../../../../model/dto/release-input";
-import { NonEmptyReadonlyArray } from "../../../../model/dto/structural";
-import { AntigravityOmittedMcpServerReasonSchema } from "./provider-lifecycle";
+import { BoundedReadonlyArray, NonEmptyReadonlyArray } from "../../../../model/dto/structural";
 
 const MAX_SELECTED_ISSUES = 256;
 const MAX_SELECTED_ISSUE_DETAIL = 4_096;
+/** Maximum host-scoped HTTP MCP servers admitted across one selected release set. */
+export const MAX_HOST_MCP_SERVERS = 1_024;
 
 const MarketplaceIdentitySchema = Type.String({
   minLength: 1,
   maxLength: 128,
   pattern: "^[a-z0-9][a-z0-9_-]*$",
 });
+
+const AntigravityBundleOmittedMcpServerReasonSchema = Type.Union([
+  Type.Literal("unsupported-transport"),
+  Type.Literal("non-remote-https-url"),
+  Type.Literal("requires-variables"),
+  Type.Literal("invalid-config"),
+]);
+
+/** Validates a canonical host-scoped HTTP MCP server identifier. */
+export const HostMcpServerNameSchema = Type.String({
+  minLength: 1,
+  maxLength: 128,
+  pattern: "^[a-z0-9][a-z0-9_-]*$",
+});
+
+/** Validates the wire structure of a canonical loopback HTTP MCP endpoint URL. */
+export const HostMcpServerUrlSchema = Type.String({
+  minLength: 14,
+  maxLength: 2_048,
+  pattern: "^http://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):(?!80/)[1-9][0-9]{0,4}/[^\\s#?]*$",
+});
+
+/** Describes one host-scoped loopback HTTP MCP server derived from a selected plugin payload. */
+export const SelectedHostMcpServerSchema = ReadonlyObject(
+  Type.Object({
+    name: HostMcpServerNameSchema,
+    url: HostMcpServerUrlSchema,
+    ownerPluginId: PluginIdSchema,
+  }),
+  { additionalProperties: false }
+);
 
 /** Describes one payload file whose exact bytes a provider operation must verify. */
 export const SelectedContentFileSchema = PayloadManifestEntrySchema;
@@ -40,7 +72,7 @@ export const SelectedContentFileSchema = PayloadManifestEntrySchema;
 export const AntigravityOmittedMcpServerSchema = ReadonlyObject(
   Type.Object({
     name: Type.String({ maxLength: 256 }),
-    reason: AntigravityOmittedMcpServerReasonSchema,
+    reason: AntigravityBundleOmittedMcpServerReasonSchema,
   }),
   { additionalProperties: false }
 );
@@ -97,6 +129,9 @@ const selectedContentProperties = {
     maxItems: MAX_RELEASE_MEMBERS,
     uniqueItems: true,
   }),
+  hostMcpServers: BoundedReadonlyArray(SelectedHostMcpServerSchema, {
+    maxItems: MAX_HOST_MCP_SERVERS,
+  }),
 };
 
 const SelectedContentStructuralSchema = Type.Union([
@@ -130,6 +165,7 @@ export const SelectedContentIssueCodeSchema = Type.Union([
   Type.Literal("SourceReadFailed"),
   Type.Literal("ReleaseConstructionFailed"),
   Type.Literal("SelectionMismatch"),
+  Type.Literal("DesiredContentInvalid"),
 ]);
 
 /** Carries one bounded provider-selection failure to the owning provider operation. */
@@ -137,6 +173,7 @@ export const SelectedContentIssueSchema = ReadonlyObject(
   Type.Object({
     code: SelectedContentIssueCodeSchema,
     detail: Type.String({ minLength: 1, maxLength: MAX_SELECTED_ISSUE_DETAIL }),
+    pluginId: Type.Optional(PluginIdSchema),
   }),
   { additionalProperties: false }
 );
@@ -159,6 +196,9 @@ export const SelectedContentResolutionSchema = Type.Union([
 
 /** One exact file expected in a selected provider plugin payload. */
 export type SelectedContentFile = Static<typeof SelectedContentFileSchema>;
+
+/** One host-scoped loopback HTTP MCP server derived from a selected plugin payload. */
+export type SelectedHostMcpServer = Static<typeof SelectedHostMcpServerSchema>;
 
 /** One selected plugin together with its ownership names and exact payload manifest. */
 export type SelectedContentMember = Static<typeof SelectedContentMemberSchema>;

@@ -6,8 +6,10 @@
   "files": [
     "../../antigravity-projection.ts",
     "../../contract.ts",
+    "../host-mcp-ledger.ts",
     "../effect-platform-node-shared.ts",
     "index.ts",
+    "mcp.ts",
     "runtime.ts"
   ]
 }

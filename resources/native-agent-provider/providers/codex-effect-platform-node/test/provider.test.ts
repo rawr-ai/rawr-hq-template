@@ -9,13 +9,14 @@ import {
   realpath,
   rm,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
-import { Cause, Effect, Exit, Fiber } from "effect";
+import { ByteSize, Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
@@ -23,6 +24,7 @@ import {
   makeNodeCodexNativeAgentProviderResource,
 } from "../index";
 
+const smolTomlEntryPath = Bun.fileURLToPath(import.meta.resolve("smol-toml"));
 const roots: string[] = [];
 
 afterEach(async () => {
@@ -60,7 +62,7 @@ describe("codex-effect-platform-node", () => {
     expect(await commandLines(fixture.home)).toEqual(["--version"]);
   });
 
-  it("maps exact native inventory and mutation commands in the explicit home", async () => {
+  it("maps exact native inventory from offline config.toml and mutation commands in the explicit home without invoking codex mcp list", async () => {
     const fixture = await makeFixture();
     const localMarketplace = path.join(fixture.root, "local-marketplace");
     await mkdir(localMarketplace);
@@ -101,6 +103,18 @@ describe("codex-effect-platform-node", () => {
       ],
       available: [],
     });
+    await writeFile(
+      path.join(fixture.home, "config.toml"),
+      [
+        "[mcp_servers.stdio-foreign]",
+        'command = "echo"',
+        'args = ["hi"]',
+        "",
+        "[mcp_servers.agent-bus]",
+        'url = "http://127.0.0.1:8096/mcp"',
+        "",
+      ].join("\n")
+    );
     const callerHome = path.join(fixture.root, "caller-home");
     const claudeHome = path.join(fixture.root, "claude-home");
     await mkdir(callerHome);
@@ -122,6 +136,39 @@ describe("codex-effect-platform-node", () => {
       await Effect.runPromise(session.removeMarketplace({ identity: "rawr-hq" }));
       await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
       await Effect.runPromise(session.removePlugin({ selector: "cognition@rawr-hq" }));
+      await Effect.runPromise(
+        session.addMcpServer({
+          name: "new-bus",
+          url: "http://127.0.0.1:8097/mcp",
+          ownerPluginId: "cognition",
+        })
+      );
+      expect(
+        JSON.parse(await readFile(path.join(fixture.home, ".habitat-host-mcp-ledger.json"), "utf8"))
+      ).toEqual({
+        schemaVersion: 1,
+        servers: [
+          {
+            name: "new-bus",
+            url: "http://127.0.0.1:8097/mcp",
+            ownerPluginId: "cognition",
+          },
+        ],
+      });
+      const afterAddInventory = await Effect.runPromise(session.inventory());
+      expect(afterAddInventory.mcpServers.map((entry) => entry.name)).toEqual([
+        "agent-bus",
+        "new-bus",
+        "stdio-foreign",
+      ]);
+
+      await Effect.runPromise(session.removeMcpServer({ name: "new-bus" }));
+      expect(
+        JSON.parse(await readFile(path.join(fixture.home, ".habitat-host-mcp-ledger.json"), "utf8"))
+      ).toEqual({
+        schemaVersion: 1,
+        servers: [],
+      });
 
       expect(probe).toEqual({
         provider: "codex",
@@ -134,6 +181,9 @@ describe("codex-effect-platform-node", () => {
           "plugin-list",
           "plugin-install",
           "plugin-remove",
+          "mcp-list",
+          "mcp-add",
+          "mcp-remove",
         ],
       });
       expect(inventory).toEqual({
@@ -173,8 +223,25 @@ describe("codex-effect-platform-node", () => {
             root: null,
           },
         ],
+        mcpServers: [
+          {
+            name: "agent-bus",
+            transport: "http",
+            url: "http://127.0.0.1:8096/mcp",
+            enabled: true,
+          },
+          {
+            name: "stdio-foreign",
+            transport: "other",
+            url: null,
+            enabled: true,
+          },
+        ],
+        managedMcpServers: [],
       });
-      expect(await commandLines(fixture.home)).toEqual([
+      const executed = await commandLines(fixture.home);
+      expect(executed.some((line) => line.startsWith("mcp list"))).toBe(false);
+      expect(executed).toEqual([
         "--version",
         "plugin marketplace list --json",
         "plugin list --json",
@@ -183,6 +250,10 @@ describe("codex-effect-platform-node", () => {
         "plugin marketplace remove rawr-hq --json",
         "plugin add cognition@rawr-hq --json",
         "plugin remove cognition@rawr-hq --json",
+        "mcp add new-bus --url http://127.0.0.1:8097/mcp",
+        "plugin marketplace list --json",
+        "plugin list --json",
+        "mcp remove new-bus",
       ]);
       const environments = await lines(path.join(fixture.home, "env.log"));
       expect(new Set(environments)).toEqual(
@@ -193,7 +264,397 @@ describe("codex-effect-platform-node", () => {
     });
   });
 
-  it("rejects malformed native JSON instead of exposing a generic value", async () => {
+  it("normalizes offline config.toml MCP entries, skips irrelevant ledger owners, rolls back failed mcp-add, and guards unmanaged removals", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+
+    const oversizedUrl = `http://127.0.0.1:8096/${"u".repeat(5_000)}`;
+    await writeFile(
+      path.join(fixture.home, "config.toml"),
+      [
+        "[mcp_servers.disabled-http]",
+        'url = "http://127.0.0.1:8096/mcp"',
+        "enabled = false",
+        "",
+        "[mcp_servers.bad-enabled]",
+        'url = "http://127.0.0.1:8097/mcp"',
+        'enabled = "yes"',
+        "",
+        "[mcp_servers.oversized-url]",
+        `url = "${oversizedUrl}"`,
+        "",
+      ].join("\n")
+    );
+    const normalized = await Effect.runPromise(session.inventory({ observeMcpServers: true }));
+    expect(normalized.mcpServers).toEqual([
+      {
+        name: "bad-enabled",
+        transport: "other",
+        url: null,
+        enabled: true,
+      },
+      {
+        name: "disabled-http",
+        transport: "http",
+        url: "http://127.0.0.1:8096/mcp",
+        enabled: false,
+      },
+      {
+        name: "oversized-url",
+        transport: "other",
+        url: null,
+        enabled: true,
+      },
+    ]);
+
+    // R2: failed `mcp add` rolls back write-ahead ledger entry.
+    await writeFile(path.join(fixture.home, "config.toml"), "");
+    const failedAdd = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "fail-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(failedAdd)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect((await Effect.runPromise(session.inventory())).managedMcpServers).toEqual([]);
+
+    // R1.3: unmanaged live entry refuses removeMcpServer before spawning `codex mcp remove`.
+    await writeFile(
+      path.join(fixture.home, "config.toml"),
+      ["[mcp_servers.agent-bus]", 'url = "http://127.0.0.1:9000/mcp"', ""].join("\n")
+    );
+    await writeProviderJson(fixture.home, ".habitat-host-mcp-ledger.json", {
+      schemaVersion: 1,
+      servers: [
+        {
+          name: "agent-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
+    });
+    const commandsBeforeGuard = await commandLines(fixture.home);
+    const refusedRemove = await Effect.runPromiseExit(
+      session.removeMcpServer({ name: "agent-bus" })
+    );
+    expect(failure(refusedRemove)).toMatchObject({
+      operation: "mcp-remove",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    expect(await commandLines(fixture.home)).toEqual(commandsBeforeGuard);
+
+    // Minor #2: broken config.toml is skipped when observeMcpServers is false and relevantOwnerPluginIds excludes "agent-bus".
+    await writeFile(path.join(fixture.home, "config.toml"), "[broken\n");
+    const skippedBroken = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, relevantOwnerPluginIds: ["docs"] })
+    );
+    expect(skippedBroken.mcpServers).toEqual([]);
+    expect(skippedBroken.managedMcpServers).toHaveLength(1);
+
+    // Symlinked config.toml fails closed as Aliased when observed; > 16 MiB fails LimitExceeded.
+    const configPath = path.join(fixture.home, "config.toml");
+    await rm(configPath, { force: true });
+    const outsideConfig = path.join(fixture.root, "outside.config.toml");
+    await writeFile(outsideConfig, "");
+    await symlink(outsideConfig, configPath);
+    const aliased = await Effect.runPromiseExit(session.inventory({ observeMcpServers: true }));
+    expect(failure(aliased)).toMatchObject({
+      operation: "inventory",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    await rm(configPath, { force: true });
+    await writeFile(configPath, "");
+    await truncate(configPath, 16 * 1_024 * 1_024 + 1);
+    const oversized = await Effect.runPromiseExit(session.inventory({ observeMcpServers: true }));
+    expect(failure(oversized)).toMatchObject({
+      operation: "inventory",
+      reason: "LimitExceeded",
+      commandPhase: "not-started",
+    });
+    await rm(configPath, { force: true });
+  });
+
+  it("covers full real-provider R2 failure matrix, B3 port upgrade, rollback write-error surfacing, and 0-byte config.toml mid-write guard", {
+    timeout: 15_000,
+  }, async () => {
+    // 1. not-started failure rolls back write-ahead ledger.
+    const notStartedFixture = await makeFixture();
+    const notStartedSession = await acquire(notStartedFixture);
+    await rm(notStartedFixture.command);
+    const notStartedExit = await Effect.runPromiseExit(
+      notStartedSession.addMcpServer({
+        name: "missing-cmd-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(notStartedExit)).toMatchObject({
+      operation: "mcp-add",
+      reason: "Missing",
+      commandPhase: "not-started",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(notStartedFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
+      )
+    ).toEqual({ schemaVersion: 1, servers: [] });
+
+    // 2. started / timeout failure where config.toml was NOT written rolls back write-ahead ledger.
+    const timeoutFixture = await makeFixture();
+    const timedOutExit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const session = yield* makeCodexEffectPlatformNodeProvider({
+          command: timeoutFixture.command,
+        }).acquire({ home: timeoutFixture.home });
+        const fiber = yield* session
+          .addMcpServer({
+            name: "hang-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* waitForCommandStart(
+          timeoutFixture.home,
+          "mcp add hang-bus --url http://127.0.0.1:8096/mcp"
+        );
+        yield* TestClock.adjust("3 minutes");
+        return yield* Fiber.await(fiber);
+      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+    );
+    expect(failure(timedOutExit)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandTimedOut",
+      commandPhase: "started",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(timeoutFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
+      )
+    ).toEqual({ schemaVersion: 1, servers: [] });
+
+    // 3. Command writes desired config and THEN exits non-zero -> ledger MUST keep ownership!
+    const matrixFixture = await makeFixture();
+    const matrixSession = await acquire(matrixFixture);
+    const wroteThenFailed = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "wrote-then-failed-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(wroteThenFailed)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([
+      {
+        name: "wrote-then-failed-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      },
+    ]);
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "wrote-then-failed-bus" }));
+
+    // 4. Live config.toml re-read fails after `mcp-add` fails -> ledger MUST keep write-ahead entry!
+    const corruptOnFail = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "corrupt-on-fail-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(corruptOnFail)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(matrixFixture.home, ".habitat-host-mcp-ledger.json"), "utf8")
+      )
+    ).toEqual({
+      schemaVersion: 1,
+      servers: [
+        {
+          name: "corrupt-on-fail-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        },
+      ],
+    });
+    await writeFile(path.join(matrixFixture.home, "config.toml"), "");
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "corrupt-on-fail-bus" }));
+
+    // 5. Restoring non-empty previous ledger + B3 port upgrade (:8095 -> :8096) + foreign :9000 refusal!
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "other-bus",
+        url: "http://127.0.0.1:8099/mcp",
+        ownerPluginId: "cognition",
+      })
+    );
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8095/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    const failedOverwriteAttempt = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8094/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(failedOverwriteAttempt)).toMatchObject({
+      operation: "mcp-add",
+      reason: "CommandFailed",
+      commandPhase: "command-returned",
+    });
+    expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([
+      {
+        name: "agent-bus",
+        url: "http://127.0.0.1:8095/mcp",
+        ownerPluginId: "agent-bus",
+      },
+      {
+        name: "other-bus",
+        url: "http://127.0.0.1:8099/mcp",
+        ownerPluginId: "cognition",
+      },
+    ]);
+
+    // B3 port upgrade (:8095 -> :8096):
+    await Effect.runPromise(matrixSession.removeMcpServer({ name: "agent-bus" }));
+    await Effect.runPromise(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    const upgradedInventory = await Effect.runPromise(matrixSession.inventory());
+    expect(upgradedInventory.mcpServers).toContainEqual({
+      name: "agent-bus",
+      transport: "http",
+      url: "http://127.0.0.1:8096/mcp",
+      enabled: true,
+    });
+    expect(upgradedInventory.managedMcpServers).toContainEqual({
+      name: "agent-bus",
+      url: "http://127.0.0.1:8096/mcp",
+      ownerPluginId: "agent-bus",
+    });
+
+    // Foreign :9000 live entry refuses direct `addMcpServer(:8096)` without overwriting!
+    await writeFile(
+      path.join(matrixFixture.home, "config.toml"),
+      [
+        "[mcp_servers.agent-bus]",
+        'url = "http://127.0.0.1:9000/mcp"',
+        "",
+        "[mcp_servers.other-bus]",
+        'url = "http://127.0.0.1:8099/mcp"',
+        "",
+      ].join("\n")
+    );
+    const refusedDirectAdd = await Effect.runPromiseExit(
+      matrixSession.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(refusedDirectAdd)).toMatchObject({
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+
+    // 6. Small 3: Deterministic `FileSystem` wrapper proves a 0-byte `config.toml` caught mid-truncation
+    //    executes the retry branch and observes the restored TOML bytes before treating servers as absent!
+    const configTomlPath = path.join(matrixFixture.home, "config.toml");
+    await writeFile(
+      configTomlPath,
+      ["[mcp_servers.agent-bus]", 'url = "http://127.0.0.1:9000/mcp"', ""].join("\n")
+    );
+    let configTomlReadCalls = 0;
+    const transientZeroByteFsLayer = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        return {
+          ...baseFs,
+          stat: (filePath: string) =>
+            Effect.suspend(() =>
+              filePath === configTomlPath && configTomlReadCalls === 0
+                ? baseFs
+                    .stat(filePath)
+                    .pipe(Effect.map((info) => ({ ...info, size: ByteSize.bytes(0) })))
+                : baseFs.stat(filePath)
+            ),
+          readFile: (filePath: string) =>
+            Effect.suspend(() => {
+              if (filePath !== configTomlPath) return baseFs.readFile(filePath);
+              configTomlReadCalls += 1;
+              return configTomlReadCalls === 1
+                ? Effect.succeed(new Uint8Array(0))
+                : baseFs.readFile(filePath);
+            }),
+        };
+      })
+    ).pipe(Layer.provide(NodeServices.layer));
+    const transientZeroBytePlatformLayer = Layer.merge(
+      NodeServices.layer,
+      transientZeroByteFsLayer
+    );
+    const deterministicZeroByteSession = await Effect.runPromise(
+      makeCodexEffectPlatformNodeProvider({ command: matrixFixture.command })
+        .acquire({ home: matrixFixture.home })
+        .pipe(Effect.provide(transientZeroBytePlatformLayer))
+    );
+    const guardedDuringMidWrite = await Effect.runPromiseExit(
+      deterministicZeroByteSession.removeMcpServer({ name: "agent-bus" })
+    );
+    expect(configTomlReadCalls).toBe(2);
+    expect(failure(guardedDuringMidWrite)).toMatchObject({
+      operation: "mcp-remove",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+
+    // 7. Minor Fix #1: Rollback write failure surfaces combined detail on the returned failure!
+    try {
+      const rollbackWriteFailed = await Effect.runPromiseExit(
+        matrixSession.addMcpServer({
+          name: "readonly-fail-bus",
+          url: "http://127.0.0.1:8096/mcp",
+          ownerPluginId: "agent-bus",
+        })
+      );
+      expect(failure(rollbackWriteFailed)).toMatchObject({
+        operation: "mcp-add",
+        reason: "CommandFailed",
+        commandPhase: "command-returned",
+      });
+      expect(String(failure(rollbackWriteFailed)?.detail)).toContain(
+        "ledger rollback also failed:"
+      );
+    } finally {
+      await chmod(matrixFixture.home, 0o755);
+    }
+  });
+
+  it("rejects malformed native JSON or invalid config.toml instead of exposing a generic value", async () => {
     const fixture = await makeFixture();
     await writeFile(path.join(fixture.home, "codex-marketplaces.json"), "{broken\n");
     const session = await acquire(fixture);
@@ -209,6 +670,21 @@ describe("codex-effect-platform-node", () => {
     expect(failure(invalidShape)).toMatchObject({
       reason: "ProtocolFailed",
       commandPhase: "command-returned",
+    });
+
+    await writeProviderJson(fixture.home, "codex-marketplaces.json", { marketplaces: [] });
+    await writeFile(path.join(fixture.home, "config.toml"), 'mcp_servers = "not-a-table"\n');
+    const invalidMcpShape = await Effect.runPromiseExit(session.inventory());
+    expect(failure(invalidMcpShape)).toMatchObject({
+      reason: "ProtocolFailed",
+      commandPhase: "not-started",
+    });
+
+    await writeFile(path.join(fixture.home, "config.toml"), "[mcp_servers\nbroken\n");
+    const brokenToml = await Effect.runPromiseExit(session.inventory());
+    expect(failure(brokenToml)).toMatchObject({
+      reason: "ProtocolFailed",
+      commandPhase: "not-started",
     });
   });
 
@@ -347,7 +823,7 @@ describe("codex-effect-platform-node", () => {
     ]);
   });
 
-  it("reads one bounded point-addressed file batch with one native inventory pair", async () => {
+  it("reads one bounded point-addressed file batch without touching MCP config, ledger, or mcp list", async () => {
     const fixture = await makeFixture();
     const pluginRoot = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");
     await mkdir(path.join(pluginRoot, ".codex-plugin"), { recursive: true });
@@ -372,6 +848,10 @@ describe("codex-effect-platform-node", () => {
         },
       ],
     });
+    // Even with broken config.toml and broken ledger, readPluginFiles never reads MCP state!
+    await writeFile(path.join(fixture.home, "config.toml"), "[broken\n");
+    await writeFile(path.join(fixture.home, ".habitat-host-mcp-ledger.json"), "{broken\n");
+
     const session = await acquire(fixture);
     const batch = await Effect.runPromise(
       session.readPluginFiles({
@@ -418,9 +898,31 @@ describe("codex-effect-platform-node", () => {
   });
 
   it("exposes no config or app-server mechanics", async () => {
-    const session = await acquire(await makeFixture());
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const badMcp = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "agent-bus",
+        url: "https://example.com:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(badMcp)).toMatchObject({
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    expect(await Bun.file(path.join(fixture.home, "commands.log")).exists()).toBe(false);
+    const skippedMcp = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+    expect(skippedMcp.mcpServers).toEqual([]);
+    expect(skippedMcp.managedMcpServers).toEqual([]);
+    expect(await commandLines(fixture.home)).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json",
+    ]);
     expect(Object.keys(session).sort()).toEqual([
       "addMarketplace",
+      "addMcpServer",
       "home",
       "installPlugin",
       "inventory",
@@ -428,6 +930,7 @@ describe("codex-effect-platform-node", () => {
       "provider",
       "readPluginFiles",
       "removeMarketplace",
+      "removeMcpServer",
       "removePlugin",
     ]);
   });
@@ -436,7 +939,8 @@ describe("codex-effect-platform-node", () => {
 async function makeFixture(
   commandName = "fake-codex"
 ): Promise<Readonly<{ root: string; command: string; home: string }>> {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
+  const canonicalTmp = await realpath(tmpdir());
+  const root = await realpath(await mkdtemp(path.join(canonicalTmp, "rawr-native-provider-test-")));
   roots.push(root);
   const home = path.join(root, "home");
   const command = path.join(root, commandName);
@@ -573,7 +1077,70 @@ case "$*" in
     if [ -f "$provider_home/codex-marketplaces.json" ]; then cat "$provider_home/codex-marketplaces.json"; else printf '%s\\n' '{"marketplaces":[]}'; fi ;;
   "plugin list --json")
     if [ -f "$provider_home/codex-plugins.json" ]; then cat "$provider_home/codex-plugins.json"; else printf '%s\\n' '{"installed":[],"available":[]}'; fi ;;
+  "mcp list"*)
+    printf 'forbidden network-probing mcp list command: %s\\n' "$*" >&2; exit 64 ;;
   "plugin add fail@rawr-hq --json") printf '%s\\n' 'failed' >&2; exit 9 ;;
+  "mcp add fail-bus "*|"mcp add agent-bus --url http://127.0.0.1:8094/mcp")
+    printf '%s\\n' 'failed' >&2; exit 9 ;;
+  "mcp add hang-bus "*)
+    sleep 999 ;;
+  "mcp add wrote-then-failed-bus "*)
+    mcp_name="$3"
+    mcp_url="$5"
+    CONFIG_FILE="$provider_home/config.toml" MCP_NAME="$mcp_name" MCP_URL="$mcp_url" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const toml = require(${JSON.stringify(smolTomlEntryPath)});
+      const file = process.env.CONFIG_FILE;
+      const doc = fs.existsSync(file) ? toml.parse(fs.readFileSync(file, "utf8")) : {};
+      const servers = doc.mcp_servers && typeof doc.mcp_servers === "object" ? doc.mcp_servers : {};
+      servers[process.env.MCP_NAME] = { url: process.env.MCP_URL };
+      doc.mcp_servers = servers;
+      fs.writeFileSync(file, toml.stringify(doc) + "\\n");
+    '
+    printf '%s\\n' 'failed after write' >&2
+    exit 9 ;;
+  "mcp add corrupt-on-fail-bus "*)
+    printf '[corrupt\\n' > "$provider_home/config.toml"
+    printf '%s\\n' 'crashed' >&2
+    exit 9 ;;
+  "mcp add readonly-fail-bus "*)
+    chmod 0555 "$provider_home"
+    printf '%s\\n' 'failed' >&2
+    exit 9 ;;
+  "mcp add "*)
+    mcp_name="$3"
+    mcp_url="$5"
+    CONFIG_FILE="$provider_home/config.toml" MCP_NAME="$mcp_name" MCP_URL="$mcp_url" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const toml = require(${JSON.stringify(smolTomlEntryPath)});
+      const file = process.env.CONFIG_FILE;
+      const name = process.env.MCP_NAME;
+      const url = process.env.MCP_URL;
+      const doc = fs.existsSync(file) ? toml.parse(fs.readFileSync(file, "utf8")) : {};
+      const servers = doc.mcp_servers && typeof doc.mcp_servers === "object" ? doc.mcp_servers : {};
+      servers[name] = { url };
+      doc.mcp_servers = servers;
+      fs.writeFileSync(file, toml.stringify(doc) + "\\n");
+    '
+    printf '%s\\n' '{}' ;;
+  "mcp remove "*)
+    mcp_name="$3"
+    CONFIG_FILE="$provider_home/config.toml" MCP_NAME="$mcp_name" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const toml = require(${JSON.stringify(smolTomlEntryPath)});
+      const file = process.env.CONFIG_FILE;
+      const name = process.env.MCP_NAME;
+      const doc = fs.existsSync(file) ? toml.parse(fs.readFileSync(file, "utf8")) : {};
+      const servers = doc.mcp_servers && typeof doc.mcp_servers === "object" ? doc.mcp_servers : {};
+      if (!Object.prototype.hasOwnProperty.call(servers, name)) {
+        process.stderr.write("No MCP server found with name: " + name + "\\n");
+        process.exit(1);
+      }
+      delete servers[name];
+      doc.mcp_servers = servers;
+      fs.writeFileSync(file, toml.stringify(doc) + "\\n");
+    '
+    printf '%s\\n' '{}' ;;
   "plugin add hang@rawr-hq --json") sleep 999 ;;
   "plugin add cancel@rawr-hq --json")
     trap 'printf "%s\\n" "received:cancel" >> "$provider_home/events.log"; exit 0' TERM

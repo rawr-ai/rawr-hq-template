@@ -28,8 +28,30 @@ import type {
   SelectedContentIssueCode,
   SelectedContentMember,
   SelectedContentResolution,
+  SelectedHostMcpServer,
 } from "../dto/selected-content";
-import { SelectedContentSchema } from "../dto/selected-content";
+import {
+  HostMcpServerNameSchema,
+  HostMcpServerUrlSchema,
+  MAX_HOST_MCP_SERVERS,
+  SelectedContentSchema,
+} from "../dto/selected-content";
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+/** Raw manifest bytes inspected to derive host-scoped HTTP MCP servers for one plugin. */
+export interface PluginHostMcpFileInputs {
+  readonly pluginId: SelectedContentMember["pluginId"];
+  readonly packageJsonBytes?: Uint8Array;
+  readonly claudeManifestBytes?: Uint8Array;
+  readonly codexManifestBytes?: Uint8Array;
+  readonly mcpConfigBytes?: Uint8Array;
+}
+
+/** Deterministic extraction result for one plugin's host-scoped HTTP MCP declarations. */
+export type ExtractedPluginHostMcpServers =
+  | Readonly<{ ok: true; servers: readonly SelectedHostMcpServer[] }>
+  | Readonly<{ ok: false; detail: string }>;
 
 type ProviderSelectionResolution =
   | Readonly<{ kind: "Selected"; content: SelectedContent }>
@@ -68,19 +90,46 @@ export function constructSelectedContent(
   }
   const repositoryUrl =
     input.marketplace.source.kind === "git" ? input.marketplace.source.repositoryUrl : null;
-  const members = input.derivation.releases.map((release) => {
+  const members: SelectedContentMember[] = [];
+  const hostMcpServers: SelectedHostMcpServer[] = [];
+  for (const release of input.derivation.releases) {
     const body = release.body;
     const antigravity = deriveAntigravityBundleFacts(release.payload.entries, repositoryUrl);
-    return Object.freeze({
+    const packageEntry = release.payload.entries.find((entry) => entry.path === "package.json");
+    const claudeEntry = release.payload.entries.find(
+      (entry) => entry.path === ".claude-plugin/plugin.json"
+    );
+    const codexEntry = release.payload.entries.find(
+      (entry) => entry.path === ".codex-plugin/plugin.json"
+    );
+    const mcpEntry = release.payload.entries.find((entry) => entry.path === ".mcp.json");
+    const extracted = extractPluginHostMcpServers({
       pluginId: body.pluginId,
-      aliases: [...body.aliases],
-      payloadDigest: body.payloadDigest,
-      releaseDigest: release.releaseDigest,
-      manifest: body.payloadManifest.map((entry) => Object.freeze({ ...entry })),
-      antigravityManifest: antigravity.manifest,
-      antigravityOmittedMcpServers: antigravity.omittedMcpServers,
+      packageJsonBytes: packageEntry === undefined ? undefined : payloadEntryBytes(packageEntry),
+      claudeManifestBytes: claudeEntry === undefined ? undefined : payloadEntryBytes(claudeEntry),
+      codexManifestBytes: codexEntry === undefined ? undefined : payloadEntryBytes(codexEntry),
+      mcpConfigBytes: mcpEntry === undefined ? undefined : payloadEntryBytes(mcpEntry),
     });
-  });
+    if (!extracted.ok) {
+      return selectedContentRejected("DesiredContentInvalid", extracted.detail, body.pluginId);
+    }
+    hostMcpServers.push(...extracted.servers);
+    members.push(
+      Object.freeze({
+        pluginId: body.pluginId,
+        aliases: [...body.aliases],
+        payloadDigest: body.payloadDigest,
+        releaseDigest: release.releaseDigest,
+        manifest: body.payloadManifest.map((entry) => Object.freeze({ ...entry })),
+        antigravityManifest: antigravity.manifest,
+        antigravityOmittedMcpServers: antigravity.omittedMcpServers,
+      })
+    );
+  }
+  hostMcpServers.sort(
+    (left, right) =>
+      compareText(left.name, right.name) || compareText(left.ownerPluginId, right.ownerPluginId)
+  );
   const releaseBody = firstRelease.body;
   const common = Object.freeze({
     contentAuthority: releaseBody.contentAuthority,
@@ -89,7 +138,8 @@ export function constructSelectedContent(
     sourceTree: releaseBody.sourceTree,
     releaseInputDigest: releaseBody.releaseInputDigest,
     marketplace: input.marketplace,
-    members,
+    members: Object.freeze(members),
+    hostMcpServers: Object.freeze(hostMcpServers),
   });
   if (input.selectionKind === "targeted") {
     return Object.freeze({
@@ -177,7 +227,9 @@ export function providerSelectionResolution(
       kind: "Rejected",
       issues: Object.freeze(
         resolved.issues.map((issue) =>
-          providerIssue("SelectionRejected", `${issue.code}: ${issue.detail}`)
+          issue.code === "DesiredContentInvalid"
+            ? providerIssue("DesiredContentInvalid", issue.detail, issue.pluginId)
+            : providerIssue("SelectionRejected", `${issue.code}: ${issue.detail}`, issue.pluginId)
         )
       ),
     };
@@ -191,9 +243,14 @@ export function providerSelectionResolution(
 /** Constructs one bounded selected-content refusal. */
 export function selectedContentRejected(
   code: SelectedContentIssueCode,
-  detail: string
+  detail: string,
+  pluginId?: SelectedContentMember["pluginId"]
 ): Extract<SelectedContentResolution, { kind: "Rejected" }> {
-  const issue = Object.freeze({ code, detail: boundedDetail(detail) });
+  const issue = Object.freeze({
+    code,
+    detail: boundedDetail(detail),
+    ...(pluginId === undefined ? {} : { pluginId }),
+  });
   const issues: [typeof issue, ...(typeof issue)[]] = [issue];
   return Object.freeze({
     kind: "Rejected",
@@ -306,6 +363,57 @@ export function validateSelectedContent(content: SelectedContent): readonly Prov
     for (const alias of member.aliases)
       collectOwnedName(ownedNames, alias, member.pluginId, issues);
   }
+  const memberIds = new Set<string>(content.members.map((member) => member.pluginId));
+  if (content.hostMcpServers.length > MAX_HOST_MCP_SERVERS) {
+    issues.push(
+      providerIssue(
+        "DesiredContentInvalid",
+        "Selected host MCP servers exceed the aggregate protocol bound."
+      )
+    );
+  }
+  const mcpOwners = new Map<string, SelectedContentMember["pluginId"]>();
+  for (const [index, server] of content.hostMcpServers.entries()) {
+    if (index > 0 && compareText(content.hostMcpServers[index - 1]!.name, server.name) > 0) {
+      issues.push(
+        providerIssue(
+          "DesiredContentInvalid",
+          "Selected host MCP servers must be canonically ordered.",
+          server.ownerPluginId
+        )
+      );
+    }
+    if (!memberIds.has(server.ownerPluginId)) {
+      issues.push(
+        providerIssue(
+          "DesiredContentInvalid",
+          `Host MCP server ${server.name} references undeclared owner plugin ${server.ownerPluginId}.`,
+          server.ownerPluginId
+        )
+      );
+    }
+    if (parseCanonicalLoopbackHttpUrl(server.url) !== server.url) {
+      issues.push(
+        providerIssue(
+          "DesiredContentInvalid",
+          `Host MCP server ${server.name} must declare a canonical loopback HTTP URL.`,
+          server.ownerPluginId
+        )
+      );
+    }
+    const existingOwner = mcpOwners.get(server.name);
+    if (existingOwner !== undefined) {
+      issues.push(
+        providerIssue(
+          "DesiredContentInvalid",
+          `Host MCP server ${server.name} is declared by both ${existingOwner} and ${server.ownerPluginId}.`,
+          server.ownerPluginId
+        )
+      );
+    } else {
+      mcpOwners.set(server.name, server.ownerPluginId);
+    }
+  }
   return Object.freeze(issues);
 }
 
@@ -339,8 +447,226 @@ export function sameSelectedContent(left: SelectedContent, right: SelectedConten
     left.releaseSetDigest === right.releaseSetDigest &&
     sameMarketplaceSource(left.marketplace.source, right.marketplace.source) &&
     left.marketplace.identity === right.marketplace.identity &&
-    sameMembers(left.members, right.members)
+    sameMembers(left.members, right.members) &&
+    sameHostMcpServers(left.hostMcpServers, right.hostMcpServers)
   );
+}
+
+/**
+ * Canonicalizes a credential-free loopback HTTP URL (`127.0.0.1`, `localhost`, or `[::1]`) with an
+ * explicit non-default port (`1`–`65535`, excluding port `80`), returning `undefined` when the
+ * input is non-loopback, portless, or non-canonical.
+ */
+export function parseCanonicalLoopbackHttpUrl(value: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "http:" ||
+    (parsed.hostname !== "127.0.0.1" &&
+      parsed.hostname !== "localhost" &&
+      parsed.hostname !== "[::1]") ||
+    parsed.port === "" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    !parsed.pathname.startsWith("/")
+  ) {
+    return undefined;
+  }
+  const port = Number(parsed.port);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) return undefined;
+  const canonical = parsed.toString();
+  if (value !== canonical && `${value}/` !== canonical) return undefined;
+  return Value.Check(HostMcpServerUrlSchema, canonical) ? canonical : undefined;
+}
+
+/**
+ * Extracts deterministic host-scoped loopback HTTP MCP server declarations from one plugin's
+ * curated `package.json` (`rawr.pluginContent.hostMcpServers`), rejecting malformed entries or
+ * colliding plugin-level MCP server declarations.
+ */
+export function extractPluginHostMcpServers(
+  input: PluginHostMcpFileInputs
+): ExtractedPluginHostMcpServers {
+  if (input.packageJsonBytes === undefined) {
+    return Object.freeze({ ok: true, servers: Object.freeze([]) });
+  }
+  const parsedPackage = parseUtf8JsonRecord(input.packageJsonBytes);
+  if (parsedPackage === undefined) {
+    return Object.freeze({
+      ok: false,
+      detail: `Plugin ${input.pluginId} package.json must be a valid UTF-8 JSON object.`,
+    });
+  }
+  if (!Object.hasOwn(parsedPackage, "rawr") || Reflect.get(parsedPackage, "rawr") === undefined) {
+    return Object.freeze({ ok: true, servers: Object.freeze([]) });
+  }
+  const rawr = Reflect.get(parsedPackage, "rawr");
+  if (!isPlainRecord(rawr)) {
+    return Object.freeze({
+      ok: false,
+      detail: `Plugin ${input.pluginId} package.json rawr field must be a JSON object.`,
+    });
+  }
+  if (!Object.hasOwn(rawr, "pluginContent") || Reflect.get(rawr, "pluginContent") === undefined) {
+    return Object.freeze({ ok: true, servers: Object.freeze([]) });
+  }
+  const pluginContent = Reflect.get(rawr, "pluginContent");
+  if (!isPlainRecord(pluginContent)) {
+    return Object.freeze({
+      ok: false,
+      detail: `Plugin ${input.pluginId} package.json rawr.pluginContent must be a JSON object.`,
+    });
+  }
+  if (
+    !Object.hasOwn(pluginContent, "hostMcpServers") ||
+    Reflect.get(pluginContent, "hostMcpServers") === undefined
+  ) {
+    return Object.freeze({ ok: true, servers: Object.freeze([]) });
+  }
+  const rawServers = Reflect.get(pluginContent, "hostMcpServers");
+  if (!isPlainRecord(rawServers)) {
+    return Object.freeze({
+      ok: false,
+      detail: `Plugin ${input.pluginId} package.json rawr.pluginContent.hostMcpServers must be a JSON object.`,
+    });
+  }
+  const entries = Object.entries(rawServers).sort(([left], [right]) => compareText(left, right));
+  if (entries.length > MAX_HOST_MCP_SERVERS) {
+    return Object.freeze({
+      ok: false,
+      detail: `Plugin ${input.pluginId} package.json rawr.pluginContent.hostMcpServers exceeds the host MCP server limit.`,
+    });
+  }
+
+  const servers: SelectedHostMcpServer[] = [];
+  for (const [name, rawEntry] of entries) {
+    if (!Value.Check(HostMcpServerNameSchema, name)) {
+      return Object.freeze({
+        ok: false,
+        detail: `Plugin ${input.pluginId} hostMcpServers key ${name} must match ^[a-z0-9][a-z0-9_-]*$.`,
+      });
+    }
+    if (
+      !isPlainRecord(rawEntry) ||
+      Object.keys(rawEntry).some((key) => key !== "type" && key !== "url")
+    ) {
+      return Object.freeze({
+        ok: false,
+        detail: `Plugin ${input.pluginId} hostMcpServers entry ${name} must be a JSON object with only type and url.`,
+      });
+    }
+    if (Reflect.get(rawEntry, "type") !== "http") {
+      return Object.freeze({
+        ok: false,
+        detail: `Plugin ${input.pluginId} hostMcpServers entry ${name} must declare type "http".`,
+      });
+    }
+    const rawUrl = Reflect.get(rawEntry, "url");
+    if (typeof rawUrl !== "string") {
+      return Object.freeze({
+        ok: false,
+        detail: `Plugin ${input.pluginId} hostMcpServers entry ${name} must declare a string url.`,
+      });
+    }
+    const canonicalUrl = parseCanonicalLoopbackHttpUrl(rawUrl);
+    if (canonicalUrl === undefined) {
+      return Object.freeze({
+        ok: false,
+        detail: `Plugin ${input.pluginId} hostMcpServers entry ${name} requires a canonical loopback HTTP URL with an explicit non-default port.`,
+      });
+    }
+    servers.push(
+      Object.freeze({
+        name,
+        url: canonicalUrl,
+        ownerPluginId: input.pluginId,
+      })
+    );
+  }
+
+  if (servers.length > 0) {
+    const declaredNames = new Set(servers.map((server) => server.name));
+    const conflict = findPluginManifestMcpConflict(input, declaredNames);
+    if (conflict !== undefined) {
+      return Object.freeze({ ok: false, detail: conflict });
+    }
+  }
+
+  return Object.freeze({ ok: true, servers: Object.freeze(servers) });
+}
+
+function findPluginManifestMcpConflict(
+  input: PluginHostMcpFileInputs,
+  declaredHostNames: ReadonlySet<string>
+): string | undefined {
+  if (input.mcpConfigBytes !== undefined) {
+    const parsedMcp = parseUtf8JsonRecord(input.mcpConfigBytes);
+    if (parsedMcp === undefined) {
+      return `Plugin ${input.pluginId} .mcp.json must be a valid UTF-8 JSON object.`;
+    }
+    if (Object.hasOwn(parsedMcp, "mcpServers")) {
+      const mcpServers = Reflect.get(parsedMcp, "mcpServers");
+      if (!isPlainRecord(mcpServers)) {
+        return `Plugin ${input.pluginId} .mcp.json mcpServers must be a JSON object.`;
+      }
+      for (const name of Object.keys(mcpServers)) {
+        if (declaredHostNames.has(name)) {
+          return `Plugin ${input.pluginId} declares MCP server ${name} in both package.json rawr.pluginContent.hostMcpServers and .mcp.json.`;
+        }
+      }
+    }
+  }
+  for (const [label, bytes] of [
+    [".claude-plugin/plugin.json", input.claudeManifestBytes],
+    [".codex-plugin/plugin.json", input.codexManifestBytes],
+  ] as const) {
+    if (bytes === undefined) continue;
+    const parsed = parseUtf8JsonRecord(bytes);
+    if (parsed === undefined) {
+      return `Plugin ${input.pluginId} ${label} must be a valid UTF-8 JSON object.`;
+    }
+    if (!Object.hasOwn(parsed, "mcpServers")) continue;
+    const rawMcpServers = Reflect.get(parsed, "mcpServers");
+    if (rawMcpServers === undefined) continue;
+    if (isPlainRecord(rawMcpServers)) {
+      for (const name of Object.keys(rawMcpServers)) {
+        if (declaredHostNames.has(name)) {
+          return `Plugin ${input.pluginId} declares MCP server ${name} in both package.json rawr.pluginContent.hostMcpServers and ${label}.`;
+        }
+      }
+      continue;
+    }
+    const paths =
+      typeof rawMcpServers === "string"
+        ? [rawMcpServers]
+        : Array.isArray(rawMcpServers) && rawMcpServers.every((item) => typeof item === "string")
+          ? rawMcpServers
+          : null;
+    if (paths === null || paths.some((entry) => entry !== "./.mcp.json" && entry !== ".mcp.json")) {
+      return `Plugin ${input.pluginId} ${label} declares non-inline mcpServers alongside package.json rawr.pluginContent.hostMcpServers.`;
+    }
+  }
+  return undefined;
+}
+
+function parseUtf8JsonRecord(bytes: Uint8Array): Record<string, unknown> | undefined {
+  let candidate: unknown;
+  try {
+    candidate = JSON.parse(utf8Decoder.decode(bytes));
+  } catch {
+    return undefined;
+  }
+  return isPlainRecord(candidate) ? candidate : undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function collectOwnedName(
@@ -503,6 +829,28 @@ function sameSelectedContentManifest(
 
 function sameTextArray(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function sameHostMcpServers(
+  left: readonly SelectedHostMcpServer[],
+  right: readonly SelectedHostMcpServer[]
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((server, index) => {
+      const other = right[index];
+      return (
+        other !== undefined &&
+        server.name === other.name &&
+        server.url === other.url &&
+        server.ownerPluginId === other.ownerPluginId
+      );
+    })
+  );
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function isCanonicalDistinctOrder(values: readonly string[]): boolean {

@@ -3,49 +3,60 @@
 ## Purpose
 
 - Provide one neutral session boundary for observing and changing native
-  Codex, Claude, and Antigravity plugin state.
+  Codex, Claude, and Antigravity marketplace, plugin, and host-scoped
+  user-scope HTTP MCP state.
 
 ## Scope
 
 - Applies to `resources/native-agent-provider/**` until a provider-local router
   narrows the scope.
 - This resource owns the provider-neutral session contract for probing native
-  agent tools, observing marketplaces and plugins, reading installed plugin
-  files, and invoking native mutations.
+  agent tools, observing marketplaces, plugins, user-scope MCP servers, and the
+  provider home's host-MCP ownership ledger
+  (`<home>/.habitat-host-mcp-ledger.json` outside plugin directories), reading
+  installed plugin files, and invoking native mutations.
 
 ## Boundaries
 
 - Native provider inventory is installed-state truth. The contract must report
-  it without inferring curated release or channel authority.
+  live marketplaces, plugins, user-scope MCP observations, and ledger-recorded
+  managed MCP entries without inferring curated release or channel authority.
+- Unmanaged foreign user-scope MCP entries belong to the operator; adapters
+  observe and preserve them untouched unless the consuming service explicitly
+  requests a narrow `mcp-add` or `mcp-remove` by canonical name.
 - Lifecycle policy and desired-set calculation belong to the consuming
   service; this resource exposes capabilities and performs explicit native
   operations only.
-- Provider CLI syntax, protocol decoding, provider-home ownership ledgers, and
-  home-specific mechanics stay in concrete providers. Pure deterministic
-  Antigravity bundle projection (`antigravity-projection.ts`) lives at this
-  neutral package root so lifecycle desired-content verification and concrete
-  Antigravity marketplace staging share one pure function (including
-  variable-free headless remote HTTPS MCP projection and subagent tool
-  translation) without duplicating projection rules.
+- Provider CLI syntax, protocol decoding, user-config location mechanics, and
+  home-specific ledger persistence stay in concrete providers and their shared
+  platform kernel. Pure deterministic Antigravity bundle projection
+  (`antigravity-projection.ts`) lives at this neutral package root so lifecycle
+  desired-content verification and concrete Antigravity marketplace staging
+  share one pure function (including variable-free headless remote HTTPS MCP
+  projection and subagent tool translation) without duplicating projection
+  rules.
 
 ## Behavior
 
-- A session probes provider capabilities, reports live marketplace and plugin
-  inventory, reads selected installed content, and performs only explicitly
-  requested native mutations.
+- A session probes provider capabilities, reports live marketplace, plugin, and
+  user-scope MCP inventory alongside `<home>/.habitat-host-mcp-ledger.json`,
+  reads selected installed content, and performs only explicitly requested
+  native marketplace, plugin, or user-scope HTTP MCP mutations.
 
 ## Concepts
 
 - A **native provider session** binds one ordinary provider command to one
-  explicit home. **Inventory** is live installed-state truth; **marketplaces**
-  and **plugins** are provider entities, not curated release records.
+  explicit home. **Inventory** is live installed-state truth; **marketplaces**,
+  **plugins**, and **user-scope MCP servers** are provider entities, while
+  **managed MCP records** track entries registered by Habitat in that home.
 
 ## Flow
 
-- A host acquires a provider session for an explicit home; the concrete
-  provider resolves its ordinary command from the process environment. The
-  consumer observes live state, then may request one supported native
-  marketplace or plugin mutation.
+- A host acquires a provider session for an explicit home (optionally bounded by
+  a caller-owned `disposableRoot`); the concrete provider resolves its ordinary
+  command from the process environment. The consumer observes live state, then
+  may request supported native marketplace, plugin, or user-scope HTTP MCP
+  mutations.
 
 ## Interfaces
 

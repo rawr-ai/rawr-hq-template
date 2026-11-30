@@ -3,19 +3,34 @@
 ## Purpose
 
 - Translate the neutral native-agent-provider session into Codex's installed
-  plugin command surface.
+  plugin and user-scope HTTP MCP command surface.
 
 ## Scope
 
 - Applies to
   `resources/native-agent-provider/providers/codex-effect-platform-node/**`.
 - This provider realizes the native-agent-provider contract through Codex's
-  native plugin commands.
+  native plugin and user-scope MCP mutation commands (`codex mcp add`,
+  `codex mcp remove`) plus offline TOML inspection of `<CODEX_HOME>/config.toml`
+  `[mcp_servers]` in `CODEX_HOME`.
 
 ## Boundaries
 
 - Treat Codex inventory as live provider state; do not synthesize desired
-  lifecycle state or persist a competing provider record.
+  lifecycle state or persist a competing release record. Maintain only
+  `<home>/.habitat-host-mcp-ledger.json` outside plugin directories to record
+  Habitat-added user-scope HTTP MCP entries (rolling back write-ahead ledger
+  updates if native `mcp add` fails without creating the live entry, and
+  verifying `live.transport === "http"` and `live.url === ledgerEntry.url`
+  before removing any present entry), preserving unmanaged foreign MCP entries
+  untouched.
+- Read `<CODEX_HOME>/config.toml` offline (never invoking `codex mcp list` live
+  HTTP/OAuth discovery probes, re-reading once if a present `config.toml` is
+  transiently `0` bytes, and failing closed as `Aliased` on symlinked
+  `config.toml`) only when MCP observation is requested or relevant entries
+  exist in `<home>/.habitat-host-mcp-ledger.json`, normalizing malformed or
+  oversized foreign `mcp_servers` entries permissively and surfacing any ledger
+  rollback write failure alongside the originating `mcp-add` failure.
 - Own Codex command arguments, protocol decoding, adapter-declared
   capabilities, version observation, and serialized native mutations only.
 - Report canonical provider observations and typed failures through the parent
@@ -24,20 +39,23 @@
 ## Behavior
 
 - The provider resolves the ordinary `codex` command for one explicit home,
-  decodes live marketplace and plugin state, serializes requested mutations,
+  decodes live marketplace, plugin, ledger, and user-scope MCP state,
+  serializes requested marketplace, plugin, and user-scope HTTP MCP mutations,
   and returns the native observation.
 
 ## Concepts
 
-- A **Codex home** scopes installed state. A **protocol decoder** converts
-  native command output to canonical facts; a **mutation queue** preserves
-  native operation ordering.
+- A **Codex home** (`CODEX_HOME`) scopes installed plugin state, user-scope MCP
+  configuration, and `<home>/.habitat-host-mcp-ledger.json`. A **protocol
+  decoder** converts native command output to canonical facts; a **mutation
+  queue** preserves native operation ordering.
 
 ## Flow
 
 - The caller acquires a session for an explicit Codex home; the provider uses
-  the ordinary process command to observe native inventory and delegate
-  requested marketplace or plugin changes to Codex.
+  the ordinary process command and kernel ledger helpers to observe native
+  inventory and delegate requested marketplace, plugin, or user-scope HTTP MCP
+  changes to Codex.
 
 ## Interfaces
 

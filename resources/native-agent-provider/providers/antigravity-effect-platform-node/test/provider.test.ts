@@ -349,6 +349,8 @@ describe("antigravity-effect-platform-node", () => {
               root: messyForeignRoot,
             },
           ],
+          mcpServers: [],
+          managedMcpServers: [],
         });
       } finally {
         await chmod(messyForeignRoot, 0o755);
@@ -433,9 +435,11 @@ describe("antigravity-effect-platform-node", () => {
   });
 
   it("exposes enablement and matches the closed session surface", async () => {
-    const session = await acquire(await makeFixture());
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
     expect(Object.keys(session).sort()).toEqual([
       "addMarketplace",
+      "addMcpServer",
       "enablePlugin",
       "home",
       "installPlugin",
@@ -444,8 +448,126 @@ describe("antigravity-effect-platform-node", () => {
       "provider",
       "readPluginFiles",
       "removeMarketplace",
+      "removeMcpServer",
       "removePlugin",
     ]);
+
+    const capabilities = await Effect.runPromise(session.probe());
+    expect(capabilities.capabilities).not.toContain("mcp-add");
+    expect(capabilities.capabilities).not.toContain("mcp-remove");
+
+    const invalidInventoryOptions = await Effect.runPromiseExit(
+      session.inventory({ extra: true } as never)
+    );
+    expect(failure(invalidInventoryOptions)).toMatchObject({
+      _tag: "NativeAgentProviderFailure",
+      provider: "antigravity",
+      operation: "inventory",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: "Provider inventory options are invalid",
+    });
+
+    const scopedInventory = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, relevantOwnerPluginIds: ["cognition"] })
+    );
+    expect(scopedInventory.mcpServers).toEqual([]);
+    expect(scopedInventory.managedMcpServers).toEqual([]);
+
+    const invalidMcpAdd = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "bad.name",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(invalidMcpAdd)).toMatchObject({
+      provider: "antigravity",
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: "MCP server add input is not canonical",
+    });
+
+    const unsupportedMcpAdd = await Effect.runPromiseExit(
+      session.addMcpServer({
+        name: "agent-bus",
+        url: "http://127.0.0.1:8096/mcp",
+        ownerPluginId: "agent-bus",
+      })
+    );
+    expect(failure(unsupportedMcpAdd)).toMatchObject({
+      _tag: "NativeAgentProviderFailure",
+      provider: "antigravity",
+      operation: "mcp-add",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: "Host MCP server convergence is not yet supported on Antigravity",
+    });
+
+    const invalidMcpRemove = await Effect.runPromiseExit(
+      session.removeMcpServer({ name: "bad.name" })
+    );
+    expect(failure(invalidMcpRemove)).toMatchObject({
+      provider: "antigravity",
+      operation: "mcp-remove",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: "MCP server name is not canonical",
+    });
+
+    const unsupportedMcpRemove = await Effect.runPromiseExit(
+      session.removeMcpServer({ name: "agent-bus" })
+    );
+    expect(failure(unsupportedMcpRemove)).toMatchObject({
+      _tag: "NativeAgentProviderFailure",
+      provider: "antigravity",
+      operation: "mcp-remove",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: "Host MCP server convergence is not yet supported on Antigravity",
+    });
+
+    const disposableRoot = path.join(fixture.root, "disposable-run");
+    const dotGeminiHome = path.join(disposableRoot, ".gemini");
+    const namedHome = path.join(disposableRoot, "antigravity");
+    const outsideHome = path.join(fixture.root, "outside-antigravity");
+    await mkdir(dotGeminiHome, { recursive: true });
+    await mkdir(namedHome, { recursive: true });
+    await mkdir(outsideHome, { recursive: true });
+
+    const resource = makeNodeAntigravityNativeAgentProviderResource({ command: fixture.command });
+    const admittedDotGemini = await Effect.runPromise(
+      resource.acquire({ home: dotGeminiHome, disposableRoot })
+    );
+    expect(admittedDotGemini.home).toBe(dotGeminiHome);
+
+    const admittedNamedHome = await Effect.runPromise(
+      resource.acquire({ home: namedHome, disposableRoot })
+    );
+    expect(admittedNamedHome.home).toBe(namedHome);
+
+    const rejectedOutside = await Effect.runPromiseExit(
+      resource.acquire({ home: outsideHome, disposableRoot })
+    );
+    expect(failure(rejectedOutside)).toMatchObject({
+      provider: "antigravity",
+      operation: "acquire",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: expect.stringContaining("OutsideDisposableRoot"),
+    });
+
+    const rejectedEqualRoot = await Effect.runPromiseExit(
+      resource.acquire({ home: disposableRoot, disposableRoot })
+    );
+    expect(failure(rejectedEqualRoot)).toMatchObject({
+      provider: "antigravity",
+      operation: "acquire",
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+      detail: expect.stringContaining("OutsideDisposableRoot"),
+    });
   });
 
   it("refuses disposable Antigravity homes nested beneath an ancestor .agents directory", async () => {
@@ -891,6 +1013,8 @@ describe("antigravity-effect-platform-node", () => {
             root: path.join(disposableHome, ".gemini", "config", "plugins", "cognition"),
           },
         ],
+        mcpServers: [],
+        managedMcpServers: [],
       });
 
       const installedDir = path.join(disposableHome, ".gemini", "config", "plugins", "cognition");
@@ -937,6 +1061,8 @@ describe("antigravity-effect-platform-node", () => {
         provider: "antigravity",
         marketplaces: [],
         plugins: [],
+        mcpServers: [],
+        managedMcpServers: [],
       });
     }
   );
@@ -969,6 +1095,8 @@ describe("antigravity-effect-platform-node", () => {
       provider: "antigravity",
       marketplaces: [],
       plugins: [],
+      mcpServers: [],
+      managedMcpServers: [],
     });
     expect(existsSync(staleStagingDir)).toBe(true);
     expect(existsSync(staleLedgerTemp)).toBe(true);

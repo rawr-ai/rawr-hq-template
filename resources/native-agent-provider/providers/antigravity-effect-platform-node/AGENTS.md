@@ -28,7 +28,10 @@
   (`ledger.ts`), under-lock unmanaged-slot protection, protocol decoding, and
   serialized native mutations only.
 - Report canonical provider observations and typed failures through the parent
-  contract.
+  contract. Until native `agy mcp` host convergence lands, `inventory`
+  validates optional inventory flags and reports empty `mcpServers` and
+  `managedMcpServers` collections while `addMcpServer` and `removeMcpServer`
+  fail closed (`InvalidInput`, `commandPhase: "not-started"`).
 
 ## Behavior
 
