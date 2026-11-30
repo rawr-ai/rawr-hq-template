@@ -1,4 +1,7 @@
-import { MAX_NATIVE_PROVIDER_PLUGINS } from "@habitat-ai/resource-native-agent-provider";
+import {
+  MAX_NATIVE_PROVIDER_PLUGINS,
+  NativeAgentProviderIdSchema,
+} from "@habitat-ai/resource-native-agent-provider";
 import { ReadonlyObject, type Static, Type } from "typebox";
 import { ContentWorkspacePolicySchema } from "../../../../model/dto/content-workspace";
 import { CurrentMainSelectionLocatorSchema } from "../../../../model/dto/current-main-selection";
@@ -24,9 +27,7 @@ export const MAX_PROVIDER_FACTS = 4_096;
 export const MAX_PROVIDER_ISSUES = 256;
 const MAX_DETAIL_LENGTH = 4_096;
 
-export const ProviderIdSchema = Type.Union([Type.Literal("claude"), Type.Literal("codex")], {
-  description: "Identity of one supported native agent provider.",
-});
+export const ProviderIdSchema = NativeAgentProviderIdSchema;
 /** Publishes the structural wire shape of an explicit native-provider home. */
 export const ProviderHomeSchema = Type.String({
   minLength: 2,
@@ -173,20 +174,40 @@ export const NativeOperationAttemptSchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
-export const VerificationFactSchema = ReadonlyObject(
-  Type.Object({
-    kind: Type.Union([
-      Type.Literal("marketplace-source"),
-      Type.Literal("plugin-installed"),
-      Type.Literal("plugin-enabled"),
-      Type.Literal("plugin-file"),
-      Type.Literal("plugin-absent"),
-    ]),
-    subject: Type.String({ minLength: 1, maxLength: 2_048 }),
-    detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
-  }),
-  { additionalProperties: false }
-);
+export const AntigravityOmittedMcpServerReasonSchema = Type.Union([
+  Type.Literal("unsupported-transport"),
+  Type.Literal("non-remote-https-url"),
+  Type.Literal("requires-variables"),
+  Type.Literal("invalid-config"),
+]);
+
+export const VerificationFactSchema = Type.Union([
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Union([
+        Type.Literal("marketplace-source"),
+        Type.Literal("plugin-installed"),
+        Type.Literal("plugin-enabled"),
+        Type.Literal("plugin-file"),
+        Type.Literal("plugin-absent"),
+      ]),
+      subject: Type.String({ minLength: 1, maxLength: 2_048 }),
+      detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("mcp-omitted"),
+      pluginId: PluginIdSchema,
+      name: Type.String({ maxLength: 256 }),
+      reason: AntigravityOmittedMcpServerReasonSchema,
+      subject: Type.String({ minLength: 1, maxLength: 2_048 }),
+      detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+    }),
+    { additionalProperties: false }
+  ),
+]);
 
 const targetObservationProperties = {
   target: ProviderTargetSchema,

@@ -6,6 +6,7 @@ import {
   FakeNativeProviders,
   fakeNativeSession,
   selectedContent,
+  selectedContentWithMcp,
   wrongRepositoryChannelRequest,
 } from "../../../support/modules/providers/fixture";
 import { testInvocation } from "../../../support/service/client";
@@ -83,6 +84,175 @@ describe("provider status and preflight", () => {
 
     expect(result.classification).toBe("Converged");
     expect(result.targets[0]?.operations).toEqual([]);
+  });
+
+  it("keeps Claude-only status converged when .mcp.json has a 300-char or empty server key and surfaces bounded invalid-config facts on Antigravity", async () => {
+    const content = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        "": { url: "https://mcp.linear.app/mcp" },
+        [`${"m".repeat(300)}`]: { url: "https://mcp.linear.app/mcp" },
+        linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+      },
+    });
+    const claudeTarget = { provider: "claude" as const, home: "/tmp/claude-home" };
+    const antigravityTarget = {
+      provider: "antigravity" as const,
+      home: "/private/tmp/antigravity-home",
+    };
+    const claudeSession = fakeNativeSession({
+      target: claudeTarget,
+      content,
+      installed: ["cognition"],
+    });
+    const antigravitySession = fakeNativeSession({
+      target: antigravityTarget,
+      content,
+      installed: ["cognition"],
+    });
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([claudeSession, antigravitySession])
+    );
+
+    const claudeOnly = await client.providers.status(
+      { ...channelRequest, targets: [claudeTarget] },
+      testInvocation
+    );
+    expect(claudeOnly.classification).toBe("Converged");
+    expect(claudeOnly.issues).toEqual([]);
+    expect(claudeOnly.targets[0]?.issues).toEqual([]);
+    expect(claudeOnly.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")).toEqual([]);
+
+    const antigravityOnly = await client.providers.status(
+      { ...channelRequest, targets: [antigravityTarget] },
+      testInvocation
+    );
+    expect(antigravityOnly.classification).toBe("Converged");
+    expect(antigravityOnly.issues).toEqual([]);
+    expect(antigravityOnly.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")).toEqual(
+      [
+        expect.objectContaining({
+          kind: "mcp-omitted",
+          pluginId: "cognition",
+          name: "",
+          reason: "invalid-config",
+        }),
+        expect.objectContaining({
+          kind: "mcp-omitted",
+          pluginId: "cognition",
+          name: "m".repeat(256),
+          reason: "invalid-config",
+        }),
+      ]
+    );
+  });
+
+  it("converges Antigravity over projected files, surfaces non-blocking mcp-omitted facts, preserves unrelated uppercase plugins, and blocks whole-tree or case-colliding foreign installs", async () => {
+    const content = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        loopback: { url: "http://127.0.0.1:8096/mcp" },
+        sseLegacy: { type: "sse", url: "https://sse.example.com/events" },
+        tokenGated: { url: "https://${API_HOST:-}/mcp" },
+        linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+      },
+    });
+    const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
+    const session = fakeNativeSession({
+      target,
+      content,
+      installed: ["cognition"],
+    });
+    session.setForeignPlugin("MyPlugin", "antigravity-marketplace", true);
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const converged = await client.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+
+    expect(converged.classification).toBe("Converged");
+    expect(converged.targets[0]?.operations).toEqual([]);
+    expect(converged.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")).toEqual([
+      expect.objectContaining({
+        kind: "mcp-omitted",
+        pluginId: "cognition",
+        name: "loopback",
+        reason: "non-remote-https-url",
+      }),
+      expect.objectContaining({
+        kind: "mcp-omitted",
+        pluginId: "cognition",
+        name: "sseLegacy",
+        reason: "unsupported-transport",
+      }),
+      expect.objectContaining({
+        kind: "mcp-omitted",
+        pluginId: "cognition",
+        name: "tokenGated",
+        reason: "requires-variables",
+      }),
+    ]);
+    expect(session.fileReadRequests[0]?.files.map((file) => file.relativePath)).toEqual([
+      "mcp_config.json",
+      "plugin.json",
+      "skills/cognition/SKILL.md",
+      "skills/cognition/references/guide.md",
+    ]);
+
+    // Modifying an inner skill file without changing plugin.json breaks the whole-tree SHA-256
+    // against `.habitat-plugin-ledger.json`, flipping attribution to foreign `antigravity-marketplace`!
+    session.setPluginFile(
+      "cognition",
+      "skills/cognition/SKILL.md",
+      new TextEncoder().encode("# locally modified skill\n")
+    );
+    const modifiedSkillBlocked = await client.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+    expect(modifiedSkillBlocked.classification).toBe("Blocked");
+    expect(modifiedSkillBlocked.issues).toContainEqual(
+      expect.objectContaining({
+        code: "PluginCollision",
+        pluginId: "cognition",
+      })
+    );
+
+    // Case-colliding foreign plugin (`Cognition`) on Antigravity's flat plugin directory also blocks!
+    const caseCollisionSession = fakeNativeSession({
+      target,
+      content,
+      installed: [],
+    });
+    caseCollisionSession.setForeignPlugin("Cognition", "antigravity-marketplace", true);
+    const caseCollisionClient = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([caseCollisionSession])
+    ).client;
+    const caseCollisionBlocked = await caseCollisionClient.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+    expect(caseCollisionBlocked.classification).toBe("Blocked");
+    expect(caseCollisionBlocked.issues).toContainEqual(
+      expect.objectContaining({
+        code: "PluginCollision",
+        pluginId: "cognition",
+      })
+    );
+
+    session.setForeignPlugin("cognition", "imported-claude-code", true);
+    const importedBlocked = await client.providers.status(
+      { ...channelRequest, targets: [target] },
+      testInvocation
+    );
+    expect(importedBlocked.classification).toBe("Blocked");
+    expect(importedBlocked.issues).toContainEqual(
+      expect.objectContaining({
+        code: "PluginCollision",
+        pluginId: "cognition",
+      })
+    );
   });
 
   it("blocks every target before mutation when any target has an ownership collision", async () => {

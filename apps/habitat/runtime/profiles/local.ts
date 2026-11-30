@@ -6,9 +6,11 @@ import { defineNodeContentWorkspaceRuntimeProvider } from "@habitat-ai/resource-
 import { ContentWorkspaceRuntimeResource } from "@habitat-ai/resource-content-workspace/runtime";
 import { defineNodeFilesystemRuntimeProvider } from "@habitat-ai/resource-filesystem/providers/effect-platform-node";
 import { FilesystemRuntimeResource } from "@habitat-ai/resource-filesystem/runtime";
+import { defineNodeAntigravityNativeAgentProviderRuntimeProvider } from "@habitat-ai/resource-native-agent-provider/providers/antigravity-effect-platform-node/runtime";
 import { defineNodeClaudeNativeAgentProviderRuntimeProvider } from "@habitat-ai/resource-native-agent-provider/providers/claude-effect-platform-node/runtime";
 import { defineNodeCodexNativeAgentProviderRuntimeProvider } from "@habitat-ai/resource-native-agent-provider/providers/codex-effect-platform-node/runtime";
 import {
+  AntigravityNativeAgentProviderRuntimeResource,
   ClaudeNativeAgentProviderRuntimeResource,
   CodexNativeAgentProviderRuntimeResource,
 } from "@habitat-ai/resource-native-agent-provider/runtime";
@@ -53,6 +55,10 @@ export const localProfile = defineRuntimeProfile({
     providerSelection({
       resource: ClaudeNativeAgentProviderRuntimeResource,
       provider: defineNodeClaudeNativeAgentProviderRuntimeProvider(),
+    }),
+    providerSelection({
+      resource: AntigravityNativeAgentProviderRuntimeResource,
+      provider: defineNodeAntigravityNativeAgentProviderRuntimeProvider(),
     }),
     providerSelection({
       resource: FilesystemRuntimeResource,

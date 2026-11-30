@@ -117,12 +117,49 @@ export function formatOutcome(outcome: LifecycleOutcome): string | Uint8Array {
   return `${JSON.stringify({ operation: outcome.operation, result }, null, outcome.json ? undefined : 2)}\n`;
 }
 
+function escapeTerminalText(value: string): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/gu,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
+/** Formats non-blocking Antigravity MCP omission notices for human CLI operators. */
+export function formatOmittedMcpNotices(outcome: LifecycleOutcome): string {
+  if (
+    outcome.operation !== "providers.status" &&
+    outcome.operation !== "providers.sync" &&
+    outcome.operation !== "providers.test"
+  ) {
+    return "";
+  }
+  const lines: string[] = [];
+  for (const target of outcome.result.targets) {
+    for (const fact of target.facts) {
+      if (fact.kind === "mcp-omitted") {
+        lines.push(
+          `note [${target.target.provider}=${escapeTerminalText(target.target.home)}]: omitted MCP server ${escapeTerminalText(fact.name)} in plugin ${escapeTerminalText(fact.pluginId)} (${fact.reason})`
+        );
+      }
+    }
+  }
+  return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
+}
+
 /** Awaits native stdout completion before applying the result's process exit classification. */
 export async function present(outcome: LifecycleOutcome, command: Command): Promise<void> {
   const output = formatOutcome(outcome);
   await new Promise<void>((resolve, reject) =>
     process.stdout.write(output, (error) => (error ? reject(error) : resolve()))
   );
+  if (!outcome.json) {
+    const notices = formatOmittedMcpNotices(outcome);
+    if (notices.length > 0) {
+      await new Promise<void>((resolve, reject) =>
+        process.stderr.write(notices, (error) => (error ? reject(error) : resolve()))
+      );
+    }
+  }
   const code = exitCode(outcome);
   if (code !== 0) command.exit(code);
 }

@@ -806,6 +806,120 @@ describe("provider sync", () => {
     expect(result.selection?.releaseInputDigest).not.toBe(changedContent.releaseInputDigest);
     expect(session.mutationCalls()).toEqual([]);
   });
+
+  it("converges Antigravity, upgrades stale managed releases, preserves omitted and uppercase foreign plugins, blocks whole-tree edits, and repeats without mutation", async () => {
+    const content = selectedContent();
+    const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
+    const request = { ...channelRequest, targets: [target] as const };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "absent",
+      omitted: ["docs"],
+    });
+    session.setForeignPlugin("MyPlugin", "antigravity-marketplace", true);
+    session.setForeignPlugin("search", "antigravity-marketplace", true);
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const first = await client.providers.sync(request, testInvocation);
+    expect(first.classification).toBe("Changed");
+    expect(first.targets[0]?.operations).toEqual([
+      { kind: "marketplace-added", identity: "rawr-hq" },
+      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
+      { kind: "plugin-removed", selector: "docs@rawr-hq" },
+    ]);
+    expect(session.hasPlugin("cognition")).toBe(true);
+    expect(session.hasPluginObservation("docs")).toBe(false);
+    expect(session.hasPlugin("MyPlugin")).toBe(true);
+    expect(session.hasPlugin("search")).toBe(true);
+
+    const mutationsAfterFirst = session.mutationCalls().length;
+    const second = await client.providers.sync(request, testInvocation);
+    expect(second.classification).toBe("Converged");
+    expect(second.targets[0]?.operations).toEqual([]);
+    expect(session.mutationCalls()).toHaveLength(mutationsAfterFirst);
+
+    // Simulate a previous Habitat-managed v1 install whose ledger matches v1 bytes while desired is v2:
+    session.setStaleManagedPluginFile(
+      "cognition",
+      "skills/cognition/SKILL.md",
+      new TextEncoder().encode("# v1 managed skill\n")
+    );
+    const repaired = await client.providers.sync(request, testInvocation);
+    expect(repaired.classification).toBe("Changed");
+    expect(repaired.targets[0]?.operations).toEqual([
+      { kind: "plugin-removed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
+    ]);
+
+    // Simulate direct user tampering of `skills/cognition/SKILL.md` with unchanged `plugin.json`:
+    // whole-tree SHA-256 mismatch flips attribution to foreign `antigravity-marketplace` (`Blocked`)!
+    const mutationsAfterRepair = session.mutationCalls().length;
+    session.setPluginFile(
+      "cognition",
+      "skills/cognition/SKILL.md",
+      new TextEncoder().encode("# user-edited skill\n")
+    );
+    const collided = await client.providers.sync(request, testInvocation);
+    expect(collided.classification).toBe("Blocked");
+    expect(collided.issues).toContainEqual(
+      expect.objectContaining({ code: "PluginCollision", pluginId: "cognition" })
+    );
+    expect(session.mutationCalls()).toHaveLength(mutationsAfterRepair);
+  });
+
+  it("recovers an Antigravity target when marketplace-added fails after marketplace-removed and retires dropped members", async () => {
+    const content = selectedContent(["cognition"]);
+    const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
+    const request = { ...channelRequest, targets: [target] as const };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+      omitted: ["docs"],
+    });
+    session.marketplaceAddFailure = "before";
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const failedRefresh = await client.providers.sync(request, testInvocation);
+    expect(failedRefresh.classification).toBe("Partial");
+    expect(failedRefresh.targets[0]).toMatchObject({
+      classification: "Failed",
+      operations: [{ kind: "marketplace-removed", identity: "rawr-hq" }],
+      issues: [expect.objectContaining({ code: "NativeCommandFailed" })],
+    });
+    expect(session.hasPlugin("cognition")).toBe(true);
+    expect(session.hasPlugin("docs")).toBe(true);
+
+    const statusAfterFailure = await client.providers.status(request, testInvocation);
+    expect(statusAfterFailure.classification).toBe("Drifted");
+    expect(statusAfterFailure.issues).toContainEqual(
+      expect.objectContaining({ code: "MarketplaceDrift" })
+    );
+    expect(statusAfterFailure.issues.some((issue) => issue.code === "PluginCollision")).toBe(false);
+
+    session.marketplaceAddFailure = null;
+    const recovered = await client.providers.sync(request, testInvocation);
+    expect(recovered.classification).toBe("Changed");
+    expect(recovered.targets[0]?.operations).toEqual([
+      { kind: "marketplace-added", identity: "rawr-hq" },
+      { kind: "plugin-removed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
+      { kind: "plugin-removed", selector: "docs@rawr-hq" },
+    ]);
+    expect(session.hasPlugin("cognition")).toBe(true);
+    expect(session.hasPluginObservation("docs")).toBe(false);
+
+    const mutationsAfterRecovery = session.mutationCalls().length;
+    const converged = await client.providers.sync(request, testInvocation);
+    expect(converged.classification).toBe("Converged");
+    expect(converged.targets[0]?.operations).toEqual([]);
+    expect(session.mutationCalls()).toHaveLength(mutationsAfterRecovery);
+  });
 });
 
 const CURRENT_MAIN_SELECTION_CALLS = [

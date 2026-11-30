@@ -138,6 +138,17 @@ export function verificationFiles(
   member: SelectedContentMember,
   provider: ProviderId
 ): readonly SelectedContentFile[] | null {
+  if (provider === "antigravity") {
+    if (
+      member.antigravityManifest === null ||
+      member.antigravityManifest.length > MAX_PROVIDER_VERIFICATION_FILES
+    ) {
+      return null;
+    }
+    return Object.freeze(
+      [...member.antigravityManifest].sort((left, right) => compareText(left.path, right.path))
+    );
+  }
   const manifestPath =
     provider === "codex" ? ".codex-plugin/plugin.json" : ".claude-plugin/plugin.json";
   if (!member.manifest.some((file) => file.path === manifestPath)) return null;
@@ -334,7 +345,9 @@ export function assessNativeTarget(
     content.members.flatMap((member) => [member.pluginId, ...member.aliases])
   );
   for (const live of inventory.plugins) {
-    if (live.marketplaceIdentity === identity || !desiredNames.has(live.name)) continue;
+    const normalizedLiveName =
+      target.provider === "antigravity" ? live.name.toLowerCase() : live.name;
+    if (live.marketplaceIdentity === identity || !desiredNames.has(normalizedLiveName)) continue;
     collision = true;
     issues.push(
       providerIssue(
@@ -342,7 +355,8 @@ export function assessNativeTarget(
         `Plugin name ${live.name} is associated with marketplace ${live.marketplaceIdentity}.`,
         content.members.find(
           (member) =>
-            member.pluginId === live.name || member.aliases.some((alias) => alias === live.name)
+            member.pluginId === normalizedLiveName ||
+            member.aliases.some((alias) => alias === normalizedLiveName)
         )?.pluginId
       )
     );
@@ -351,6 +365,21 @@ export function assessNativeTarget(
   const members: NativeMemberAssessment[] = [];
   for (const member of content.members) {
     const selector = providerPluginSelector(member, identity);
+    if (target.provider === "antigravity") {
+      for (const omitted of member.antigravityOmittedMcpServers) {
+        pushRecordFact(
+          facts,
+          Object.freeze({
+            kind: "mcp-omitted",
+            pluginId: member.pluginId,
+            name: omitted.name,
+            reason: omitted.reason,
+            subject: `${selector}:${omitted.name}`,
+            detail: `Omitted MCP server ${omitted.name} from Antigravity projection (${omitted.reason}).`,
+          })
+        );
+      }
+    }
     const live = inventory.plugins.find(
       (plugin) => plugin.selector === selector && plugin.marketplaceIdentity === identity
     );
@@ -375,13 +404,16 @@ export function assessNativeTarget(
       "Plugin is installed from the selected marketplace."
     );
     const enabled = live.enabled;
-    if (enabled === false || (target.provider === "claude" && enabled === null)) {
+    if (
+      enabled === false ||
+      ((target.provider === "claude" || target.provider === "antigravity") && enabled === null)
+    ) {
       needsMutation = true;
       issues.push(
         providerIssue(
           "PluginDisabled",
           enabled === null
-            ? `Claude did not report enabled state for ${selector}.`
+            ? `${target.provider === "claude" ? "Claude" : "Antigravity"} did not report enabled state for ${selector}.`
             : `Plugin ${selector} is disabled.`,
           member.pluginId
         )
@@ -416,7 +448,7 @@ export function assessNativeTarget(
       members.push({ member, selector, installed: true, enabled, filesMatch: false });
       continue;
     }
-    for (const fact of verified.facts) pushFact(facts, fact.kind, fact.subject, fact.detail);
+    for (const fact of verified.facts) pushRecordFact(facts, fact);
     if (verified.failed) failed = true;
     if (!verified.matches) {
       needsMutation = true;
@@ -713,7 +745,8 @@ function missingMutationCapabilities(
       required.add("plugin-remove");
     }
     if (
-      (target.provider === "claude" && (member.enabled !== true || !member.installed)) ||
+      ((target.provider === "claude" || target.provider === "antigravity") &&
+        (member.enabled !== true || !member.installed)) ||
       (target.provider === "codex" && member.enabled === false)
     ) {
       required.add("plugin-enable");
@@ -737,7 +770,10 @@ function maximumPlannedOperations(
   for (const member of members) {
     if (!member.installed) operations += 1;
     else if (!member.filesMatch || marketplaceRefreshRequired) operations += 2;
-    if (target.provider === "claude" && (member.enabled !== true || !member.installed)) {
+    if (
+      (target.provider === "claude" || target.provider === "antigravity") &&
+      (member.enabled !== true || !member.installed)
+    ) {
       operations += 1;
     }
   }
@@ -746,12 +782,16 @@ function maximumPlannedOperations(
 
 function pushFact(
   facts: VerificationFact[],
-  kind: VerificationFact["kind"],
+  kind: Exclude<VerificationFact["kind"], "mcp-omitted">,
   subject: string,
   detail: string
 ): void {
+  pushRecordFact(facts, Object.freeze({ kind, subject, detail }));
+}
+
+function pushRecordFact(facts: VerificationFact[], fact: VerificationFact): void {
   if (facts.length >= MAX_PROVIDER_FACTS) return;
-  facts.push(Object.freeze({ kind, subject, detail }));
+  facts.push(fact);
 }
 
 function compareText(left: string, right: string): number {

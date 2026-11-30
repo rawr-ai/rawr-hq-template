@@ -706,14 +706,14 @@ export type NativeAgentProviderResource<Session, R = never> = Readonly<{
  * Closed app-supplied catalog of ready native provider resources.
  *
  * @remarks
- * Ordinary command adapters remain structurally present. Command
+ * All ordinary command adapters remain structurally present. Command
  * reachability failures stay provider-discriminated rather than producing a
  * partial map.
  */
 export type NativeAgentProviderResources = Readonly<{
   codex: NativeAgentProviderResource<CodexNativeAgentProviderSession, never>;
   claude: NativeAgentProviderResource<ClaudeNativeAgentProviderSession, never>;
-  antigravity?: NativeAgentProviderResource<AntigravityNativeAgentProviderSession, never>;
+  antigravity: NativeAgentProviderResource<AntigravityNativeAgentProviderSession, never>;
 }>;
 
 function isCanonicalRelativePath(value: string): boolean {

@@ -13,7 +13,11 @@ import {
   sameSelectedContent,
   validateSelectedContent,
 } from "../../../../src/service/modules/providers/model/policy/selected-content";
-import { member, selectedContent } from "../../../support/modules/providers/fixture";
+import {
+  member,
+  selectedContent,
+  selectedContentWithMcp,
+} from "../../../support/modules/providers/fixture";
 
 describe("selected provider content", () => {
   it("derives one bounded full-payload verification set for each provider", () => {
@@ -31,6 +35,69 @@ describe("selected provider content", () => {
       "skills/cognition/SKILL.md",
       "skills/cognition/references/guide.md",
     ]);
+    expect(
+      verificationFiles(selected.members[0]!, "antigravity")?.map((file) => file.path)
+    ).toEqual(["plugin.json", "skills/cognition/SKILL.md", "skills/cognition/references/guide.md"]);
+
+    const localSelected = selectedContent(["cognition"], {
+      kind: "local",
+      root: "/private/tmp/rawr-provider-test/.rawr-agent-plugin-marketplace",
+    });
+    const gitPluginJson = verificationFiles(selected.members[0]!, "antigravity")?.find(
+      (entry) => entry.path === "plugin.json"
+    );
+    const localPluginJson = verificationFiles(localSelected.members[0]!, "antigravity")?.find(
+      (entry) => entry.path === "plugin.json"
+    );
+    expect(gitPluginJson).toBeDefined();
+    expect(localPluginJson).toBeDefined();
+    expect(gitPluginJson?.contentDigest).not.toBe(localPluginJson?.contentDigest);
+
+    const withMcp = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        loopback: { url: "http://127.0.0.1:8096/mcp" },
+        sseLegacy: { type: "sse", url: "https://sse.example.com/events" },
+        tokenGated: {
+          url: "https://api.example.com/mcp",
+          headers: { Authorization: "Bearer ${API_TOKEN}" },
+        },
+        linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+      },
+    });
+    expect(withMcp.members[0]?.antigravityOmittedMcpServers).toEqual([
+      { name: "loopback", reason: "non-remote-https-url" },
+      { name: "sseLegacy", reason: "unsupported-transport" },
+      { name: "tokenGated", reason: "requires-variables" },
+    ]);
+    expect(validateSelectedContent(withMcp)).toEqual([]);
+
+    const oversizedAndEmptyMcp = selectedContentWithMcp(["cognition"], {
+      cognition: {
+        "": { url: "https://mcp.linear.app/mcp" },
+        [`${"k".repeat(300)}`]: { url: "https://mcp.linear.app/mcp" },
+        [`${"k".repeat(256)}other`]: { url: "https://mcp.linear.app/mcp" },
+        badHeader: { url: "https://mcp.linear.app/mcp", headers: { Authorization: 123 } },
+      },
+    });
+    expect(oversizedAndEmptyMcp.members[0]?.antigravityOmittedMcpServers).toEqual([
+      { name: "", reason: "invalid-config" },
+      { name: "badHeader", reason: "invalid-config" },
+      { name: "k".repeat(256), reason: "invalid-config" },
+    ]);
+    expect(validateSelectedContent(oversizedAndEmptyMcp)).toEqual([]);
+    expect(
+      validateSelectedContent({
+        ...withMcp,
+        members: [
+          {
+            ...withMcp.members[0]!,
+            antigravityOmittedMcpServers: [
+              ...withMcp.members[0]!.antigravityOmittedMcpServers,
+            ].reverse(),
+          },
+        ],
+      })
+    ).toContainEqual(expect.objectContaining({ code: "DesiredContentInvalid" }));
   });
 
   it("rejects duplicate ownership names before native inspection", () => {
@@ -121,6 +188,18 @@ describe("selected provider content", () => {
       {
         ...selectedContent(),
         members: [{ ...cognition, manifest: [...cognition.manifest].reverse() }],
+      },
+      {
+        ...selectedContent(),
+        members: [
+          {
+            ...cognition,
+            antigravityManifest:
+              cognition.antigravityManifest === null
+                ? null
+                : [...cognition.antigravityManifest].reverse(),
+          },
+        ],
       },
     ];
 

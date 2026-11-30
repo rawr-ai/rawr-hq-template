@@ -95,6 +95,9 @@ export function unavailableProviderResources(): Readonly<{
       claude: Object.freeze({
         acquire: () => unavailableEffect("Claude native provider acquisition"),
       }),
+      antigravity: Object.freeze({
+        acquire: () => unavailableEffect("Antigravity native provider acquisition"),
+      }),
     }),
   };
 }

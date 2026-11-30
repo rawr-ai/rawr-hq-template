@@ -54,6 +54,13 @@ describe("agent plugin lifecycle oRPC service spine", () => {
               throw new Error("Unexpected native provider acquisition");
             }),
         }),
+        antigravity: Object.freeze({
+          acquire: () =>
+            Effect.sync(() => {
+              nativeCalls += 1;
+              throw new Error("Unexpected native provider acquisition");
+            }),
+        }),
       }),
     });
     const releaseInputPath = parseReleaseRelativePath(

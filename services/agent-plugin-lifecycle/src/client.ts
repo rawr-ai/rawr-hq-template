@@ -1,6 +1,7 @@
 import { AgentPluginPackageOutputRuntimeResource } from "@habitat-ai/resource-agent-plugin-package-output/runtime";
 import { ContentWorkspaceRuntimeResource } from "@habitat-ai/resource-content-workspace/runtime";
 import {
+  AntigravityNativeAgentProviderRuntimeResource,
   ClaudeNativeAgentProviderRuntimeResource,
   CodexNativeAgentProviderRuntimeResource,
 } from "@habitat-ai/resource-native-agent-provider/runtime";
@@ -120,6 +121,7 @@ export const definition = defineService({
     packageOutput: resourceDep(AgentPluginPackageOutputRuntimeResource),
     codex: resourceDep(CodexNativeAgentProviderRuntimeResource),
     claude: resourceDep(ClaudeNativeAgentProviderRuntimeResource),
+    antigravity: resourceDep(AntigravityNativeAgentProviderRuntimeResource),
     versionedContent: resourceDep(VersionedContentRuntimeResource),
   },
 });
@@ -137,7 +139,11 @@ export const serviceRuntimeExport = sealService(definition, {
             deps: {
               contentWorkspace: deps.contentWorkspace,
               packageOutput: deps.packageOutput,
-              nativeProviders: { codex: deps.codex, claude: deps.claude },
+              nativeProviders: {
+                codex: deps.codex,
+                claude: deps.claude,
+                antigravity: deps.antigravity,
+              },
               versionedContent: deps.versionedContent,
             },
             scope: {},

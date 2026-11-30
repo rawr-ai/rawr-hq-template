@@ -430,9 +430,13 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
           ? context.nativeProviders.codex
               .acquire({ home: target.home })
               .pipe(Effect.map((session): NativeAgentProviderSession => session))
-          : context.nativeProviders.claude
-              .acquire({ home: target.home })
-              .pipe(Effect.map((session): NativeAgentProviderSession => session));
+          : target.provider === "claude"
+            ? context.nativeProviders.claude
+                .acquire({ home: target.home })
+                .pipe(Effect.map((session): NativeAgentProviderSession => session))
+            : context.nativeProviders.antigravity
+                .acquire({ home: target.home })
+                .pipe(Effect.map((session): NativeAgentProviderSession => session));
       const acquisition = yield* Effect.result(acquire);
       if (Result.isFailure(acquisition)) {
         return Object.freeze({
@@ -612,7 +616,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         capabilities.provider !== target.provider ||
         inventory.provider !== target.provider ||
         capabilities.home !== target.home ||
-        (session.provider === "claude" &&
+        ((session.provider === "claude" || session.provider === "antigravity") &&
           (typeof session.enablePlugin !== "function" ||
             !new Set<string>(capabilities.capabilities).has("plugin-enable")))
       ) {
@@ -700,7 +704,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
               mutation = session.removePlugin({ selector: operation.selector });
               break;
             case "plugin-enabled":
-              if (session.provider !== "claude") {
+              if (session.provider !== "claude" && session.provider !== "antigravity") {
                 return {
                   kind: "Failed" as const,
                   issue: providerIssue(

@@ -32,7 +32,7 @@ import {
 } from "./native-state";
 import { providerIssue } from "./selected-content";
 
-type NativeCommandCondition = "Always" | "IfInstalled" | "IfMissing" | "IfClaudeNotEnabled";
+type NativeCommandCondition = "Always" | "IfInstalled" | "IfMissing" | "IfPluginNotEnabled";
 
 interface NativeCommandPlan {
   readonly kind: "Command";
@@ -118,11 +118,11 @@ export function planNativeTargetMutation(
       steps.push(commandPlan({ kind: "plugin-installed", selector: member.selector }, "IfMissing"));
     }
     if (
-      assessment.target.provider === "claude" &&
+      (assessment.target.provider === "claude" || assessment.target.provider === "antigravity") &&
       (member.enabled !== true || !member.installed || replace)
     ) {
       steps.push(
-        commandPlan({ kind: "plugin-enabled", selector: member.selector }, "IfClaudeNotEnabled")
+        commandPlan({ kind: "plugin-enabled", selector: member.selector }, "IfPluginNotEnabled")
       );
     }
     const files = verificationFiles(member.member, assessment.target.provider);
@@ -162,7 +162,7 @@ export function nativeCommandIsRequired(
         plan.operation.kind === "plugin-installed" &&
         installedPlugin(inventory, plan.operation.selector) === undefined
       );
-    case "IfClaudeNotEnabled":
+    case "IfPluginNotEnabled":
       return (
         plan.operation.kind === "plugin-enabled" &&
         installedPlugin(inventory, plan.operation.selector)?.enabled !== true

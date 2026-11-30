@@ -1004,6 +1004,48 @@ describe("provider disposable-home test", () => {
     expect(session.hasPluginObservation("cog")).toBe(true);
     expect(session.mutationCalls()).not.toContain("mutate:plugin-remove:cog@rawr-hq");
   });
+
+  it("converges an Antigravity disposable home over projected files, preserves omitted members, and stutters on repeat", async () => {
+    const privateDisposableRoot = "/private/tmp/rawr-provider-test";
+    const privateMarketplaceRoot = `${privateDisposableRoot}/.rawr-agent-plugin-marketplace`;
+    const content = selectedContent(
+      ["cognition"],
+      { kind: "local", root: privateMarketplaceRoot },
+      "complete-set"
+    );
+    const target = {
+      provider: "antigravity" as const,
+      home: `${privateDisposableRoot}/antigravity-home`,
+    };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "absent",
+      omitted: ["docs"],
+    });
+    const fixture = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const request = {
+      ...testRequest,
+      disposableRoot: privateDisposableRoot,
+      targets: [target],
+    };
+
+    const changed = await fixture.client.providers.test(request, testInvocation);
+    expect(changed.classification).toBe("Changed");
+    expect(changed.targets[0]?.operations).toEqual([
+      { kind: "marketplace-added", identity: "rawr-hq" },
+      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
+    ]);
+    expect(session.hasPlugin("cognition")).toBe(true);
+    expect(session.hasPlugin("docs")).toBe(true);
+
+    const mutationsAfterFirst = [...session.mutationCalls()];
+    const repeated = await fixture.client.providers.test(request, testInvocation);
+    expect(repeated.classification).toBe("Converged");
+    expect(repeated.targets[0]?.operations).toEqual([]);
+    expect(session.mutationCalls()).toEqual(mutationsAfterFirst);
+  });
 });
 
 function nativeMarketplaceBytes(

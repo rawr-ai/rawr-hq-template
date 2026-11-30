@@ -79,11 +79,13 @@ it("retains supplied native assembly and distinct per-invocation Effect contexts
       packageOutput: unavailablePackageOutput(),
       codex: nativeProviders.codex,
       claude: nativeProviders.claude,
+      antigravity: nativeProviders.antigravity,
     },
   });
   expect(serviceRuntimeExport.definition).toBe(definition);
   expect(serviceRuntimeExport.contract).toBe(contract);
   expect(Object.keys(definition.deps).sort()).toEqual([
+    "antigravity",
     "claude",
     "codex",
     "contentWorkspace",
