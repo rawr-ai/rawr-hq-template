@@ -424,6 +424,173 @@ export function deletePluginLedgerEntry(
   });
 }
 
+/**
+ * Sweeps crash-leftover `<geminiRoot>/config/.habitat-plugin-ledger.json.tmp-*` regular files
+ * and `<geminiRoot>/config/marketplaces/.staging-*` entries at the start of serialized provider
+ * mutations without following symbolic links.
+ */
+export function sweepAntigravityTransientArtifacts(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const geminiExists = yield* kernel.fs
+      .exists(kernel.geminiRoot)
+      .pipe(mapLedgerFs(operation, kernel.geminiRoot, "not-started"));
+    if (!geminiExists) return;
+
+    yield* kernel
+      .requireLocalDirectory(operation, kernel.geminiRoot)
+      .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
+
+    const configDir = kernel.paths.join(kernel.geminiRoot, "config");
+    if (!isContained(kernel.paths, kernel.home, configDir)) {
+      return yield* Effect.fail(
+        ledgerFailure(
+          operation,
+          "Aliased",
+          "not-started",
+          "Antigravity config directory escaped the explicit provider home",
+          configDir
+        )
+      );
+    }
+    const configExists = yield* kernel.fs
+      .exists(configDir)
+      .pipe(mapLedgerFs(operation, configDir, "not-started"));
+    if (!configExists) return;
+
+    const verifiedConfigDir = yield* kernel
+      .requireLocalDirectory(operation, configDir)
+      .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
+
+    const ledgerTempPrefix = `${PLUGIN_LEDGER_FILENAME}.tmp-`;
+    const configEntries = yield* kernel.fs
+      .readDirectory(verifiedConfigDir)
+      .pipe(mapLedgerFs(operation, verifiedConfigDir, "not-started"));
+    for (const name of [...configEntries].sort(compareText)) {
+      if (!name.startsWith(ledgerTempPrefix)) continue;
+      const candidate = kernel.paths.join(verifiedConfigDir, name);
+      if (!isContained(kernel.paths, verifiedConfigDir, candidate)) {
+        return yield* Effect.fail(
+          ledgerFailure(
+            operation,
+            "Aliased",
+            "not-started",
+            "Transient ledger temp file escaped config directory",
+            candidate
+          )
+        );
+      }
+      const info = yield* lstatOptional(kernel, operation, candidate);
+      if (info === null) continue;
+      if (info.type === "SymbolicLink") {
+        return yield* Effect.fail(
+          ledgerFailure(
+            operation,
+            "Aliased",
+            "not-started",
+            "Transient ledger temp path is aliased",
+            candidate
+          )
+        );
+      }
+      if (info.type === "File") {
+        yield* kernel.fs
+          .remove(candidate, { force: true })
+          .pipe(mapLedgerFs(operation, candidate, "not-started"));
+      }
+    }
+
+    const marketplacesDir = kernel.paths.join(verifiedConfigDir, "marketplaces");
+    const marketplacesExists = yield* kernel.fs
+      .exists(marketplacesDir)
+      .pipe(mapLedgerFs(operation, marketplacesDir, "not-started"));
+    if (!marketplacesExists) return;
+
+    const verifiedMarketplacesDir = yield* kernel
+      .requireLocalDirectory(operation, marketplacesDir)
+      .pipe(Effect.mapError((error) => ({ ...error, commandPhase: "not-started" as const })));
+
+    const marketplaceEntries = yield* kernel.fs
+      .readDirectory(verifiedMarketplacesDir)
+      .pipe(mapLedgerFs(operation, verifiedMarketplacesDir, "not-started"));
+    for (const name of [...marketplaceEntries].sort(compareText)) {
+      if (!name.startsWith(".staging-")) continue;
+      const candidate = kernel.paths.join(verifiedMarketplacesDir, name);
+      yield* removeContainedTransientEntry(kernel, operation, verifiedMarketplacesDir, candidate);
+    }
+  });
+}
+
+function removeContainedTransientEntry(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation,
+  containmentRoot: string,
+  candidate: string
+): Effect.Effect<void, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    if (!isContained(kernel.paths, containmentRoot, candidate)) {
+      return yield* Effect.fail(
+        ledgerFailure(
+          operation,
+          "Aliased",
+          "not-started",
+          "Transient staging entry escaped marketplaces directory",
+          candidate
+        )
+      );
+    }
+    const info = yield* lstatOptional(kernel, operation, candidate);
+    if (info === null) return;
+    if (info.type === "SymbolicLink") {
+      return yield* Effect.fail(
+        ledgerFailure(
+          operation,
+          "Aliased",
+          "not-started",
+          "Transient staging entry is aliased",
+          candidate
+        )
+      );
+    }
+    if (info.type === "Directory") {
+      const children = yield* kernel.fs
+        .readDirectory(candidate)
+        .pipe(mapLedgerFs(operation, candidate, "not-started"));
+      for (const child of [...children].sort(compareText)) {
+        yield* removeContainedTransientEntry(
+          kernel,
+          operation,
+          containmentRoot,
+          kernel.paths.join(candidate, child)
+        );
+      }
+      yield* kernel.fs
+        .remove(candidate, { recursive: true, force: true })
+        .pipe(mapLedgerFs(operation, candidate, "not-started"));
+      return;
+    }
+    yield* kernel.fs
+      .remove(candidate, { force: true })
+      .pipe(mapLedgerFs(operation, candidate, "not-started"));
+  });
+}
+
+function lstatOptional(
+  kernel: EffectPlatformNodeProviderKernel,
+  operation: NativeAgentProviderOperation,
+  candidate: string
+) {
+  return kernel.fs.lstat(candidate).pipe(
+    Effect.catchIf(
+      (cause) => cause.reason._tag === "NotFound",
+      () => Effect.succeed(null)
+    ),
+    mapLedgerFs(operation, candidate, "not-started")
+  );
+}
+
 function writePluginLedger(
   kernel: EffectPlatformNodeProviderKernel,
   operation: NativeAgentProviderOperation,

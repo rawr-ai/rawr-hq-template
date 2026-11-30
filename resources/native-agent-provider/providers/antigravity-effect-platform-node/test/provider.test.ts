@@ -10,6 +10,7 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -939,6 +940,63 @@ describe("antigravity-effect-platform-node", () => {
       });
     }
   );
+
+  it("ignores crash-leftover transient files in inventory and sweeps them safely on the next mutation without following symlinks", async () => {
+    const fixture = await makeFixture();
+    const marketplaceDir = await createSampleMarketplace(
+      path.join(fixture.root, "src-sweep"),
+      "rawr-hq",
+      ["cognition"]
+    );
+    const geminiRoot = path.join(fixture.home, ".gemini");
+    const staleStagingDir = path.join(geminiRoot, "config", "marketplaces", ".staging-crash123");
+    const staleLedgerTemp = path.join(
+      geminiRoot,
+      "config",
+      ".habitat-plugin-ledger.json.tmp-crash123"
+    );
+
+    await mkdir(path.join(staleStagingDir, "plugins", "cognition"), { recursive: true });
+    await writeFile(
+      path.join(staleStagingDir, "plugins", "cognition", "plugin.json"),
+      '{"name":"cognition"}\n'
+    );
+    await writeFile(staleLedgerTemp, '{"partial":true');
+
+    const session = await acquire(fixture);
+    const beforeInventory = await Effect.runPromise(session.inventory());
+    expect(beforeInventory).toEqual({
+      provider: "antigravity",
+      marketplaces: [],
+      plugins: [],
+    });
+    expect(existsSync(staleStagingDir)).toBe(true);
+    expect(existsSync(staleLedgerTemp)).toBe(true);
+
+    await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
+    expect(existsSync(staleStagingDir)).toBe(false);
+    expect(existsSync(staleLedgerTemp)).toBe(false);
+
+    // Ensure symlinked transient entries fail closed without touching the symlink target
+    const outsideTarget = path.join(fixture.root, "outside-protected");
+    await mkdir(outsideTarget, { recursive: true });
+    const protectedFile = path.join(outsideTarget, "keep.txt");
+    await writeFile(protectedFile, "do-not-delete\n");
+    const symlinkedStaging = path.join(geminiRoot, "config", "marketplaces", ".staging-aliased");
+    await symlink(outsideTarget, symlinkedStaging);
+
+    const aliasedExit = await Effect.runPromiseExit(
+      session.installPlugin({ selector: "cognition@rawr-hq" })
+    );
+    expect(failure(aliasedExit)).toMatchObject({
+      _tag: "NativeAgentProviderFailure",
+      provider: "antigravity",
+      operation: "plugin-install",
+      reason: "Aliased",
+      commandPhase: "not-started",
+    });
+    expect(existsSync(protectedFile)).toBe(true);
+  });
 });
 
 async function createSampleMarketplace(

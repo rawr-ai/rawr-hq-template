@@ -10,6 +10,7 @@ export type {
   AntigravityProjectedEntry,
 } from "./antigravity-projection.js";
 export {
+  boundOmittedMcpServerName,
   projectAntigravityPluginBundle,
   translateAgentMarkdown,
 } from "./antigravity-projection.js";

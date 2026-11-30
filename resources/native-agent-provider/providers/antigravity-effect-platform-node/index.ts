@@ -50,6 +50,7 @@ import {
   readPluginLedger,
   recordPendingPluginInstall,
   settlePluginInstall,
+  sweepAntigravityTransientArtifacts,
 } from "./ledger.js";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -268,7 +269,9 @@ export function makeAntigravityEffectPlatformNodeProvider(
                 "marketplace-add",
                 requireMarketplaceSource("antigravity", "marketplace-add", source).pipe(
                   Effect.flatMap((validated) =>
-                    stageAntigravityMarketplace(kernel, gitCommand, validated)
+                    sweepAntigravityTransientArtifacts(kernel, "marketplace-add").pipe(
+                      Effect.andThen(stageAntigravityMarketplace(kernel, gitCommand, validated))
+                    )
                   )
                 )
               ),
@@ -276,14 +279,22 @@ export function makeAntigravityEffectPlatformNodeProvider(
               kernel.serialized(
                 "marketplace-remove",
                 requireMarketplaceIdentityInput("antigravity", "marketplace-remove", request).pipe(
-                  Effect.flatMap((identity) => removeStagedMarketplace(kernel, identity))
+                  Effect.flatMap((identity) =>
+                    sweepAntigravityTransientArtifacts(kernel, "marketplace-remove").pipe(
+                      Effect.andThen(removeStagedMarketplace(kernel, identity))
+                    )
+                  )
                 )
               ),
             installPlugin: (request) =>
               kernel.serialized(
                 "plugin-install",
                 requirePluginSelectorInput("antigravity", "plugin-install", request).pipe(
-                  Effect.flatMap((selector) => installStagedPlugin(kernel, selector))
+                  Effect.flatMap((selector) =>
+                    sweepAntigravityTransientArtifacts(kernel, "plugin-install").pipe(
+                      Effect.andThen(installStagedPlugin(kernel, selector))
+                    )
+                  )
                 )
               ),
             enablePlugin: (request) =>
@@ -301,7 +312,11 @@ export function makeAntigravityEffectPlatformNodeProvider(
                             "Plugin selector is not canonical"
                           )
                         )
-                      : kernel.mutation("plugin-enable", ["plugin", "enable", parsed.name]);
+                      : sweepAntigravityTransientArtifacts(kernel, "plugin-enable").pipe(
+                          Effect.andThen(
+                            kernel.mutation("plugin-enable", ["plugin", "enable", parsed.name])
+                          )
+                        );
                   })
                 )
               ),
@@ -309,7 +324,11 @@ export function makeAntigravityEffectPlatformNodeProvider(
               kernel.serialized(
                 "plugin-remove",
                 requirePluginSelectorInput("antigravity", "plugin-remove", request).pipe(
-                  Effect.flatMap((selector) => removeInstalledPlugin(kernel, selector))
+                  Effect.flatMap((selector) =>
+                    sweepAntigravityTransientArtifacts(kernel, "plugin-remove").pipe(
+                      Effect.andThen(removeInstalledPlugin(kernel, selector))
+                    )
+                  )
                 )
               ),
           });

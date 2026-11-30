@@ -68,6 +68,27 @@ const CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly string[]>> =
   AskUserQuestion: ["ask_question"],
   TodoWrite: ["update_steps"],
 };
+const DENIED_CLAUDE_TO_ANTIGRAVITY_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  Read: ["read_file", "view_file"],
+  NotebookRead: ["read_file", "view_file"],
+  Glob: ["find_by_name", "list_dir"],
+  LS: ["list_dir"],
+  Grep: ["grep_search"],
+  Edit: ["edit_file", "replace_file_content", "multi_replace_file_content"],
+  MultiEdit: ["edit_file", "replace_file_content", "multi_replace_file_content"],
+  NotebookEdit: ["edit_file", "replace_file_content", "multi_replace_file_content"],
+  Write: ["write_file", "write_to_file"],
+  Bash: ["run_command", "manage_task"],
+  BashOutput: ["manage_task"],
+  KillShell: ["manage_task"],
+  WebSearch: ["search_web", "read_url_content"],
+  WebFetch: ["search_web", "read_url_content"],
+  Task: ["invoke_subagent"],
+  Agent: ["invoke_subagent"],
+  AskUserQuestion: ["ask_question"],
+  TodoWrite: ["update_steps"],
+};
+const MAX_MCP_SERVER_NAME_CODE_UNITS = 256;
 
 /** Describes one source file supplied to deterministic Antigravity bundle projection. */
 export interface AntigravityBundleInputEntry {
@@ -87,12 +108,46 @@ export interface AntigravityProjectedEntry {
 export type AntigravityOmittedMcpServerReason =
   | "unsupported-transport"
   | "non-remote-https-url"
-  | "requires-variables";
+  | "requires-variables"
+  | "invalid-config";
 
 /** Identifies one `.mcp.json` server omitted during deterministic Antigravity projection. */
 export interface AntigravityOmittedMcpServer {
   readonly name: string;
   readonly reason: AntigravityOmittedMcpServerReason;
+}
+
+/**
+ * Bounds an omitted MCP server key to at most 256 well-formed UTF-16 code units without
+ * splitting surrogate pairs, preserving `""` when the source `.mcp.json` key was empty.
+ */
+export function boundOmittedMcpServerName(rawKey: string): string {
+  let end = Math.min(rawKey.length, MAX_MCP_SERVER_NAME_CODE_UNITS);
+  if (end < rawKey.length) {
+    const lastCode = rawKey.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  const sliced = rawKey.slice(0, end);
+  let out = "";
+  for (let index = 0; index < sliced.length; index += 1) {
+    const code = sliced.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < sliced.length ? sliced.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += sliced.slice(index, index + 2);
+        index += 1;
+      } else {
+        out += "\uFFFD";
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += "\uFFFD";
+    } else {
+      out += sliced[index]!;
+    }
+  }
+  return out;
 }
 
 /** Reports either the canonically ordered projected bundle or a bounded refusal detail. */
@@ -372,36 +427,65 @@ function buildMcpConfigJson(bytes: Uint8Array):
   const omitted: AntigravityOmittedMcpServer[] = [];
 
   for (const key of Object.keys(serversRecord).sort(compareText)) {
-    if (key.length === 0) continue;
+    const boundedName = boundOmittedMcpServerName(key);
+    if (key.length === 0 || key.length > MAX_MCP_SERVER_NAME_CODE_UNITS) {
+      omitted.push(Object.freeze({ name: boundedName, reason: "invalid-config" }));
+      continue;
+    }
     const config = asRecord(serversRecord[key]);
-    if (config === null) continue;
+    if (config === null) {
+      omitted.push(Object.freeze({ name: boundedName, reason: "invalid-config" }));
+      continue;
+    }
 
     let headersRecord: JsonRecord | null = null;
     if (config.headers !== undefined) {
       headersRecord = asRecord(config.headers);
       if (headersRecord === null) {
-        return invalid(`.mcp.json server ${key} headers field must be a JSON object`);
+        omitted.push(Object.freeze({ name: boundedName, reason: "invalid-config" }));
+        continue;
+      }
+      let hasInvalidHeader = false;
+      for (const headerName of Object.keys(headersRecord)) {
+        const rawHeaderValue = headersRecord[headerName];
+        if (
+          headerName.length === 0 ||
+          typeof rawHeaderValue !== "string" ||
+          rawHeaderValue.trim().length === 0
+        ) {
+          hasInvalidHeader = true;
+          break;
+        }
+      }
+      if (hasInvalidHeader) {
+        omitted.push(Object.freeze({ name: boundedName, reason: "invalid-config" }));
+        continue;
       }
     }
 
     if (config.type !== undefined && config.type !== "http") {
-      omitted.push(Object.freeze({ name: key, reason: "unsupported-transport" }));
+      omitted.push(Object.freeze({ name: boundedName, reason: "unsupported-transport" }));
       continue;
     }
 
-    const candidateUrl = nonEmptyString(config.url) ?? nonEmptyString(config.serverUrl);
-    if (candidateUrl === null) {
-      omitted.push(Object.freeze({ name: key, reason: "unsupported-transport" }));
+    if (config.url === undefined && config.serverUrl === undefined) {
+      omitted.push(Object.freeze({ name: boundedName, reason: "unsupported-transport" }));
       continue;
     }
 
-    const expandedUrl = expandClaudeDefaultPlaceholders(candidateUrl);
+    const rawUrlCandidate = config.url !== undefined ? config.url : config.serverUrl;
+    if (typeof rawUrlCandidate !== "string" || rawUrlCandidate.length === 0) {
+      omitted.push(Object.freeze({ name: boundedName, reason: "invalid-config" }));
+      continue;
+    }
+
+    const expandedUrl = expandClaudeDefaultPlaceholders(rawUrlCandidate);
     if (hasUnresolvedMcpPlaceholder(expandedUrl)) {
-      omitted.push(Object.freeze({ name: key, reason: "requires-variables" }));
+      omitted.push(Object.freeze({ name: boundedName, reason: "requires-variables" }));
       continue;
     }
     if (!isRemoteHttpsUrl(expandedUrl)) {
-      omitted.push(Object.freeze({ name: key, reason: "non-remote-https-url" }));
+      omitted.push(Object.freeze({ name: boundedName, reason: "non-remote-https-url" }));
       continue;
     }
 
@@ -410,19 +494,16 @@ function buildMcpConfigJson(bytes: Uint8Array):
     if (headersRecord !== null) {
       const collectedHeaders: Record<string, string> = {};
       for (const headerName of Object.keys(headersRecord).sort(compareText)) {
-        if (headerName.length === 0) continue;
-        const headerValue = nonEmptyString(headersRecord[headerName]);
-        if (headerValue !== null) {
-          const expandedHeader = expandClaudeDefaultPlaceholders(headerValue);
-          if (hasUnresolvedMcpPlaceholder(expandedHeader)) {
-            hasUnresolvedHeader = true;
-            break;
-          }
-          collectedHeaders[headerName] = expandedHeader;
+        const headerValue = (headersRecord[headerName] as string).trim();
+        const expandedHeader = expandClaudeDefaultPlaceholders(headerValue);
+        if (hasUnresolvedMcpPlaceholder(expandedHeader)) {
+          hasUnresolvedHeader = true;
+          break;
         }
+        collectedHeaders[headerName] = expandedHeader;
       }
       if (hasUnresolvedHeader) {
-        omitted.push(Object.freeze({ name: key, reason: "requires-variables" }));
+        omitted.push(Object.freeze({ name: boundedName, reason: "requires-variables" }));
         continue;
       }
       if (Object.keys(collectedHeaders).length > 0) {
@@ -440,6 +521,9 @@ function buildMcpConfigJson(bytes: Uint8Array):
     remoteServers[key] = serverEntry;
   }
 
+  omitted.sort(
+    (left, right) => compareText(left.name, right.name) || compareText(left.reason, right.reason)
+  );
   const omittedMcpServers = Object.freeze(omitted);
   if (Object.keys(remoteServers).length === 0) {
     return Object.freeze({ ok: true, bytes: null, omittedMcpServers });
@@ -595,7 +679,7 @@ export function translateAgentMarkdown(markdown: string): string {
       continue;
     }
 
-    if (key === "disallowedTools") {
+    if (key === "disallowedTools" || key === "disallowed-tools") {
       const parsedDenied = parseYamlToolsField(lines, index, commentStrippedValue);
       disallowedToolTokens.push(...parsedDenied.items);
       index = parsedDenied.nextIndex;
@@ -609,7 +693,7 @@ export function translateAgentMarkdown(markdown: string): string {
   const baseTools: readonly string[] = hasTools
     ? mapClaudeToolsToAntigravity(declaredToolTokens)
     : DEFAULT_OMITTED_ANTIGRAVITY_TOOLS;
-  const deniedTools = new Set(mapClaudeToolsToAntigravity(disallowedToolTokens));
+  const deniedTools = mapDeniedToolsToAntigravity(disallowedToolTokens);
   const effectiveTools =
     deniedTools.size === 0 ? baseTools : baseTools.filter((tool) => !deniedTools.has(tool));
 
@@ -641,11 +725,21 @@ function parseYamlToolsField(
     let cursor = startIndex + 1;
     while (cursor < lines.length) {
       const candidate = lines[cursor]!;
-      if (candidate.trim().length > 0 && !/^[ \t]/u.test(candidate)) break;
+      const trimmedCandidate = candidate.trim();
+      if (
+        trimmedCandidate.length > 0 &&
+        !/^[ \t]/u.test(candidate) &&
+        !/^-(?:$|[ \t])/u.test(candidate)
+      ) {
+        break;
+      }
       const strippedCandidate = stripUnquotedYamlComment(candidate);
-      if (strippedCandidate.length > 0) {
-        const itemMatch = /^-\s*(.+?)\s*$/u.exec(strippedCandidate);
-        rawItems.push(itemMatch !== null ? itemMatch[1]! : strippedCandidate);
+      if (strippedCandidate.length > 0 && strippedCandidate !== "-") {
+        const itemMatch = /^-(?:[ \t]+(.*))?$/u.exec(strippedCandidate);
+        const payload = itemMatch !== null ? (itemMatch[1] ?? "").trim() : strippedCandidate;
+        if (payload.length > 0) {
+          rawItems.push(payload);
+        }
       }
       cursor += 1;
     }
@@ -842,6 +936,30 @@ function mapClaudeToolsToAntigravity(rawItems: readonly string[]): readonly stri
   return Object.freeze(mapped);
 }
 
+function mapDeniedToolsToAntigravity(rawItems: readonly string[]): ReadonlySet<string> {
+  if (rawItems.length === 0) return new Set();
+  const denied = new Set<string>();
+  for (const rawItem of rawItems) {
+    const trimmed = rawItem.trim();
+    if (trimmed.length === 0) continue;
+    const scopedMatch = /^([A-Za-z_][A-Za-z0-9_-]*)\(.*\)$/su.exec(trimmed);
+    const baseName = scopedMatch !== null ? scopedMatch[1]! : trimmed;
+    if (NATIVE_ANTIGRAVITY_TOOLS.has(trimmed)) {
+      denied.add(trimmed);
+    }
+    if (NATIVE_ANTIGRAVITY_TOOLS.has(baseName)) {
+      denied.add(baseName);
+    }
+    const targets = DENIED_CLAUDE_TO_ANTIGRAVITY_TOOLS[baseName];
+    if (targets !== undefined) {
+      for (const target of targets) {
+        denied.add(target);
+      }
+    }
+  }
+  return denied;
+}
+
 function emitToolsYaml(outLines: string[], items: readonly string[]): void {
   if (items.length === 0) {
     outLines.push("tools: []");
@@ -992,26 +1110,24 @@ function isValidLogoPath(candidate: string, projectedAssets: ReadonlySet<string>
 }
 
 function httpsUrlString(value: unknown): string | null {
-  const candidate = nonEmptyString(value);
-  if (candidate === null) return null;
-  if (/^[a-z][a-z0-9+.-]*:\/\/(?:[/?#]|$)/iu.test(candidate)) return null;
+  if (typeof value !== "string" || value.length === 0) return null;
+  if (/[\s\\]/u.test(value) || !/^https:\/\/[^/\\?#\s]/u.test(value)) return null;
   try {
-    const parsed = new URL(candidate);
-    return parsed.protocol === "https:" ? candidate : null;
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.href === value ? value : null;
   } catch {
     return null;
   }
 }
 
 function isRemoteHttpsUrl(candidate: string): boolean {
-  if (/^[a-z][a-z0-9+.-]*:\/\/(?:[/?#]|$)/iu.test(candidate)) return false;
+  if (httpsUrlString(candidate) === null) return false;
   let parsed: URL;
   try {
     parsed = new URL(candidate);
   } catch {
     return false;
   }
-  if (parsed.protocol !== "https:") return false;
   const host = parsed.hostname.toLowerCase().replace(/\.+$/u, "");
   if (
     host === "" ||

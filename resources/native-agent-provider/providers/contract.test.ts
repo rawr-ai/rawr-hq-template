@@ -4,6 +4,7 @@ import { Value } from "typebox/value";
 
 import {
   type AntigravityNativeAgentProviderSession,
+  boundOmittedMcpServerName,
   type ClaudeNativeAgentProviderSession,
   type CodexNativeAgentProviderSession,
   isNativeAgentProviderFailure,
@@ -713,5 +714,178 @@ describe("native agent provider contract", () => {
     expect(loopbackOnly.ok).toBe(true);
     if (!loopbackOnly.ok) throw new Error(loopbackOnly.detail);
     expect(loopbackOnly.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
+  });
+
+  it("closes A2/A4/R-A4a edge cases for unindented YAML lists, scoped denials, disallowed-tools, strict HTTPS URLs, and invalid-config MCP entries", () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    // Unindented block sequences (`tools:\n- Read\n- Task`, `disallowedTools:\n- Bash`, bare `-`)
+    expect(
+      translateAgentMarkdown(
+        "---\nname: col0-seq\ntools:\n- Read\n- Task\n-\n  Bash\ndisallowedTools:\n- Bash\nmodel: opus\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: col0-seq\ntools:\n  - read_file\n  - invoke_subagent\nmodel: pro\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    // Scoped denials `Name(...)` across Read, Edit, Write, WebFetch, Agent + `Read` removing `view_file`
+    const scopedDenials = translateAgentMarkdown(
+      [
+        "---",
+        "name: scoped-denials",
+        "tools:",
+        "  - Read",
+        "  - view_file",
+        "  - Edit",
+        "  - Write",
+        "  - WebFetch",
+        "  - WebSearch",
+        "  - Agent",
+        "  - Grep",
+        "disallowedTools:",
+        "  - Read(./.env)",
+        "  - Edit(/etc/**)",
+        "  - Write(*)",
+        "  - WebFetch(domain:x)",
+        "  - Agent(worker)",
+        "---",
+        "Body",
+        "",
+      ].join("\n")
+    );
+    expect(scopedDenials).not.toContain("disallowedTools");
+    expect(scopedDenials).toBe(
+      "---\nname: scoped-denials\ntools:\n  - grep_search\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    // Plain `Read` denial removes both `read_file` and `view_file`
+    expect(
+      translateAgentMarkdown(
+        "---\nname: read-removes-view\ntools: [Read, view_file, Grep]\ndisallowedTools: [Read]\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: read-removes-view\ntools:\n  - grep_search\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    // Hyphenated `disallowed-tools` alias (standalone and unioned with `disallowedTools`)
+    const hyphenated = translateAgentMarkdown(
+      "---\nname: hyphenated\ndisallowed-tools:\n- Bash\n- Write\n---\nBody\n"
+    );
+    expect(hyphenated).not.toContain("disallowed-tools");
+    expect(hyphenated).toBe(
+      "---\nname: hyphenated\ntools:\n  - read_file\n  - edit_file\n  - search_web\n  - grep_search\n  - find_by_name\n  - list_dir\n  - read_url_content\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+    expect(
+      translateAgentMarkdown(
+        "---\nname: both-denied-keys\ntools: [Read, Write, Bash, Grep]\ndisallowedTools: Write\ndisallowed-tools: Bash\n---\nBody\n"
+      )
+    ).toBe(
+      "---\nname: both-denied-keys\ntools:\n  - read_file\n  - grep_search\nsubagent: true\nmainAgent: false\n---\nBody\n"
+    );
+
+    // Surrogate-safe bounding for omitted MCP server names
+    expect(boundOmittedMcpServerName("")).toBe("");
+    expect(boundOmittedMcpServerName("a".repeat(300)).length).toBe(256);
+    const emojiSplitKey = `${"x".repeat(255)}🦀tail`;
+    const boundedEmoji = boundOmittedMcpServerName(emojiSplitKey);
+    expect(boundedEmoji.length).toBe(255);
+    expect(boundedEmoji).toBe("x".repeat(255));
+
+    // Malformed HTTPS URLs rejected on both homepage/repository and `.mcp.json`, plus invalid-config MCP entries
+    const malformedUrls = [
+      "https:/\t//mcp",
+      "https:\\/\\/\\/mcp",
+      "https:\\mcp.example.com/mcp",
+      "https:/mcp.example.com/mcp",
+      "https:mcp.example.com/mcp",
+      "https://example.com",
+      "https://mcp.example.com/mcp\n",
+    ];
+    for (const badUrl of malformedUrls) {
+      const manifestCheck = projectAntigravityPluginBundle({
+        repositoryUrl: badUrl,
+        entries: [
+          {
+            path: ".claude-plugin/plugin.json",
+            mode: 0o644,
+            bytes: encoder.encode(
+              JSON.stringify({
+                name: "url-guard",
+                homepage: badUrl,
+                repository: badUrl,
+                author: { name: "RAWR", url: badUrl },
+              })
+            ),
+          },
+        ],
+      });
+      expect(manifestCheck.ok).toBe(true);
+      if (!manifestCheck.ok) throw new Error(manifestCheck.detail);
+      const parsedPluginJson = JSON.parse(decoder.decode(manifestCheck.entries[0]!.bytes));
+      expect(parsedPluginJson).toEqual({
+        name: "url-guard",
+        author: { name: "RAWR" },
+      });
+    }
+
+    const longKey = "z".repeat(300);
+    const mcpEdgeCases = projectAntigravityPluginBundle({
+      repositoryUrl: null,
+      entries: [
+        {
+          path: ".claude-plugin/plugin.json",
+          mode: 0o644,
+          bytes: encoder.encode(JSON.stringify({ name: "mcp-edges", version: "1.0.0" })),
+        },
+        {
+          path: ".mcp.json",
+          mode: 0o644,
+          bytes: encoder.encode(
+            `{\n  "mcpServers": {\n` +
+              `    "": { "url": "https://mcp.linear.app/mcp" },\n` +
+              `    "${longKey}": { "url": "https://mcp.linear.app/mcp" },\n` +
+              `    "badStringVal": "oops",\n` +
+              `    "badNullVal": null,\n` +
+              `    "badHeadersScalar": { "url": "https://mcp.linear.app/mcp", "headers": "nope" },\n` +
+              `    "badHeaderNumber": { "url": "https://mcp.linear.app/mcp", "headers": { "Authorization": 123 } },\n` +
+              `    "badHeaderNull": { "url": "https://mcp.linear.app/mcp", "headers": { "Authorization": null } },\n` +
+              `    "badHeaderEmpty": { "url": "https://mcp.linear.app/mcp", "headers": { "Authorization": "" } },\n` +
+              `    "badTabSlash": { "url": "https:/\\t//mcp" },\n` +
+              `    "badEscapedSlashes": { "url": "https:\\/\\/\\/mcp" },\n` +
+              `    "badBackslashes": { "url": "https:\\\\mcp.example.com/mcp" },\n` +
+              `    "badSingleSlash": { "url": "https:/mcp.example.com/mcp" },\n` +
+              `    "badOpaque": { "url": "https:mcp.example.com/mcp" },\n` +
+              `    "goodRemote": { "url": "https://mcp.linear.app/mcp" }\n` +
+              `  }\n}\n`
+          ),
+        },
+      ],
+    });
+    expect(mcpEdgeCases.ok).toBe(true);
+    if (!mcpEdgeCases.ok) throw new Error(mcpEdgeCases.detail);
+    const emittedMcp = JSON.parse(
+      decoder.decode(mcpEdgeCases.entries.find((entry) => entry.path === "mcp_config.json")!.bytes)
+    );
+    expect(emittedMcp).toEqual({
+      mcpServers: {
+        goodRemote: { url: "https://mcp.linear.app/mcp" },
+      },
+    });
+    expect(mcpEdgeCases.omittedMcpServers).toEqual([
+      { name: "", reason: "invalid-config" },
+      { name: "badBackslashes", reason: "non-remote-https-url" },
+      { name: "badEscapedSlashes", reason: "non-remote-https-url" },
+      { name: "badHeaderEmpty", reason: "invalid-config" },
+      { name: "badHeaderNull", reason: "invalid-config" },
+      { name: "badHeaderNumber", reason: "invalid-config" },
+      { name: "badHeadersScalar", reason: "invalid-config" },
+      { name: "badNullVal", reason: "invalid-config" },
+      { name: "badOpaque", reason: "non-remote-https-url" },
+      { name: "badSingleSlash", reason: "non-remote-https-url" },
+      { name: "badStringVal", reason: "invalid-config" },
+      { name: "badTabSlash", reason: "non-remote-https-url" },
+      { name: "z".repeat(256), reason: "invalid-config" },
+    ]);
   });
 });
