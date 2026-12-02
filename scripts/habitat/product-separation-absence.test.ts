@@ -629,6 +629,12 @@ describe("cumulative product-separation absence", () => {
         expectedProjectIds.map((projectId) => [projectId, projects[projectId]?.root])
       )
     ).toEqual(EXPECTED_PROJECT_ROOTS);
+    // The root schedule runs `check` only; a project without it is never typechecked or policed.
+    expect(
+      Object.entries(projects)
+        .filter(([, project]) => project.root !== "." && !("check" in (project.targets ?? {})))
+        .map(([name]) => name)
+    ).toEqual([]);
     expect(
       Object.entries(projects)
         .filter(([, project]) => project.root === "scripts/habitat")
