@@ -360,3 +360,17 @@ mem:fact-01m8g09yvqkgkc1d4ha1ywjb2p a mem:Fact ;
     mem:artifactRef "resources/rule-evaluation/providers/grit-effect-platform-node/index.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-11-28T02:38:47.159677+00:00"^^xsd:dateTime .
+
+mem:fact-01m8n8stwr6dqt9ttt6qv5s14c a mem:Fact ;
+    mem:content "vendors update pins by branch, not commit: refs must be refs/heads/*, a tracked source advances only by fast-forward to the branch tip, and a held source is never fetched and always exits 1 with Rejected/HeldSource. Held also skips the destination drift check, so edited skill bytes still pass update and check. To pin to an upstream release with drift detection and an exit-0 no-op, track a dedicated release branch the upstream release process fast-forwards. First vendoring has no bootstrap: hand-author the release input and the three vendor records in canonical bytes, under vendor/, not .habitat/." ;
+    mem:tag "agent-plugins" ;
+    mem:tag "drift" ;
+    mem:tag "held" ;
+    mem:tag "pin" ;
+    mem:tag "vendor-lock" ;
+    mem:tag "vendors" ;
+    mem:scope mem:repo ;
+    mem:artifactRef "services/agent-plugin-lifecycle/src/service/modules/vendors/model/dto/vendor-records.ts" ;
+    mem:artifactRef "services/agent-plugin-lifecycle/src/service/modules/vendors/model/policy/vendor-source-policy.ts" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-11-30T03:43:28.152952+00:00"^^xsd:dateTime .
