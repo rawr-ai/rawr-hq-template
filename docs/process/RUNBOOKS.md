@@ -14,6 +14,7 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 
 | Goal | Runbook |
 | --- | --- |
+| Choose, commission, or verify a native Habitat steward | [Habitat stewards](runbooks/HABITAT_STEWARDS.md) |
 | Run a bounded workstream as a coordination object | [[docs/process/WORKSTREAMS]] |
 | Contain migration-doc drift with quarantine-first topology | [[docs/process/runbooks/QUARANTINE_FIRST_MIGRATION_DOCS_WORKFLOW]] |
 | Drain Graphite stacks safely (publish/merge/prune loop) | [[docs/process/runbooks/STACK_DRAIN_LOOP]] |
