@@ -27,6 +27,13 @@ and the selected commit's `.habitat/release-input.json`. Older `.rawr` paths are
 not fallback aliases. Publishing these records in Marketplace is a separate
 repository-owner adoption action; installing the CLI does not migrate them.
 
+The Codex, Claude, and Antigravity targets can configure a plugin's declared
+loopback HTTP MCP server in the selected host home. Installing this CLI alone
+does not change host settings. Run one sync per home at a time: independent
+processes do not share a ledger lock. Antigravity's native `agy` can rewrite
+`mcp_config.json` with broader read permissions; do not store credentials
+directly in that file.
+
 Technical telemetry defaults to disabled. `HABITAT_TELEMETRY` accepts explicit
 JSON matching the SDK's `OpenTelemetryNodeConfigSchema`, excluding
 `processIdentity`, which the app supplies. Enabled configuration specifies all
@@ -117,8 +124,9 @@ A package-only upgrade may correctly generate no migration file. Do not replay
 an older plan or synthesize one. No consumer copies or independently maintains
 the preset wiring.
 
-**Windows is not supported in 0.7.0.** Habitat is tested and released on
-Linux and macOS only; Windows is not tested in CI. In earlier hosted Windows
+**Windows is not supported in 0.8.0.** Installed-package acceptance runs on
+Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
+hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
 of the new pair during an upgrade intermittently stalled past their deadlines,
 with the cause not identified. The Windows policy behaviour described below is

@@ -32,6 +32,7 @@ import {
   verifyDevStack,
   verifyDevWorktrees,
 } from "./support/dev-native-matrix.js";
+import { verifyInstalledAntigravity } from "./support/installed-antigravity.js";
 import {
   buildNativeRuntimeFixture,
   nativeRuntimeScenarios,
@@ -439,7 +440,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.7.0";
+const CANDIDATE_VERSION = "0.8.0";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -1662,6 +1663,16 @@ describe("installed Habitat products", () => {
         await receiver.close();
       }
     });
+  });
+
+  it("converges a host MCP server through the installed Antigravity target", async () => {
+    await withInstalledOperation((signal) =>
+      verifyInstalledAntigravity({
+        cliRoot: path.join(consumerRoot, "node_modules/@habitat-ai/cli"),
+        root: path.join(acceptanceRoot, "installed-antigravity"),
+        signal,
+      })
+    );
   });
 
   it.skipIf(process.env.HABITAT_NATIVE_AGENT_ACCEPTANCE !== "1")(
