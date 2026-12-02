@@ -39,7 +39,7 @@ export interface AgentPluginNativeFixture {
 /** Seeds only owned local files and Git history; the installed CLI authors release records. */
 export async function createAgentPluginNativeFixture(
   requestedRoot: string,
-  binaries: AgentPluginNativeBinaries,
+  binaries: Readonly<{ git: string; codex?: string; claude?: string; agy?: string }>,
   signal?: AbortSignal
 ): Promise<AgentPluginNativeFixture> {
   signal?.throwIfAborted();
