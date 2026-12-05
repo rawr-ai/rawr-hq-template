@@ -50,6 +50,18 @@ fallbacks.
 If Habitat reports an omitted selector that appears only in Codex user
 configuration, leave it blocked by default.
 
+First check whether the managed marketplace is still registered in that home.
+If marketplace removal succeeded but addition failed or was interrupted, the
+enabled config entry and cached package can survive without a marketplace
+binding. **Stop here.** Do not remove the plugin or run sync to reconstruct
+ownership. Report the affected home, expected source and selected commit, and
+the last confirmed operation (if known) to the operator responsible for that
+home's managed marketplace registration. Restoring the binding is a separate,
+authorized operation, not part of this procedure or an automatic rollback.
+Only after that operator verifies restoration should you run read-only status
+again and evaluate the checks below. An ambiguous or foreign binding also
+requires escalation, not removal.
+
 Proceed with manual removal only when the affected home's owner authorizes it
 and independent pre-refresh evidence confirms all three facts.
 
