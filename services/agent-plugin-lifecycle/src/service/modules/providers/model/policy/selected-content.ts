@@ -122,6 +122,9 @@ export function constructSelectedContent(
         releaseDigest: release.releaseDigest,
         manifest: body.payloadManifest.map((entry) => Object.freeze({ ...entry })),
         antigravityManifest: antigravity.manifest,
+        ...(antigravity.projectionError === undefined
+          ? {}
+          : { antigravityProjectionError: antigravity.projectionError }),
         antigravityOmittedMcpServers: antigravity.omittedMcpServers,
       })
     );
@@ -722,6 +725,7 @@ function sameMembers(
           (member.antigravityManifest !== null &&
             other.antigravityManifest !== null &&
             sameSelectedContentManifest(member.antigravityManifest, other.antigravityManifest))) &&
+        member.antigravityProjectionError === other.antigravityProjectionError &&
         sameOmittedMcpServers(
           member.antigravityOmittedMcpServers,
           other.antigravityOmittedMcpServers
@@ -736,6 +740,7 @@ function deriveAntigravityBundleFacts(
   repositoryUrl: string | null
 ): Readonly<{
   manifest: readonly SelectedContentFile[] | null;
+  projectionError?: string;
   omittedMcpServers: SelectedContentMember["antigravityOmittedMcpServers"];
 }> {
   const projected = projectAntigravityPluginBundle({
@@ -746,11 +751,14 @@ function deriveAntigravityBundleFacts(
     })),
     repositoryUrl,
   });
-  if (
-    !projected.ok ||
-    projected.entries.length === 0 ||
-    projected.entries.length > MAX_PAYLOAD_ENTRIES_PER_MEMBER
-  ) {
+  if (!projected.ok) {
+    return Object.freeze({
+      manifest: null,
+      projectionError: boundedDetail(projected.detail),
+      omittedMcpServers: Object.freeze([]),
+    });
+  }
+  if (projected.entries.length === 0 || projected.entries.length > MAX_PAYLOAD_ENTRIES_PER_MEMBER) {
     return Object.freeze({ manifest: null, omittedMcpServers: Object.freeze([]) });
   }
   const files: SelectedContentFile[] = [];

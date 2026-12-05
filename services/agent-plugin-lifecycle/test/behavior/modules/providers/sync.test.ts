@@ -17,11 +17,39 @@ import {
   fakeNativeSession,
   selectedContent,
   selectedContentWithAliases,
+  selectedContentWithClaudeHook,
   wrongRepositoryChannelRequest,
 } from "../../../support/modules/providers/fixture";
 import { testInvocation } from "../../../support/service/client";
 
 describe("provider sync", () => {
+  it("reports an unsupported Antigravity hook before mutating any target", async () => {
+    const content = selectedContentWithClaudeHook();
+    const antigravity = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
+    const targets = [channelRequest.targets[0], antigravity] as const;
+    const sessions = targets.map((target) =>
+      fakeNativeSession({ target, content, marketplace: "absent", installed: [] })
+    );
+    const { client, remoteObservationCalls } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders(sessions)
+    );
+
+    const result = await client.providers.sync({ ...channelRequest, targets }, testInvocation);
+
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "DesiredContentInvalid",
+        detail: expect.stringContaining("Claude hook in hooks/hooks.json"),
+        pluginId: "cognition",
+      })
+    );
+    expect(result.classification).toBe("Failed");
+    expect(result.targets.map((target) => target.operations)).toEqual([[], []]);
+    expect(remoteObservationCalls).toEqual([]);
+    for (const session of sessions) expect(session.mutationCalls()).toEqual([]);
+  });
+
   it("refuses a wrong current-main repository before resolving selected content or observing native state", async () => {
     const content = selectedContent();
     const session = fakeNativeSession({

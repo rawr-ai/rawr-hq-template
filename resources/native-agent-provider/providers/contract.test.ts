@@ -677,17 +677,16 @@ describe("native agent provider contract", () => {
           ),
         },
         {
-          path: "hooks/hooks.json",
+          path: "hooks.json",
           mode: 0o644,
           bytes: encoder.encode(
             JSON.stringify({
-              hooks: {
+              guard: {
+                enabled: false,
                 PreToolUse: [
                   {
-                    matcher: "^Bash$",
-                    hooks: [
-                      { type: "command", command: "bun ${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts" },
-                    ],
+                    matcher: "run_command",
+                    hooks: [{ type: "command", command: "sh ./hooks/guard.sh" }],
                   },
                 ],
               },
@@ -695,11 +694,9 @@ describe("native agent provider contract", () => {
           ),
         },
         {
-          path: "hooks/guard.ts",
-          mode: 0o644,
-          bytes: encoder.encode(
-            'if (!payload.session_id) throw new Error("missing session_id");\n'
-          ),
+          path: "hooks/guard.sh",
+          mode: 0o755,
+          bytes: encoder.encode("#!/bin/sh\nexit 0\n"),
         },
         {
           path: "agents/critic.md",
@@ -731,7 +728,19 @@ describe("native agent provider contract", () => {
         {
           path: "workflows/legacy.md",
           mode: 0o644,
-          bytes: encoder.encode("# Legacy workflow\n"),
+          bytes: encoder.encode(
+            "# Legacy workflow\n\nRead ./references/guide.md and ../skills/research/SKILL.md.\n"
+          ),
+        },
+        {
+          path: "workflows/references/guide.md",
+          mode: 0o644,
+          bytes: encoder.encode("# Companion\n"),
+        },
+        {
+          path: "LICENSE.txt",
+          mode: 0o644,
+          bytes: encoder.encode("License notice\r\n"),
         },
       ],
     });
@@ -739,12 +748,29 @@ describe("native agent provider contract", () => {
     expect(projected.ok).toBe(true);
     if (!projected.ok) throw new Error(projected.detail);
     expect(projected.entries.map((entry) => [entry.path, entry.mode])).toEqual([
+      ["LICENSE.txt", 0o644],
       ["agents/critic.md", 0o644],
+      ["hooks.json", 0o644],
+      ["hooks/guard.sh", 0o755],
       ["mcp_config.json", 0o644],
       ["plugin.json", 0o644],
       ["scripts/run.sh", 0o755],
       ["skills/research/SKILL.md", 0o644],
+      ["workflow-sources/legacy.md", 0o644],
+      ["workflow-sources/references/guide.md", 0o644],
     ]);
+    const entries = new Map(
+      projected.entries.map((entry) => [entry.path, decoder.decode(entry.bytes)])
+    );
+    expect(entries.get("LICENSE.txt")).toBe("License notice\r\n");
+    expect(entries.get("workflow-sources/legacy.md")).toBe(
+      "# Legacy workflow\n\nRead ./references/guide.md and ../skills/research/SKILL.md.\n"
+    );
+    expect(entries.get("workflow-sources/references/guide.md")).toBe("# Companion\n");
+    expect(JSON.parse(entries.get("hooks.json")!).guard).toMatchObject({
+      enabled: false,
+      PreToolUse: [{ matcher: "run_command", hooks: [{ command: "sh ./hooks/guard.sh" }] }],
+    });
 
     const pluginJson = JSON.parse(
       decoder.decode(projected.entries.find((entry) => entry.path === "plugin.json")!.bytes)
@@ -926,6 +952,41 @@ describe("native agent provider contract", () => {
     expect(loopbackOnly.ok).toBe(true);
     if (!loopbackOnly.ok) throw new Error(loopbackOnly.detail);
     expect(loopbackOnly.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
+  });
+
+  it("refuses to project a Claude hook or overwrite a retained workflow path", () => {
+    const encoder = new TextEncoder();
+    const file = (path: string, text: string) => ({
+      path,
+      mode: 0o644 as const,
+      bytes: encoder.encode(text),
+    });
+    const manifest = file(".claude-plugin/plugin.json", '{"name":"cognition","version":"1.0.0"}');
+
+    expect(
+      projectAntigravityPluginBundle({
+        entries: [manifest, file("hooks/hooks.json", '{"hooks":{"PreToolUse":[]}}')],
+        repositoryUrl: null,
+      })
+    ).toEqual({
+      ok: false,
+      detail:
+        "Antigravity cannot preserve the disabled state and execution contract of the Claude hook in hooks/hooks.json.",
+    });
+    expect(
+      projectAntigravityPluginBundle({
+        entries: [
+          manifest,
+          file("workflows/guide.md", "Source workflow"),
+          file("workflow-sources/guide.md", "Existing file"),
+        ],
+        repositoryUrl: null,
+      })
+    ).toEqual({
+      ok: false,
+      detail:
+        "Antigravity workflow retention conflicts with source path: workflow-sources/guide.md",
+    });
   });
 
   it("closes A2/A4/R-A4a edge cases for unindented YAML lists, scoped denials, disallowed-tools, strict HTTPS URLs, and invalid-config MCP entries", () => {

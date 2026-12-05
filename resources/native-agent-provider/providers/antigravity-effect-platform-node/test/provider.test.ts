@@ -1014,14 +1014,51 @@ describe("antigravity-effect-platform-node", () => {
       });
 
       const installedDir = path.join(disposableHome, ".gemini", "config", "plugins", "cognition");
+      const nativePlugins = JSON.parse(
+        execFileSync(HOST_AGY_BINARY!, ["plugin", "list", "--json"], {
+          cwd: root,
+          env: { ...process.env, HOME: disposableHome },
+          encoding: "utf8",
+        })
+      );
+      expect(nativePlugins).toEqual([
+        expect.objectContaining({
+          name: "cognition",
+          skills: ["framing-design"],
+          mcpServers: ["linear"],
+        }),
+      ]);
       const installedTopEntries = (await readdir(installedDir)).sort();
       expect(installedTopEntries).toEqual([
+        "LICENSE.txt",
         "agents",
+        "hooks",
+        "hooks.json",
         "mcp_config.json",
         "plugin.json",
         "scripts",
         "skills",
+        "workflow-sources",
       ]);
+      const workflow = path.join(installedDir, "workflow-sources", "legacy.md");
+      expect(await readFile(workflow, "utf8")).toBe(
+        "# Legacy\n\nSee ./references/guide.md and ../skills/framing-design/SKILL.md.\n"
+      );
+      expect(
+        await readFile(path.resolve(path.dirname(workflow), "references/guide.md"), "utf8")
+      ).toBe("# Guide\n");
+      expect(
+        await readFile(
+          path.resolve(path.dirname(workflow), "../skills/framing-design/SKILL.md"),
+          "utf8"
+        )
+      ).toContain("name: framing-design");
+      expect(await readFile(path.join(installedDir, "LICENSE.txt"), "utf8")).toBe(
+        "License notice\r\n"
+      );
+      expect(
+        JSON.parse(await readFile(path.join(installedDir, "hooks.json"), "utf8")).guard.enabled
+      ).toBe(false);
 
       const sourceFiles = await readSampleSourceEntries(
         path.join(marketplaceDir, "plugins", "agents", "cognition")
@@ -2275,23 +2312,27 @@ async function createSampleMarketplace(
     await writeFile(scriptPath, "#!/bin/sh\necho helper\n", { mode: 0o755 });
     await chmod(scriptPath, 0o755);
     await writeFile(
-      path.join(pluginDir, "hooks", "hooks.json"),
+      path.join(pluginDir, "hooks.json"),
       JSON.stringify({
-        hooks: {
+        guard: {
+          enabled: false,
           PreToolUse: [
             {
-              matcher: "^Bash$",
-              hooks: [{ type: "command", command: "bun ${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts" }],
+              matcher: "run_command",
+              hooks: [{ type: "command", command: "sh ./hooks/guard.sh" }],
             },
           ],
         },
       })
     );
+    await writeFile(path.join(pluginDir, "hooks", "guard.sh"), "#!/bin/sh\nexit 0\n");
     await writeFile(
-      path.join(pluginDir, "hooks", "guard.ts"),
-      'if (!payload.session_id) throw new Error("claude-only");\n'
+      path.join(pluginDir, "workflows", "legacy.md"),
+      "# Legacy\n\nSee ./references/guide.md and ../skills/framing-design/SKILL.md.\n"
     );
-    await writeFile(path.join(pluginDir, "workflows", "legacy.md"), "# Legacy\n");
+    await mkdir(path.join(pluginDir, "workflows", "references"));
+    await writeFile(path.join(pluginDir, "workflows", "references", "guide.md"), "# Guide\n");
+    await writeFile(path.join(pluginDir, "LICENSE.txt"), "License notice\r\n");
     await writeFile(path.join(pluginDir, "AGENTS.md"), "# Contributor\n");
     await writeFile(path.join(pluginDir, "package.json"), `{"name":"${pluginName}"}\n`);
   }

@@ -196,6 +196,13 @@ export function projectAntigravityPluginBundle(
     byPath.set(entry.path, entry);
   }
 
+  // A Claude hook's enablement and executable contract cannot be inferred from its source.
+  if (byPath.has("hooks/hooks.json")) {
+    return invalid(
+      "Antigravity cannot preserve the disabled state and execution contract of the Claude hook in hooks/hooks.json."
+    );
+  }
+
   const claudeManifestEntry = byPath.get(".claude-plugin/plugin.json");
   const codexManifestEntry = byPath.get(".codex-plugin/plugin.json");
   if (claudeManifestEntry === undefined && codexManifestEntry === undefined) {
@@ -276,17 +283,29 @@ export function projectAntigravityPluginBundle(
   }
 
   for (const [path, entry] of byPath.entries()) {
+    const isWorkflowSource = path.startsWith("workflows/");
     if (
+      isWorkflowSource ||
+      path === "LICENSE.txt" ||
       path.startsWith("skills/") ||
       path.startsWith("scripts/") ||
       path.startsWith("assets/") ||
       path.startsWith("rules/") ||
       (keepNativeHooks && path.startsWith("hooks/"))
     ) {
+      // Keep workflow references at the same depth, outside the native skill and command roots.
+      const retainedPath = isWorkflowSource
+        ? `workflow-sources/${path.slice("workflows/".length)}`
+        : path;
+      if (isWorkflowSource && byPath.has(retainedPath)) {
+        return invalid(
+          `Antigravity workflow retention conflicts with source path: ${retainedPath}`
+        );
+      }
       output.set(
-        path,
+        retainedPath,
         Object.freeze({
-          path,
+          path: retainedPath,
           mode: entry.mode,
           bytes: new Uint8Array(entry.bytes),
         })
@@ -563,7 +582,6 @@ function hasUnresolvedMcpPlaceholder(value: string): boolean {
 function shouldKeepNativeAntigravityHooks(
   byPath: ReadonlyMap<string, AntigravityBundleInputEntry>
 ): boolean {
-  if (byPath.has("hooks/hooks.json")) return false;
   const rootHooksEntry = byPath.get("hooks.json");
   if (rootHooksEntry === undefined) return false;
 
