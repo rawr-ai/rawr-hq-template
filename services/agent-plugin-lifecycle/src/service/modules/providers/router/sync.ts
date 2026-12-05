@@ -54,6 +54,7 @@ import {
   planNativeTargetMutation,
   planOmittedRetirement,
   retiredOmittedMcpFacts,
+  revalidateCodexOmittedPluginRemoval,
   uncertainMutationTarget,
 } from "../model/policy/native-mutation";
 import {
@@ -61,6 +62,7 @@ import {
   assessNativePluginFiles,
   assessNativeTarget,
   blockedTargetResults,
+  codexMarketplaceRefreshOmittedPluginIssue,
   convergedMutationTargetResult,
   failedNativePluginFiles,
   hasBlockingAssessment,
@@ -464,6 +466,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     Effect.gen(function* () {
       const { assessment, session } = observation;
       let inventory = assessment.inventory;
+      let beforeRefresh = assessment.inventory;
       const operations: ConfirmedNativeOperation[] = [];
       const issues: ProviderIssue[] = [];
 
@@ -525,13 +528,16 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
             ]);
           }
           inventory = guardAttempt.success;
-          const guardIssue = marketplaceRemovalIssue(content, inventory);
+          const guardIssue =
+            marketplaceRemovalIssue(content, inventory) ??
+            codexMarketplaceRefreshOmittedPluginIssue(content, assessment.inventory, inventory);
           if (guardIssue !== undefined) {
             return failedMutationTarget(assessment, operations, Object.freeze([]), [
               ...issues,
               guardIssue,
             ]);
           }
+          beforeRefresh = inventory;
           continue;
         }
 
@@ -569,7 +575,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         if (plan.kind === "RetireOmitted") {
           const retirement = planOmittedRetirement(
             content,
-            assessment.inventory,
+            beforeRefresh,
             inventory,
             operations.length
           );
@@ -590,6 +596,16 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
             acceptCompletedStep(step, operation);
           }
           for (const selector of retirement.selectors) {
+            if (session.provider === "codex") {
+              const current = revalidateCodexOmittedPluginRemoval(content, inventory, selector);
+              if (!current.ok) {
+                return failedMutationTarget(assessment, operations, Object.freeze([]), [
+                  ...issues,
+                  current.issue,
+                ]);
+              }
+              if (!current.present) continue;
+            }
             const operation: ConfirmedNativeOperation = Object.freeze({
               kind: "plugin-removed",
               selector,

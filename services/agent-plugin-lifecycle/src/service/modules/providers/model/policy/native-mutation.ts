@@ -253,10 +253,7 @@ export function planOmittedRetirement(
   if (selectors === null) {
     return Object.freeze({
       ok: false,
-      issue: providerIssue(
-        "MarketplaceCollision",
-        "Managed plugin retirement requires one exact observed marketplace source."
-      ),
+      issue: retirementMarketplaceIssue(),
     });
   }
   const ownershipIssue = codexOmittedPluginOwnershipIssue(content, openingInventory, selectors);
@@ -293,6 +290,24 @@ export function planOmittedRetirement(
     });
   }
   return Object.freeze({ ok: true, mcpNames, selectors });
+}
+
+/** Checks whether a previously planned Codex removal still has a current candidate and source. */
+export function revalidateCodexOmittedPluginRemoval(
+  content: SelectedContent,
+  inventory: NativeProviderInventory,
+  selector: string
+): Readonly<{ ok: true; present: boolean }> | Readonly<{ ok: false; issue: ProviderIssue }> {
+  return hasOneExactMarketplace(inventory, content)
+    ? Object.freeze({ ok: true, present: pluginSelectorIsPresent(inventory, selector) })
+    : Object.freeze({ ok: false, issue: retirementMarketplaceIssue() });
+}
+
+function retirementMarketplaceIssue(): ProviderIssue {
+  return providerIssue(
+    "MarketplaceCollision",
+    "Managed plugin retirement requires one exact observed marketplace source."
+  );
 }
 
 /**
@@ -521,10 +536,7 @@ function nativeOperationPostcondition(
     case "marketplace-added":
       return hasOneExactMarketplace(inventory, content);
     case "plugin-removed":
-      return (
-        observedPlugin(inventory, operation.selector) === undefined &&
-        !inventory.pluginConfig?.selectors.includes(operation.selector)
-      );
+      return !pluginSelectorIsPresent(inventory, operation.selector);
     case "plugin-installed":
       return installedPlugin(inventory, operation.selector) !== undefined;
     case "plugin-enabled":
@@ -541,6 +553,13 @@ function nativeOperationPostcondition(
         : hasExactManagedMcpServer(inventory, operation.name, operation.url, desired.ownerPluginId);
     }
   }
+}
+
+function pluginSelectorIsPresent(inventory: NativeProviderInventory, selector: string): boolean {
+  return (
+    observedPlugin(inventory, selector) !== undefined ||
+    inventory.pluginConfig?.selectors.includes(selector) === true
+  );
 }
 
 function hasExactMcpServer(inventory: NativeProviderInventory, name: string, url: string): boolean {

@@ -394,6 +394,84 @@ describe("provider sync", () => {
     expect(repeat.targets[0]?.operations).toEqual([]);
   });
 
+  it("stops Codex retirement when another source claims the marketplace after the first removal", async () => {
+    const content = selectedContent();
+    const firstSelector = "docs@rawr-hq";
+    const secondSelector = "witness@rawr-hq";
+    let sourceChanged = false;
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["cognition"],
+      omitted: ["docs", "witness"],
+      codexConfiguredPluginSelectors: [firstSelector, secondSelector],
+      onInventory: () => {
+        if (
+          !sourceChanged &&
+          session.mutationCalls().includes(`mutate:plugin-remove:${firstSelector}`)
+        ) {
+          sourceChanged = true;
+          session.setMarketplace("unrelated");
+        }
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.targets[0]).toMatchObject({
+      classification: "Failed",
+      operations: [{ kind: "plugin-removed", selector: firstSelector }],
+      issues: [expect.objectContaining({ code: "MarketplaceCollision" })],
+    });
+    expect(session.mutationCalls()).toEqual([`mutate:plugin-remove:${firstSelector}`]);
+    expect(session.hasPlugin("witness")).toBe(true);
+  });
+
+  it("refuses marketplace refresh after the Codex guard loses the installed row for an omitted selector", async () => {
+    const content = selectedContent();
+    const selector = "docs@rawr-hq";
+    let observations = 0;
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+      staleFiles: ["cognition"],
+      omitted: ["docs"],
+      codexConfiguredPluginSelectors: [selector],
+      hideCodexPluginOnMarketplaceAdd: selector,
+      onInventory: () => {
+        observations += 1;
+        if (observations === 3) {
+          session.setMarketplace("exact");
+          session.setPluginInstalled("docs", false);
+        }
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Failed");
+    expect(result.targets[0]).toMatchObject({
+      classification: "Failed",
+      operations: [],
+      issues: [
+        expect.objectContaining({
+          code: "PluginCollision",
+          detail: expect.stringContaining(selector),
+        }),
+      ],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+    const inventory = await Effect.runPromise(
+      session.inventory({ observePluginConfigForMarketplace: "rawr-hq" })
+    );
+    expect(inventory.pluginConfig?.selectors).toEqual([selector]);
+  });
+
   it("fails verification when Codex removal leaves the hidden selector configured and refuses removal on repeat", async () => {
     const content = selectedContent();
     const selector = "docs@rawr-hq";

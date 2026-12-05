@@ -1624,6 +1624,13 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     this.upsertPlugin({ ...live, enabled });
   }
 
+  setMarketplace(kind: NonNullable<FakeNativeSessionInput["marketplace"]>): void {
+    this.inventoryValue = {
+      ...this.inventoryValue,
+      marketplaces: kind === "absent" ? [] : [marketplace(this.content, kind, this.provider)],
+    };
+  }
+
   setPluginInstalled(name: string, installed: boolean): void {
     const live = this.inventoryValue.plugins.find((entry) => entry.name === name);
     if (live === undefined)

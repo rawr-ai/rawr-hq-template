@@ -941,6 +941,22 @@ export function codexOmittedPluginOwnershipIssue(
       );
 }
 
+/**
+ * Requires the last observation before a Codex marketplace refresh to prove each
+ * omitted selector seen either at preflight or at the refresh guard.
+ */
+export function codexMarketplaceRefreshOmittedPluginIssue(
+  content: SelectedContent,
+  preflight: NativeProviderInventory,
+  beforeRefresh: NativeProviderInventory
+): ProviderIssue | undefined {
+  if (beforeRefresh.provider !== "codex") return undefined;
+  return codexOmittedPluginOwnershipIssue(content, beforeRefresh, [
+    ...candidateOmittedSelectors(content, preflight),
+    ...candidateOmittedSelectors(content, beforeRefresh),
+  ]);
+}
+
 /** Selects omitted managed plugins only when marketplace provenance is exact. */
 export function exactManagedOmittedSelectors(
   content: SelectedContent,
