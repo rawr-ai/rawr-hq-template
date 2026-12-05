@@ -57,20 +57,28 @@ and independent pre-refresh evidence confirms all three facts.
 - Codex reported the exact `name@marketplace` selector installed in that home.
 - The retained package matches the previously managed package at that revision.
 
-Use a dedicated POSIX shell in the verified discovery workspace.
-Set `verified_codex_executable` to the absolute path of the verified native
-`codex` executable or an independently verified launcher named `codex` that
-preserves `CODEX_HOME`. Set `verified_codex_home` and `verified_selector` to the
-verified affected home and exact selector. Keep this shell for removal and all
-follow-up commands.
+Use a dedicated POSIX shell in the verified discovery workspace. Before
+changing PATH, set `verified_habitat_executable` to the verified absolute path
+of the intended Habitat executable. Set `verified_codex_executable` to the
+absolute path of the verified native `codex` executable or an independently
+verified launcher named `codex`. For a launcher, verify that it selects the same
+native binary and honors `CODEX_HOME` from both the discovery workspace and the
+target home, where Habitat starts Codex. Set `verified_codex_home` and
+`verified_selector` to the verified home and exact selector. Keep this shell
+for all commands.
 
 ```sh
-case "${verified_codex_executable:?Set the verified Codex executable}" in
-  /*) ;;
-  *) printf '%s\n' 'Use an absolute path to the verified executable.' >&2; exit 1 ;;
-esac
+for recovery_executable in \
+  "${verified_habitat_executable:?Set the verified Habitat executable}" \
+  "${verified_codex_executable:?Set the verified Codex executable}"
+do
+  case "$recovery_executable" in
+    /*) ;;
+    *) printf '%s\n' 'Use absolute paths to both verified executables.' >&2; exit 1 ;;
+  esac
+  [ -f "$recovery_executable" ] && [ -x "$recovery_executable" ] || exit 1
+done
 [ "${verified_codex_executable##*/}" = codex ] || exit 1
-[ -f "$verified_codex_executable" ] && [ -x "$verified_codex_executable" ] || exit 1
 case "${verified_codex_home:?Set the verified Codex home}" in
   /) exit 1 ;;
   /*) [ -d "$verified_codex_home" ] || exit 1 ;;
@@ -115,15 +123,22 @@ set -- --channel current-main \
   --content-workspace "${verified_content_workspace:?Set the verified content workspace}" \
   --repository-identity "${verified_repository_identity:?Set the verified repository identity}" \
   --target "codex=$verified_codex_home" --json
-habitat agent plugins status "$@" || exit 1
+"$verified_habitat_executable" agent plugins status "$@" || exit 1
 ```
 
-Require status to report `Converged` before running the repeat sync. Use the same
-arguments and confirm the sync reports `Converged` with zero operations.
+Require status to report the verified selection and `Converged` before repeat
+sync. Each call resolves `current-main` independently, so sync can apply a
+newer reviewed selection. Run repeat sync only if your existing authorization
+covers ordinary sync of this channel and target, including when the channel
+advances. If it covers only zero-mutation observation, finish at read-only
+status.
 
 ```sh
-habitat agent plugins sync "$@"
+"$verified_habitat_executable" agent plugins sync "$@"
 ```
+
+Confirm sync reports the verified selection and `Converged` with zero
+operations. Stop on any mismatch.
 
 ## Required Repository Check
 
