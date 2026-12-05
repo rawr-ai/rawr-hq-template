@@ -57,29 +57,73 @@ and independent pre-refresh evidence confirms all three facts.
 - Codex reported the exact `name@marketplace` selector installed in that home.
 - The retained package matches the previously managed package at that revision.
 
-Immediately before removal, inspect that same Codex home. The exact selector
-must still appear in its scoped user configuration and be absent from the
-native plugin list. The marketplace name must have exactly one current
-binding, matching the verified managed source and the expected revision for
-this recovery. For a Git source, use the checkout root reported by Codex and
-compare its Git HEAD with the independently pinned commit for that revision.
-Leave removal blocked if the binding is absent, ambiguous, or different, or
-if the current registration or package contradicts the evidence.
-
-Codex removes by selector alone. With those checks satisfied, set
-`verified_codex_home` to the verified affected home and `verified_selector` to
-the verified exact selector.
+Use a dedicated POSIX shell in the verified discovery workspace.
+Set `verified_codex_executable` to the absolute path of the verified native
+`codex` executable or an independently verified launcher named `codex` that
+preserves `CODEX_HOME`. Set `verified_codex_home` and `verified_selector` to the
+verified affected home and exact selector. Keep this shell for removal and all
+follow-up commands.
 
 ```sh
-CODEX_HOME="${verified_codex_home:?Set the verified Codex home}" \
-  codex plugin remove "${verified_selector:?Set the verified selector}" --json
+case "${verified_codex_executable:?Set the verified Codex executable}" in
+  /*) ;;
+  *) printf '%s\n' 'Use an absolute path to the verified executable.' >&2; exit 1 ;;
+esac
+[ "${verified_codex_executable##*/}" = codex ] || exit 1
+[ -f "$verified_codex_executable" ] && [ -x "$verified_codex_executable" ] || exit 1
+case "${verified_codex_home:?Set the verified Codex home}" in
+  /) exit 1 ;;
+  /*) [ -d "$verified_codex_home" ] || exit 1 ;;
+  *) exit 1 ;;
+esac
+: "${verified_selector:?Set the verified selector}"
+codex_directory=$(dirname "$verified_codex_executable") || exit 1
+PATH="$codex_directory${PATH:+:$PATH}"
+[ "$(command -v codex)" = "$verified_codex_executable" ] || exit 1
+CODEX_HOME="$verified_codex_home"
+export PATH CODEX_HOME
 ```
 
-Confirm the returned `pluginId` matches. Check that the selector's old config
-entry and cached package are absent. In a fresh Codex session for the same home,
-verify that the old skill and tool are absent and that the unrelated route still
-works. Repeat `habitat agent plugins status` and `habitat agent plugins sync` for
-the same home and selection. Confirm convergence and no further mutations.
+Immediately before removal, inspect that home with
+`"$verified_codex_executable"`. The exact selector must still appear in its
+scoped user configuration and be absent from the native plugin list. The
+marketplace name must have exactly one current binding, matching the verified
+managed source and the expected revision for this recovery. For a Git source,
+compare the Git HEAD at the checkout root reported by Codex with the
+independently pinned commit for that revision. Leave removal blocked if the
+binding is absent, ambiguous, or different, or if the current registration or
+package contradicts the evidence.
+
+Codex removes by selector alone. Run this command only after all checks pass.
+
+```sh
+"$verified_codex_executable" plugin remove "$verified_selector" --json || exit 1
+```
+
+Stop immediately if any postcondition fails. Confirm the returned `pluginId`
+matches and the old config entry and cached package are absent. Start fresh
+Codex discovery with `"$verified_codex_executable"` in the same shell, home, and
+workspace. Verify the old skill and tool are absent and the unrelated route
+still works.
+
+Use the same reviewed selection and the explicit Codex target for read-only
+Habitat status. Set the absolute content workspace and repository identity to
+the verified values for that selection.
+
+```sh
+set -- --channel current-main \
+  --content-workspace "${verified_content_workspace:?Set the verified content workspace}" \
+  --repository-identity "${verified_repository_identity:?Set the verified repository identity}" \
+  --target "codex=$verified_codex_home" --json
+habitat agent plugins status "$@" || exit 1
+```
+
+Require status to report `Converged` before running the repeat sync. Use the same
+arguments and confirm the sync reports `Converged` with zero operations.
+
+```sh
+habitat agent plugins sync "$@"
+```
 
 ## Required Repository Check
 

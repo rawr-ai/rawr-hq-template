@@ -372,7 +372,18 @@ describe("provider sync", () => {
 
     const first = await client.providers.sync(channelRequest, testInvocation);
     expect(first.classification).toBe("Changed");
-    expect(first.targets[0]?.operations).toContainEqual({ kind: "plugin-removed", selector });
+    const identity = content.marketplace.identity;
+    expect(
+      first.targets[0]?.operations.filter(
+        (operation) =>
+          ("identity" in operation && operation.identity === identity) ||
+          (operation.kind === "plugin-removed" && operation.selector === selector)
+      )
+    ).toEqual([
+      { kind: "marketplace-removed", identity },
+      { kind: "marketplace-added", identity },
+      { kind: "plugin-removed", selector },
+    ]);
     expect(session.mutationCalls().filter((call) => call.includes("docs@"))).toEqual([
       `mutate:plugin-remove:${selector}`,
     ]);
