@@ -57,6 +57,15 @@ and independent pre-refresh evidence confirms all three facts.
 - Codex reported the exact `name@marketplace` selector installed in that home.
 - The retained package matches the previously managed package at that revision.
 
+Immediately before removal, inspect that same Codex home. The exact selector
+must still appear in its scoped user configuration and be absent from the
+native plugin list. The marketplace name must have exactly one current
+binding, matching the verified managed source and the expected revision for
+this recovery. For a Git source, use the checkout root reported by Codex and
+compare its Git HEAD with the independently pinned commit for that revision.
+Leave removal blocked if the binding is absent, ambiguous, or different, or
+if the current registration or package contradicts the evidence.
+
 Codex removes by selector alone. With those checks satisfied, set
 `verified_codex_home` to the verified affected home and `verified_selector` to
 the verified exact selector.
