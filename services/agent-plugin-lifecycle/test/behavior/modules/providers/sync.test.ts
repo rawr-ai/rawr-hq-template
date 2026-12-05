@@ -394,25 +394,95 @@ describe("provider sync", () => {
     expect(repeat.targets[0]?.operations).toEqual([]);
   });
 
-  it("stops Codex retirement when another source claims the marketplace after the first removal", async () => {
+  it("reobserves the first Codex omission after work on another target", async () => {
+    const content = selectedContent();
+    const targets = [
+      { provider: "codex" as const, home: "/tmp/codex-first" },
+      { provider: "codex" as const, home: "/tmp/codex-second" },
+    ] as const;
+    const second = fakeNativeSession({
+      target: targets[1],
+      content,
+      installed: ["cognition"],
+      omitted: ["witness"],
+      codexConfiguredPluginSelectors: ["witness@rawr-hq"],
+    });
+    const first = fakeNativeSession({
+      target: targets[0],
+      content,
+      installed: ["cognition"],
+      omitted: ["docs"],
+      codexConfiguredPluginSelectors: ["docs@rawr-hq"],
+      onMutation: () => second.setMarketplace("unrelated"),
+    });
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([first, second])
+    );
+
+    const result = await client.providers.sync({ ...channelRequest, targets }, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.targets[0]?.operations).toEqual([
+      { kind: "plugin-removed", selector: "docs@rawr-hq" },
+    ]);
+    expect(result.targets[1]).toMatchObject({
+      classification: "Failed",
+      operations: [],
+      issues: [expect.objectContaining({ code: "MarketplaceCollision" })],
+    });
+    expect(second.mutationCalls()).toEqual([]);
+    expect(second.hasPlugin("witness")).toBe(true);
+  });
+
+  it.each([
+    "failed read",
+    "invalid inventory",
+    "missing selected scope",
+  ])("refuses the first Codex omission when the fresh observation after file verification has %s", async (fault) => {
+    const content = selectedContent();
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["cognition"],
+      omitted: ["docs"],
+      codexConfiguredPluginSelectors: ["docs@rawr-hq"],
+      onInventory: () => {
+        // The selected plugin is read during each preflight and again during mutation.
+        if (session.fileReadRequests.length < 3) return;
+        if (fault === "failed read") session.inventoryFailureCount = 1;
+        if (fault === "invalid inventory") session.malformedInventory = true;
+        if (fault === "missing selected scope") session.codexPluginConfigObservationMissing = true;
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Failed");
+    expect(result.targets[0]).toMatchObject({
+      classification: "Failed",
+      operations: [],
+      issues: [expect.objectContaining({ code: "NativeObservationFailed" })],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+    expect(session.hasPlugin("docs")).toBe(true);
+  });
+
+  it("reobserves each Codex omission after a successful postcondition for the prior removal", async () => {
     const content = selectedContent();
     const firstSelector = "docs@rawr-hq";
-    const secondSelector = "witness@rawr-hq";
-    let sourceChanged = false;
+    let observationsAfterFirst = 0;
     const session = fakeNativeSession({
       target: channelRequest.targets[0],
       content,
       installed: ["cognition"],
       omitted: ["docs", "witness"],
-      codexConfiguredPluginSelectors: [firstSelector, secondSelector],
+      codexConfiguredPluginSelectors: [firstSelector, "witness@rawr-hq"],
       onInventory: () => {
-        if (
-          !sourceChanged &&
-          session.mutationCalls().includes(`mutate:plugin-remove:${firstSelector}`)
-        ) {
-          sourceChanged = true;
-          session.setMarketplace("unrelated");
-        }
+        if (!session.mutationCalls().includes(`mutate:plugin-remove:${firstSelector}`)) return;
+        observationsAfterFirst += 1;
+        if (observationsAfterFirst === 2) session.setMarketplace("unrelated");
       },
     });
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
@@ -427,6 +497,115 @@ describe("provider sync", () => {
     });
     expect(session.mutationCalls()).toEqual([`mutate:plugin-remove:${firstSelector}`]);
     expect(session.hasPlugin("witness")).toBe(true);
+  });
+
+  it("stops Codex retirement when another source claims the marketplace after the first removal", async () => {
+    const content = selectedContent();
+    const firstSelector = "docs@rawr-hq";
+    const secondSelector = "witness@rawr-hq";
+    let observationsAfterFirst = 0;
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["cognition"],
+      omitted: ["docs", "witness"],
+      codexConfiguredPluginSelectors: [firstSelector, secondSelector],
+      onInventory: () => {
+        if (!session.mutationCalls().includes(`mutate:plugin-remove:${firstSelector}`)) return;
+        observationsAfterFirst += 1;
+        session.setMarketplace(observationsAfterFirst === 1 ? "unrelated" : "exact");
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.targets[0]).toMatchObject({
+      classification: "Failed",
+      operations: [{ kind: "plugin-removed", selector: firstSelector }],
+      issues: [expect.objectContaining({ code: "MarketplaceCollision" })],
+    });
+    expect(session.mutationCalls()).toEqual([`mutate:plugin-remove:${firstSelector}`]);
+    expect(session.hasPlugin("witness")).toBe(true);
+    expect(observationsAfterFirst).toBe(1);
+  });
+
+  it("retains a Codex marketplace ownership loss across later host MCP observations", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["cognition"],
+      omitted: ["docs"],
+      codexConfiguredPluginSelectors: ["docs@rawr-hq"],
+      managedMcpServers: [
+        { name: "first-mcp", url: "http://127.0.0.1:8097/mcp", ownerPluginId: "docs" },
+        { name: "second-mcp", url: "http://127.0.0.1:8098/mcp", ownerPluginId: "docs" },
+      ],
+      onInventory: () => {
+        const mutations = session.mutationCalls();
+        if (mutations.includes("mutate:mcp-remove:second-mcp")) {
+          session.setMarketplace("exact");
+        } else if (mutations.includes("mutate:mcp-remove:first-mcp")) {
+          session.setMarketplace("unrelated");
+        }
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.targets[0]).toMatchObject({
+      classification: "Failed",
+      operations: [
+        { kind: "mcp-removed", name: "first-mcp" },
+        { kind: "mcp-removed", name: "second-mcp" },
+      ],
+      issues: [expect.objectContaining({ code: "MarketplaceCollision" })],
+    });
+    expect(session.mutationCalls()).toEqual([
+      "mutate:mcp-remove:first-mcp",
+      "mutate:mcp-remove:second-mcp",
+    ]);
+    expect(session.hasPlugin("docs")).toBe(true);
+  });
+
+  it.each([
+    "plugin-remove",
+    "plugin-install",
+  ])("stops selected Codex plugin commands when the observation after %s reports a foreign source", async (operation) => {
+    const content = selectedContent(["cognition", "docs"]);
+    const selector = "cognition@rawr-hq";
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "stale",
+      installed: ["cognition", "docs"],
+      staleFiles: ["cognition", "docs"],
+      onInventory: () => {
+        if (session.mutationCalls().includes(`mutate:${operation}:${selector}`)) {
+          session.setMarketplace("unrelated");
+        }
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.targets[0]).toMatchObject({
+      classification: "Failed",
+      issues: [expect.objectContaining({ code: "MarketplaceCollision" })],
+    });
+    expect(session.mutationCalls()).toEqual([
+      "mutate:marketplace-remove",
+      "mutate:marketplace-add",
+      `mutate:plugin-remove:${selector}`,
+      ...(operation === "plugin-install" ? [`mutate:plugin-install:${selector}`] : []),
+    ]);
+    expect(session.hasPlugin("docs")).toBe(true);
   });
 
   it("refuses marketplace refresh after the Codex guard loses the installed row for an omitted selector", async () => {

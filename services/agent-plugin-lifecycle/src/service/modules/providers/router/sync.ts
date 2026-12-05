@@ -66,6 +66,7 @@ import {
   convergedMutationTargetResult,
   failedNativePluginFiles,
   hasBlockingAssessment,
+  hasOneExactMarketplace,
   type NativeAvailableTargetAssessment,
   type NativePluginFileAssessment,
   type NativeReconciliationPolicy,
@@ -467,8 +468,12 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const { assessment, session } = observation;
       let inventory = assessment.inventory;
       let beforeRefresh = assessment.inventory;
+      let codexMarketplaceOwnershipLoss: NativeProviderInventory | undefined;
       const operations: ConfirmedNativeOperation[] = [];
       const issues: ProviderIssue[] = [];
+
+      const failGuard = (issue: ProviderIssue): ProviderMutationTargetResult =>
+        failedMutationTarget(assessment, operations, Object.freeze([]), [...issues, issue]);
 
       const terminalResult = (
         step: NativeMutationStep
@@ -501,6 +506,15 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         if (step.kind !== "Confirmed" && step.kind !== "AlreadySatisfied") return;
         inventory = step.inventory;
         if (step.kind === "Confirmed") operations.push(operation);
+
+        // A verified marketplace removal leaves the expected absence before marketplace-add.
+        if (
+          session.provider === "codex" &&
+          operation.kind !== "marketplace-removed" &&
+          !hasOneExactMarketplace(inventory, content)
+        ) {
+          codexMarketplaceOwnershipLoss ??= inventory;
+        }
       };
 
       for (const plan of planNativeTargetMutation(content, assessment, nativePolicy)) {
@@ -597,13 +611,37 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
           }
           for (const selector of retirement.selectors) {
             if (session.provider === "codex") {
-              const current = revalidateCodexOmittedPluginRemoval(content, inventory, selector);
-              if (!current.ok) {
-                return failedMutationTarget(assessment, operations, Object.freeze([]), [
-                  ...issues,
-                  current.issue,
-                ]);
+              const previous = revalidateCodexOmittedPluginRemoval(
+                content,
+                codexMarketplaceOwnershipLoss ?? inventory,
+                selector
+              );
+              if (!previous.ok) return failGuard(previous.issue);
+
+              const guardAttempt = yield* Effect.result(observeInventory(content, session));
+              if (Result.isFailure(guardAttempt)) {
+                return failGuard(
+                  providerIssue(
+                    "NativeObservationFailed",
+                    `Codex plugin ${selector} could not be reobserved before removal: ${guardAttempt.failure.detail}`
+                  )
+                );
               }
+              if (
+                !Value.Check(NativeProviderInventorySchema, guardAttempt.success) ||
+                guardAttempt.success.provider !== session.provider
+              ) {
+                return failGuard(
+                  providerIssue(
+                    "NativeObservationFailed",
+                    `Codex returned an invalid inventory before removing ${selector}.`
+                  )
+                );
+              }
+
+              inventory = guardAttempt.success;
+              const current = revalidateCodexOmittedPluginRemoval(content, inventory, selector);
+              if (!current.ok) return failGuard(current.issue);
               if (!current.present) continue;
             }
             const operation: ConfirmedNativeOperation = Object.freeze({
@@ -619,10 +657,23 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         }
 
         if (!nativeCommandIsRequired(content, plan, inventory)) continue;
-        const step = yield* mutateAndObserve(content, observation, plan.operation);
+        const { operation } = plan;
+        if (
+          session.provider === "codex" &&
+          "selector" in operation &&
+          !hasOneExactMarketplace(codexMarketplaceOwnershipLoss ?? inventory, content)
+        ) {
+          return failGuard(
+            providerIssue(
+              "MarketplaceCollision",
+              `Codex plugin ${operation.selector} requires one exact observed marketplace source before mutation.`
+            )
+          );
+        }
+        const step = yield* mutateAndObserve(content, observation, operation);
         const terminal = yield* terminalResult(step);
         if (terminal !== undefined) return terminal;
-        acceptCompletedStep(step, plan.operation);
+        acceptCompletedStep(step, operation);
       }
 
       const finalInventoryAttempt = yield* Effect.result(
