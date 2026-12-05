@@ -139,6 +139,38 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   }>;
   type NativeTargetObservation = AvailableNativeTarget | UnavailableNativeTarget;
 
+  const observeInventory = (
+    content: SelectedContent,
+    session: NativeAgentProviderSession,
+    observeMcpServers = content.hostMcpServers.length > 0
+  ): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> => {
+    const marketplaceIdentity =
+      session.provider === "codex" ? content.marketplace.identity : undefined;
+    return session
+      .inventory({
+        observeMcpServers,
+        ...(marketplaceIdentity === undefined
+          ? {}
+          : { observePluginConfigForMarketplace: marketplaceIdentity }),
+      })
+      .pipe(
+        Effect.flatMap((inventory) =>
+          marketplaceIdentity === undefined ||
+          inventory?.pluginConfig?.marketplaceIdentity === marketplaceIdentity
+            ? Effect.succeed(inventory)
+            : Effect.fail({
+                _tag: "NativeAgentProviderFailure",
+                provider: "codex",
+                operation: "inventory",
+                commandPhase: "not-started",
+                reason: "ProtocolFailed",
+                detail:
+                  "Codex did not report user-config plugin selectors for the selected marketplace.",
+              } satisfies NativeAgentProviderFailure)
+        )
+      );
+  };
+
   /** Reads selected files and classifies one already-admitted native inventory. */
   const assessInventory = (
     content: SelectedContent,
@@ -232,15 +264,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const observation: Effect.Effect<
         readonly [NativeProviderCapabilities, NativeProviderInventory],
         NativeAgentProviderFailure
-      > = Effect.all(
-        [
-          session.probe(),
-          session.inventory({
-            observeMcpServers: content.hostMcpServers.length > 0,
-          }),
-        ] as const,
-        { concurrency: 2 }
-      );
+      > = Effect.all([session.probe(), observeInventory(content, session)] as const, {
+        concurrency: 2,
+      });
       const observed = yield* Effect.result(observation);
       if (Result.isFailure(observed)) {
         return Object.freeze({
@@ -300,11 +326,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     content: SelectedContent,
     observation: AvailableNativeTarget
   ): Effect.Effect<readonly VerificationFact[]> =>
-    Effect.result(
-      observation.session.inventory({
-        observeMcpServers: content.hostMcpServers.length > 0,
-      })
-    ).pipe(
+    Effect.result(observeInventory(content, observation.session)).pipe(
       Effect.flatMap((attempt) => {
         if (
           Result.isFailure(attempt) ||
@@ -414,12 +436,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         : Object.freeze({ kind: "Returned" });
 
       const inventoryAttempt = yield* Effect.result(
-        observation.session.inventory({
-          observeMcpServers:
-            content.hostMcpServers.length > 0 ||
+        observeInventory(
+          content,
+          observation.session,
+          content.hostMcpServers.length > 0 ||
             operation.kind === "mcp-added" ||
-            operation.kind === "mcp-removed",
-        })
+            operation.kind === "mcp-removed"
+        )
       );
       const inventory: NativeInventoryAttempt = Result.isFailure(inventoryAttempt)
         ? Object.freeze({ kind: "Failed", detail: inventoryAttempt.failure.detail })
@@ -479,11 +502,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
 
       for (const plan of planNativeTargetMutation(content, assessment, nativePolicy)) {
         if (plan.kind === "GuardMarketplaceRemoval") {
-          const guardAttempt = yield* Effect.result(
-            session.inventory({
-              observeMcpServers: content.hostMcpServers.length > 0,
-            })
-          );
+          const guardAttempt = yield* Effect.result(observeInventory(content, session));
           if (Result.isFailure(guardAttempt)) {
             return failedMutationTarget(assessment, operations, Object.freeze([]), [
               ...issues,
@@ -548,7 +567,12 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         }
 
         if (plan.kind === "RetireOmitted") {
-          const retirement = planOmittedRetirement(content, inventory, operations.length);
+          const retirement = planOmittedRetirement(
+            content,
+            assessment.inventory,
+            inventory,
+            operations.length
+          );
           if (!retirement.ok) {
             return failedMutationTarget(assessment, operations, Object.freeze([]), [
               ...issues,
@@ -586,13 +610,14 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       }
 
       const finalInventoryAttempt = yield* Effect.result(
-        session.inventory({
-          observeMcpServers:
-            content.hostMcpServers.length > 0 ||
+        observeInventory(
+          content,
+          session,
+          content.hostMcpServers.length > 0 ||
             operations.some(
               (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
-            ),
-        })
+            )
+        )
       );
       if (Result.isFailure(finalInventoryAttempt)) {
         return failedMutationTarget(assessment, operations, Object.freeze([]), [

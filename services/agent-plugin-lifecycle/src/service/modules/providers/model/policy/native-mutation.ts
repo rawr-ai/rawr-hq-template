@@ -23,6 +23,7 @@ import type {
   NativeTargetAssessment,
 } from "./native-state";
 import {
+  codexOmittedPluginOwnershipIssue,
   exactManagedOmittedSelectors,
   hasOneExactMarketplace,
   installedPlugin,
@@ -236,11 +237,13 @@ export function marketplaceRemovalIssue(
  * Selects the latest exact-provenance omitted members before canonical retirement.
  *
  * @param content - Exact selected complete-set content.
+ * @param openingInventory - TypeBox-admitted inventory before any marketplace mutation.
  * @param inventory - Latest TypeBox-admitted provider inventory.
  * @param confirmedOperationCount - Confirmed prefix already applied to this target.
  */
 export function planOmittedRetirement(
   content: SelectedContent,
+  openingInventory: NativeProviderInventory,
   inventory: NativeProviderInventory,
   confirmedOperationCount: number
 ):
@@ -255,6 +258,10 @@ export function planOmittedRetirement(
         "Managed plugin retirement requires one exact observed marketplace source."
       ),
     });
+  }
+  const ownershipIssue = codexOmittedPluginOwnershipIssue(content, openingInventory, selectors);
+  if (ownershipIssue !== undefined) {
+    return Object.freeze({ ok: false, issue: ownershipIssue });
   }
   const desiredMcpNames = new Set<string>(content.hostMcpServers.map((server) => server.name));
   const retiredMcpNames: string[] = [];
@@ -514,7 +521,10 @@ function nativeOperationPostcondition(
     case "marketplace-added":
       return hasOneExactMarketplace(inventory, content);
     case "plugin-removed":
-      return observedPlugin(inventory, operation.selector) === undefined;
+      return (
+        observedPlugin(inventory, operation.selector) === undefined &&
+        !inventory.pluginConfig?.selectors.includes(operation.selector)
+      );
     case "plugin-installed":
       return installedPlugin(inventory, operation.selector) !== undefined;
     case "plugin-enabled":

@@ -14,7 +14,10 @@ import type {
   NativeProviderPluginObservation,
   NativeProviderSessionInput,
 } from "@habitat-ai/resource-native-agent-provider";
-import { NativeProviderInventorySchema } from "@habitat-ai/resource-native-agent-provider";
+import {
+  MAX_NATIVE_PROVIDER_PLUGINS,
+  NativeProviderInventorySchema,
+} from "@habitat-ai/resource-native-agent-provider";
 import { Effect } from "effect";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
@@ -33,7 +36,7 @@ import {
   shouldObserveProviderMcpConfig,
 } from "#native-agent-provider-effect-platform-node";
 
-import { addCodexMcpServer, readCodexLiveMcpServers, removeCodexMcpServer } from "./mcp";
+import { addCodexMcpServer, decodeCodexMcpServers, removeCodexMcpServer } from "./mcp";
 
 const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 const CodexMarketplaceSourceSchema = Type.Union([
@@ -297,9 +300,18 @@ function codexInventory(
     const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
     const managedMcpServers = yield* kernel.readManagedMcpLedger("inventory");
     const shouldObserveMcp = shouldObserveProviderMcpConfig(options, managedMcpServers);
+    const pluginConfigMarketplace = options.observePluginConfigForMarketplace;
+    const configToml =
+      shouldObserveMcp || pluginConfigMarketplace !== undefined
+        ? yield* kernel.readCodexConfigToml("inventory")
+        : null;
     const mcpServers = shouldObserveMcp
-      ? yield* readCodexLiveMcpServers(kernel, "inventory", "not-started")
+      ? yield* decodeCodexMcpServers("inventory", "not-started", configToml)
       : Object.freeze([]);
+    const pluginConfig =
+      pluginConfigMarketplace === undefined
+        ? undefined
+        : yield* decodeCodexPluginConfig(pluginConfigMarketplace, configToml);
     const marketplaceRecord = yield* decodeProviderJson(
       "codex",
       "inventory",
@@ -325,6 +337,7 @@ function codexInventory(
       provider: "codex",
       marketplaces: [...marketplaces].sort(byIdentity),
       plugins: [...plugins].sort(bySelector),
+      ...(pluginConfig === undefined ? {} : { pluginConfig }),
       mcpServers: [...mcpServers].sort(byMcpName),
       managedMcpServers,
     });
@@ -337,6 +350,59 @@ function codexInventory(
             "Codex native inventory contains non-canonical facts"
           )
         );
+  });
+}
+
+const CodexConfigTableSchema = Type.Record(Type.String(), Type.Unknown());
+const CodexPluginConfigEntrySchema = Type.Object({
+  enabled: Type.Optional(Type.Boolean()),
+});
+
+function decodeCodexPluginConfig(
+  marketplaceIdentity: string,
+  configToml: unknown
+): Effect.Effect<NonNullable<NativeProviderInventory["pluginConfig"]>, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    if (configToml !== null && !Value.Check(CodexConfigTableSchema, configToml)) {
+      return yield* Effect.fail(
+        providerFailure("inventory", "ProtocolFailed", "Codex config.toml must be a TOML table")
+      );
+    }
+    const plugins = configToml?.plugins;
+    if (plugins !== undefined && !Value.Check(CodexConfigTableSchema, plugins)) {
+      return yield* Effect.fail(
+        providerFailure(
+          "inventory",
+          "ProtocolFailed",
+          "Codex config.toml plugins must be a TOML table"
+        )
+      );
+    }
+
+    const selectors: string[] = [];
+    for (const [selector, entry] of Object.entries(plugins ?? {})) {
+      if (!selector.endsWith(`@${marketplaceIdentity}`)) continue;
+      if (!Value.Check(CodexPluginConfigEntrySchema, entry)) {
+        return yield* Effect.fail(
+          providerFailure(
+            "inventory",
+            "ProtocolFailed",
+            "Codex config.toml contains an invalid plugin entry in the requested marketplace"
+          )
+        );
+      }
+      if (selectors.length === MAX_NATIVE_PROVIDER_PLUGINS) {
+        return yield* Effect.fail(
+          providerFailure(
+            "inventory",
+            "LimitExceeded",
+            "Codex config.toml plugin selector count exceeds the resource limit"
+          )
+        );
+      }
+      selectors.push(selector);
+    }
+    return Object.freeze({ marketplaceIdentity, selectors: selectors.sort(compareText) });
   });
 }
 

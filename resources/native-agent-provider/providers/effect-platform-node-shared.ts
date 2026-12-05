@@ -546,6 +546,7 @@ export function requireInventoryOptions(
     return Effect.succeed(
       Object.freeze({
         observeMcpServers: true,
+        observePluginConfigForMarketplace: undefined,
         relevantOwnerPluginIds: undefined,
       })
     );
@@ -554,6 +555,7 @@ export function requireInventoryOptions(
     ? Effect.succeed(
         Object.freeze({
           observeMcpServers: options.observeMcpServers ?? true,
+          observePluginConfigForMarketplace: options.observePluginConfigForMarketplace,
           relevantOwnerPluginIds:
             options.relevantOwnerPluginIds === undefined
               ? undefined

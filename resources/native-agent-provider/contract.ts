@@ -211,12 +211,14 @@ export const MAX_NATIVE_PROVIDER_MCP_SERVERS = 1_024;
 /**
  * Admits optional observation controls for one native inventory read.
  * Callers may skip reading user-scope MCP configuration when neither desired content nor a
- * relevant managed MCP ledger owner requires MCP server observation.
+ * relevant managed MCP ledger owner requires MCP server observation. Codex can also report
+ * user-config plugin selectors for one marketplace, including selectors its catalog omits.
  */
 export const NativeProviderInventoryOptionsSchema = Type.Readonly(
   Type.Object(
     {
       observeMcpServers: Type.Optional(Type.Boolean()),
+      observePluginConfigForMarketplace: Type.Optional(MarketplaceIdentitySchema),
       relevantOwnerPluginIds: Type.Optional(
         Type.Readonly(
           Type.Array(OwnerPluginIdSchema, {
@@ -474,6 +476,21 @@ export const NativeProviderInventorySchema = Refine(
             maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
           })
         ),
+        pluginConfig: Type.Optional(
+          Type.Readonly(
+            Type.Object(
+              {
+                marketplaceIdentity: MarketplaceIdentitySchema,
+                selectors: Type.Readonly(
+                  Type.Array(ObservedPluginSelectorSchema, {
+                    maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+                  })
+                ),
+              },
+              { additionalProperties: false }
+            )
+          )
+        ),
         mcpServers: Type.Readonly(
           Type.Array(NativeProviderMcpServerObservationSchema, {
             maxItems: MAX_NATIVE_PROVIDER_MCP_SERVERS,
@@ -488,13 +505,23 @@ export const NativeProviderInventorySchema = Refine(
       { additionalProperties: false }
     )
   ),
-  (inventory) =>
-    isCanonicalDistinctOrder(inventory.marketplaces.map((marketplace) => marketplace.identity)) &&
-    isCanonicalDistinctOrder(inventory.plugins.map((plugin) => plugin.selector)) &&
-    isCanonicalDistinctOrder(inventory.mcpServers.map((server) => server.name)) &&
-    isCanonicalDistinctOrder(inventory.managedMcpServers.map((server) => server.name)),
+  (inventory) => {
+    const { pluginConfig } = inventory;
+    return (
+      isCanonicalDistinctOrder(inventory.marketplaces.map((marketplace) => marketplace.identity)) &&
+      isCanonicalDistinctOrder(inventory.plugins.map((plugin) => plugin.selector)) &&
+      (pluginConfig === undefined ||
+        (isCanonicalDistinctOrder(pluginConfig.selectors) &&
+          pluginConfig.selectors.every(
+            (selector) =>
+              selector.slice(selector.indexOf("@") + 1) === pluginConfig.marketplaceIdentity
+          ))) &&
+      isCanonicalDistinctOrder(inventory.mcpServers.map((server) => server.name)) &&
+      isCanonicalDistinctOrder(inventory.managedMcpServers.map((server) => server.name))
+    );
+  },
   () =>
-    "Expected canonical distinct marketplace identities, plugin selectors, MCP server names, and managed MCP server names"
+    "Expected canonical distinct marketplace identities, scoped plugin selectors, MCP server names, and managed MCP server names"
 );
 
 /**
