@@ -315,25 +315,47 @@ describe("codex-effect-platform-node", () => {
     ]);
   });
 
-  it("preserves an extra-delimiter lookalike outside the exact Codex plugin scope", async () => {
+  it("preserves unaddressable Codex config keys and reports genuine scoped selectors", async () => {
     const fixture = await makeFixture();
     const session = await acquire(fixture);
     const configPath = path.join(fixture.home, "config.toml");
-    const lookalike = "docs@other@rawr-hq";
+    const lookalikes = [
+      "@rawr-hq",
+      "docs@other@rawr-hq",
+      "docs..old@rawr-hq",
+      "docs.@rawr-hq",
+      "docs/old@rawr-hq",
+      "docs@",
+    ];
+    const nativeOnlySelector = "A.b@rawr-hq";
+    const installedSelector = "docs@rawr-hq";
     const config = [
-      `[plugins."${lookalike}"]`,
+      ...lookalikes.map((selector) => `plugins."${selector}" = "invalid entry"`),
+      `[plugins."${nativeOnlySelector}"]`,
       "enabled = true",
-      '[plugins."A.b@rawr-hq"]',
+      `[plugins."${installedSelector}"]`,
       "enabled = true",
       "",
     ].join("\n");
     await writeFile(configPath, config);
+    await writeProviderJson(fixture.home, "codex-plugins.json", {
+      installed: [
+        {
+          pluginId: installedSelector,
+          name: "docs",
+          marketplaceName: "rawr-hq",
+          installed: true,
+          enabled: true,
+        },
+      ],
+    });
 
     const inventory = await Effect.runPromise(
       session.inventory({ observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" })
     );
-    expect(inventory.pluginConfig?.selectors).toEqual(["A.b@rawr-hq"]);
-    for (const selector of [lookalike, "A.b@rawr-hq"]) {
+    expect(inventory.pluginConfig?.selectors).toEqual([nativeOnlySelector, installedSelector]);
+    expect(inventory.plugins).toMatchObject([{ selector: installedSelector, installed: true }]);
+    for (const selector of [...lookalikes, nativeOnlySelector]) {
       expect(
         failure(await Effect.runPromiseExit(session.removePlugin({ selector })))
       ).toMatchObject({
@@ -348,39 +370,22 @@ describe("codex-effect-platform-node", () => {
     expect(await readFile(configPath, "utf8")).toBe(config);
   });
 
-  it("refuses a scoped configured name that Codex cannot parse as a plugin", async () => {
-    const fixture = await makeFixture();
-    const session = await acquire(fixture);
-    const configPath = path.join(fixture.home, "config.toml");
-    const selector = "docs..old@rawr-hq";
-    const config = `[plugins."${selector}"]\nenabled = true\n`;
-    await writeFile(configPath, config);
-
-    const options = { observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" };
-    expect(failure(await Effect.runPromiseExit(session.inventory(options)))).toMatchObject({
-      reason: "ProtocolFailed",
-      detail: expect.stringContaining("unsupported plugin name"),
-    });
-    expect(failure(await Effect.runPromiseExit(session.removePlugin({ selector })))).toMatchObject({
-      reason: "InvalidInput",
-      commandPhase: "not-started",
-    });
-    expect(await commandLines(fixture.home)).toEqual([
-      "plugin marketplace list --json",
-      "plugin list --json",
-    ]);
-    expect(await readFile(configPath, "utf8")).toBe(config);
-  });
-
   it("fails a scoped plugin observation when the relevant Codex configuration is invalid or aliased", async () => {
     const fixture = await makeFixture();
     const session = await acquire(fixture);
     const configPath = path.join(fixture.home, "config.toml");
     const options = { observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" };
-    await writeFile(configPath, 'plugins."docs@rawr-hq" = "invalid"\n');
-    expect(failure(await Effect.runPromiseExit(session.inventory(options)))).toMatchObject({
-      reason: "ProtocolFailed",
-    });
+    for (const config of [
+      'plugins."docs@rawr-hq" = "invalid"\n',
+      '[plugins."A.b@rawr-hq"]\nenabled = "true"\n',
+    ]) {
+      await writeFile(configPath, config);
+      expect(failure(await Effect.runPromiseExit(session.inventory(options)))).toMatchObject({
+        reason: "ProtocolFailed",
+        detail: expect.stringContaining("invalid plugin entry"),
+      });
+      expect(await readFile(configPath, "utf8")).toBe(config);
+    }
 
     const foreignConfig = path.join(fixture.root, "foreign.toml");
     await writeFile(foreignConfig, '[plugins."docs@rawr-hq"]\nenabled = true\n');

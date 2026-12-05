@@ -45,6 +45,33 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 Do not mix command families. App, web, and runtime composition are not lifecycle
 fallbacks.
 
+## Recover a blocked Codex plugin retirement
+
+If Habitat reports an omitted selector that appears only in Codex user
+configuration, leave it blocked by default.
+
+Proceed with manual removal only when the affected home's owner authorizes it
+and independent pre-refresh evidence confirms all three facts.
+
+- That exact Codex home used the managed marketplace source and exact revision.
+- Codex reported the exact `name@marketplace` selector installed in that home.
+- The retained package matches the previously managed package at that revision.
+
+Codex removes by selector alone. With those checks satisfied, set
+`verified_codex_home` to the verified affected home and `verified_selector` to
+the verified exact selector.
+
+```sh
+CODEX_HOME="${verified_codex_home:?Set the verified Codex home}" \
+  codex plugin remove "${verified_selector:?Set the verified selector}" --json
+```
+
+Confirm the returned `pluginId` matches. Check that the selector's old config
+entry and cached package are absent. In a fresh Codex session for the same home,
+verify that the old skill and tool are absent and that the unrelated route still
+works. Repeat `habitat agent plugins status` and `habitat agent plugins sync` for
+the same home and selection. Confirm convergence and no further mutations.
+
 ## Required Repository Check
 
 - Local pre-push feedback runs `bun run check`. Protected remote CI runs

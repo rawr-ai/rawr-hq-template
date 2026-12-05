@@ -390,20 +390,18 @@ function decodeCodexPluginConfig(
       );
     }
 
+    const configuredPlugins = plugins ?? {};
     const selectors: string[] = [];
-    for (const [selector, entry] of Object.entries(plugins ?? {})) {
+    for (const selector of Object.keys(configuredPlugins)) {
       const delimiter = selector.indexOf("@");
-      if (delimiter < 0 || selector.slice(delimiter + 1) !== marketplaceIdentity) continue;
-      if (!CODEX_PLUGIN_NAME.test(selector.slice(0, delimiter))) {
-        return yield* Effect.fail(
-          providerFailure(
-            "inventory",
-            "ProtocolFailed",
-            "Codex config.toml contains an unsupported plugin name in the requested marketplace"
-          )
-        );
+      if (
+        delimiter < 0 ||
+        selector.slice(delimiter + 1) !== marketplaceIdentity ||
+        !CODEX_PLUGIN_NAME.test(selector.slice(0, delimiter))
+      ) {
+        continue;
       }
-      if (!Value.Check(CodexPluginConfigEntrySchema, entry)) {
+      if (!Value.Check(CodexPluginConfigEntrySchema, configuredPlugins[selector])) {
         return yield* Effect.fail(
           providerFailure(
             "inventory",
