@@ -157,8 +157,8 @@ export function selectedContentWithExecutableScript(
   return buildSelectedContent(pluginIds, {}, source, selectionKind, pluginIds[0]);
 }
 
-/** Supplies a selected release whose Claude hook cannot be projected for Antigravity. */
-export function selectedContentWithClaudeHook(): SelectedContent {
+/** Supplies a selected release with a Claude hook in the requested matcher form. */
+export function selectedContentWithClaudeHook(matcher: "^Bash$" | "Bash"): SelectedContent {
   const source = selectedContent().marketplace.source;
   return buildSelectedContent(
     ["cognition"],
@@ -167,7 +167,7 @@ export function selectedContentWithClaudeHook(): SelectedContent {
     "complete-set",
     undefined,
     {},
-    "cognition"
+    { pluginName: "cognition", matcher }
   );
 }
 
@@ -236,7 +236,7 @@ function buildSelectedContent(
   selectionKind: SelectedContent["selectionKind"],
   executableScriptPlugin?: string,
   mcpByPlugin: Readonly<Record<string, HostMcpFixturePluginConfig>> = {},
-  claudeHookPlugin?: string
+  claudeHook?: Readonly<{ pluginName: string; matcher: string }>
 ): SelectedContent {
   const repositoryUrl = source.kind === "git" ? source.repositoryUrl : null;
   const customBytesByPluginPath = new Map<string, Uint8Array>();
@@ -248,7 +248,7 @@ function buildSelectedContent(
       repositoryUrl,
       mcpByPlugin[pluginName],
       customBytesByPluginPath,
-      pluginName === claudeHookPlugin
+      pluginName === claudeHook?.pluginName ? claudeHook.matcher : undefined
     )
   );
   const payloads = members.map((entry) => {
@@ -389,7 +389,7 @@ export function member(
   repositoryUrl: string | null = REPOSITORY_URL,
   mcpConfig?: HostMcpFixturePluginConfig,
   customBytesByPluginPath?: Map<string, Uint8Array>,
-  includeClaudeHook = false
+  claudeHookMatcher?: string
 ) {
   const pluginId = requirePluginId(pluginName);
   const codexManifest =
@@ -449,22 +449,39 @@ export function member(
       : [];
   const mcpEntries =
     mcpBytes !== undefined ? [{ path: ".mcp.json", mode: 0o644 as const, bytes: mcpBytes }] : [];
-  const hookEntries = includeClaudeHook
-    ? [
-        {
-          path: "hooks/hooks.json",
-          mode: 0o644 as const,
-          bytes: encoder.encode(
-            '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh ${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"}]}]}}\n'
-          ),
-        },
-        {
-          path: "hooks/guard.sh",
-          mode: 0o644 as const,
-          bytes: encoder.encode("#!/bin/sh\nexit 0\n"),
-        },
-      ]
-    : [];
+  const hookEntries =
+    claudeHookMatcher !== undefined
+      ? [
+          {
+            path: "hooks/hooks.json",
+            mode: 0o644 as const,
+            bytes: encoder.encode(
+              JSON.stringify({
+                hooks: {
+                  PreToolUse: [
+                    {
+                      matcher: claudeHookMatcher,
+                      hooks: [
+                        { type: "command", command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"' },
+                      ],
+                    },
+                  ],
+                },
+              })
+            ),
+          },
+          {
+            path: "hooks/guard.ts",
+            mode: 0o644 as const,
+            bytes: encoder.encode('import "./logic";\n'),
+          },
+          {
+            path: "hooks/logic.ts",
+            mode: 0o644 as const,
+            bytes: encoder.encode("export {};\r\n"),
+          },
+        ]
+      : [];
   const rawEntries = [
     { path: ".claude-plugin/plugin.json", mode: 0o644 as const, bytes: claudeManifest },
     { path: ".codex-plugin/plugin.json", mode: 0o644 as const, bytes: codexManifest },

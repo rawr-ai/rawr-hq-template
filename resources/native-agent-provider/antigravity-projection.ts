@@ -10,6 +10,8 @@ const ANTIGRAVITY_HOOK_EVENTS = new Set([
   "PostInvocation",
   "Stop",
 ]);
+const CLAUDE_HOOKS_PATH = "hooks/hooks.json";
+const CLAUDE_BUN_HOOK_COMMAND = /^bun "\$\{CLAUDE_PLUGIN_ROOT\}\/(hooks\/[A-Za-z0-9_-]+\.ts)"$/u;
 const DEFAULT_OMITTED_ANTIGRAVITY_TOOLS = [
   "read_file",
   "edit_file",
@@ -196,13 +198,6 @@ export function projectAntigravityPluginBundle(
     byPath.set(entry.path, entry);
   }
 
-  // A Claude hook's enablement and executable contract cannot be inferred from its source.
-  if (byPath.has("hooks/hooks.json")) {
-    return invalid(
-      "Antigravity cannot preserve the disabled state and execution contract of the Claude hook in hooks/hooks.json."
-    );
-  }
-
   const claudeManifestEntry = byPath.get(".claude-plugin/plugin.json");
   const codexManifestEntry = byPath.get(".codex-plugin/plugin.json");
   if (claudeManifestEntry === undefined && codexManifestEntry === undefined) {
@@ -267,8 +262,18 @@ export function projectAntigravityPluginBundle(
     }
   }
 
-  const keepNativeHooks = shouldKeepNativeAntigravityHooks(byPath);
-  if (keepNativeHooks) {
+  const claudeHooks = byPath.get(CLAUDE_HOOKS_PATH);
+  const keepNativeHooks = claudeHooks === undefined && shouldKeepNativeAntigravityHooks(byPath);
+  if (claudeHooks !== undefined) {
+    if (byPath.has("hooks.json") || "hooks" in claude || "hooks" in codex) {
+      return invalid(
+        "Antigravity cannot project the Claude hook in hooks/hooks.json with another hook declaration."
+      );
+    }
+    const disabledHook = buildDisabledClaudeHook(claudeHooks, byPath, manifestResult.pluginName);
+    if (!disabledHook.ok) return disabledHook;
+    output.set("hooks.json", disabledHook.entry);
+  } else if (keepNativeHooks) {
     const rootHooks = byPath.get("hooks.json");
     if (rootHooks !== undefined) {
       output.set(
@@ -291,7 +296,9 @@ export function projectAntigravityPluginBundle(
       path.startsWith("scripts/") ||
       path.startsWith("assets/") ||
       path.startsWith("rules/") ||
-      (keepNativeHooks && path.startsWith("hooks/"))
+      ((keepNativeHooks || claudeHooks !== undefined) &&
+        path.startsWith("hooks/") &&
+        path !== CLAUDE_HOOKS_PATH)
     ) {
       // Keep workflow references at the same depth, outside the native skill and command roots.
       const retainedPath = isWorkflowSource
@@ -577,6 +584,78 @@ function expandClaudeDefaultPlaceholders(value: string): string {
 
 function hasUnresolvedMcpPlaceholder(value: string): boolean {
   return /\$\{[^}]*\}/u.test(value);
+}
+
+function buildDisabledClaudeHook(
+  source: AntigravityBundleInputEntry,
+  byPath: ReadonlyMap<string, AntigravityBundleInputEntry>,
+  pluginName: string
+):
+  | Readonly<{ ok: true; entry: AntigravityProjectedEntry }>
+  | Extract<AntigravityBundleProjectionResult, { ok: false }> {
+  const reason = "Antigravity cannot project the Claude hook in hooks/hooks.json";
+  const decoded = decodeUtf8(source.bytes, CLAUDE_HOOKS_PATH);
+  if (!decoded.ok) return decoded;
+  const parsed = parseJsonRecord(source.bytes, CLAUDE_HOOKS_PATH);
+  if (!parsed.ok) return parsed;
+  const root = hookRecord(parsed.record, ["hooks"]);
+  const events = hookRecord(root?.hooks, ["PreToolUse"]);
+  const group = singleHookRecord(events?.PreToolUse, ["matcher", "hooks"]);
+  const handler = singleHookRecord(group?.hooks, ["type", "command"]);
+  const script =
+    typeof handler?.command === "string"
+      ? CLAUDE_BUN_HOOK_COMMAND.exec(handler.command)?.[1]
+      : undefined;
+  // The closed shape has six object keys. Counting JSON tokens also catches duplicate keys.
+  const keys = decoded.text
+    .match(/"(?:[^"\\]|\\.)*"\s*:?/gu)
+    ?.filter((token) => token.endsWith(":"));
+  if (
+    keys?.length !== 6 ||
+    group?.matcher !== "^Bash$" ||
+    handler?.type !== "command" ||
+    script === undefined
+  ) {
+    return invalid(
+      reason +
+        ": expected one PreToolUse ^Bash$ group with one plugin-local Bun TypeScript command."
+    );
+  }
+  if (!byPath.has(script)) {
+    return invalid(reason + ": the command's supporting file is missing: " + script);
+  }
+
+  // Match the native import's disabled representation. Execution equivalence is unqualified.
+  const nativeHooks = {
+    [pluginName]: {
+      enabled: false,
+      PreToolUse: [
+        {
+          matcher: "run_command",
+          hooks: [{ type: "command", command: 'bun "./' + script + '"', timeout: 60 }],
+        },
+      ],
+    },
+  };
+  const entry: AntigravityProjectedEntry = Object.freeze({
+    path: "hooks.json",
+    mode: 0o644,
+    bytes: utf8Encoder.encode(JSON.stringify(nativeHooks, null, 2) + "\n"),
+  });
+  return Object.freeze({ ok: true, entry });
+}
+
+function hookRecord(value: unknown, keys: readonly string[]): JsonRecord | null {
+  const record = asRecord(value);
+  return record !== null &&
+    Object.keys(record).length === keys.length &&
+    keys.every((key) => Object.hasOwn(record, key))
+    ? record
+    : null;
+}
+
+function singleHookRecord(value: unknown, keys: readonly string[]): JsonRecord | null {
+  return Array.isArray(value) && value.length === 1 ? hookRecord(value[0], keys) : null;
 }
 
 function shouldKeepNativeAntigravityHooks(

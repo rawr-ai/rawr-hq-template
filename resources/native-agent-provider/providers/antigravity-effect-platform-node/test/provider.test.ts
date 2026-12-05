@@ -978,6 +978,31 @@ describe("antigravity-effect-platform-node", () => {
       expect(probed.provider).toBe("antigravity");
       expect(probed.version.length).toBeGreaterThan(0);
 
+      const guardPath = path.join(
+        marketplaceDir,
+        "plugins",
+        "agents",
+        "cognition",
+        "hooks",
+        "guard.ts"
+      );
+      const guardBytes = await readFile(guardPath);
+      await rm(guardPath);
+      const rejected = await Effect.runPromiseExit(
+        session.addMarketplace({ kind: "local", root: marketplaceDir })
+      );
+      expect(failure(rejected)).toMatchObject({
+        operation: "marketplace-add",
+        reason: "ProtocolFailed",
+        commandPhase: "not-started",
+        detail: expect.stringContaining("supporting file is missing: hooks/guard.ts"),
+      });
+      expect(await Effect.runPromise(session.inventory())).toMatchObject({
+        marketplaces: [],
+        plugins: [],
+      });
+      await writeFile(guardPath, guardBytes);
+
       await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
       await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
       await Effect.runPromise(session.enablePlugin({ selector: "cognition@rawr-hq" }));
@@ -1026,6 +1051,7 @@ describe("antigravity-effect-platform-node", () => {
           name: "cognition",
           skills: ["framing-design"],
           mcpServers: ["linear"],
+          hooks: ["cognition"],
         }),
       ]);
       const installedTopEntries = (await readdir(installedDir)).sort();
@@ -1056,9 +1082,24 @@ describe("antigravity-effect-platform-node", () => {
       expect(await readFile(path.join(installedDir, "LICENSE.txt"), "utf8")).toBe(
         "License notice\r\n"
       );
-      expect(
-        JSON.parse(await readFile(path.join(installedDir, "hooks.json"), "utf8")).guard.enabled
-      ).toBe(false);
+      const installedHook = await readFile(path.join(installedDir, "hooks.json"), "utf8");
+      expect(JSON.parse(installedHook)).toEqual({
+        cognition: {
+          enabled: false,
+          PreToolUse: [
+            {
+              matcher: "run_command",
+              hooks: [{ type: "command", command: 'bun "./hooks/guard.ts"', timeout: 60 }],
+            },
+          ],
+        },
+      });
+      expect((await readdir(path.join(installedDir, "hooks"))).sort()).toEqual([
+        "README.md",
+        "guard.ts",
+        "logic.test.ts",
+        "logic.ts",
+      ]);
 
       const sourceFiles = await readSampleSourceEntries(
         path.join(marketplaceDir, "plugins", "agents", "cognition")
@@ -2312,20 +2353,22 @@ async function createSampleMarketplace(
     await writeFile(scriptPath, "#!/bin/sh\necho helper\n", { mode: 0o755 });
     await chmod(scriptPath, 0o755);
     await writeFile(
-      path.join(pluginDir, "hooks.json"),
+      path.join(pluginDir, "hooks", "hooks.json"),
       JSON.stringify({
-        guard: {
-          enabled: false,
+        hooks: {
           PreToolUse: [
             {
-              matcher: "run_command",
-              hooks: [{ type: "command", command: "sh ./hooks/guard.sh" }],
+              matcher: "^Bash$",
+              hooks: [{ type: "command", command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"' }],
             },
           ],
         },
       })
     );
-    await writeFile(path.join(pluginDir, "hooks", "guard.sh"), "#!/bin/sh\nexit 0\n");
+    await writeFile(path.join(pluginDir, "hooks", "guard.ts"), 'import "./logic";\n');
+    await writeFile(path.join(pluginDir, "hooks", "logic.ts"), "export {};\n");
+    await writeFile(path.join(pluginDir, "hooks", "logic.test.ts"), 'import "./logic";\n');
+    await writeFile(path.join(pluginDir, "hooks", "README.md"), "# Disabled guard\n");
     await writeFile(
       path.join(pluginDir, "workflows", "legacy.md"),
       "# Legacy\n\nSee ./references/guide.md and ../skills/framing-design/SKILL.md.\n"

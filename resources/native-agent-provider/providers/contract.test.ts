@@ -954,7 +954,88 @@ describe("native agent provider contract", () => {
     expect(loopbackOnly.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
   });
 
-  it("refuses to project a Claude hook or overwrite a retained workflow path", () => {
+  it("projects only the closed disabled Claude hook form and retains its support files", () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const file = (path: string, text: string) => ({
+      path,
+      mode: 0o644 as const,
+      bytes: encoder.encode(text),
+    });
+    const manifest = file(".claude-plugin/plugin.json", '{"name":"cognition","version":"1.0.0"}');
+    const script = file("hooks/guard.ts", 'import "./logic";\n');
+    const logic = file("hooks/logic.ts", "export {};\r\n");
+    const handler = { type: "command", command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"' };
+    const group = { matcher: "^Bash$", hooks: [handler] };
+    const legacy = (groups: unknown) =>
+      file("hooks/hooks.json", JSON.stringify({ hooks: { PreToolUse: groups } }));
+    const project = (...entries: (typeof manifest)[]) =>
+      projectAntigravityPluginBundle({ entries: [manifest, ...entries], repositoryUrl: null });
+
+    const exact = project(legacy([group]), script, logic);
+    if (!exact.ok) throw new Error(exact.detail);
+    expect(exact.entries.map((entry) => entry.path)).toEqual([
+      "hooks.json",
+      script.path,
+      logic.path,
+      "plugin.json",
+    ]);
+    expect(JSON.parse(decoder.decode(exact.entries[0]!.bytes))).toEqual({
+      cognition: {
+        enabled: false,
+        PreToolUse: [
+          {
+            matcher: "run_command",
+            hooks: [{ ...handler, command: 'bun "./hooks/guard.ts"', timeout: 60 }],
+          },
+        ],
+      },
+    });
+    expect(exact.entries[1]!.bytes).toEqual(script.bytes);
+    expect(exact.entries[2]!.bytes).toEqual(logic.bytes);
+
+    const unsupported = [
+      legacy([]),
+      legacy([group, group]),
+      legacy([{ ...group, matcher: "Bash" }]),
+      legacy([{ ...group, hooks: [] }]),
+      legacy([{ ...group, hooks: [handler, handler] }]),
+      legacy([{ ...group, hooks: [{ ...handler, type: "prompt" }] }]),
+      legacy([{ ...group, hooks: [{ ...handler, command: handler.command + " --extra" }] }]),
+      legacy([{ ...group, hooks: [{ ...handler, timeout: 10 }] }]),
+      legacy([
+        {
+          ...group,
+          hooks: [{ ...handler, command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/../guard.ts"' }],
+        },
+      ]),
+      file("hooks/hooks.json", JSON.stringify({ enabled: true, hooks: { PreToolUse: [group] } })),
+      file(
+        "hooks/hooks.json",
+        JSON.stringify({ hooks: { PreToolUse: [group], PostToolUse: [group] } })
+      ),
+      file(
+        "hooks/hooks.json",
+        '{"hooks":{"PreToolUse":[],' + JSON.stringify({ PreToolUse: [group] }).slice(1) + "}"
+      ),
+    ];
+    for (const definition of unsupported) {
+      expect(project(definition, script, logic)).toMatchObject({
+        ok: false,
+        detail: expect.stringContaining("Claude hook in hooks/hooks.json"),
+      });
+    }
+    expect(project(legacy([group]), logic)).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("supporting file is missing: hooks/guard.ts"),
+    });
+    expect(project(legacy([group]), script, file("hooks.json", "{}"))).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("with another hook declaration"),
+    });
+  });
+
+  it("refuses to overwrite a retained workflow path", () => {
     const encoder = new TextEncoder();
     const file = (path: string, text: string) => ({
       path,
@@ -963,16 +1044,6 @@ describe("native agent provider contract", () => {
     });
     const manifest = file(".claude-plugin/plugin.json", '{"name":"cognition","version":"1.0.0"}');
 
-    expect(
-      projectAntigravityPluginBundle({
-        entries: [manifest, file("hooks/hooks.json", '{"hooks":{"PreToolUse":[]}}')],
-        repositoryUrl: null,
-      })
-    ).toEqual({
-      ok: false,
-      detail:
-        "Antigravity cannot preserve the disabled state and execution contract of the Claude hook in hooks/hooks.json.",
-    });
     expect(
       projectAntigravityPluginBundle({
         entries: [
