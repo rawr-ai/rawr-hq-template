@@ -273,6 +273,11 @@ export function projectAntigravityPluginBundle(
   const rootHooks = byPath.get("hooks.json");
   const parsedRootHooks =
     rootHooks === undefined ? null : parseJsonRecord(rootHooks.bytes, "hooks.json");
+  if (parsedRootHooks?.ok && hasDuplicateNativeHookEnablement(parsedRootHooks.text)) {
+    return invalid(
+      "Antigravity cannot project hooks.json with duplicate enabled fields in a hook declaration."
+    );
+  }
   const rootHookGroups = parsedRootHooks?.ok ? parsedRootHooks.record : null;
   const disabledNativeHook = rootHookGroups !== null && hasDisabledNativeHook(rootHookGroups);
   const keepNativeHooks =
@@ -621,8 +626,6 @@ function buildDisabledClaudeHook(
   | Readonly<{ ok: true; entry: AntigravityProjectedEntry }>
   | Extract<AntigravityBundleProjectionResult, { ok: false }> {
   const reason = "Antigravity cannot project the Claude hook in hooks/hooks.json";
-  const decoded = decodeUtf8(source.bytes, CLAUDE_HOOKS_PATH);
-  if (!decoded.ok) return decoded;
   const parsed = parseJsonRecord(source.bytes, CLAUDE_HOOKS_PATH);
   if (!parsed.ok) return parsed;
   const root = hookRecord(parsed.record, ["hooks"]);
@@ -634,7 +637,7 @@ function buildDisabledClaudeHook(
       ? CLAUDE_BUN_HOOK_COMMAND.exec(handler.command)?.[1]
       : undefined;
   // The closed shape has six object keys. Counting JSON tokens also catches duplicate keys.
-  const keys = decoded.text
+  const keys = parsed.text
     .match(/"(?:[^"\\]|\\.)*"\s*:?/gu)
     ?.filter((token) => token.endsWith(":"));
   if (
@@ -683,6 +686,28 @@ function hookRecord(value: unknown, keys: readonly string[]): JsonRecord | null 
 
 function singleHookRecord(value: unknown, keys: readonly string[]): JsonRecord | null {
   return Array.isArray(value) && value.length === 1 ? hookRecord(value[0], keys) : null;
+}
+
+function hasDuplicateNativeHookEnablement(text: string): boolean {
+  // JSON.parse validates the document first, but retains only the last value for each key.
+  const seenEnabled: boolean[] = [];
+  for (const [token, key, separator] of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/gu)) {
+    if (token === "{") {
+      seenEnabled.push(false);
+    } else if (token === "}") {
+      seenEnabled.pop();
+    } else if (
+      key !== undefined &&
+      separator !== undefined &&
+      seenEnabled.length <= 2 &&
+      JSON.parse(key) === "enabled"
+    ) {
+      const index = seenEnabled.length - 1;
+      if (seenEnabled[index]) return true;
+      seenEnabled[index] = true;
+    }
+  }
+  return false;
 }
 
 function hasDisabledNativeHook(groups: JsonRecord): boolean {
@@ -1313,7 +1338,9 @@ function isRemoteHttpsUrl(candidate: string): boolean {
 function parseJsonRecord(
   bytes: Uint8Array,
   label: string
-): Readonly<{ ok: true; record: JsonRecord }> | Readonly<{ ok: false; detail: string }> {
+):
+  | Readonly<{ ok: true; record: JsonRecord; text: string }>
+  | Readonly<{ ok: false; detail: string }> {
   const decoded = decodeUtf8(bytes, label);
   if (!decoded.ok) return decoded;
   let parsed: unknown;
@@ -1326,7 +1353,7 @@ function parseJsonRecord(
   if (record === null) {
     return invalid(`${label} must contain a JSON object`);
   }
-  return Object.freeze({ ok: true, record });
+  return Object.freeze({ ok: true, record, text: decoded.text });
 }
 
 function decodeUtf8(

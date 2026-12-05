@@ -1105,6 +1105,45 @@ describe("native agent provider contract", () => {
     expect(foreign.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
   });
 
+  it("rejects duplicate enablement in one authored root hook declaration", () => {
+    const encoder = new TextEncoder();
+    const file = (path: string, contents: string) => ({
+      path,
+      mode: 0o644 as const,
+      bytes: encoder.encode(contents),
+    });
+    const handlers =
+      '"PreToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"sh ./hooks/guard.sh"}]}]';
+    const project = (definition: string) =>
+      projectAntigravityPluginBundle({
+        entries: [
+          file(".claude-plugin/plugin.json", '{"name":"cognition","version":"1.0.0"}'),
+          file("hooks.json", definition),
+          file("hooks/guard.sh", "#!/bin/sh\nexit 0\n"),
+        ],
+        repositoryUrl: null,
+      });
+
+    for (const enablement of [
+      '"enabled":false,"enabled":true',
+      '"enabled":true,"enabled":false',
+      '"enabled":false,"\\u0065nabled":true',
+    ]) {
+      const definition = '{"guard":{' + enablement + "," + handlers + "}}";
+      expect(project(definition)).toEqual({
+        ok: false,
+        detail:
+          "Antigravity cannot project hooks.json with duplicate enabled fields in a hook declaration.",
+      });
+    }
+
+    const native =
+      '{"guard":{"enabled":false,' + handlers + '},"other":{"enabled":true,' + handlers + "}}";
+    const projected = project(native);
+    if (!projected.ok) throw new Error(projected.detail);
+    expect(projected.entries).toContainEqual(file("hooks.json", native));
+  });
+
   it("refuses to overwrite a retained workflow path", () => {
     const encoder = new TextEncoder();
     const file = (path: string, text: string) => ({
