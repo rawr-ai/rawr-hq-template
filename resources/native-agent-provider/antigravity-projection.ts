@@ -272,12 +272,10 @@ export function projectAntigravityPluginBundle(
   const claudeHooks = byPath.get(CLAUDE_HOOKS_PATH);
   const rootHooks = byPath.get("hooks.json");
   const parsedRootHooks =
-    rootHooks === undefined ? null : parseJsonRecord(rootHooks.bytes, "hooks.json");
-  if (parsedRootHooks?.ok && hasDuplicateNativeHookEnablement(parsedRootHooks.text)) {
-    return invalid(
-      "Antigravity cannot project hooks.json with duplicate enabled fields in a hook declaration."
-    );
-  }
+    rootHooks === undefined
+      ? null
+      : parseJsonRecord(rootHooks.bytes, "hooks.json", { requireUniqueMemberNames: true });
+  if (parsedRootHooks?.ok === false) return parsedRootHooks;
   const rootHookGroups = parsedRootHooks?.ok ? parsedRootHooks.record : null;
   const disabledNativeHook = rootHookGroups !== null && hasDisabledNativeHook(rootHookGroups);
   const keepNativeHooks =
@@ -626,7 +624,9 @@ function buildDisabledClaudeHook(
   | Readonly<{ ok: true; entry: AntigravityProjectedEntry }>
   | Extract<AntigravityBundleProjectionResult, { ok: false }> {
   const reason = "Antigravity cannot project the Claude hook in hooks/hooks.json";
-  const parsed = parseJsonRecord(source.bytes, CLAUDE_HOOKS_PATH);
+  const parsed = parseJsonRecord(source.bytes, CLAUDE_HOOKS_PATH, {
+    requireUniqueMemberNames: true,
+  });
   if (!parsed.ok) return parsed;
   const root = hookRecord(parsed.record, ["hooks"]);
   const events = hookRecord(root?.hooks, ["PreToolUse"]);
@@ -636,16 +636,7 @@ function buildDisabledClaudeHook(
     typeof handler?.command === "string"
       ? CLAUDE_BUN_HOOK_COMMAND.exec(handler.command)?.[1]
       : undefined;
-  // The closed shape has six object keys. Counting JSON tokens also catches duplicate keys.
-  const keys = parsed.text
-    .match(/"(?:[^"\\]|\\.)*"\s*:?/gu)
-    ?.filter((token) => token.endsWith(":"));
-  if (
-    keys?.length !== 6 ||
-    group?.matcher !== "^Bash$" ||
-    handler?.type !== "command" ||
-    script === undefined
-  ) {
+  if (group?.matcher !== "^Bash$" || handler?.type !== "command" || script === undefined) {
     return invalid(
       reason +
         ": expected one PreToolUse ^Bash$ group with one plugin-local Bun TypeScript command."
@@ -688,23 +679,19 @@ function singleHookRecord(value: unknown, keys: readonly string[]): JsonRecord |
   return Array.isArray(value) && value.length === 1 ? hookRecord(value[0], keys) : null;
 }
 
-function hasDuplicateNativeHookEnablement(text: string): boolean {
-  // JSON.parse validates the document first, but retains only the last value for each key.
-  const seenEnabled: boolean[] = [];
+function hasDuplicateJsonMemberName(text: string): boolean {
+  // The caller validates JSON syntax before checking decoded member names in each object.
+  const objects: Set<string>[] = [];
   for (const [token, key, separator] of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/gu)) {
     if (token === "{") {
-      seenEnabled.push(false);
+      objects.push(new Set());
     } else if (token === "}") {
-      seenEnabled.pop();
-    } else if (
-      key !== undefined &&
-      separator !== undefined &&
-      seenEnabled.length <= 2 &&
-      JSON.parse(key) === "enabled"
-    ) {
-      const index = seenEnabled.length - 1;
-      if (seenEnabled[index]) return true;
-      seenEnabled[index] = true;
+      objects.pop();
+    } else if (key !== undefined && separator !== undefined) {
+      const members = objects.at(-1)!;
+      const name: string = JSON.parse(key);
+      if (members.has(name)) return true;
+      members.add(name);
     }
   }
   return false;
@@ -1337,10 +1324,9 @@ function isRemoteHttpsUrl(candidate: string): boolean {
 
 function parseJsonRecord(
   bytes: Uint8Array,
-  label: string
-):
-  | Readonly<{ ok: true; record: JsonRecord; text: string }>
-  | Readonly<{ ok: false; detail: string }> {
+  label: string,
+  options: Readonly<{ requireUniqueMemberNames?: boolean }> = {}
+): Readonly<{ ok: true; record: JsonRecord }> | Readonly<{ ok: false; detail: string }> {
   const decoded = decodeUtf8(bytes, label);
   if (!decoded.ok) return decoded;
   let parsed: unknown;
@@ -1353,7 +1339,10 @@ function parseJsonRecord(
   if (record === null) {
     return invalid(`${label} must contain a JSON object`);
   }
-  return Object.freeze({ ok: true, record, text: decoded.text });
+  if (options.requireUniqueMemberNames && hasDuplicateJsonMemberName(decoded.text)) {
+    return invalid(label + " contains duplicate JSON member names");
+  }
+  return Object.freeze({ ok: true, record });
 }
 
 function decodeUtf8(

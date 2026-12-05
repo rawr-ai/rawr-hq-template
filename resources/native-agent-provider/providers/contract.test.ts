@@ -1048,10 +1048,6 @@ describe("native agent provider contract", () => {
         "hooks/hooks.json",
         JSON.stringify({ hooks: { PreToolUse: [group], PostToolUse: [group] } })
       ),
-      file(
-        "hooks/hooks.json",
-        '{"hooks":{"PreToolUse":[],' + JSON.stringify({ PreToolUse: [group] }).slice(1) + "}"
-      ),
     ];
     for (const definition of unsupported) {
       expect(project(definition, script, logic)).toMatchObject({
@@ -1059,6 +1055,19 @@ describe("native agent provider contract", () => {
         detail: expect.stringContaining("Claude hook in hooks/hooks.json"),
       });
     }
+    expect(
+      project(
+        file(
+          "hooks/hooks.json",
+          '{"hooks":{"PreToolUse":[],' + JSON.stringify({ PreToolUse: [group] }).slice(1) + "}"
+        ),
+        script,
+        logic
+      )
+    ).toEqual({
+      ok: false,
+      detail: "hooks/hooks.json contains duplicate JSON member names",
+    });
     expect(project(legacy([group]), logic)).toMatchObject({
       ok: false,
       detail: expect.stringContaining("supporting file is missing: hooks/guard.ts"),
@@ -1105,7 +1114,7 @@ describe("native agent provider contract", () => {
     expect(foreign.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
   });
 
-  it("rejects duplicate enablement in one authored root hook declaration", () => {
+  it("rejects ambiguous or malformed authored root hook JSON before projection", () => {
     const encoder = new TextEncoder();
     const file = (path: string, contents: string) => ({
       path,
@@ -1124,21 +1133,33 @@ describe("native agent provider contract", () => {
         repositoryUrl: null,
       });
 
-    for (const enablement of [
-      '"enabled":false,"enabled":true',
-      '"enabled":true,"enabled":false',
-      '"enabled":false,"\\u0065nabled":true',
+    const group = (name: string, enabled: boolean) =>
+      '"' + name + '":{"enabled":' + enabled + "," + handlers + "}";
+    for (const definition of [
+      "{" + group("guard", false) + "," + group("guard", true) + "}",
+      "{" + group("guard", false) + "," + group("\\u0067uard", true) + "}",
+      '{"guard":{"enabled":false,"enabled":true,' + handlers + "}}",
+      '{"guard":{"enabled":true,"enabled":false,' + handlers + "}}",
+      '{"guard":{"enabled":false,"\\u0065nabled":true,' + handlers + "}}",
+      '{"guard":{"enabled":false,' +
+        handlers.replace('"matcher":"run_command"', '"matcher":"other","matcher":"run_command"') +
+        "}}",
     ]) {
-      const definition = '{"guard":{' + enablement + "," + handlers + "}}";
       expect(project(definition)).toEqual({
         ok: false,
-        detail:
-          "Antigravity cannot project hooks.json with duplicate enabled fields in a hook declaration.",
+        detail: "hooks.json contains duplicate JSON member names",
       });
     }
+    expect(project('{"guard":{"enabled":false,}}')).toEqual({
+      ok: false,
+      detail: "hooks.json is not valid JSON",
+    });
+    expect(project("[]")).toEqual({
+      ok: false,
+      detail: "hooks.json must contain a JSON object",
+    });
 
-    const native =
-      '{"guard":{"enabled":false,' + handlers + '},"other":{"enabled":true,' + handlers + "}}";
+    const native = "{" + group("guard", false) + "," + group("other", true) + "}";
     const projected = project(native);
     if (!projected.ok) throw new Error(projected.detail);
     expect(projected.entries).toContainEqual(file("hooks.json", native));
