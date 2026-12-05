@@ -753,6 +753,7 @@ describe("native agent provider contract", () => {
       ["hooks.json", 0o644],
       ["hooks/guard.sh", 0o755],
       ["mcp_config.json", 0o644],
+      ["package.json", 0o644],
       ["plugin.json", 0o644],
       ["scripts/run.sh", 0o755],
       ["skills/research/SKILL.md", 0o644],
@@ -994,6 +995,39 @@ describe("native agent provider contract", () => {
     expect(exact.entries[1]!.bytes).toEqual(script.bytes);
     expect(exact.entries[2]!.bytes).toEqual(logic.bytes);
 
+    expect(
+      project(
+        legacy([group]),
+        file("hooks/guard.ts", 'import "../lib/label.ts";\n'),
+        file("lib/label.ts", 'export const label = "guard";\n')
+      )
+    ).toMatchObject({
+      ok: false,
+      detail: "Antigravity cannot retain a possible disabled-hook support file: lib/label.ts",
+    });
+    expect(
+      project(
+        legacy([group]),
+        file("hooks/guard.ts", 'import "../workflows/label.ts";\n'),
+        file("workflows/label.ts", 'export const label = "guard";\n')
+      )
+    ).toMatchObject({
+      ok: false,
+      detail:
+        "Antigravity cannot relocate a possible disabled-hook support file: workflows/label.ts",
+    });
+    const declaredSupport = file("assets/label.ts", 'export const label = "guard";\n');
+    const packageJson = file("package.json", '{"type":"module"}\n');
+    const supported = project(
+      legacy([group]),
+      file("hooks/guard.ts", 'import "../assets/label.ts";\n'),
+      declaredSupport,
+      packageJson
+    );
+    if (!supported.ok) throw new Error(supported.detail);
+    expect(supported.entries).toContainEqual(declaredSupport);
+    expect(supported.entries).toContainEqual(packageJson);
+
     const unsupported = [
       legacy([]),
       legacy([group, group]),
@@ -1033,6 +1067,42 @@ describe("native agent provider contract", () => {
       ok: false,
       detail: expect.stringContaining("with another hook declaration"),
     });
+  });
+
+  it("refuses to omit an explicitly disabled root hook and keeps foreign-only hooks excluded", () => {
+    const encoder = new TextEncoder();
+    const manifest = {
+      path: ".claude-plugin/plugin.json",
+      mode: 0o644 as const,
+      bytes: encoder.encode('{"name":"cognition","version":"1.0.0"}'),
+    };
+    const project = (definition: unknown) =>
+      projectAntigravityPluginBundle({
+        entries: [
+          manifest,
+          {
+            path: "hooks.json",
+            mode: 0o644,
+            bytes: encoder.encode(JSON.stringify(definition)),
+          },
+        ],
+        repositoryUrl: null,
+      });
+    const foreignHook = { type: "command", command: "./hooks/wake.sh", asyncRewake: true };
+    for (const definition of [
+      { guard: { enabled: false, PreToolUse: [] } },
+      { guard: { enabled: false, PreToolUse: [{ matcher: "run_command", hooks: [] }] } },
+      { guard: { enabled: false, Stop: [foreignHook] } },
+      { guard: { enabled: false, UnsupportedEvent: [foreignHook] } },
+    ]) {
+      expect(project(definition)).toMatchObject({
+        ok: false,
+        detail: "Antigravity cannot preserve the explicitly disabled native hook in hooks.json.",
+      });
+    }
+    const foreign = project({ "claude-wake": { Stop: [foreignHook] } });
+    if (!foreign.ok) throw new Error(foreign.detail);
+    expect(foreign.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
   });
 
   it("refuses to overwrite a retained workflow path", () => {

@@ -11,6 +11,13 @@ const ANTIGRAVITY_HOOK_EVENTS = new Set([
   "Stop",
 ]);
 const CLAUDE_HOOKS_PATH = "hooks/hooks.json";
+const HOOK_PROJECTION_METADATA = new Set([
+  ".claude-plugin/plugin.json",
+  ".codex-plugin/plugin.json",
+  ".mcp.json",
+  "AGENTS.md",
+  CLAUDE_HOOKS_PATH,
+]);
 const CLAUDE_BUN_HOOK_COMMAND = /^bun "\$\{CLAUDE_PLUGIN_ROOT\}\/(hooks\/[A-Za-z0-9_-]+\.ts)"$/u;
 const DEFAULT_OMITTED_ANTIGRAVITY_TOOLS = [
   "read_file",
@@ -263,9 +270,19 @@ export function projectAntigravityPluginBundle(
   }
 
   const claudeHooks = byPath.get(CLAUDE_HOOKS_PATH);
-  const keepNativeHooks = claudeHooks === undefined && shouldKeepNativeAntigravityHooks(byPath);
+  const rootHooks = byPath.get("hooks.json");
+  const parsedRootHooks =
+    rootHooks === undefined ? null : parseJsonRecord(rootHooks.bytes, "hooks.json");
+  const rootHookGroups = parsedRootHooks?.ok ? parsedRootHooks.record : null;
+  const disabledNativeHook = rootHookGroups !== null && hasDisabledNativeHook(rootHookGroups);
+  const keepNativeHooks =
+    claudeHooks === undefined &&
+    rootHooks !== undefined &&
+    rootHookGroups !== null &&
+    shouldKeepNativeAntigravityHooks(rootHookGroups, byPath);
+  const keepDisabledHook = claudeHooks !== undefined || disabledNativeHook;
   if (claudeHooks !== undefined) {
-    if (byPath.has("hooks.json") || "hooks" in claude || "hooks" in codex) {
+    if (rootHooks !== undefined || "hooks" in claude || "hooks" in codex) {
       return invalid(
         "Antigravity cannot project the Claude hook in hooks/hooks.json with another hook declaration."
       );
@@ -274,24 +291,29 @@ export function projectAntigravityPluginBundle(
     if (!disabledHook.ok) return disabledHook;
     output.set("hooks.json", disabledHook.entry);
   } else if (keepNativeHooks) {
-    const rootHooks = byPath.get("hooks.json");
-    if (rootHooks !== undefined) {
-      output.set(
-        "hooks.json",
-        Object.freeze({
-          path: "hooks.json",
-          mode: 0o644,
-          bytes: new Uint8Array(rootHooks.bytes),
-        })
-      );
-    }
+    output.set(
+      "hooks.json",
+      Object.freeze({
+        path: "hooks.json",
+        mode: 0o644,
+        bytes: new Uint8Array(rootHooks.bytes),
+      })
+    );
+  } else if (disabledNativeHook) {
+    return invalid(
+      "Antigravity cannot preserve the explicitly disabled native hook in hooks.json."
+    );
   }
 
   for (const [path, entry] of byPath.entries()) {
     const isWorkflowSource = path.startsWith("workflows/");
+    if (keepDisabledHook && isWorkflowSource && !path.endsWith(".md")) {
+      return invalid(`Antigravity cannot relocate a possible disabled-hook support file: ${path}`);
+    }
     if (
       isWorkflowSource ||
       path === "LICENSE.txt" ||
+      (keepDisabledHook && path === "package.json") ||
       path.startsWith("skills/") ||
       path.startsWith("scripts/") ||
       path.startsWith("assets/") ||
@@ -336,6 +358,11 @@ export function projectAntigravityPluginBundle(
           bytes: utf8Encoder.encode(translated),
         })
       );
+      continue;
+    }
+
+    if (keepDisabledHook && !HOOK_PROJECTION_METADATA.has(path) && path !== "hooks.json") {
+      return invalid(`Antigravity cannot retain a possible disabled-hook support file: ${path}`);
     }
   }
 
@@ -658,22 +685,21 @@ function singleHookRecord(value: unknown, keys: readonly string[]): JsonRecord |
   return Array.isArray(value) && value.length === 1 ? hookRecord(value[0], keys) : null;
 }
 
+function hasDisabledNativeHook(groups: JsonRecord): boolean {
+  return (
+    groups.enabled === false ||
+    Object.values(groups).some((group) => asRecord(group)?.enabled === false)
+  );
+}
+
 function shouldKeepNativeAntigravityHooks(
+  rootHooks: JsonRecord,
   byPath: ReadonlyMap<string, AntigravityBundleInputEntry>
 ): boolean {
-  const rootHooksEntry = byPath.get("hooks.json");
-  if (rootHooksEntry === undefined) return false;
+  if ("hooks" in rootHooks || containsAsyncRewake(rootHooks)) return false;
+  if (JSON.stringify(rootHooks).includes("CLAUDE_PLUGIN_ROOT")) return false;
 
-  const decodedHooks = decodeUtf8(rootHooksEntry.bytes, "hooks.json");
-  if (!decodedHooks.ok) return false;
-  if (decodedHooks.text.includes("CLAUDE_PLUGIN_ROOT")) return false;
-
-  const parsedHooks = parseJsonRecord(rootHooksEntry.bytes, "hooks.json");
-  if (!parsedHooks.ok) return false;
-  if ("hooks" in parsedHooks.record) return false;
-  if (containsAsyncRewake(parsedHooks.record)) return false;
-
-  const hookEntries = Object.entries(parsedHooks.record);
+  const hookEntries = Object.entries(rootHooks);
   if (hookEntries.length === 0) return false;
   for (const [, spec] of hookEntries) {
     const specRecord = asRecord(spec);
@@ -681,6 +707,24 @@ function shouldKeepNativeAntigravityHooks(
     const keys = Object.keys(specRecord);
     if (keys.length === 0) return false;
     if (keys.some((key) => key !== "enabled" && !ANTIGRAVITY_HOOK_EVENTS.has(key))) {
+      return false;
+    }
+    if (
+      specRecord.enabled === false &&
+      !Object.entries(specRecord).some(
+        ([event, handlers]) =>
+          ANTIGRAVITY_HOOK_EVENTS.has(event) &&
+          Array.isArray(handlers) &&
+          handlers.some((handler) => {
+            const item = asRecord(handler);
+            return (
+              typeof item?.type === "string" ||
+              (Array.isArray(item?.hooks) &&
+                item.hooks.some((hook) => typeof asRecord(hook)?.type === "string"))
+            );
+          })
+      )
+    ) {
       return false;
     }
   }

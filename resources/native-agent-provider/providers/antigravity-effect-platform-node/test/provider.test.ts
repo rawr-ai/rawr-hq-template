@@ -1061,6 +1061,7 @@ describe("antigravity-effect-platform-node", () => {
         "hooks",
         "hooks.json",
         "mcp_config.json",
+        "package.json",
         "plugin.json",
         "scripts",
         "skills",
