@@ -677,17 +677,16 @@ describe("native agent provider contract", () => {
           ),
         },
         {
-          path: "hooks/hooks.json",
+          path: "hooks.json",
           mode: 0o644,
           bytes: encoder.encode(
             JSON.stringify({
-              hooks: {
+              guard: {
+                enabled: false,
                 PreToolUse: [
                   {
-                    matcher: "^Bash$",
-                    hooks: [
-                      { type: "command", command: "bun ${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts" },
-                    ],
+                    matcher: "run_command",
+                    hooks: [{ type: "command", command: "sh ./hooks/guard.sh" }],
                   },
                 ],
               },
@@ -695,11 +694,9 @@ describe("native agent provider contract", () => {
           ),
         },
         {
-          path: "hooks/guard.ts",
-          mode: 0o644,
-          bytes: encoder.encode(
-            'if (!payload.session_id) throw new Error("missing session_id");\n'
-          ),
+          path: "hooks/guard.sh",
+          mode: 0o755,
+          bytes: encoder.encode("#!/bin/sh\nexit 0\n"),
         },
         {
           path: "agents/critic.md",
@@ -731,7 +728,19 @@ describe("native agent provider contract", () => {
         {
           path: "workflows/legacy.md",
           mode: 0o644,
-          bytes: encoder.encode("# Legacy workflow\n"),
+          bytes: encoder.encode(
+            "# Legacy workflow\n\nRead ./references/guide.md and ../skills/research/SKILL.md.\n"
+          ),
+        },
+        {
+          path: "workflows/references/guide.md",
+          mode: 0o644,
+          bytes: encoder.encode("# Companion\n"),
+        },
+        {
+          path: "LICENSE.txt",
+          mode: 0o644,
+          bytes: encoder.encode("License notice\r\n"),
         },
       ],
     });
@@ -739,12 +748,30 @@ describe("native agent provider contract", () => {
     expect(projected.ok).toBe(true);
     if (!projected.ok) throw new Error(projected.detail);
     expect(projected.entries.map((entry) => [entry.path, entry.mode])).toEqual([
+      ["LICENSE.txt", 0o644],
       ["agents/critic.md", 0o644],
+      ["hooks.json", 0o644],
+      ["hooks/guard.sh", 0o755],
       ["mcp_config.json", 0o644],
+      ["package.json", 0o644],
       ["plugin.json", 0o644],
       ["scripts/run.sh", 0o755],
       ["skills/research/SKILL.md", 0o644],
+      ["workflow-sources/legacy.md", 0o644],
+      ["workflow-sources/references/guide.md", 0o644],
     ]);
+    const entries = new Map(
+      projected.entries.map((entry) => [entry.path, decoder.decode(entry.bytes)])
+    );
+    expect(entries.get("LICENSE.txt")).toBe("License notice\r\n");
+    expect(entries.get("workflow-sources/legacy.md")).toBe(
+      "# Legacy workflow\n\nRead ./references/guide.md and ../skills/research/SKILL.md.\n"
+    );
+    expect(entries.get("workflow-sources/references/guide.md")).toBe("# Companion\n");
+    expect(JSON.parse(entries.get("hooks.json")!).guard).toMatchObject({
+      enabled: false,
+      PreToolUse: [{ matcher: "run_command", hooks: [{ command: "sh ./hooks/guard.sh" }] }],
+    });
 
     const pluginJson = JSON.parse(
       decoder.decode(projected.entries.find((entry) => entry.path === "plugin.json")!.bytes)
@@ -926,6 +953,241 @@ describe("native agent provider contract", () => {
     expect(loopbackOnly.ok).toBe(true);
     if (!loopbackOnly.ok) throw new Error(loopbackOnly.detail);
     expect(loopbackOnly.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
+  });
+
+  it("projects only the closed disabled Claude hook form and retains its support files", () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    const file = (path: string, text: string) => ({
+      path,
+      mode: 0o644 as const,
+      bytes: encoder.encode(text),
+    });
+    const manifest = file(".claude-plugin/plugin.json", '{"name":"cognition","version":"1.0.0"}');
+    const script = file("hooks/guard.ts", 'import "./logic";\n');
+    const logic = file("hooks/logic.ts", "export {};\r\n");
+    const handler = { type: "command", command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"' };
+    const group = { matcher: "^Bash$", hooks: [handler] };
+    const legacy = (groups: unknown) =>
+      file("hooks/hooks.json", JSON.stringify({ hooks: { PreToolUse: groups } }));
+    const project = (...entries: (typeof manifest)[]) =>
+      projectAntigravityPluginBundle({ entries: [manifest, ...entries], repositoryUrl: null });
+
+    const exact = project(legacy([group]), script, logic);
+    if (!exact.ok) throw new Error(exact.detail);
+    expect(exact.entries.map((entry) => entry.path)).toEqual([
+      "hooks.json",
+      script.path,
+      logic.path,
+      "plugin.json",
+    ]);
+    expect(JSON.parse(decoder.decode(exact.entries[0]!.bytes))).toEqual({
+      cognition: {
+        enabled: false,
+        PreToolUse: [
+          {
+            matcher: "run_command",
+            hooks: [{ ...handler, command: 'bun "./hooks/guard.ts"', timeout: 60 }],
+          },
+        ],
+      },
+    });
+    expect(exact.entries[1]!.bytes).toEqual(script.bytes);
+    expect(exact.entries[2]!.bytes).toEqual(logic.bytes);
+
+    expect(
+      project(
+        legacy([group]),
+        file("hooks/guard.ts", 'import "../lib/label.ts";\n'),
+        file("lib/label.ts", 'export const label = "guard";\n')
+      )
+    ).toMatchObject({
+      ok: false,
+      detail: "Antigravity cannot retain a possible disabled-hook support file: lib/label.ts",
+    });
+    expect(
+      project(
+        legacy([group]),
+        file("hooks/guard.ts", 'import "../workflows/label.ts";\n'),
+        file("workflows/label.ts", 'export const label = "guard";\n')
+      )
+    ).toMatchObject({
+      ok: false,
+      detail:
+        "Antigravity cannot relocate a possible disabled-hook support file: workflows/label.ts",
+    });
+    const declaredSupport = file("assets/label.ts", 'export const label = "guard";\n');
+    const packageJson = file("package.json", '{"type":"module"}\n');
+    const supported = project(
+      legacy([group]),
+      file("hooks/guard.ts", 'import "../assets/label.ts";\n'),
+      declaredSupport,
+      packageJson
+    );
+    if (!supported.ok) throw new Error(supported.detail);
+    expect(supported.entries).toContainEqual(declaredSupport);
+    expect(supported.entries).toContainEqual(packageJson);
+
+    const unsupported = [
+      legacy([]),
+      legacy([group, group]),
+      legacy([{ ...group, matcher: "Bash" }]),
+      legacy([{ ...group, hooks: [] }]),
+      legacy([{ ...group, hooks: [handler, handler] }]),
+      legacy([{ ...group, hooks: [{ ...handler, type: "prompt" }] }]),
+      legacy([{ ...group, hooks: [{ ...handler, command: handler.command + " --extra" }] }]),
+      legacy([{ ...group, hooks: [{ ...handler, timeout: 10 }] }]),
+      legacy([
+        {
+          ...group,
+          hooks: [{ ...handler, command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/../guard.ts"' }],
+        },
+      ]),
+      file("hooks/hooks.json", JSON.stringify({ enabled: true, hooks: { PreToolUse: [group] } })),
+      file(
+        "hooks/hooks.json",
+        JSON.stringify({ hooks: { PreToolUse: [group], PostToolUse: [group] } })
+      ),
+    ];
+    for (const definition of unsupported) {
+      expect(project(definition, script, logic)).toMatchObject({
+        ok: false,
+        detail: expect.stringContaining("Claude hook in hooks/hooks.json"),
+      });
+    }
+    expect(
+      project(
+        file(
+          "hooks/hooks.json",
+          '{"hooks":{"PreToolUse":[],' + JSON.stringify({ PreToolUse: [group] }).slice(1) + "}"
+        ),
+        script,
+        logic
+      )
+    ).toEqual({
+      ok: false,
+      detail: "hooks/hooks.json contains duplicate JSON member names",
+    });
+    expect(project(legacy([group]), logic)).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("supporting file is missing: hooks/guard.ts"),
+    });
+    expect(project(legacy([group]), script, file("hooks.json", "{}"))).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("with another hook declaration"),
+    });
+  });
+
+  it("refuses to omit an explicitly disabled root hook and keeps foreign-only hooks excluded", () => {
+    const encoder = new TextEncoder();
+    const manifest = {
+      path: ".claude-plugin/plugin.json",
+      mode: 0o644 as const,
+      bytes: encoder.encode('{"name":"cognition","version":"1.0.0"}'),
+    };
+    const project = (definition: unknown) =>
+      projectAntigravityPluginBundle({
+        entries: [
+          manifest,
+          {
+            path: "hooks.json",
+            mode: 0o644,
+            bytes: encoder.encode(JSON.stringify(definition)),
+          },
+        ],
+        repositoryUrl: null,
+      });
+    const foreignHook = { type: "command", command: "./hooks/wake.sh", asyncRewake: true };
+    for (const definition of [
+      { guard: { enabled: false, PreToolUse: [] } },
+      { guard: { enabled: false, PreToolUse: [{ matcher: "run_command", hooks: [] }] } },
+      { guard: { enabled: false, Stop: [foreignHook] } },
+      { guard: { enabled: false, UnsupportedEvent: [foreignHook] } },
+    ]) {
+      expect(project(definition)).toMatchObject({
+        ok: false,
+        detail: "Antigravity cannot preserve the explicitly disabled native hook in hooks.json.",
+      });
+    }
+    const foreign = project({ "claude-wake": { Stop: [foreignHook] } });
+    if (!foreign.ok) throw new Error(foreign.detail);
+    expect(foreign.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
+  });
+
+  it("rejects ambiguous or malformed authored root hook JSON before projection", () => {
+    const encoder = new TextEncoder();
+    const file = (path: string, contents: string) => ({
+      path,
+      mode: 0o644 as const,
+      bytes: encoder.encode(contents),
+    });
+    const handlers =
+      '"PreToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"sh ./hooks/guard.sh"}]}]';
+    const project = (definition: string) =>
+      projectAntigravityPluginBundle({
+        entries: [
+          file(".claude-plugin/plugin.json", '{"name":"cognition","version":"1.0.0"}'),
+          file("hooks.json", definition),
+          file("hooks/guard.sh", "#!/bin/sh\nexit 0\n"),
+        ],
+        repositoryUrl: null,
+      });
+
+    const group = (name: string, enabled: boolean) =>
+      '"' + name + '":{"enabled":' + enabled + "," + handlers + "}";
+    for (const definition of [
+      "{" + group("guard", false) + "," + group("guard", true) + "}",
+      "{" + group("guard", false) + "," + group("\\u0067uard", true) + "}",
+      '{"guard":{"enabled":false,"enabled":true,' + handlers + "}}",
+      '{"guard":{"enabled":true,"enabled":false,' + handlers + "}}",
+      '{"guard":{"enabled":false,"\\u0065nabled":true,' + handlers + "}}",
+      '{"guard":{"enabled":false,' +
+        handlers.replace('"matcher":"run_command"', '"matcher":"other","matcher":"run_command"') +
+        "}}",
+    ]) {
+      expect(project(definition)).toEqual({
+        ok: false,
+        detail: "hooks.json contains duplicate JSON member names",
+      });
+    }
+    expect(project('{"guard":{"enabled":false,}}')).toEqual({
+      ok: false,
+      detail: "hooks.json is not valid JSON",
+    });
+    expect(project("[]")).toEqual({
+      ok: false,
+      detail: "hooks.json must contain a JSON object",
+    });
+
+    const native = "{" + group("guard", false) + "," + group("other", true) + "}";
+    const projected = project(native);
+    if (!projected.ok) throw new Error(projected.detail);
+    expect(projected.entries).toContainEqual(file("hooks.json", native));
+  });
+
+  it("refuses to overwrite a retained workflow path", () => {
+    const encoder = new TextEncoder();
+    const file = (path: string, text: string) => ({
+      path,
+      mode: 0o644 as const,
+      bytes: encoder.encode(text),
+    });
+    const manifest = file(".claude-plugin/plugin.json", '{"name":"cognition","version":"1.0.0"}');
+
+    expect(
+      projectAntigravityPluginBundle({
+        entries: [
+          manifest,
+          file("workflows/guide.md", "Source workflow"),
+          file("workflow-sources/guide.md", "Existing file"),
+        ],
+        repositoryUrl: null,
+      })
+    ).toEqual({
+      ok: false,
+      detail:
+        "Antigravity workflow retention conflicts with source path: workflow-sources/guide.md",
+    });
   });
 
   it("closes A2/A4/R-A4a edge cases for unindented YAML lists, scoped denials, disallowed-tools, strict HTTPS URLs, and invalid-config MCP entries", () => {

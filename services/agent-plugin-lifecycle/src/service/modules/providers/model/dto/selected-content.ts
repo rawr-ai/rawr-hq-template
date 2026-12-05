@@ -103,6 +103,13 @@ export const SelectedContentMemberSchema = ReadonlyObject(
       }),
       Type.Null(),
     ]),
+    antigravityProjectionError: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: MAX_SELECTED_ISSUE_DETAIL,
+        description: "Why the selected payload cannot be projected for Antigravity.",
+      })
+    ),
     antigravityOmittedMcpServers: ReadonlyObject(Type.Array(AntigravityOmittedMcpServerSchema), {
       maxItems: MAX_PAYLOAD_ENTRIES_PER_MEMBER,
       uniqueItems: true,

@@ -395,6 +395,20 @@ export function assessNativeTarget(
     const live = inventory.plugins.find(
       (plugin) => plugin.selector === selector && plugin.marketplaceIdentity === identity
     );
+    if (target.provider === "antigravity" && member.antigravityProjectionError !== undefined) {
+      failed = true;
+      issues.push(
+        providerIssue("DesiredContentInvalid", member.antigravityProjectionError, member.pluginId)
+      );
+      members.push({
+        member,
+        selector,
+        installed: live?.installed ?? false,
+        enabled: live?.enabled ?? null,
+        filesMatch: false,
+      });
+      continue;
+    }
     if (live === undefined || !live.installed) {
       needsMutation = true;
       issues.push(

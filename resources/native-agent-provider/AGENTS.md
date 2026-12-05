@@ -37,6 +37,8 @@
   share one pure function (including variable-free headless remote HTTPS MCP
   projection and subagent tool translation) without duplicating projection
   rules.
+- Disabled-hook qualification is limited to native installation, preservation
+  of the disabled declaration, and retention of packaged support files.
 
 ## Behavior
 

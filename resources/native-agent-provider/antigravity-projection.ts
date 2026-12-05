@@ -10,6 +10,15 @@ const ANTIGRAVITY_HOOK_EVENTS = new Set([
   "PostInvocation",
   "Stop",
 ]);
+const CLAUDE_HOOKS_PATH = "hooks/hooks.json";
+const HOOK_PROJECTION_METADATA = new Set([
+  ".claude-plugin/plugin.json",
+  ".codex-plugin/plugin.json",
+  ".mcp.json",
+  "AGENTS.md",
+  CLAUDE_HOOKS_PATH,
+]);
+const CLAUDE_BUN_HOOK_COMMAND = /^bun "\$\{CLAUDE_PLUGIN_ROOT\}\/(hooks\/[A-Za-z0-9_-]+\.ts)"$/u;
 const DEFAULT_OMITTED_ANTIGRAVITY_TOOLS = [
   "read_file",
   "edit_file",
@@ -260,33 +269,75 @@ export function projectAntigravityPluginBundle(
     }
   }
 
-  const keepNativeHooks = shouldKeepNativeAntigravityHooks(byPath);
-  if (keepNativeHooks) {
-    const rootHooks = byPath.get("hooks.json");
-    if (rootHooks !== undefined) {
-      output.set(
-        "hooks.json",
-        Object.freeze({
-          path: "hooks.json",
-          mode: 0o644,
-          bytes: new Uint8Array(rootHooks.bytes),
-        })
+  const claudeHooks = byPath.get(CLAUDE_HOOKS_PATH);
+  const rootHooks = byPath.get("hooks.json");
+  const parsedRootHooks =
+    rootHooks === undefined
+      ? null
+      : parseJsonRecord(rootHooks.bytes, "hooks.json", { requireUniqueMemberNames: true });
+  if (parsedRootHooks?.ok === false) return parsedRootHooks;
+  const rootHookGroups = parsedRootHooks?.ok ? parsedRootHooks.record : null;
+  const disabledNativeHook = rootHookGroups !== null && hasDisabledNativeHook(rootHookGroups);
+  const keepNativeHooks =
+    claudeHooks === undefined &&
+    rootHooks !== undefined &&
+    rootHookGroups !== null &&
+    shouldKeepNativeAntigravityHooks(rootHookGroups, byPath);
+  const keepDisabledHook = claudeHooks !== undefined || disabledNativeHook;
+  if (claudeHooks !== undefined) {
+    if (rootHooks !== undefined || "hooks" in claude || "hooks" in codex) {
+      return invalid(
+        "Antigravity cannot project the Claude hook in hooks/hooks.json with another hook declaration."
       );
     }
+    const disabledHook = buildDisabledClaudeHook(claudeHooks, byPath, manifestResult.pluginName);
+    if (!disabledHook.ok) return disabledHook;
+    output.set("hooks.json", disabledHook.entry);
+  } else if (keepNativeHooks) {
+    output.set(
+      "hooks.json",
+      Object.freeze({
+        path: "hooks.json",
+        mode: 0o644,
+        bytes: new Uint8Array(rootHooks.bytes),
+      })
+    );
+  } else if (disabledNativeHook) {
+    return invalid(
+      "Antigravity cannot preserve the explicitly disabled native hook in hooks.json."
+    );
   }
 
   for (const [path, entry] of byPath.entries()) {
+    const isWorkflowSource = path.startsWith("workflows/");
+    if (keepDisabledHook && isWorkflowSource && !path.endsWith(".md")) {
+      return invalid(`Antigravity cannot relocate a possible disabled-hook support file: ${path}`);
+    }
     if (
+      isWorkflowSource ||
+      path === "LICENSE.txt" ||
+      (keepDisabledHook && path === "package.json") ||
       path.startsWith("skills/") ||
       path.startsWith("scripts/") ||
       path.startsWith("assets/") ||
       path.startsWith("rules/") ||
-      (keepNativeHooks && path.startsWith("hooks/"))
+      ((keepNativeHooks || claudeHooks !== undefined) &&
+        path.startsWith("hooks/") &&
+        path !== CLAUDE_HOOKS_PATH)
     ) {
+      // Keep workflow references at the same depth, outside the native skill and command roots.
+      const retainedPath = isWorkflowSource
+        ? `workflow-sources/${path.slice("workflows/".length)}`
+        : path;
+      if (isWorkflowSource && byPath.has(retainedPath)) {
+        return invalid(
+          `Antigravity workflow retention conflicts with source path: ${retainedPath}`
+        );
+      }
       output.set(
-        path,
+        retainedPath,
         Object.freeze({
-          path,
+          path: retainedPath,
           mode: entry.mode,
           bytes: new Uint8Array(entry.bytes),
         })
@@ -310,6 +361,11 @@ export function projectAntigravityPluginBundle(
           bytes: utf8Encoder.encode(translated),
         })
       );
+      continue;
+    }
+
+    if (keepDisabledHook && !HOOK_PROJECTION_METADATA.has(path) && path !== "hooks.json") {
+      return invalid(`Antigravity cannot retain a possible disabled-hook support file: ${path}`);
     }
   }
 
@@ -560,23 +616,102 @@ function hasUnresolvedMcpPlaceholder(value: string): boolean {
   return /\$\{[^}]*\}/u.test(value);
 }
 
+function buildDisabledClaudeHook(
+  source: AntigravityBundleInputEntry,
+  byPath: ReadonlyMap<string, AntigravityBundleInputEntry>,
+  pluginName: string
+):
+  | Readonly<{ ok: true; entry: AntigravityProjectedEntry }>
+  | Extract<AntigravityBundleProjectionResult, { ok: false }> {
+  const reason = "Antigravity cannot project the Claude hook in hooks/hooks.json";
+  const parsed = parseJsonRecord(source.bytes, CLAUDE_HOOKS_PATH, {
+    requireUniqueMemberNames: true,
+  });
+  if (!parsed.ok) return parsed;
+  const root = hookRecord(parsed.record, ["hooks"]);
+  const events = hookRecord(root?.hooks, ["PreToolUse"]);
+  const group = singleHookRecord(events?.PreToolUse, ["matcher", "hooks"]);
+  const handler = singleHookRecord(group?.hooks, ["type", "command"]);
+  const script =
+    typeof handler?.command === "string"
+      ? CLAUDE_BUN_HOOK_COMMAND.exec(handler.command)?.[1]
+      : undefined;
+  if (group?.matcher !== "^Bash$" || handler?.type !== "command" || script === undefined) {
+    return invalid(
+      reason +
+        ": expected one PreToolUse ^Bash$ group with one plugin-local Bun TypeScript command."
+    );
+  }
+  if (!byPath.has(script)) {
+    return invalid(reason + ": the command's supporting file is missing: " + script);
+  }
+
+  // Match the native import's disabled representation. Execution equivalence is unqualified.
+  const nativeHooks = {
+    [pluginName]: {
+      enabled: false,
+      PreToolUse: [
+        {
+          matcher: "run_command",
+          hooks: [{ type: "command", command: 'bun "./' + script + '"', timeout: 60 }],
+        },
+      ],
+    },
+  };
+  const entry: AntigravityProjectedEntry = Object.freeze({
+    path: "hooks.json",
+    mode: 0o644,
+    bytes: utf8Encoder.encode(JSON.stringify(nativeHooks, null, 2) + "\n"),
+  });
+  return Object.freeze({ ok: true, entry });
+}
+
+function hookRecord(value: unknown, keys: readonly string[]): JsonRecord | null {
+  const record = asRecord(value);
+  return record !== null &&
+    Object.keys(record).length === keys.length &&
+    keys.every((key) => Object.hasOwn(record, key))
+    ? record
+    : null;
+}
+
+function singleHookRecord(value: unknown, keys: readonly string[]): JsonRecord | null {
+  return Array.isArray(value) && value.length === 1 ? hookRecord(value[0], keys) : null;
+}
+
+function hasDuplicateJsonMemberName(text: string): boolean {
+  // The caller validates JSON syntax before checking decoded member names in each object.
+  const objects: Set<string>[] = [];
+  for (const [token, key, separator] of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/gu)) {
+    if (token === "{") {
+      objects.push(new Set());
+    } else if (token === "}") {
+      objects.pop();
+    } else if (key !== undefined && separator !== undefined) {
+      const members = objects.at(-1)!;
+      const name: string = JSON.parse(key);
+      if (members.has(name)) return true;
+      members.add(name);
+    }
+  }
+  return false;
+}
+
+function hasDisabledNativeHook(groups: JsonRecord): boolean {
+  return (
+    groups.enabled === false ||
+    Object.values(groups).some((group) => asRecord(group)?.enabled === false)
+  );
+}
+
 function shouldKeepNativeAntigravityHooks(
+  rootHooks: JsonRecord,
   byPath: ReadonlyMap<string, AntigravityBundleInputEntry>
 ): boolean {
-  if (byPath.has("hooks/hooks.json")) return false;
-  const rootHooksEntry = byPath.get("hooks.json");
-  if (rootHooksEntry === undefined) return false;
+  if ("hooks" in rootHooks || containsAsyncRewake(rootHooks)) return false;
+  if (JSON.stringify(rootHooks).includes("CLAUDE_PLUGIN_ROOT")) return false;
 
-  const decodedHooks = decodeUtf8(rootHooksEntry.bytes, "hooks.json");
-  if (!decodedHooks.ok) return false;
-  if (decodedHooks.text.includes("CLAUDE_PLUGIN_ROOT")) return false;
-
-  const parsedHooks = parseJsonRecord(rootHooksEntry.bytes, "hooks.json");
-  if (!parsedHooks.ok) return false;
-  if ("hooks" in parsedHooks.record) return false;
-  if (containsAsyncRewake(parsedHooks.record)) return false;
-
-  const hookEntries = Object.entries(parsedHooks.record);
+  const hookEntries = Object.entries(rootHooks);
   if (hookEntries.length === 0) return false;
   for (const [, spec] of hookEntries) {
     const specRecord = asRecord(spec);
@@ -584,6 +719,24 @@ function shouldKeepNativeAntigravityHooks(
     const keys = Object.keys(specRecord);
     if (keys.length === 0) return false;
     if (keys.some((key) => key !== "enabled" && !ANTIGRAVITY_HOOK_EVENTS.has(key))) {
+      return false;
+    }
+    if (
+      specRecord.enabled === false &&
+      !Object.entries(specRecord).some(
+        ([event, handlers]) =>
+          ANTIGRAVITY_HOOK_EVENTS.has(event) &&
+          Array.isArray(handlers) &&
+          handlers.some((handler) => {
+            const item = asRecord(handler);
+            return (
+              typeof item?.type === "string" ||
+              (Array.isArray(item?.hooks) &&
+                item.hooks.some((hook) => typeof asRecord(hook)?.type === "string"))
+            );
+          })
+      )
+    ) {
       return false;
     }
   }
@@ -1171,7 +1324,8 @@ function isRemoteHttpsUrl(candidate: string): boolean {
 
 function parseJsonRecord(
   bytes: Uint8Array,
-  label: string
+  label: string,
+  options: Readonly<{ requireUniqueMemberNames?: boolean }> = {}
 ): Readonly<{ ok: true; record: JsonRecord }> | Readonly<{ ok: false; detail: string }> {
   const decoded = decodeUtf8(bytes, label);
   if (!decoded.ok) return decoded;
@@ -1184,6 +1338,9 @@ function parseJsonRecord(
   const record = asRecord(parsed);
   if (record === null) {
     return invalid(`${label} must contain a JSON object`);
+  }
+  if (options.requireUniqueMemberNames && hasDuplicateJsonMemberName(decoded.text)) {
+    return invalid(label + " contains duplicate JSON member names");
   }
   return Object.freeze({ ok: true, record });
 }

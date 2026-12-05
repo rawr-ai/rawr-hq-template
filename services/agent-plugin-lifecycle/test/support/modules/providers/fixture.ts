@@ -157,6 +157,20 @@ export function selectedContentWithExecutableScript(
   return buildSelectedContent(pluginIds, {}, source, selectionKind, pluginIds[0]);
 }
 
+/** Supplies a selected release with a Claude hook in the requested matcher form. */
+export function selectedContentWithClaudeHook(matcher: "^Bash$" | "Bash"): SelectedContent {
+  const source = selectedContent().marketplace.source;
+  return buildSelectedContent(
+    ["cognition"],
+    {},
+    source,
+    "complete-set",
+    undefined,
+    {},
+    { pluginName: "cognition", matcher }
+  );
+}
+
 export interface HostMcpFixturePluginConfig {
   readonly hostMcpServers?: unknown;
   readonly packageJson?: unknown;
@@ -221,7 +235,8 @@ function buildSelectedContent(
   source: NativeMarketplaceSource,
   selectionKind: SelectedContent["selectionKind"],
   executableScriptPlugin?: string,
-  mcpByPlugin: Readonly<Record<string, HostMcpFixturePluginConfig>> = {}
+  mcpByPlugin: Readonly<Record<string, HostMcpFixturePluginConfig>> = {},
+  claudeHook?: Readonly<{ pluginName: string; matcher: string }>
 ): SelectedContent {
   const repositoryUrl = source.kind === "git" ? source.repositoryUrl : null;
   const customBytesByPluginPath = new Map<string, Uint8Array>();
@@ -232,7 +247,8 @@ function buildSelectedContent(
       pluginName === executableScriptPlugin,
       repositoryUrl,
       mcpByPlugin[pluginName],
-      customBytesByPluginPath
+      customBytesByPluginPath,
+      pluginName === claudeHook?.pluginName ? claudeHook.matcher : undefined
     )
   );
   const payloads = members.map((entry) => {
@@ -336,6 +352,9 @@ function buildSelectedContent(
           releaseDigest: release.releaseDigest,
           manifest: release.body.payloadManifest,
           antigravityManifest: antigravity.manifest,
+          ...(antigravity.projectionError === undefined
+            ? {}
+            : { antigravityProjectionError: antigravity.projectionError }),
           antigravityOmittedMcpServers: antigravity.omittedMcpServers,
         });
       })
@@ -369,7 +388,8 @@ export function member(
   includeExecutableScript = false,
   repositoryUrl: string | null = REPOSITORY_URL,
   mcpConfig?: HostMcpFixturePluginConfig,
-  customBytesByPluginPath?: Map<string, Uint8Array>
+  customBytesByPluginPath?: Map<string, Uint8Array>,
+  claudeHookMatcher?: string
 ) {
   const pluginId = requirePluginId(pluginName);
   const codexManifest =
@@ -429,11 +449,45 @@ export function member(
       : [];
   const mcpEntries =
     mcpBytes !== undefined ? [{ path: ".mcp.json", mode: 0o644 as const, bytes: mcpBytes }] : [];
+  const hookEntries =
+    claudeHookMatcher !== undefined
+      ? [
+          {
+            path: "hooks/hooks.json",
+            mode: 0o644 as const,
+            bytes: encoder.encode(
+              JSON.stringify({
+                hooks: {
+                  PreToolUse: [
+                    {
+                      matcher: claudeHookMatcher,
+                      hooks: [
+                        { type: "command", command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"' },
+                      ],
+                    },
+                  ],
+                },
+              })
+            ),
+          },
+          {
+            path: "hooks/guard.ts",
+            mode: 0o644 as const,
+            bytes: encoder.encode('import "./logic";\n'),
+          },
+          {
+            path: "hooks/logic.ts",
+            mode: 0o644 as const,
+            bytes: encoder.encode("export {};\r\n"),
+          },
+        ]
+      : [];
   const rawEntries = [
     { path: ".claude-plugin/plugin.json", mode: 0o644 as const, bytes: claudeManifest },
     { path: ".codex-plugin/plugin.json", mode: 0o644 as const, bytes: codexManifest },
     ...packageEntries,
     ...mcpEntries,
+    ...hookEntries,
     { path: `skills/${pluginId}/SKILL.md`, mode: 0o644 as const, bytes: skill },
     {
       path: `skills/${pluginId}/references/guide.md`,
@@ -454,6 +508,9 @@ export function member(
     ),
     manifest: Object.freeze(rawEntries.map((entry) => file(entry.path, entry.bytes, entry.mode))),
     antigravityManifest: antigravity.manifest,
+    ...(antigravity.projectionError === undefined
+      ? {}
+      : { antigravityProjectionError: antigravity.projectionError }),
     antigravityOmittedMcpServers: antigravity.omittedMcpServers,
   });
   memberRawBytes.set(constructed, rawBytesByPath);
@@ -1975,6 +2032,7 @@ function antigravityFactsForEntries(
   if (!projected.ok) {
     return Object.freeze({
       manifest: null,
+      projectionError: projected.detail,
       omittedMcpServers: Object.freeze([]),
     });
   }
@@ -1996,6 +2054,7 @@ function antigravityFactsForEntries(
         .sort((left, right) => compareText(left.path, right.path))
     ),
     omittedMcpServers: Object.freeze(distinctOmitted),
+    projectionError: undefined,
   });
 }
 

@@ -17,11 +17,39 @@ import {
   fakeNativeSession,
   selectedContent,
   selectedContentWithAliases,
+  selectedContentWithClaudeHook,
   wrongRepositoryChannelRequest,
 } from "../../../support/modules/providers/fixture";
 import { testInvocation } from "../../../support/service/client";
 
 describe("provider sync", () => {
+  it("reports an unsupported Antigravity hook before mutating any target", async () => {
+    const content = selectedContentWithClaudeHook("Bash");
+    const antigravity = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
+    const targets = [channelRequest.targets[0], antigravity] as const;
+    const sessions = targets.map((target) =>
+      fakeNativeSession({ target, content, marketplace: "absent", installed: [] })
+    );
+    const { client, remoteObservationCalls } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders(sessions)
+    );
+
+    const result = await client.providers.sync({ ...channelRequest, targets }, testInvocation);
+
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "DesiredContentInvalid",
+        detail: expect.stringContaining("Claude hook in hooks/hooks.json"),
+        pluginId: "cognition",
+      })
+    );
+    expect(result.classification).toBe("Failed");
+    expect(result.targets.map((target) => target.operations)).toEqual([[], []]);
+    expect(remoteObservationCalls).toEqual([]);
+    for (const session of sessions) expect(session.mutationCalls()).toEqual([]);
+  });
+
   it("refuses a wrong current-main repository before resolving selected content or observing native state", async () => {
     const content = selectedContent();
     const session = fakeNativeSession({
@@ -808,7 +836,7 @@ describe("provider sync", () => {
   });
 
   it("converges Antigravity, upgrades stale managed releases, preserves omitted and uppercase foreign plugins, blocks whole-tree edits, and repeats without mutation", async () => {
-    const content = selectedContent();
+    const content = selectedContentWithClaudeHook("^Bash$");
     const target = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
     const request = { ...channelRequest, targets: [target] as const };
     const session = fakeNativeSession({
@@ -833,6 +861,41 @@ describe("provider sync", () => {
     expect(session.hasPluginObservation("docs")).toBe(false);
     expect(session.hasPlugin("MyPlugin")).toBe(true);
     expect(session.hasPlugin("search")).toBe(true);
+    expect(
+      session.fileReadRequests.some(({ files }) => {
+        const paths = files.map((file) => file.relativePath);
+        return (
+          paths.includes("hooks.json") &&
+          paths.includes("hooks/guard.ts") &&
+          paths.includes("hooks/logic.ts") &&
+          !paths.includes("hooks/hooks.json")
+        );
+      })
+    ).toBe(true);
+    const { files } = await Effect.runPromise(
+      session.readPluginFiles({
+        selector: "cognition@rawr-hq",
+        files: [
+          { relativePath: "hooks.json", maxBytes: 4096 },
+          { relativePath: "hooks/logic.ts", maxBytes: 4096 },
+        ],
+      })
+    );
+    const [hook, logic] = files;
+    if (hook?.kind !== "Read" || logic?.kind !== "Read")
+      throw new Error("Expected installed hook and support bytes");
+    expect(JSON.parse(Buffer.from(hook.contentBase64, "base64").toString("utf8"))).toEqual({
+      cognition: {
+        enabled: false,
+        PreToolUse: [
+          {
+            matcher: "run_command",
+            hooks: [{ type: "command", command: 'bun "./hooks/guard.ts"', timeout: 60 }],
+          },
+        ],
+      },
+    });
+    expect(Buffer.from(logic.contentBase64, "base64").toString("utf8")).toBe("export {};\r\n");
 
     const mutationsAfterFirst = session.mutationCalls().length;
     const second = await client.providers.sync(request, testInvocation);
