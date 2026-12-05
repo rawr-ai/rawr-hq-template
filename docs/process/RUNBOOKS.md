@@ -53,7 +53,8 @@ configuration, leave it blocked by default.
 Proceed with manual removal only when the affected home's owner authorizes it
 and independent pre-refresh evidence confirms all three facts.
 
-- That exact Codex home used the managed marketplace source and exact revision.
+- That exact Codex home used the managed marketplace source at the old,
+  pre-refresh revision.
 - Codex reported the exact `name@marketplace` selector installed in that home.
 - The retained package matches the previously managed package at that revision.
 
@@ -80,10 +81,12 @@ do
 done
 [ "${verified_codex_executable##*/}" = codex ] || exit 1
 case "${verified_codex_home:?Set the verified Codex home}" in
-  /) exit 1 ;;
-  /*) [ -d "$verified_codex_home" ] || exit 1 ;;
+  /*) ;;
   *) exit 1 ;;
 esac
+physical_codex_home=$(cd -P "$verified_codex_home" && pwd -P) || exit 1
+case "$physical_codex_home" in /|//) exit 1 ;; esac
+[ "$physical_codex_home" = "$verified_codex_home" ] || exit 1
 : "${verified_selector:?Set the verified selector}"
 codex_directory=$(dirname "$verified_codex_executable") || exit 1
 PATH="$codex_directory${PATH:+:$PATH}"
@@ -96,11 +99,11 @@ Immediately before removal, inspect that home with
 `"$verified_codex_executable"`. The exact selector must still appear in its
 scoped user configuration and be absent from the native plugin list. The
 marketplace name must have exactly one current binding, matching the verified
-managed source and the expected revision for this recovery. For a Git source,
-compare the Git HEAD at the checkout root reported by Codex with the
-independently pinned commit for that revision. Leave removal blocked if the
-binding is absent, ambiguous, or different, or if the current registration or
-package contradicts the evidence.
+managed source at the current reviewed selection. For a Git source, compare
+the Git HEAD at the checkout root reported by Codex with the independently
+pinned commit for the new selection, not the old pre-refresh commit. Leave
+removal blocked if the binding is absent, ambiguous, or different, or if the
+current registration or package contradicts the evidence.
 
 Codex removes by selector alone. Run this command only after all checks pass.
 
@@ -111,8 +114,9 @@ Codex removes by selector alone. Run this command only after all checks pass.
 Stop immediately if any postcondition fails. Confirm the returned `pluginId`
 matches and the old config entry and cached package are absent. Start fresh
 Codex discovery with `"$verified_codex_executable"` in the same shell, home, and
-workspace. Verify the old skill and tool are absent and the unrelated route
-still works.
+workspace. Verify the retired selector no longer supplies the skill or tool
+and the unrelated route still works. A replacement or foreign plugin may
+legitimately expose the same names.
 
 Use the same reviewed selection and the explicit Codex target for read-only
 Habitat status. Set the absolute content workspace and repository identity to
