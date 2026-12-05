@@ -315,6 +315,63 @@ describe("codex-effect-platform-node", () => {
     ]);
   });
 
+  it("preserves an extra-delimiter lookalike outside the exact Codex plugin scope", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const configPath = path.join(fixture.home, "config.toml");
+    const lookalike = "docs@other@rawr-hq";
+    const config = [
+      `[plugins."${lookalike}"]`,
+      "enabled = true",
+      '[plugins."A.b@rawr-hq"]',
+      "enabled = true",
+      "",
+    ].join("\n");
+    await writeFile(configPath, config);
+
+    const inventory = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" })
+    );
+    expect(inventory.pluginConfig?.selectors).toEqual(["A.b@rawr-hq"]);
+    for (const selector of [lookalike, "A.b@rawr-hq"]) {
+      expect(
+        failure(await Effect.runPromiseExit(session.removePlugin({ selector })))
+      ).toMatchObject({
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+      });
+    }
+    expect(await commandLines(fixture.home)).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json",
+    ]);
+    expect(await readFile(configPath, "utf8")).toBe(config);
+  });
+
+  it("refuses a scoped configured name that Codex cannot parse as a plugin", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const configPath = path.join(fixture.home, "config.toml");
+    const selector = "docs..old@rawr-hq";
+    const config = `[plugins."${selector}"]\nenabled = true\n`;
+    await writeFile(configPath, config);
+
+    const options = { observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" };
+    expect(failure(await Effect.runPromiseExit(session.inventory(options)))).toMatchObject({
+      reason: "ProtocolFailed",
+      detail: expect.stringContaining("unsupported plugin name"),
+    });
+    expect(failure(await Effect.runPromiseExit(session.removePlugin({ selector })))).toMatchObject({
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    expect(await commandLines(fixture.home)).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json",
+    ]);
+    expect(await readFile(configPath, "utf8")).toBe(config);
+  });
+
   it("fails a scoped plugin observation when the relevant Codex configuration is invalid or aliased", async () => {
     const fixture = await makeFixture();
     const session = await acquire(fixture);

@@ -394,6 +394,101 @@ describe("provider sync", () => {
     expect(repeat.targets[0]?.operations).toEqual([]);
   });
 
+  it.each([
+    true,
+    false,
+  ])("checks a previously installed omission that vanishes before removal without refresh (configured %s)", async (configured) => {
+    const content = selectedContent();
+    const selector = "docs@rawr-hq";
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["cognition"],
+      omitted: ["docs"],
+      codexConfiguredPluginSelectors: [selector],
+      onInventory: () => {
+        if (session.fileReadRequests.length < 3) return;
+        session.hidePluginFromCatalog(selector);
+        session.setCodexPluginConfigured(selector, configured);
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe(configured ? "Failed" : "Converged");
+    expect(result.targets[0]?.operations).toEqual([]);
+    expect(session.mutationCalls()).toEqual([]);
+    if (configured) {
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: "PluginCollision",
+          detail: expect.stringContaining(selector),
+        })
+      );
+      const retry = await client.providers.sync(channelRequest, testInvocation);
+      expect(retry.classification).toBe("Blocked");
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  });
+
+  it.each([
+    "hidden after refresh",
+    "configured only after refresh",
+    "configuration lost after refresh",
+    "marketplace addition unconfirmed",
+  ])("rejects an omitted selector when the current Codex refresh did not preserve its witness (%s)", async (change) => {
+    const content = selectedContent();
+    const selector = "docs@rawr-hq";
+    const lateConfig = change === "configured only after refresh";
+    const lateCatalogLoss = change === "hidden after refresh";
+    const unconfirmedAddition = change === "marketplace addition unconfirmed";
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["cognition"],
+      staleFiles: ["cognition"],
+      omitted: ["docs"],
+      codexConfiguredPluginSelectors: lateConfig ? [] : [selector],
+      ...(lateCatalogLoss ? {} : { hideCodexPluginOnMarketplaceAdd: selector }),
+      onInventory: () => {
+        const mutations = session.mutationCalls();
+        if (unconfirmedAddition && mutations.includes("mutate:marketplace-add")) {
+          session.setMarketplace("exact");
+          session.hidePluginFromCatalog(selector);
+        }
+        if (lateConfig && mutations.includes("mutate:marketplace-add")) {
+          session.setCodexPluginConfigured(selector, true);
+        }
+        const removedSelected = mutations.includes("mutate:plugin-remove:cognition@rawr-hq");
+        const installedSelected = mutations.includes("mutate:plugin-install:cognition@rawr-hq");
+        if (lateCatalogLoss && installedSelected) session.hidePluginFromCatalog(selector);
+        if (change === "configuration lost after refresh" && removedSelected) {
+          session.setCodexPluginConfigured(selector, installedSelected);
+        }
+      },
+    });
+    if (unconfirmedAddition) session.marketplaceAddFailure = "before";
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "PluginCollision",
+        detail: expect.stringContaining(selector),
+      })
+    );
+    expect(session.mutationCalls()).toEqual([
+      "mutate:marketplace-remove",
+      "mutate:marketplace-add",
+      "mutate:plugin-remove:cognition@rawr-hq",
+      "mutate:plugin-install:cognition@rawr-hq",
+    ]);
+    expect(result.targets[0]?.operations).not.toContainEqual({ kind: "plugin-removed", selector });
+  });
+
   it("reobserves the first Codex omission after work on another target", async () => {
     const content = selectedContent();
     const targets = [

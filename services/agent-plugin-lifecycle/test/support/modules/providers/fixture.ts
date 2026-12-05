@@ -1631,6 +1631,21 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     };
   }
 
+  hidePluginFromCatalog(selector: string): void {
+    this.inventoryValue = {
+      ...this.inventoryValue,
+      plugins: this.inventoryValue.plugins.filter((plugin) => plugin.selector !== selector),
+    };
+  }
+
+  setCodexPluginConfigured(selector: string, configured: boolean): void {
+    if (configured) {
+      this.codexConfiguredPluginSelectors.add(selector);
+    } else {
+      this.codexConfiguredPluginSelectors.delete(selector);
+    }
+  }
+
   setPluginInstalled(name: string, installed: boolean): void {
     const live = this.inventoryValue.plugins.find((entry) => entry.name === name);
     if (live === undefined)

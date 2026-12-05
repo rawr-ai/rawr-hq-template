@@ -225,7 +225,16 @@ export function makeCodexEffectPlatformNodeProvider(
                 "plugin-remove",
                 requirePluginSelectorInput("codex", "plugin-remove", request).pipe(
                   Effect.flatMap((selector) =>
-                    kernel.mutation("plugin-remove", ["plugin", "remove", selector, "--json"])
+                    CODEX_PLUGIN_NAME.test(selector.slice(0, selector.indexOf("@")))
+                      ? kernel.mutation("plugin-remove", ["plugin", "remove", selector, "--json"])
+                      : Effect.fail(
+                          providerFailure(
+                            "plugin-remove",
+                            "InvalidInput",
+                            "Codex plugin name is invalid",
+                            "not-started"
+                          )
+                        )
                   )
                 )
               ),
@@ -353,6 +362,8 @@ function codexInventory(
   });
 }
 
+// Codex allows ASCII letters, digits, hyphens, underscores, and dots between name segments.
+const CODEX_PLUGIN_NAME = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u;
 const CodexConfigTableSchema = Type.Record(Type.String(), Type.Unknown());
 const CodexPluginConfigEntrySchema = Type.Object({
   enabled: Type.Optional(Type.Boolean()),
@@ -381,7 +392,17 @@ function decodeCodexPluginConfig(
 
     const selectors: string[] = [];
     for (const [selector, entry] of Object.entries(plugins ?? {})) {
-      if (!selector.endsWith(`@${marketplaceIdentity}`)) continue;
+      const delimiter = selector.indexOf("@");
+      if (delimiter < 0 || selector.slice(delimiter + 1) !== marketplaceIdentity) continue;
+      if (!CODEX_PLUGIN_NAME.test(selector.slice(0, delimiter))) {
+        return yield* Effect.fail(
+          providerFailure(
+            "inventory",
+            "ProtocolFailed",
+            "Codex config.toml contains an unsupported plugin name in the requested marketplace"
+          )
+        );
+      }
       if (!Value.Check(CodexPluginConfigEntrySchema, entry)) {
         return yield* Effect.fail(
           providerFailure(
@@ -560,14 +581,15 @@ function requireVersion(stdout: string): Effect.Effect<string, NativeAgentProvid
 function providerFailure(
   operation: NativeAgentProviderFailure["operation"],
   reason: NativeAgentProviderFailure["reason"],
-  detail: string
+  detail: string,
+  commandPhase: NativeAgentProviderFailure["commandPhase"] = "command-returned"
 ): NativeAgentProviderFailure {
   return Object.freeze({
     _tag: "NativeAgentProviderFailure",
     provider: "codex",
     operation,
     reason,
-    commandPhase: "command-returned",
+    commandPhase,
     detail,
   });
 }

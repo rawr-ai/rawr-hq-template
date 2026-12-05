@@ -292,18 +292,73 @@ export function planOmittedRetirement(
   return Object.freeze({ ok: true, mcpNames, selectors });
 }
 
-/** Checks whether a previously planned Codex removal still has a current candidate and source. */
+/** Identifies installed selectors whose configuration survives a confirmed marketplace removal. */
+export function codexMarketplaceRefreshCandidates(
+  beforeRemoval: NativeProviderInventory,
+  afterRemoval: NativeProviderInventory
+): ReadonlySet<string> {
+  const configuredBefore = new Set(beforeRemoval.pluginConfig?.selectors);
+  const configuredAfter = new Set(afterRemoval.pluginConfig?.selectors);
+  return new Set(
+    beforeRemoval.plugins
+      .filter(
+        (plugin) =>
+          plugin.installed &&
+          plugin.marketplaceIdentity === beforeRemoval.pluginConfig?.marketplaceIdentity &&
+          configuredBefore.has(plugin.selector) &&
+          configuredAfter.has(plugin.selector)
+      )
+      .map((plugin) => plugin.selector)
+  );
+}
+
+/** Retains only selectors that remain configured and catalog-hidden after refresh. */
+export function retainCodexRefreshProof(
+  candidates: ReadonlySet<string> | undefined,
+  inventory: NativeProviderInventory
+): ReadonlySet<string> | undefined {
+  if (candidates === undefined || candidates.size === 0) return candidates;
+  const catalog = new Set(inventory.plugins.map((plugin) => plugin.selector));
+  return new Set(
+    inventory.pluginConfig?.selectors.filter(
+      (selector) => candidates.has(selector) && !catalog.has(selector)
+    )
+  );
+}
+
+/** Requires a current installed row or a proven config-only transition from this sync's refresh. */
 export function revalidateCodexOmittedPluginRemoval(
   content: SelectedContent,
   inventory: NativeProviderInventory,
-  selector: string
+  selector: string,
+  refreshProof: ReadonlySet<string> | undefined
 ): Readonly<{ ok: true; present: boolean }> | Readonly<{ ok: false; issue: ProviderIssue }> {
-  return hasOneExactMarketplace(inventory, content)
-    ? Object.freeze({ ok: true, present: pluginSelectorIsPresent(inventory, selector) })
-    : Object.freeze({ ok: false, issue: retirementMarketplaceIssue() });
+  if (!hasOneExactMarketplace(inventory, content)) {
+    return Object.freeze({ ok: false, issue: retirementMarketplaceIssue() });
+  }
+
+  const plugin = observedPlugin(inventory, selector);
+  const configured = inventory.pluginConfig?.selectors.includes(selector) === true;
+  if (plugin === undefined && !configured) {
+    return Object.freeze({ ok: true, present: false });
+  }
+  if (
+    (plugin?.installed === true && plugin.marketplaceIdentity === content.marketplace.identity) ||
+    (plugin === undefined && configured && refreshProof?.has(selector))
+  ) {
+    return Object.freeze({ ok: true, present: true });
+  }
+  return Object.freeze({
+    ok: false,
+    issue: providerIssue(
+      "PluginCollision",
+      `Cannot verify current ownership of omitted Codex plugin ${selector} before removal.`
+    ),
+  });
 }
 
-function retirementMarketplaceIssue(): ProviderIssue {
+/** Explains why a native marketplace cannot authorize a retirement. */
+export function retirementMarketplaceIssue(): ProviderIssue {
   return providerIssue(
     "MarketplaceCollision",
     "Managed plugin retirement requires one exact observed marketplace source."

@@ -42,6 +42,7 @@ import type { SelectedContent } from "../model/dto/selected-content";
 import { hasCanonicalProviderHomes } from "../model/policy/disposable-root";
 import {
   classifyNativeMutationStep,
+  codexMarketplaceRefreshCandidates,
   completedMutationTarget,
   failedMutationTarget,
   finalNativeAssessmentIssue,
@@ -53,7 +54,9 @@ import {
   notAttemptedAfterMutation,
   planNativeTargetMutation,
   planOmittedRetirement,
+  retainCodexRefreshProof,
   retiredOmittedMcpFacts,
+  retirementMarketplaceIssue,
   revalidateCodexOmittedPluginRemoval,
   uncertainMutationTarget,
 } from "../model/policy/native-mutation";
@@ -468,6 +471,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const { assessment, session } = observation;
       let inventory = assessment.inventory;
       let beforeRefresh = assessment.inventory;
+      let codexRefreshCandidates: ReadonlySet<string> | undefined;
+      let codexRefreshProof: ReadonlySet<string> | undefined;
       let codexMarketplaceOwnershipLoss: NativeProviderInventory | undefined;
       const operations: ConfirmedNativeOperation[] = [];
       const issues: ProviderIssue[] = [];
@@ -507,14 +512,22 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         inventory = step.inventory;
         if (step.kind === "Confirmed") operations.push(operation);
 
-        // A verified marketplace removal leaves the expected absence before marketplace-add.
-        if (
-          session.provider === "codex" &&
-          operation.kind !== "marketplace-removed" &&
-          !hasOneExactMarketplace(inventory, content)
-        ) {
+        if (session.provider !== "codex") return;
+        if (operation.kind === "marketplace-removed") {
+          if (step.kind === "Confirmed") {
+            codexRefreshCandidates = codexMarketplaceRefreshCandidates(beforeRefresh, inventory);
+          }
+          return;
+        }
+
+        if (!hasOneExactMarketplace(inventory, content)) {
           codexMarketplaceOwnershipLoss ??= inventory;
         }
+        const candidates =
+          operation.kind === "marketplace-added" && step.kind === "Confirmed"
+            ? codexRefreshCandidates
+            : codexRefreshProof;
+        codexRefreshProof = retainCodexRefreshProof(candidates, inventory);
       };
 
       for (const plan of planNativeTargetMutation(content, assessment, nativePolicy)) {
@@ -611,12 +624,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
           }
           for (const selector of retirement.selectors) {
             if (session.provider === "codex") {
-              const previous = revalidateCodexOmittedPluginRemoval(
-                content,
-                codexMarketplaceOwnershipLoss ?? inventory,
-                selector
-              );
-              if (!previous.ok) return failGuard(previous.issue);
+              if (!hasOneExactMarketplace(codexMarketplaceOwnershipLoss ?? inventory, content)) {
+                return failGuard(retirementMarketplaceIssue());
+              }
 
               const guardAttempt = yield* Effect.result(observeInventory(content, session));
               if (Result.isFailure(guardAttempt)) {
@@ -640,7 +650,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
               }
 
               inventory = guardAttempt.success;
-              const current = revalidateCodexOmittedPluginRemoval(content, inventory, selector);
+              codexRefreshProof = retainCodexRefreshProof(codexRefreshProof, inventory);
+              const current = revalidateCodexOmittedPluginRemoval(
+                content,
+                inventory,
+                selector,
+                codexRefreshProof
+              );
               if (!current.ok) return failGuard(current.issue);
               if (!current.present) continue;
             }
