@@ -14,7 +14,10 @@ import type {
   NativeProviderPluginObservation,
   NativeProviderSessionInput,
 } from "@habitat-ai/resource-native-agent-provider";
-import { NativeProviderInventorySchema } from "@habitat-ai/resource-native-agent-provider";
+import {
+  MAX_NATIVE_PROVIDER_PLUGINS,
+  NativeProviderInventorySchema,
+} from "@habitat-ai/resource-native-agent-provider";
 import { Effect } from "effect";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
@@ -33,7 +36,7 @@ import {
   shouldObserveProviderMcpConfig,
 } from "#native-agent-provider-effect-platform-node";
 
-import { addCodexMcpServer, readCodexLiveMcpServers, removeCodexMcpServer } from "./mcp";
+import { addCodexMcpServer, decodeCodexMcpServers, removeCodexMcpServer } from "./mcp";
 
 const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
 const CodexMarketplaceSourceSchema = Type.Union([
@@ -222,7 +225,16 @@ export function makeCodexEffectPlatformNodeProvider(
                 "plugin-remove",
                 requirePluginSelectorInput("codex", "plugin-remove", request).pipe(
                   Effect.flatMap((selector) =>
-                    kernel.mutation("plugin-remove", ["plugin", "remove", selector, "--json"])
+                    CODEX_PLUGIN_NAME.test(selector.slice(0, selector.indexOf("@")))
+                      ? kernel.mutation("plugin-remove", ["plugin", "remove", selector, "--json"])
+                      : Effect.fail(
+                          providerFailure(
+                            "plugin-remove",
+                            "InvalidInput",
+                            "Codex plugin name is invalid",
+                            "not-started"
+                          )
+                        )
                   )
                 )
               ),
@@ -297,9 +309,18 @@ function codexInventory(
     const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
     const managedMcpServers = yield* kernel.readManagedMcpLedger("inventory");
     const shouldObserveMcp = shouldObserveProviderMcpConfig(options, managedMcpServers);
+    const pluginConfigMarketplace = options.observePluginConfigForMarketplace;
+    const configToml =
+      shouldObserveMcp || pluginConfigMarketplace !== undefined
+        ? yield* kernel.readCodexConfigToml("inventory")
+        : null;
     const mcpServers = shouldObserveMcp
-      ? yield* readCodexLiveMcpServers(kernel, "inventory", "not-started")
+      ? yield* decodeCodexMcpServers("inventory", "not-started", configToml)
       : Object.freeze([]);
+    const pluginConfig =
+      pluginConfigMarketplace === undefined
+        ? undefined
+        : yield* decodeCodexPluginConfig(pluginConfigMarketplace, configToml);
     const marketplaceRecord = yield* decodeProviderJson(
       "codex",
       "inventory",
@@ -325,6 +346,7 @@ function codexInventory(
       provider: "codex",
       marketplaces: [...marketplaces].sort(byIdentity),
       plugins: [...plugins].sort(bySelector),
+      ...(pluginConfig === undefined ? {} : { pluginConfig }),
       mcpServers: [...mcpServers].sort(byMcpName),
       managedMcpServers,
     });
@@ -337,6 +359,69 @@ function codexInventory(
             "Codex native inventory contains non-canonical facts"
           )
         );
+  });
+}
+
+// Codex allows ASCII letters, digits, hyphens, underscores, and dots between name segments.
+const CODEX_PLUGIN_NAME = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u;
+const CodexConfigTableSchema = Type.Record(Type.String(), Type.Unknown());
+const CodexPluginConfigEntrySchema = Type.Object({
+  enabled: Type.Optional(Type.Boolean()),
+});
+
+function decodeCodexPluginConfig(
+  marketplaceIdentity: string,
+  configToml: unknown
+): Effect.Effect<NonNullable<NativeProviderInventory["pluginConfig"]>, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    if (configToml !== null && !Value.Check(CodexConfigTableSchema, configToml)) {
+      return yield* Effect.fail(
+        providerFailure("inventory", "ProtocolFailed", "Codex config.toml must be a TOML table")
+      );
+    }
+    const plugins = configToml?.plugins;
+    if (plugins !== undefined && !Value.Check(CodexConfigTableSchema, plugins)) {
+      return yield* Effect.fail(
+        providerFailure(
+          "inventory",
+          "ProtocolFailed",
+          "Codex config.toml plugins must be a TOML table"
+        )
+      );
+    }
+
+    const configuredPlugins = plugins ?? {};
+    const selectors: string[] = [];
+    for (const selector of Object.keys(configuredPlugins)) {
+      const delimiter = selector.indexOf("@");
+      if (
+        delimiter < 0 ||
+        selector.slice(delimiter + 1) !== marketplaceIdentity ||
+        !CODEX_PLUGIN_NAME.test(selector.slice(0, delimiter))
+      ) {
+        continue;
+      }
+      if (!Value.Check(CodexPluginConfigEntrySchema, configuredPlugins[selector])) {
+        return yield* Effect.fail(
+          providerFailure(
+            "inventory",
+            "ProtocolFailed",
+            "Codex config.toml contains an invalid plugin entry in the requested marketplace"
+          )
+        );
+      }
+      if (selectors.length === MAX_NATIVE_PROVIDER_PLUGINS) {
+        return yield* Effect.fail(
+          providerFailure(
+            "inventory",
+            "LimitExceeded",
+            "Codex config.toml plugin selector count exceeds the resource limit"
+          )
+        );
+      }
+      selectors.push(selector);
+    }
+    return Object.freeze({ marketplaceIdentity, selectors: selectors.sort(compareText) });
   });
 }
 
@@ -494,14 +579,15 @@ function requireVersion(stdout: string): Effect.Effect<string, NativeAgentProvid
 function providerFailure(
   operation: NativeAgentProviderFailure["operation"],
   reason: NativeAgentProviderFailure["reason"],
-  detail: string
+  detail: string,
+  commandPhase: NativeAgentProviderFailure["commandPhase"] = "command-returned"
 ): NativeAgentProviderFailure {
   return Object.freeze({
     _tag: "NativeAgentProviderFailure",
     provider: "codex",
     operation,
     reason,
-    commandPhase: "command-returned",
+    commandPhase,
     detail,
   });
 }

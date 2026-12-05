@@ -143,6 +143,9 @@ export const status = module.status.effect(function* ({ context, errors, input }
           session.probe(),
           session.inventory({
             observeMcpServers: content.hostMcpServers.length > 0,
+            ...(target.provider === "codex"
+              ? { observePluginConfigForMarketplace: content.marketplace.identity }
+              : {}),
           }),
         ] as const,
         { concurrency: 2 }
@@ -155,6 +158,15 @@ export const status = module.status.effect(function* ({ context, errors, input }
         );
       }
       const [capabilities, inventory] = observed.success;
+      if (
+        target.provider === "codex" &&
+        inventory?.pluginConfig?.marketplaceIdentity !== content.marketplace.identity
+      ) {
+        return unavailableNativeTarget(
+          target,
+          "Codex did not report user-config plugin selectors for the selected marketplace."
+        );
+      }
       if (
         !Value.Check(NativeProviderCapabilitiesSchema, capabilities) ||
         !Value.Check(NativeProviderInventorySchema, inventory) ||

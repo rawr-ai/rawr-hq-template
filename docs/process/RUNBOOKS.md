@@ -45,6 +45,117 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 Do not mix command families. App, web, and runtime composition are not lifecycle
 fallbacks.
 
+## Recover a blocked Codex plugin retirement
+
+If Habitat reports an omitted selector that appears only in Codex user
+configuration, leave it blocked by default.
+
+First check whether the managed marketplace is still registered in that home.
+If marketplace removal succeeded but addition failed or was interrupted, the
+enabled config entry and cached package can survive without a marketplace
+binding. **Stop here.** Do not remove the plugin or run sync to reconstruct
+ownership. Report the affected home, expected source and selected commit, and
+the last confirmed operation (if known) to the operator responsible for that
+home's managed marketplace registration. Restoring the binding is a separate,
+authorized operation, not part of this procedure or an automatic rollback.
+Only after that operator verifies restoration should you run read-only status
+again and evaluate the checks below. An ambiguous or foreign binding also
+requires escalation, not removal.
+
+Proceed with manual removal only when the affected home's owner authorizes it
+and independent pre-refresh evidence confirms all three facts.
+
+- That exact Codex home used the managed marketplace source at the old,
+  pre-refresh revision.
+- Codex reported the exact `name@marketplace` selector installed in that home.
+- The retained package matches the previously managed package at that revision.
+
+Use a dedicated POSIX shell in the verified discovery workspace. Before
+changing PATH, set `verified_habitat_executable` to the verified absolute path
+of the intended Habitat executable. Set `verified_codex_executable` to the
+absolute path of the verified native `codex` executable or an independently
+verified launcher named `codex`. For a launcher, verify that it selects the same
+native binary and honors `CODEX_HOME` from both the discovery workspace and the
+target home, where Habitat starts Codex. Set `verified_codex_home` and
+`verified_selector` to the verified home and exact selector. Keep this shell
+for all commands.
+
+```sh
+for recovery_executable in \
+  "${verified_habitat_executable:?Set the verified Habitat executable}" \
+  "${verified_codex_executable:?Set the verified Codex executable}"
+do
+  case "$recovery_executable" in
+    /*) ;;
+    *) printf '%s\n' 'Use absolute paths to both verified executables.' >&2; exit 1 ;;
+  esac
+  [ -f "$recovery_executable" ] && [ -x "$recovery_executable" ] || exit 1
+done
+[ "${verified_codex_executable##*/}" = codex ] || exit 1
+case "${verified_codex_home:?Set the verified Codex home}" in
+  /*) ;;
+  *) exit 1 ;;
+esac
+physical_codex_home=$(cd -P "$verified_codex_home" && pwd -P) || exit 1
+case "$physical_codex_home" in /|//) exit 1 ;; esac
+[ "$physical_codex_home" = "$verified_codex_home" ] || exit 1
+: "${verified_selector:?Set the verified selector}"
+codex_directory=$(dirname "$verified_codex_executable") || exit 1
+PATH="$codex_directory${PATH:+:$PATH}"
+[ "$(command -v codex)" = "$verified_codex_executable" ] || exit 1
+CODEX_HOME="$verified_codex_home"
+export PATH CODEX_HOME
+```
+
+Immediately before removal, inspect that home with
+`"$verified_codex_executable"`. The exact selector must still appear in its
+scoped user configuration and be absent from the native plugin list. The
+marketplace name must have exactly one current binding, matching the verified
+managed source at the current reviewed selection. For a Git source, compare
+the Git HEAD at the checkout root reported by Codex with the independently
+pinned commit for the new selection, not the old pre-refresh commit. Leave
+removal blocked if the binding is absent, ambiguous, or different, or if the
+current registration or package contradicts the evidence.
+
+Codex removes by selector alone. Run this command only after all checks pass.
+
+```sh
+"$verified_codex_executable" plugin remove "$verified_selector" --json || exit 1
+```
+
+Stop immediately if any postcondition fails. Confirm the returned `pluginId`
+matches and the old config entry and cached package are absent. Start fresh
+Codex discovery with `"$verified_codex_executable"` in the same shell, home, and
+workspace. Verify the retired selector no longer supplies the skill or tool
+and the unrelated route still works. A replacement or foreign plugin may
+legitimately expose the same names.
+
+Use the same reviewed selection and the explicit Codex target for read-only
+Habitat status. Set the absolute content workspace and repository identity to
+the verified values for that selection.
+
+```sh
+set -- --channel current-main \
+  --content-workspace "${verified_content_workspace:?Set the verified content workspace}" \
+  --repository-identity "${verified_repository_identity:?Set the verified repository identity}" \
+  --target "codex=$verified_codex_home" --json
+"$verified_habitat_executable" agent plugins status "$@" || exit 1
+```
+
+Require status to report the verified selection and `Converged` before repeat
+sync. Each call resolves `current-main` independently, so sync can apply a
+newer reviewed selection. Run repeat sync only if your existing authorization
+covers ordinary sync of this channel and target, including when the channel
+advances. If it covers only zero-mutation observation, finish at read-only
+status.
+
+```sh
+"$verified_habitat_executable" agent plugins sync "$@"
+```
+
+Confirm sync reports the verified selection and `Converged` with zero
+operations. Stop on any mismatch.
+
 ## Required Repository Check
 
 - Local pre-push feedback runs `bun run check`. Protected remote CI runs

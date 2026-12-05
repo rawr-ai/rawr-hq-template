@@ -918,6 +918,8 @@ interface FakeNativeSessionInput {
   readonly installed?: readonly string[];
   readonly disabled?: readonly string[];
   readonly omitted?: readonly string[];
+  readonly codexConfiguredPluginSelectors?: readonly string[];
+  readonly hideCodexPluginOnMarketplaceAdd?: string;
   readonly staleFiles?: readonly string[];
   readonly mcpServers?: readonly NativeProviderMcpServerObservation[];
   readonly managedMcpServers?: readonly NativeManagedMcpServerRecord[];
@@ -951,10 +953,14 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   malformedFileBatch = false;
   malformedInventory = false;
   mcpConfigFailure = false;
+  retainCodexPluginConfigOnRemoval = false;
+  codexPluginConfigObservationMissing = false;
   probeFailure = false;
   installBadFiles = false;
   protected inventoryValue: NativeProviderInventory;
   private readonly content: SelectedContent;
+  private readonly codexConfiguredPluginSelectors: Set<string>;
+  private readonly hideCodexPluginOnMarketplaceAdd: string | undefined;
   private readonly files = new Map<string, Uint8Array>();
   private readonly fileModes = new Map<string, 0o644 | 0o755>();
   private readonly antigravityLedger = new Map<
@@ -976,6 +982,8 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     this.provider = provider;
     this.home = input.target.home;
     this.content = input.content;
+    this.codexConfiguredPluginSelectors = new Set(input.codexConfiguredPluginSelectors);
+    this.hideCodexPluginOnMarketplaceAdd = input.hideCodexPluginOnMarketplaceAdd;
     this.probeOverride = input.probeOverride;
     this.onMutation = input.onMutation;
     this.onInventory = input.onInventory;
@@ -1163,9 +1171,25 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
           mcpServers: observeMcp ? this.inventoryValue.mcpServers : [],
         });
       }
-      return Effect.succeed(
-        observeMcp ? this.inventoryValue : { ...this.inventoryValue, mcpServers: [] }
-      );
+      const marketplaceIdentity = options?.observePluginConfigForMarketplace;
+      const pluginConfig =
+        this.provider === "codex" &&
+        marketplaceIdentity !== undefined &&
+        !this.codexPluginConfigObservationMissing
+          ? {
+              marketplaceIdentity,
+              selectors: [...this.codexConfiguredPluginSelectors]
+                .filter(
+                  (selector) => selector.slice(selector.indexOf("@") + 1) === marketplaceIdentity
+                )
+                .sort(compareText),
+            }
+          : undefined;
+      return Effect.succeed({
+        ...this.inventoryValue,
+        ...(pluginConfig === undefined ? {} : { pluginConfig }),
+        mcpServers: observeMcp ? this.inventoryValue.mcpServers : [],
+      });
     });
   }
 
@@ -1219,6 +1243,9 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       this.addedMarketplaceSources.push(source);
       this.inventoryValue = {
         ...this.inventoryValue,
+        plugins: this.inventoryValue.plugins.filter(
+          (entry) => entry.selector !== this.hideCodexPluginOnMarketplaceAdd
+        ),
         marketplaces: [
           {
             identity: this.content.marketplace.identity,
@@ -1352,10 +1379,15 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       this.calls.push(`mutate:plugin-remove:${input.selector}`);
       const removedName = input.selector.slice(0, input.selector.indexOf("@"));
       this.antigravityLedger.delete(removedName);
+      if (!this.retainCodexPluginConfigOnRemoval) {
+        this.codexConfiguredPluginSelectors.delete(input.selector);
+      }
       this.inventoryValue = {
         ...this.inventoryValue,
         plugins: this.inventoryValue.plugins.filter(
-          (entry) => entry.selector !== input.selector && entry.name !== removedName
+          (entry) =>
+            entry.selector !== input.selector &&
+            (this.provider === "codex" || entry.name !== removedName)
         ),
       };
       for (const key of [...this.files.keys()]) {
@@ -1590,6 +1622,28 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     if (live === undefined)
       throw new Error(`Cannot set enablement for absent fixture plugin ${name}`);
     this.upsertPlugin({ ...live, enabled });
+  }
+
+  setMarketplace(kind: NonNullable<FakeNativeSessionInput["marketplace"]>): void {
+    this.inventoryValue = {
+      ...this.inventoryValue,
+      marketplaces: kind === "absent" ? [] : [marketplace(this.content, kind, this.provider)],
+    };
+  }
+
+  hidePluginFromCatalog(selector: string): void {
+    this.inventoryValue = {
+      ...this.inventoryValue,
+      plugins: this.inventoryValue.plugins.filter((plugin) => plugin.selector !== selector),
+    };
+  }
+
+  setCodexPluginConfigured(selector: string, configured: boolean): void {
+    if (configured) {
+      this.codexConfiguredPluginSelectors.add(selector);
+    } else {
+      this.codexConfiguredPluginSelectors.delete(selector);
+    }
   }
 
   setPluginInstalled(name: string, installed: boolean): void {

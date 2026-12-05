@@ -172,6 +172,7 @@ export function sweepTransientMcpLedgerArtifacts(
 /** Normalized inventory observation options validated at the resource boundary. */
 export type NormalizedInventoryOptions = Readonly<{
   observeMcpServers: boolean;
+  observePluginConfigForMarketplace: string | undefined;
   relevantOwnerPluginIds: readonly string[] | undefined;
 }>;
 

@@ -265,6 +265,137 @@ describe("codex-effect-platform-node", () => {
     });
   });
 
+  it("reports scoped user-config selectors independently from the Codex catalog without reading MCP inventory", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const configPath = path.join(fixture.home, "config.toml");
+    const foreignConfig = [
+      'mcp_servers = "not a table"',
+      '[plugins."docs@foreign"]',
+      "enabled = true",
+      "",
+    ].join("\n");
+    await writeFile(
+      configPath,
+      foreignConfig +
+        [
+          '[plugins."_default"]',
+          "enabled = true",
+          '[plugins."docs@rawr-hq"]',
+          "enabled = true",
+          '[plugins."archived@rawr-hq"]',
+          "enabled = false",
+          "",
+        ].join("\n")
+    );
+
+    const managed = { observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" };
+    const inventory = await Effect.runPromise(session.inventory(managed));
+    expect(inventory.plugins).toEqual([]);
+    expect(inventory.pluginConfig).toEqual({
+      marketplaceIdentity: "rawr-hq",
+      selectors: ["archived@rawr-hq", "docs@rawr-hq"],
+    });
+    expect(inventory.mcpServers).toEqual([]);
+
+    await writeFile(configPath, foreignConfig);
+    const after = await Effect.runPromise(session.inventory(managed));
+    expect(after.pluginConfig).toEqual({ marketplaceIdentity: "rawr-hq", selectors: [] });
+    const foreign = await Effect.runPromise(
+      session.inventory({ ...managed, observePluginConfigForMarketplace: "foreign" })
+    );
+    expect(foreign.pluginConfig?.selectors).toEqual(["docs@foreign"]);
+    expect(await commandLines(fixture.home)).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json",
+      "plugin marketplace list --json",
+      "plugin list --json",
+      "plugin marketplace list --json",
+      "plugin list --json",
+    ]);
+  });
+
+  it("preserves unaddressable Codex config keys and reports genuine scoped selectors", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const configPath = path.join(fixture.home, "config.toml");
+    const lookalikes = [
+      "@rawr-hq",
+      "docs@other@rawr-hq",
+      "docs..old@rawr-hq",
+      "docs.@rawr-hq",
+      "docs/old@rawr-hq",
+      "docs@",
+    ];
+    const nativeOnlySelector = "A.b@rawr-hq";
+    const installedSelector = "docs@rawr-hq";
+    const config = [
+      ...lookalikes.map((selector) => `plugins."${selector}" = "invalid entry"`),
+      `[plugins."${nativeOnlySelector}"]`,
+      "enabled = true",
+      `[plugins."${installedSelector}"]`,
+      "enabled = true",
+      "",
+    ].join("\n");
+    await writeFile(configPath, config);
+    await writeProviderJson(fixture.home, "codex-plugins.json", {
+      installed: [
+        {
+          pluginId: installedSelector,
+          name: "docs",
+          marketplaceName: "rawr-hq",
+          installed: true,
+          enabled: true,
+        },
+      ],
+    });
+
+    const inventory = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" })
+    );
+    expect(inventory.pluginConfig?.selectors).toEqual([nativeOnlySelector, installedSelector]);
+    expect(inventory.plugins).toMatchObject([{ selector: installedSelector, installed: true }]);
+    for (const selector of [...lookalikes, nativeOnlySelector]) {
+      expect(
+        failure(await Effect.runPromiseExit(session.removePlugin({ selector })))
+      ).toMatchObject({
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+      });
+    }
+    expect(await commandLines(fixture.home)).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json",
+    ]);
+    expect(await readFile(configPath, "utf8")).toBe(config);
+  });
+
+  it("fails a scoped plugin observation when the relevant Codex configuration is invalid or aliased", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const configPath = path.join(fixture.home, "config.toml");
+    const options = { observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" };
+    for (const config of [
+      'plugins."docs@rawr-hq" = "invalid"\n',
+      '[plugins."A.b@rawr-hq"]\nenabled = "true"\n',
+    ]) {
+      await writeFile(configPath, config);
+      expect(failure(await Effect.runPromiseExit(session.inventory(options)))).toMatchObject({
+        reason: "ProtocolFailed",
+        detail: expect.stringContaining("invalid plugin entry"),
+      });
+      expect(await readFile(configPath, "utf8")).toBe(config);
+    }
+
+    const foreignConfig = path.join(fixture.root, "foreign.toml");
+    await writeFile(foreignConfig, '[plugins."docs@rawr-hq"]\nenabled = true\n');
+    await rm(configPath);
+    await symlink(foreignConfig, configPath);
+    expect(failure(await Effect.runPromiseExit(session.inventory(options)))).toMatchObject({
+      reason: "Aliased",
+    });
+  });
+
   it("normalizes offline config.toml MCP entries, skips irrelevant ledger owners, rolls back failed mcp-add, and guards unmanaged removals", async () => {
     const fixture = await makeFixture();
     const session = await acquire(fixture);

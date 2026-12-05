@@ -26,7 +26,7 @@ const MAX_OBSERVED_URL_LENGTH = 4_096;
  * Reads and permissively normalizes Codex's offline `<CODEX_HOME>/config.toml` `[mcp_servers]`
  * table without triggering network-probing `codex mcp list` commands.
  */
-export function readCodexLiveMcpServers(
+function readCodexLiveMcpServers(
   kernel: EffectPlatformNodeProviderKernel,
   operation: NativeAgentProviderOperation,
   commandPhase: NativeProviderCommandPhase = "not-started"
@@ -195,7 +195,8 @@ export function removeCodexMcpServer(
   );
 }
 
-function decodeCodexMcpServers(
+/** Normalizes the MCP table from an already-read Codex user configuration. */
+export function decodeCodexMcpServers(
   operation: NativeAgentProviderOperation,
   commandPhase: NativeProviderCommandPhase,
   configToml: unknown

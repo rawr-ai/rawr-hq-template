@@ -504,10 +504,17 @@ export function assessNativeTarget(
   }
 
   const candidateOmitted = candidateOmittedSelectors(content, inventory);
+  const ownershipIssue = policy.retireOmitted
+    ? codexOmittedPluginOwnershipIssue(content, inventory, candidateOmitted)
+    : undefined;
+  if (ownershipIssue !== undefined) {
+    collision = true;
+    issues.push(ownershipIssue);
+  }
   const omittedSelectors = Object.freeze(
     marketplaceMatches.length === 1 && marketplaceExact ? candidateOmitted : []
   );
-  if (policy.retireOmitted && omittedSelectors.length > 0) {
+  if (policy.retireOmitted && ownershipIssue === undefined && omittedSelectors.length > 0) {
     needsMutation = true;
     for (const selector of omittedSelectors) {
       issues.push(
@@ -905,6 +912,51 @@ export function hasOneExactMarketplace(
   );
 }
 
+/** Requires Codex to have reported each omitted selector under the related marketplace before refresh. */
+export function codexOmittedPluginOwnershipIssue(
+  content: SelectedContent,
+  openingInventory: NativeProviderInventory,
+  selectors: readonly string[]
+): ProviderIssue | undefined {
+  if (openingInventory.provider !== "codex" || selectors.length === 0) return undefined;
+  const identity = content.marketplace.identity;
+  const marketplaces = openingInventory.marketplaces.filter((entry) => entry.identity === identity);
+  const marketplace = marketplaces[0];
+  const catalogSelectors = new Set(
+    openingInventory.plugins
+      .filter((entry) => entry.marketplaceIdentity === identity && entry.installed)
+      .map((entry) => entry.selector)
+  );
+  const unproven =
+    marketplaces.length !== 1 ||
+    marketplace === undefined ||
+    !marketplaceSourceIsRelated(marketplace, content.marketplace.source)
+      ? selectors[0]
+      : selectors.find((selector) => !catalogSelectors.has(selector));
+  return unproven === undefined
+    ? undefined
+    : providerIssue(
+        "PluginCollision",
+        `Cannot verify that Codex plugin ${unproven} belongs to the managed marketplace before refresh.`
+      );
+}
+
+/**
+ * Requires the last observation before a Codex marketplace refresh to prove each
+ * omitted selector seen either at preflight or at the refresh guard.
+ */
+export function codexMarketplaceRefreshOmittedPluginIssue(
+  content: SelectedContent,
+  preflight: NativeProviderInventory,
+  beforeRefresh: NativeProviderInventory
+): ProviderIssue | undefined {
+  if (beforeRefresh.provider !== "codex") return undefined;
+  return codexOmittedPluginOwnershipIssue(content, beforeRefresh, [
+    ...candidateOmittedSelectors(content, preflight),
+    ...candidateOmittedSelectors(content, beforeRefresh),
+  ]);
+}
+
 /** Selects omitted managed plugins only when marketplace provenance is exact. */
 export function exactManagedOmittedSelectors(
   content: SelectedContent,
@@ -919,19 +971,21 @@ function candidateOmittedSelectors(
   content: SelectedContent,
   inventory: NativeProviderInventory
 ): readonly string[] {
-  const desiredNames = new Set<string>(content.members.map((member) => member.pluginId));
+  const identity = content.marketplace.identity;
+  const desiredSelectors = new Set(
+    content.members.map((member) => providerPluginSelector(member, identity))
+  );
+  const observedSelectors = inventory.plugins
+    .filter((plugin) => plugin.marketplaceIdentity === identity)
+    .map((plugin) => plugin.selector);
+  const configuredSelectors =
+    inventory.pluginConfig?.marketplaceIdentity === identity
+      ? inventory.pluginConfig.selectors
+      : [];
   return Object.freeze(
-    [
-      ...new Set(
-        inventory.plugins
-          .filter(
-            (plugin) =>
-              plugin.marketplaceIdentity === content.marketplace.identity &&
-              !desiredNames.has(plugin.name)
-          )
-          .map((plugin) => plugin.selector)
-      ),
-    ].sort(compareText)
+    [...new Set([...observedSelectors, ...configuredSelectors])]
+      .filter((selector) => !desiredSelectors.has(selector))
+      .sort(compareText)
   );
 }
 
