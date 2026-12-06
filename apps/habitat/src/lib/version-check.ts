@@ -4,237 +4,114 @@ import { HabitatCommand } from "../command.js";
 import { writeJsonResult } from "./output.js";
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_TIMEOUT_MS = 10_000;
-const MAX_OUTPUT_BYTES = 64 * 1024;
+const VERSION_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
-const EXACT_SEMVER_PATTERN =
-  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+type InstalledPackage = Readonly<{ packageName: string; installed: string }>;
+type VersionReport = InstalledPackage &
+  (
+    | { status: "available"; latest: string; updateCommand: string }
+    | { status: "current" | "ahead"; latest: string }
+    | { status: "prerelease"; latest: null; latestTag: string }
+    | { status: "unavailable"; latest: null; reason: string }
+  );
 
-export type LatestVersionQueryResult =
-  | Readonly<{ ok: true; version: string }>
-  | Readonly<{ ok: false; reason: string }>;
-
-export type VersionCheckReport =
-  | Readonly<{
-      status: "available";
-      packageName: string;
-      installed: string;
-      latest: string;
-      updateCommand: string;
-    }>
-  | Readonly<{
-      status: "current";
-      packageName: string;
-      installed: string;
-      latest: string;
-    }>
-  | Readonly<{
-      status: "prerelease";
-      packageName: string;
-      installed: string;
-      latest: null;
-      latestTag: string;
-    }>
-  | Readonly<{
-      status: "offline";
-      packageName: string;
-      installed: string;
-      latest: null;
-      reason: string;
-    }>;
-
-export type CheckVersionOptions = Readonly<{
-  appRoot: string;
-  bunExecutable?: string;
-  env?: NodeJS.ProcessEnv;
-  installedVersion: string;
-  packageName: string;
-  queryLatest?: (input: {
-    readonly appRoot: string;
-    readonly packageName: string;
-  }) => Promise<LatestVersionQueryResult>;
-  timeoutMs?: number;
-}>;
-
-/** Returns the sole supported Bun global update command for packageName. */
-export function globalUpdateCommand(packageName: string): string {
-  return `bun add --global ${packageName}@latest`;
+function precedence(version: string): string | undefined {
+  const match = VERSION_PATTERN.exec(version);
+  if (
+    match?.[0] !== version ||
+    !match.slice(1, 4).every((part) => Number.isSafeInteger(Number(part))) ||
+    match[4]?.split(".").some((part) => /^0\d+$/u.test(part))
+  ) {
+    return undefined;
+  }
+  // Bun 1.3.14 includes build metadata in its ordering. SemVer precedence excludes it.
+  return version.replace(/\+.*/u, "");
 }
 
-/** Validates strict SemVer and returns its precedence portion without +build metadata. */
-export function semverPrecedence(version: string): string | undefined {
-  const trimmed = version.trim();
-  if (!EXACT_SEMVER_PATTERN.test(trimmed)) return undefined;
-  return trimmed.split("+", 1)[0];
+function unavailable(pkg: InstalledPackage, reason: string): VersionReport {
+  return { ...pkg, status: "unavailable", latest: null, reason };
 }
 
-/** Returns true only when candidate is a stable SemVer strictly newer than installed. */
-export function isNewerStableRelease(installed: string, candidate: string): boolean {
-  const currentBase = semverPrecedence(installed);
-  const candidateBase = semverPrecedence(candidate);
-  if (currentBase === undefined || candidateBase === undefined) return false;
-  if (candidateBase.includes("-")) return false;
-  return comparePrecedence(candidateBase, currentBase) > 0;
-}
-
-/** Queries the configured registry's `latest` dist-tag via Bun from appRoot. */
-export async function queryLatestVersionWithBun(input: {
-  readonly appRoot: string;
-  readonly bunExecutable?: string;
-  readonly env?: NodeJS.ProcessEnv;
-  readonly packageName: string;
-  readonly timeoutMs?: number;
-}): Promise<LatestVersionQueryResult> {
-  const executable = input.bunExecutable ?? (typeof Bun !== "undefined" ? process.execPath : "bun");
-  try {
-    const { stdout } = await execFileAsync(
-      executable,
-      ["info", `${input.packageName}@latest`, "version", "--json", "--no-cache"],
-      {
-        cwd: input.appRoot,
-        encoding: "utf8",
-        env: input.env ?? process.env,
-        maxBuffer: MAX_OUTPUT_BYTES,
-        timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      }
-    );
-    const parsed: unknown = JSON.parse(stdout.trim());
-    if (typeof parsed !== "string" || semverPrecedence(parsed) === undefined) {
-      return { ok: false, reason: "Registry returned an invalid version string." };
-    }
-    return { ok: true, version: parsed.trim() };
-  } catch (error) {
-    const detail =
-      error instanceof Error && "stderr" in error && typeof error.stderr === "string"
-        ? error.stderr.trim() || error.message
-        : error instanceof Error
-          ? error.message
-          : "Registry query failed.";
-    return { ok: false, reason: detail };
+/** Interprets Bun's JSON version projection against the installed package. */
+export function compareLatestVersion(pkg: InstalledPackage, latest: unknown): VersionReport {
+  const installed = precedence(pkg.installed);
+  if (installed === undefined) return unavailable(pkg, "The installed version is invalid.");
+  const published = typeof latest === "string" ? precedence(latest) : undefined;
+  if (typeof latest !== "string" || published === undefined) {
+    return unavailable(pkg, "The registry returned an invalid version.");
   }
-}
-
-/** Runs one deterministic, read-only version comparison against the registry's latest tag. */
-export async function checkInstalledVersion(
-  options: CheckVersionOptions
-): Promise<VersionCheckReport> {
-  const installed = options.installedVersion.trim();
-  const query = options.queryLatest ?? ((req) => queryLatestVersionWithBun({ ...options, ...req }));
-  const queried = await query({ appRoot: options.appRoot, packageName: options.packageName });
-  if (!queried.ok) {
-    return {
-      status: "offline",
-      packageName: options.packageName,
-      installed,
-      latest: null,
-      reason: queried.reason,
-    };
+  if (published.includes("-")) {
+    return { ...pkg, status: "prerelease", latest: null, latestTag: latest };
   }
 
-  const latestBase = semverPrecedence(queried.version);
-  if (latestBase === undefined) {
-    return {
-      status: "offline",
-      packageName: options.packageName,
-      installed,
-      latest: null,
-      reason: "Registry returned an invalid version string.",
-    };
-  }
-  if (latestBase.includes("-")) {
-    return {
-      status: "prerelease",
-      packageName: options.packageName,
-      installed,
-      latest: null,
-      latestTag: queried.version,
-    };
-  }
-  if (isNewerStableRelease(installed, queried.version)) {
-    return {
-      status: "available",
-      packageName: options.packageName,
-      installed,
-      latest: queried.version,
-      updateCommand: globalUpdateCommand(options.packageName),
-    };
-  }
+  const order = Bun.semver.order(installed, published);
+  if (order >= 0) return { ...pkg, status: order === 0 ? "current" : "ahead", latest };
   return {
-    status: "current",
-    packageName: options.packageName,
-    installed,
-    latest: queried.version,
+    ...pkg,
+    status: "available",
+    latest,
+    updateCommand: `bun add --global ${pkg.packageName}@latest`,
   };
 }
 
-/** Formats one deterministic human-readable version check report. */
-export function formatVersionCheckReport(report: VersionCheckReport): string {
-  switch (report.status) {
-    case "available":
-      return [
-        `Installed: ${report.packageName}@${report.installed}`,
-        `Latest stable: ${report.packageName}@${report.latest}`,
-        `Update available. To update, run: ${report.updateCommand}`,
-      ].join("\n");
-    case "current":
-      return [
-        `Installed: ${report.packageName}@${report.installed}`,
-        `Latest stable: ${report.packageName}@${report.latest}`,
-        "Habitat CLI is up to date.",
-      ].join("\n");
-    case "prerelease":
-      return [
-        `Installed: ${report.packageName}@${report.installed}`,
-        `Latest tag: ${report.packageName}@${report.latestTag} (prerelease; stable update offer skipped)`,
-      ].join("\n");
-    case "offline":
-      return [
-        `Installed: ${report.packageName}@${report.installed}`,
-        "Latest stable: unavailable (could not query the package registry)",
-      ].join("\n");
+async function checkVersion(pkg: InstalledPackage, appRoot: string): Promise<VersionReport> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(
+      process.execPath,
+      ["info", `${pkg.packageName}@latest`, "version", "--json", "--no-cache"],
+      { cwd: appRoot, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 }
+    ));
+  } catch {
+    return unavailable(pkg, "Could not query the package registry with Bun.");
+  }
+
+  try {
+    const latest: unknown = JSON.parse(stdout);
+    return compareLatestVersion(pkg, latest);
+  } catch {
+    return unavailable(pkg, "The registry returned invalid version information.");
   }
 }
 
-/** App-native Oclif command for explicit on-demand release checks without SDK startup. */
+function versionMessage(report: VersionReport): string {
+  const installed = `Installed: ${report.packageName}@${report.installed}`;
+  if (report.status === "unavailable") {
+    return `${installed}\nLatest stable: unavailable. ${report.reason}`;
+  }
+  if (report.status === "prerelease") {
+    return `${installed}\nLatest tag: ${report.packageName}@${report.latestTag} (prerelease)`;
+  }
+
+  const latest = `Latest stable: ${report.packageName}@${report.latest}`;
+  const message =
+    report.status === "available"
+      ? `Update available. To update, run: ${report.updateCommand}`
+      : report.status === "ahead"
+        ? "The installed Habitat CLI is newer than the latest stable release."
+        : "Habitat CLI is up to date.";
+  return [installed, latest, message].join("\n");
+}
+
+/** Checks the installed release through Bun without starting the managed Habitat runtime. */
 export class VersionCheckCommand extends HabitatCommand {
   static override id = "version:check";
   static override description = "Check whether a newer stable Habitat CLI release is available";
-  static override flags = {
-    ...HabitatCommand.baseFlags,
-  } as const;
+  static override flags = HabitatCommand.baseFlags;
 
-  async run(): Promise<VersionCheckReport> {
+  async run(): Promise<VersionReport> {
     const { flags } = await this.parse(VersionCheckCommand);
-    const report = await checkInstalledVersion({
-      appRoot: this.config.root,
-      installedVersion: this.config.version,
-      packageName: this.config.name,
-    });
-    if (flags.json || process.env.HABITAT_CONTENT_TYPE?.trim().toLowerCase() === "json") {
+    const report = await checkVersion(
+      { packageName: this.config.name, installed: this.config.version },
+      this.config.root
+    );
+    if (flags.json || this.config.scopedEnvVar("CONTENT_TYPE")?.trim().toLowerCase() === "json") {
       await writeJsonResult(report);
     } else {
-      this.log(formatVersionCheckReport(report));
+      this.log(versionMessage(report));
     }
-    if (report.status === "offline") {
-      this.exit(1);
-    }
+    if (report.status === "unavailable") this.exit(1);
     return report;
   }
-}
-
-function comparePrecedence(left: string, right: string): number {
-  if (typeof Bun !== "undefined" && typeof Bun.semver?.order === "function") {
-    return Bun.semver.order(left, right);
-  }
-  const [lCore, lPre] = left.split("-", 2);
-  const [rCore, rPre] = right.split("-", 2);
-  const lParts = (lCore ?? "").split(".").map(Number);
-  const rParts = (rCore ?? "").split(".").map(Number);
-  for (let index = 0; index < 3; index += 1) {
-    const diff = (lParts[index] ?? 0) - (rParts[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  if (lPre === undefined && rPre !== undefined) return 1;
-  if (lPre !== undefined && rPre === undefined) return -1;
-  return 0;
 }
