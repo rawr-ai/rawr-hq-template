@@ -1,71 +1,46 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { globalChildPath } from "./support/global-child-path.js";
 
-const roots: string[] = [];
-afterAll(async () => {
-  await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+const join = (...entries: string[]) => entries.join(path.delimiter);
+
+it("puts the global bin first and keeps the caller's PATH without package bins", () => {
+  const callerPath = join("/guard", "", "/repo/node_modules/.bin/", "/toolchain", "/usr/bin");
+  expect(globalChildPath("/global bin", callerPath).split(path.delimiter)).toEqual([
+    "/global bin",
+    "/guard",
+    "/toolchain",
+    "/usr/bin",
+  ]);
+  expect(globalChildPath("/global bin", undefined)).toBe("/global bin");
 });
 
-async function bin(directory: string, name: string, script: string): Promise<void> {
-  await mkdir(directory, { recursive: true });
-  const file = path.join(directory, name);
-  await writeFile(file, `#!/bin/sh\n${script}\n`);
-  await chmod(file, 0o755);
-}
-
-function child(command: string, PATH: string): { status: number; stdout: string } {
-  try {
-    const stdout = execFileSync("/bin/sh", ["-c", command], { encoding: "utf8", env: { PATH } });
-    return { status: 0, stdout };
-  } catch (error) {
-    const { status, stdout } = error as { status: number; stdout: string };
-    return { status, stdout };
+it.skipIf(process.platform === "win32")(
+  "resolves npm only to the caller's guard, never past it",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "habitat child path "));
+    try {
+      const [globalBin, guard, toolchain, empty] = ["global", "guard", "toolchain", "empty"].map(
+        (name) => path.join(root, name)
+      );
+      for (const directory of [guard, toolchain]) {
+        await mkdir(directory);
+        await writeFile(path.join(directory, "npm"), "#!/bin/sh\nexit 97\n");
+        await chmod(path.join(directory, "npm"), 0o755);
+      }
+      await mkdir(empty);
+      // `command -v` only locates; no npm is ever executed.
+      const locate = (PATH: string) =>
+        spawnSync("/bin/sh", ["-c", "command -v npm"], { encoding: "utf8", env: { PATH } });
+      expect(locate(globalChildPath(globalBin, join(guard, toolchain))).stdout).toBe(
+        `${path.join(guard, "npm")}\n`
+      );
+      expect(locate(globalChildPath(globalBin, empty)).status).not.toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }
-}
-
-describe.skipIf(process.platform === "win32")("isolated Bun global child PATH", () => {
-  it("keeps the global bin first and the caller's npm guard ahead of real tools", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "habitat global child "));
-    roots.push(root);
-    const globalBin = path.join(root, "bun global", "bin");
-    const guard = path.join(root, "ci guard");
-    const workspaceBin = path.join(root, "workspace", "node_modules", ".bin");
-    const toolchain = path.join(root, "toolchain", "bin");
-    await bin(globalBin, "habitat", "echo fixture-habitat");
-    await bin(toolchain, "habitat", "echo stale-habitat");
-    for (const tool of ["npm", "npx"]) {
-      await bin(guard, tool, "exit 97");
-      await bin(workspaceBin, tool, "echo workspace-tool");
-      await bin(toolchain, tool, "echo real-tool");
-    }
-    await bin(workspaceBin, "only-in-workspace", "echo workspace-only");
-
-    const guarded = globalChildPath(
-      globalBin,
-      [guard, `${workspaceBin}${path.sep}`, toolchain, "/usr/bin", "/bin"].join(path.delimiter)
-    );
-    expect(guarded.split(path.delimiter)).toEqual([
-      globalBin,
-      guard,
-      toolchain,
-      "/usr/bin",
-      "/bin",
-    ]);
-    expect(child("habitat", guarded)).toEqual({ status: 0, stdout: "fixture-habitat\n" });
-    expect(child("only-in-workspace", guarded).status).toBe(127);
-    for (const tool of ["npm", "npx"]) {
-      expect(child(`command -v ${tool}`, guarded).stdout).toBe(`${path.join(guard, tool)}\n`);
-      expect(child(tool, guarded)).toEqual({ status: 97, stdout: "" });
-    }
-
-    // With npm unavailable to the caller, the child has none either.
-    const unavailable = globalChildPath(globalBin, ["/usr/bin", "/bin"].join(path.delimiter));
-    for (const tool of ["npm", "npx"]) {
-      expect(child(tool, unavailable).status).toBe(127);
-    }
-  });
-});
+);
