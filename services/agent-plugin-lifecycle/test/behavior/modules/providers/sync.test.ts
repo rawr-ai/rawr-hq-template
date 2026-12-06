@@ -2,6 +2,7 @@ import type {
   ContentWorkspaceFailure,
   ContentWorkspaceResource,
 } from "@habitat-ai/resource-content-workspace";
+import { MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES } from "@habitat-ai/resource-native-agent-provider";
 import { observePluginRuntime } from "@habitat-ai/resource-native-agent-provider/plugin-runtime";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
 import { Effect } from "effect";
@@ -1535,6 +1536,64 @@ describe("provider sync", () => {
   });
 
   it.each([
+    { marketplace: "exact", classification: "Planned" },
+    { marketplace: "unrelated", classification: "Blocked" },
+  ] as const)("keeps missing catalog selectors alongside a readable sibling in a $classification preview", async ({
+    marketplace,
+    classification,
+  }) => {
+    const content = selectedContent();
+    const target = channelRequest.targets[0];
+    const selectors = Array.from(
+      { length: MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES },
+      (_, index) => `missing-${String(index).padStart(4, "0")}@imported`
+    );
+    const sources = { selectors, additionalCount: 1 };
+    const cacheRoot = "/tmp/codex-home/plugins/cache/imported/cognition";
+    const readableSource = {
+      selector: "cognition@imported",
+      cacheRoot,
+      sourceRoot: `${cacheRoot}/1.0.0`,
+      registration: "unknown" as const,
+    };
+
+    for (const observed of [sources, undefined]) {
+      const session = fakeNativeSession({ target, content, marketplace });
+      session.setCodexRuntimeInventory({
+        localMarketplaceCatalogCacheOverlaps: [readableSource],
+        ...(observed === undefined ? {} : { codexMissingLocalCatalogSources: observed }),
+      });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+      const result = await client.providers.sync(
+        { ...channelRequest, dryRun: true },
+        testInvocation
+      );
+
+      expect(result.classification).toBe(classification);
+      const facts = result.targets[0]?.facts.filter(
+        (fact) => fact.kind === "codex-local-catalog-sources-missing"
+      );
+      expect(facts).toEqual(
+        observed === undefined
+          ? []
+          : [expect.objectContaining({ kind: "codex-local-catalog-sources-missing", sources })]
+      );
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: "CatalogSourceRemovalRisk",
+          catalogSourceRemovalRisk: expect.objectContaining({
+            selector: readableSource.selector,
+            observedRegistration: "CatalogSourceRetained",
+          }),
+        })
+      );
+      expect(result.targets[0]?.operations).toEqual([]);
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  });
+
+  it.each([
     {
       override: { names: ["cognition:cognition"], hasPaths: false },
       detail: "rule targets this skill name",
@@ -1660,7 +1719,7 @@ describe("provider sync", () => {
     expect(session.mutationCalls()).toEqual([]);
   });
 
-  it("preserves bounded structured runtime visibility and hard failures past the issue cap", async () => {
+  it("preserves both bounded visibility facts and hard failures past the issue cap", async () => {
     const target = channelRequest.targets[0];
     const endpoint = "http://127.0.0.1:8096/mcp";
     const content = selectedContentWithHostMcp(["example"], {
@@ -1685,6 +1744,8 @@ describe("provider sync", () => {
         { name: "example", transport: "http", url: "http://127.0.0.1:8097/mcp", enabled: true },
       ],
     });
+    const sources = { selectors: ["missing@imported"], additionalCount: 0 };
+    session.setCodexRuntimeInventory({ codexMissingLocalCatalogSources: sources });
     for (let index = 0; index < 270; index++) {
       session.setForeignPlugin(`foreign-${String(index).padStart(3, "0")}`, "external", true, {
         enabled: true,
@@ -1716,6 +1777,9 @@ describe("provider sync", () => {
     if (scope?.kind !== "runtime-visibility") throw new Error("Missing runtime visibility fact");
     expect(scope.selectors).toHaveLength(256);
     expect(scope.selectors[0]).toBe("foreign-000@external");
+    expect(result.targets[0]?.facts).toContainEqual(
+      expect.objectContaining({ kind: "codex-local-catalog-sources-missing", sources })
+    );
     expect(session.mutationCalls()).toEqual([]);
   });
 

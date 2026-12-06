@@ -205,6 +205,8 @@ export const NativeProviderSessionInputSchema = Type.Readonly(
 export const MAX_NATIVE_PROVIDER_MARKETPLACES = 1_024;
 /** Caps plugin inventory accepted from one native provider command. */
 export const MAX_NATIVE_PROVIDER_PLUGINS = 4_096;
+/** Caps the reported selectors for observed missing Codex local catalog sources. */
+export const MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES = 512;
 /** Caps user-scope MCP server inventory accepted from one native provider observation. */
 export const MAX_NATIVE_PROVIDER_MCP_SERVERS = 1_024;
 
@@ -452,6 +454,33 @@ const CodexLocalCatalogCacheOverlapSchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
+/** Names still-declared cache-backed sources observed missing in Codex local catalogs. */
+export const CodexMissingLocalCatalogSourcesSchema = Refine(
+  ReadonlyObject(
+    Type.Object({
+      selectors: ReadonlyObject(
+        Type.Array(ObservedPluginSelectorSchema, {
+          minItems: 1,
+          maxItems: MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
+        })
+      ),
+      additionalCount: Type.Integer({
+        minimum: 0,
+        maximum: MAX_NATIVE_PROVIDER_PLUGINS - MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
+        description: "Additional observed missing sources beyond the returned selectors.",
+      }),
+    }),
+    { additionalProperties: false }
+  ),
+  ({ selectors, additionalCount }) =>
+    selectors.length >= 1 &&
+    selectors.length <= MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES &&
+    isCanonicalDistinctOrder(selectors) &&
+    (additionalCount === 0 || selectors.length === MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES),
+  () =>
+    `Expected 1 to ${MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES} distinct ordered selectors with omissions counted only at the limit`
+);
+
 const CodexLocalCatalogGapSchema = ReadonlyObject(
   Type.Object({
     marketplaceIdentity: MarketplaceIdentitySchema,
@@ -592,6 +621,7 @@ export const NativeProviderInventorySchema = Refine(
             }
           )
         ),
+        codexMissingLocalCatalogSources: Type.Optional(CodexMissingLocalCatalogSourcesSchema),
         codexLocalCatalogGaps: Type.Optional(
           ReadonlyObject(
             Type.Array(CodexLocalCatalogGapSchema, {
@@ -668,6 +698,7 @@ export const NativeProviderInventorySchema = Refine(
       pluginConfig,
       localMarketplaceCatalogCacheOverlaps,
       codexLocalCatalogGaps,
+      codexMissingLocalCatalogSources,
       codexSkillOverrides,
       antigravityHomeState,
     } = inventory;
@@ -685,6 +716,7 @@ export const NativeProviderInventorySchema = Refine(
           isCanonicalDistinctOrder(
             localMarketplaceCatalogCacheOverlaps.map((source) => source.selector)
           ))) &&
+      (codexMissingLocalCatalogSources === undefined || inventory.provider === "codex") &&
       (codexLocalCatalogGaps === undefined ||
         (inventory.provider === "codex" &&
           isCanonicalDistinctOrder(

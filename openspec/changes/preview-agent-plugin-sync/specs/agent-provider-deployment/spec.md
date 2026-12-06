@@ -117,3 +117,27 @@ ownership.
   inventory does not report that qualified selector
 - **THEN** preview reports the retained source and limits of registration
   evidence without claiming completed retirement
+
+### Requirement: Preview names missing Codex catalog sources
+
+Sync preview MUST report a `codex-local-catalog-sources-missing` verification
+fact when a readable local Codex catalog still declares a cache-backed source
+directory that the adapter observes missing. The fact MUST list up to 512
+distinct, sorted `name@marketplace` selectors with their exact spelling.
+`additionalCount` MUST count the observed missing sources omitted after the
+list reaches 512. The fact MUST remain available independently of the issue
+cap.
+
+Catalog observation gaps cover whole catalogs that are missing, unreadable,
+or malformed, and reads that hit catalog or source inspection limits. The
+named fact and its count include only individually observed missing source
+directories. The named fact belongs to sync dry-run output.
+
+#### Scenario: A readable catalog declares both a missing and a readable source
+
+- **WHEN** one cache-backed source directory is missing and another remains
+  readable
+- **THEN** preview names the missing source by its qualified selector and
+  retains the readable sibling's evidence
+- **AND** a later preview drops the selector when the catalog no longer
+  declares that row or the source directory resolves
