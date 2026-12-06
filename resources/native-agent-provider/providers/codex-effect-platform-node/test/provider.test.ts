@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
+import { MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES } from "@habitat-ai/resource-native-agent-provider";
 import { ByteSize, Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
@@ -1392,6 +1393,101 @@ describe("codex-effect-platform-node", () => {
     );
     expect(malformed.codexLocalCatalogGaps).toEqual([
       { marketplaceIdentity: "legacy-hq", reason: "MalformedCatalog" },
+    ]);
+  });
+
+  it("names bounded missing local catalog sources while retaining readable siblings", async () => {
+    const fixture = await makeFixture();
+    const marketplace = "legacy-hq";
+    const manifestRoot = path.join(fixture.home, ".agents", "plugins");
+    const manifest = path.join(manifestRoot, "marketplace.json");
+    const sourceRelative = (name: string) => `plugins/cache/${marketplace}/${name}/0.9.0`;
+    const writeCatalog = (names: readonly string[]) =>
+      writeFile(
+        manifest,
+        JSON.stringify({
+          name: marketplace,
+          plugins: names.map((name) => ({
+            name,
+            source: { source: "local", path: `./${sourceRelative(name)}` },
+          })),
+        })
+      );
+    const readable = "available";
+    const restored = "RestoredPlugin";
+    const unusable = "unusable";
+    const missingNames = [
+      restored,
+      ...Array.from(
+        { length: MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES },
+        (_, index) => `missing-${String(index).padStart(4, "0")}`
+      ),
+    ];
+    const readableRoot = path.join(fixture.home, sourceRelative(readable));
+    const unusablePath = path.join(fixture.home, sourceRelative(unusable));
+    await mkdir(manifestRoot, { recursive: true });
+    await mkdir(readableRoot, { recursive: true });
+    await mkdir(path.dirname(unusablePath), { recursive: true });
+    await writeFile(unusablePath, "A local source must be a directory");
+    await writeCatalog([readable, unusable, ...[...missingNames].reverse()]);
+    await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+      marketplaces: [
+        {
+          name: marketplace,
+          root: fixture.home,
+          marketplaceSource: { sourceType: "local", source: fixture.home },
+        },
+      ],
+    });
+    await writeProviderJson(fixture.home, "codex-plugins.json", { installed: [] });
+    const session = await acquire(fixture);
+    const observe = () =>
+      Effect.runPromise(
+        session.inventory({ observeMcpServers: false, observeRuntimeCapabilities: true })
+      );
+
+    const catalog = await observe();
+    expect(catalog.codexMissingLocalCatalogSources).toEqual({
+      selectors: missingNames
+        .slice(0, MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES)
+        .map((name) => `${name}@${marketplace}`),
+      additionalCount: 1,
+    });
+    const readableSource = {
+      selector: `${readable}@${marketplace}`,
+      cacheRoot: path.dirname(readableRoot),
+      sourceRoot: readableRoot,
+      registration: "unknown",
+    };
+    expect(catalog.localMarketplaceCatalogCacheOverlaps).toEqual([readableSource]);
+
+    await writeCatalog([readable, restored, unusable]);
+    const removedRows = await observe();
+    expect(removedRows.codexMissingLocalCatalogSources).toEqual({
+      selectors: [`${restored}@${marketplace}`],
+      additionalCount: 0,
+    });
+    await mkdir(path.join(fixture.home, sourceRelative(restored)), { recursive: true });
+    const resolvedSource = await observe();
+    expect(resolvedSource.codexMissingLocalCatalogSources).toBeUndefined();
+    expect(resolvedSource.localMarketplaceCatalogCacheOverlaps).toContainEqual(readableSource);
+    expect(resolvedSource.codexLocalCatalogGaps).toEqual([
+      { marketplaceIdentity: marketplace, reason: "SourceUnavailable" },
+    ]);
+
+    await rm(manifest);
+    const missingCatalog = await observe();
+    expect(missingCatalog.codexMissingLocalCatalogSources).toBeUndefined();
+    expect(missingCatalog.codexLocalCatalogGaps).toEqual([
+      { marketplaceIdentity: marketplace, reason: "MissingCatalog" },
+    ]);
+    const aliasedManifest = path.join(manifestRoot, "other.json");
+    await writeFile(aliasedManifest, "{}");
+    await symlink(aliasedManifest, manifest);
+    const unreadableCatalog = await observe();
+    expect(unreadableCatalog.codexMissingLocalCatalogSources).toBeUndefined();
+    expect(unreadableCatalog.codexLocalCatalogGaps).toEqual([
+      { marketplaceIdentity: marketplace, reason: "UnreadableCatalog" },
     ]);
   });
 

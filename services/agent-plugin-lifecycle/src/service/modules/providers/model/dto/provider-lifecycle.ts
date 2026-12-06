@@ -1,4 +1,5 @@
 import {
+  CodexMissingLocalCatalogSourcesSchema,
   MAX_NATIVE_PROVIDER_MCP_SERVERS,
   MAX_NATIVE_PROVIDER_PLUGINS,
   NativeAgentProviderIdSchema,
@@ -352,6 +353,15 @@ export const VerificationFactSchema = Type.Union([
       reason: AntigravityOmittedMcpServerReasonSchema,
       subject: Type.String({ minLength: 1, maxLength: 2_048 }),
       detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("codex-local-catalog-sources-missing"),
+      subject: Type.String({ minLength: 1, maxLength: 2_048 }),
+      detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+      sources: CodexMissingLocalCatalogSourcesSchema,
     }),
     { additionalProperties: false }
   ),

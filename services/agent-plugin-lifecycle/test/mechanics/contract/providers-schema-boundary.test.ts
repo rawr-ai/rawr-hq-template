@@ -1,3 +1,4 @@
+import { MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES } from "@habitat-ai/resource-native-agent-provider";
 import { getProcedureMetadata } from "@habitat-ai/sdk/service";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import type { InferRouterContractInputs, InferRouterContractOutputs } from "@orpc/contract";
@@ -17,6 +18,7 @@ import {
   ProviderTestRequestSchema,
   ProviderTestResultSchema,
   SelectedContentObservationSchema,
+  VerificationFactSchema,
 } from "../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
   collectTargetIssues,
@@ -307,6 +309,45 @@ describe("provider public schema boundary", () => {
         targets: applied.targets.map((target) => ({ ...target, plannedSteps: [] })),
       })
     ).toBe(false);
+  });
+
+  describe("missing Codex local catalog source facts", () => {
+    const first = "entry-0000@imported";
+    const second = "entry-0001@imported";
+    const full = Array.from(
+      { length: MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES },
+      (_, index) => `entry-${String(index).padStart(4, "0")}@imported`
+    );
+
+    it.each([
+      { name: "minimum list", selectors: [first], additionalCount: 0, valid: true },
+      { name: "maximum list", selectors: full, additionalCount: 0, valid: true },
+      { name: "maximum list with omitted rows", selectors: full, additionalCount: 1, valid: true },
+      { name: "empty list", selectors: [], additionalCount: 0, valid: false },
+      {
+        name: "oversized list",
+        selectors: [...full, "entry-9999@imported"],
+        additionalCount: 0,
+        valid: false,
+      },
+      { name: "unsorted selectors", selectors: [second, first], additionalCount: 0, valid: false },
+      { name: "duplicate selectors", selectors: [first, first], additionalCount: 0, valid: false },
+      {
+        name: "omitted rows before the limit",
+        selectors: [first],
+        additionalCount: 1,
+        valid: false,
+      },
+    ])("validates $name", ({ selectors, additionalCount, valid }) => {
+      expect(
+        Value.Check(VerificationFactSchema, {
+          kind: "codex-local-catalog-sources-missing",
+          subject: "Codex local marketplace catalogs",
+          detail: "These catalog entries still declare local sources that could not be found.",
+          sources: { selectors, additionalCount },
+        })
+      ).toBe(valid);
+    });
   });
 
   it("validates the disposable-test result and rejects surplus public fields", async () => {

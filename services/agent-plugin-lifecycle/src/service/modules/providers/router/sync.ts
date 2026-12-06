@@ -30,14 +30,15 @@ import {
 } from "../../../model/policy/current-main-selection";
 import { deriveReleaseSelection } from "../../../model/policy/release-derivation";
 import { MAX_RELEASE_SET_PAYLOAD_BYTES } from "../../../model/policy/release-payload-accounting";
-import type {
-  ConfirmedNativeOperation,
-  ProviderAppliedSyncResult,
-  ProviderIssue,
-  ProviderMutationTargetResult,
-  ProviderSyncPreviewTarget,
-  ProviderTarget,
-  VerificationFact,
+import {
+  type ConfirmedNativeOperation,
+  MAX_PROVIDER_FACTS,
+  type ProviderAppliedSyncResult,
+  type ProviderIssue,
+  type ProviderMutationTargetResult,
+  type ProviderSyncPreviewTarget,
+  type ProviderTarget,
+  type VerificationFact,
 } from "../model/dto/provider-lifecycle";
 import type { SelectedContent } from "../model/dto/selected-content";
 import { hasCanonicalProviderHomes } from "../model/policy/disposable-root";
@@ -227,7 +228,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
               : assessNativePluginFiles(plan, attempt.success)
         );
       }
-      return assessNativeTarget(
+      const assessment = assessNativeTarget(
         content,
         target,
         capabilities,
@@ -236,6 +237,21 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         nativePolicy,
         mutationIntent
       );
+      const sources = dryRun ? inventory.codexMissingLocalCatalogSources : undefined;
+      if (sources === undefined) return assessment;
+      const missingSources: VerificationFact = Object.freeze({
+        kind: "codex-local-catalog-sources-missing",
+        subject: "Codex local marketplace catalogs",
+        detail: "These catalog entries still declare local sources that could not be found.",
+        sources,
+      });
+      return Object.freeze({
+        ...assessment,
+        facts: Object.freeze([
+          missingSources,
+          ...assessment.facts.slice(0, MAX_PROVIDER_FACTS - 1),
+        ]),
+      });
     });
 
   /**

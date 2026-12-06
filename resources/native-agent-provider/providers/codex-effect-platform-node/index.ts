@@ -15,12 +15,13 @@ import type {
   NativeProviderSessionInput,
 } from "@habitat-ai/resource-native-agent-provider";
 import {
+  MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
   MAX_NATIVE_PROVIDER_PLUGINS,
   NativeProviderInventorySchema,
   NativeProviderMarketplaceObservationSchema,
   NativeProviderPluginObservationSchema,
 } from "@habitat-ai/resource-native-agent-provider";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import {
@@ -408,6 +409,9 @@ type CatalogCacheSource = NonNullable<
   NativeProviderInventory["localMarketplaceCatalogCacheOverlaps"]
 >[number];
 type CatalogGap = NonNullable<NativeProviderInventory["codexLocalCatalogGaps"]>[number];
+type MissingCatalogSources = NonNullable<
+  NativeProviderInventory["codexMissingLocalCatalogSources"]
+>;
 type CatalogRead = Readonly<{
   sources?: ReadonlyMap<string, string>;
   gap?: CatalogGap["reason"];
@@ -416,6 +420,7 @@ type RuntimeInventory = Readonly<{
   plugins: readonly NativeProviderPluginObservation[];
   localMarketplaceCatalogCacheOverlaps: readonly CatalogCacheSource[];
   codexLocalCatalogGaps: readonly CatalogGap[];
+  codexMissingLocalCatalogSources?: MissingCatalogSources;
 }>;
 
 function observeCodexPluginRuntime(
@@ -468,6 +473,9 @@ function observeCodexPluginRuntime(
         catalog.sources.filter(({ selector }) => !installedSelectors.has(selector))
       ),
       codexLocalCatalogGaps: catalog.gaps,
+      ...(catalog.missingSources === undefined
+        ? {}
+        : { codexMissingLocalCatalogSources: catalog.missingSources }),
     });
   });
 }
@@ -476,11 +484,16 @@ function observeCodexCatalogCacheSources(
   kernel: EffectPlatformNodeProviderKernel,
   localRoots: ReadonlyMap<string, string>
 ): Effect.Effect<
-  Readonly<{ sources: readonly CatalogCacheSource[]; gaps: readonly CatalogGap[] }>
+  Readonly<{
+    sources: readonly CatalogCacheSource[];
+    gaps: readonly CatalogGap[];
+    missingSources?: MissingCatalogSources;
+  }>
 > {
   return Effect.gen(function* () {
     const sources: CatalogCacheSource[] = [];
     const gaps: CatalogGap[] = [];
+    const missingSelectors: string[] = [];
     let catalogsRead = 0;
     let remaining = MAX_NATIVE_PROVIDER_PLUGINS;
     for (const [marketplaceIdentity, root] of localRoots) {
@@ -507,21 +520,23 @@ function observeCodexCatalogCacheSources(
           break;
         }
         remaining -= 1;
-        const sourceRoot = yield* kernel
-          .requireLocalDirectory("inventory", source)
-          .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (sourceRoot === null) {
+        const selector = `${name}@${marketplaceIdentity}`;
+        const sourceDirectory = yield* Effect.result(
+          kernel.requireLocalDirectory("inventory", source)
+        );
+        if (Result.isFailure(sourceDirectory)) {
           reasons.add("SourceUnavailable");
-        } else {
-          sources.push(
-            Object.freeze({
-              selector: `${name}@${marketplaceIdentity}`,
-              cacheRoot,
-              sourceRoot,
-              registration: "unknown",
-            })
-          );
+          if (sourceDirectory.failure.reason === "Missing") missingSelectors.push(selector);
+          continue;
         }
+        sources.push(
+          Object.freeze({
+            selector,
+            cacheRoot,
+            sourceRoot: sourceDirectory.success,
+            registration: "unknown",
+          })
+        );
       }
       for (const reason of [...reasons].sort()) gaps.push({ marketplaceIdentity, reason });
     }
@@ -530,6 +545,19 @@ function observeCodexCatalogCacheSources(
         sources.sort((left, right) => compareText(left.selector, right.selector))
       ),
       gaps: Object.freeze(gaps),
+      ...(missingSelectors.length === 0
+        ? {}
+        : {
+            missingSources: Object.freeze({
+              selectors: Object.freeze(
+                missingSelectors.sort(compareText).slice(0, MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES)
+              ),
+              additionalCount: Math.max(
+                0,
+                missingSelectors.length - MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES
+              ),
+            }),
+          }),
     });
   });
 }

@@ -1697,7 +1697,9 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   setCodexRuntimeInventory(
     options: Pick<
       NativeProviderInventory,
-      "codexSkillOverrides" | "localMarketplaceCatalogCacheOverlaps"
+      | "codexSkillOverrides"
+      | "localMarketplaceCatalogCacheOverlaps"
+      | "codexMissingLocalCatalogSources"
     >
   ): void {
     this.inventoryValue = { ...this.inventoryValue, ...options };
