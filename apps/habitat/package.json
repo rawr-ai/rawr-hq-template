@@ -135,6 +135,13 @@
         "dependsOn": [
           "build",
           "manifest"
+        ],
+        "inputs": [
+          "default",
+          "^default",
+          "typescriptRuntime",
+          "{workspaceRoot}/vitest.config.ts",
+          "{workspaceRoot}/scripts/dev/publish-habitat-release.sh"
         ]
       },
       "check:test": {

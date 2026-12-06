@@ -307,6 +307,8 @@ jobs:
       - name: Install locked dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
+      # Existing published acceptance uses read-only `npm view` (Nx migration lookup) and remote
+      # `npm pack` archive retrieval against npm; Bun installs and produces all Habitat archives.
       - name: Verify the published SDK and CLI from npm
         shell: bash
         env:

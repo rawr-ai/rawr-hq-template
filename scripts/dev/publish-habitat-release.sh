@@ -162,13 +162,13 @@ verify_published_product() {
   local pkg_name="$1" version="$2" commit="$3" tgz_path="$4" exp_sri="$5" exp_hex="$6" allow_retry="$7"
   local unscoped="${pkg_name#@habitat-ai/}"
   local encoded="%40habitat-ai%2F${unscoped}"
-  local bun_packument_path="@habitat-ai%2f${unscoped}"
+  local packument_path="@habitat-ai%2f${unscoped}"
   local purl="pkg:npm/%40habitat-ai/${unscoped}@${version}"
   local ref="refs/tags/habitat-cli-v${version}"
   local step_dir
   step_dir="$(mktemp -d "${WORK_DIR}/verify.XXXXXX")" || return 1
 
-  local ver_status pack_status tar_status att_status
+  local ver_status tar_status att_status
   ver_status="$(curl -sS --max-time 30 -o "${step_dir}/ver.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${encoded}/${version}")" || ver_status="000"
   if [[ "${ver_status}" == "000" || "${ver_status}" == "404" || "${ver_status}" == "429" || "${ver_status}" =~ ^5 ]]; then
     [[ "${allow_retry}" == "1" ]] && return 2
@@ -206,35 +206,46 @@ verify_published_product() {
     return 1
   fi
 
-  pack_status="$(curl -sS --max-time 30 -o "${step_dir}/pack.json" -w '%{http_code}' -H "Accept: ${BUN_PACKUMENT_ACCEPT}" "${REGISTRY}/${bun_packument_path}")" || pack_status="000"
-  if [[ "${pack_status}" == "000" || "${pack_status}" == "404" || "${pack_status}" == "429" || "${pack_status}" =~ ^5 ]]; then
-    [[ "${allow_retry}" == "1" ]] && return 2
-    printf '%s@%s: packument returned HTTP %s.\n' "${pkg_name}" "${version}" "${pack_status}" >&2
-    return 1
-  fi
-  if [[ "${pack_status}" != "200" ]]; then
-    printf '%s@%s: unexpected packument HTTP %s.\n' "${pkg_name}" "${version}" "${pack_status}" >&2
-    return 1
-  fi
-  if ! jq -e --arg name "${pkg_name}" --arg ver "${version}" '.name == $name and (.versions | type == "object" and has($ver))' "${step_dir}/pack.json" >/dev/null 2>&1; then
-    [[ "${allow_retry}" == "1" ]] && return 2
-    printf '%s@%s: version absent from abbreviated packument.\n' "${pkg_name}" "${version}" >&2
-    return 1
-  fi
-  if ! jq --arg ver "${version}" '.versions[$ver]' "${step_dir}/pack.json" > "${step_dir}/pack-ver.json"; then
-    return 1
-  fi
-  if ! check_pkg_metadata "${pkg_name}" "${version}" "1" "${step_dir}/pack-ver.json"; then
-    printf '%s@%s: abbreviated packument metadata/bin mismatch.\n' "${pkg_name}" "${version}" >&2
-    return 1
-  fi
-  local pack_sri pack_tarball_url
-  pack_sri="$(jq -r '.dist.integrity // ""' "${step_dir}/pack-ver.json")" || return 1
-  pack_tarball_url="$(jq -r '.dist.tarball // ""' "${step_dir}/pack-ver.json")" || return 1
-  if [[ "${pack_sri}" != "${exp_sri}" || "${pack_tarball_url}" != "${tarball_url}" ]]; then
-    printf '%s@%s: abbreviated packument dist.integrity or dist.tarball mismatch.\n' "${pkg_name}" "${version}" >&2
-    return 1
-  fi
+  local pack_kind pack_accept pack_label pack_file pack_ver_file pack_status pack_sri pack_tarball_url
+  for pack_kind in abbreviated full; do
+    if [[ "${pack_kind}" == "abbreviated" ]]; then
+      pack_accept="${BUN_PACKUMENT_ACCEPT}"
+      pack_label="abbreviated packument"
+    else
+      pack_accept="application/json"
+      pack_label="full packument"
+    fi
+    pack_file="${step_dir}/pack-${pack_kind}.json"
+    pack_ver_file="${step_dir}/pack-${pack_kind}-ver.json"
+    pack_status="$(curl -sS --max-time 30 -o "${pack_file}" -w '%{http_code}' -H "Accept: ${pack_accept}" "${REGISTRY}/${packument_path}")" || pack_status="000"
+    if [[ "${pack_status}" == "000" || "${pack_status}" == "404" || "${pack_status}" == "429" || "${pack_status}" =~ ^5 ]]; then
+      [[ "${allow_retry}" == "1" ]] && return 2
+      printf '%s@%s: %s returned HTTP %s.\n' "${pkg_name}" "${version}" "${pack_label}" "${pack_status}" >&2
+      return 1
+    fi
+    if [[ "${pack_status}" != "200" ]]; then
+      printf '%s@%s: unexpected %s HTTP %s.\n' "${pkg_name}" "${version}" "${pack_label}" "${pack_status}" >&2
+      return 1
+    fi
+    if ! jq -e --arg name "${pkg_name}" --arg ver "${version}" '.name == $name and (.versions | type == "object" and has($ver))' "${pack_file}" >/dev/null 2>&1; then
+      [[ "${allow_retry}" == "1" ]] && return 2
+      printf '%s@%s: version absent from %s.\n' "${pkg_name}" "${version}" "${pack_label}" >&2
+      return 1
+    fi
+    if ! jq --arg ver "${version}" '.versions[$ver]' "${pack_file}" > "${pack_ver_file}"; then
+      return 1
+    fi
+    if ! check_pkg_metadata "${pkg_name}" "${version}" "1" "${pack_ver_file}"; then
+      printf '%s@%s: %s metadata/bin mismatch.\n' "${pkg_name}" "${version}" "${pack_label}" >&2
+      return 1
+    fi
+    pack_sri="$(jq -r '.dist.integrity // ""' "${pack_ver_file}")" || return 1
+    pack_tarball_url="$(jq -r '.dist.tarball // ""' "${pack_ver_file}")" || return 1
+    if [[ "${pack_sri}" != "${exp_sri}" || "${pack_tarball_url}" != "${tarball_url}" ]]; then
+      printf '%s@%s: %s dist.integrity or dist.tarball mismatch.\n' "${pkg_name}" "${version}" "${pack_label}" >&2
+      return 1
+    fi
+  done
 
   tar_status="$(curl -sS --max-time 60 -o "${step_dir}/downloaded.tgz" -w '%{http_code}' "${tarball_url}")" || tar_status="000"
   if [[ "${tar_status}" == "000" || "${tar_status}" == "404" || "${tar_status}" == "429" || "${tar_status}" =~ ^5 ]]; then
@@ -306,13 +317,14 @@ probe_pre_publish_state() {
   local pkg_name="$1" version="$2" commit="$3" tgz_path="$4" exp_sri="$5" exp_hex="$6"
   local unscoped="${pkg_name#@habitat-ai/}"
   local encoded="%40habitat-ai%2F${unscoped}"
+  local packument_path="@habitat-ai%2f${unscoped}"
   local step_dir
   step_dir="$(mktemp -d "${WORK_DIR}/probe.XXXXXX")" || return 1
 
   local ver_status pack_status
   ver_status="$(curl -sS --max-time 30 -o "${step_dir}/ver.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${encoded}/${version}")" || ver_status="000"
   if [[ "${ver_status}" == "404" ]]; then
-    pack_status="$(curl -sS --max-time 30 -o "${step_dir}/pack.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${encoded}")" || pack_status="000"
+    pack_status="$(curl -sS --max-time 30 -o "${step_dir}/pack.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${packument_path}")" || pack_status="000"
     if [[ "${pack_status}" == "200" ]] && jq -e --arg name "${pkg_name}" --arg ver "${version}" '.name == $name and (.versions | type == "object" and (has($ver) | not))' "${step_dir}/pack.json" >/dev/null 2>&1; then
       printf 'absent\n'
       return 0
