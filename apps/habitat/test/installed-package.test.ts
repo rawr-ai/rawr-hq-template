@@ -1797,14 +1797,11 @@ describe("installed Habitat products", () => {
         publishedRegistryVersion === undefined
           ? "@habitat-ai/cli@latest"
           : `@habitat-ai/cli@${installVersion}`;
-      const archives = products.map(({ name, version, filename }) => ({
-        name,
-        filename,
-        packumentPath: `/${name}`,
-        tarballPath: `/${name}/-/${path.posix.basename(name)}-${version}.tgz`,
-      }));
       const candidateRoutes = new Set(
-        archives.flatMap(({ packumentPath, tarballPath }) => [packumentPath, tarballPath])
+        products.flatMap(({ name, version }) => [
+          `/${name}`,
+          `/${name}/-/${path.posix.basename(name)}-${version}.tgz`,
+        ])
       );
       const observedRoutes = new Set<string>();
       const recordInstallRequest = (request: {
@@ -1830,6 +1827,9 @@ describe("installed Habitat products", () => {
         });
         if (installed.exitCode !== 0)
           throw new Error(`Bun exited with code ${installed.exitCode}.`);
+        console.info(
+          `Isolated Bun global install (${installSpecifier}) closed after ${Math.round(performance.now() - installStartedAt)}ms (exit ${installed.exitCode}).`
+        );
       } catch (cause) {
         const elapsedMs = Math.round(performance.now() - installStartedAt);
         const stdout = installOutput?.stdout ?? "";
@@ -1874,6 +1874,13 @@ describe("installed Habitat products", () => {
         version: installVersion,
       });
 
+      await assertCandidateLockfile(globalProject);
+      if (publishedRegistryVersion === undefined) {
+        expect(await readFile(path.join(sdkRoot, "habitat-pack.json"))).toEqual(
+          await readFile(path.join(workspaceRoot, "packages/core/sdk/habitat-pack.json"))
+        );
+      }
+
       const registryAddress = localRegistry?.address();
       const candidateRegistryUrl =
         registryAddress !== undefined &&
@@ -1881,27 +1888,6 @@ describe("installed Habitat products", () => {
         typeof registryAddress !== "string"
           ? `http://127.0.0.1:${registryAddress.port}`
           : undefined;
-      if (publishedRegistryVersion === undefined) {
-        if (candidateRegistryUrl === undefined) {
-          throw new Error("Expected active loopback candidate registry for global Bun acceptance.");
-        }
-        // A warm acceptance cache can satisfy the install without loopback requests.
-        // Bun's recorded registry URL and integrity identify both candidate archives.
-        const lockLines = (await readFile(path.join(globalProject, "bun.lock"), "utf8")).split(
-          "\n"
-        );
-        for (const { name, filename, tarballPath } of archives) {
-          const lockLine = lockLines.find((line) => line.trimStart().startsWith(`"${name}": [`));
-          expect(lockLine, `Missing ${name} entry in global bun.lock`).toBeDefined();
-          const bytes = await readFile(path.join(acceptanceRoot, "packages", filename));
-          const digest = createHash("sha512").update(bytes).digest("base64");
-          expect(lockLine).toContain(`"${candidateRegistryUrl}${tarballPath}"`);
-          expect(lockLine).toContain(`"sha512-${digest}"`);
-        }
-        expect(await readFile(path.join(sdkRoot, "habitat-pack.json"))).toEqual(
-          await readFile(path.join(workspaceRoot, "packages/core/sdk/habitat-pack.json"))
-        );
-      }
 
       // Candidate commands use the loopback registry, which holds only the candidate pair.
       const commandEnv =
