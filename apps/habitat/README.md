@@ -46,19 +46,20 @@ when you install or update, because Bun runs the postinstall script of the
    habitat --version
    ```
 
-To check for a newer stable release, run:
+Starting in `0.9.0`, check whether a newer stable release is available with:
 
 ```sh
 habitat version check
 ```
 
-The check reads the `latest` dist-tag from the registry that Bun is configured
-to use, and changes nothing. When a newer stable release exists, it prints the
-installed and latest versions and the update command from step 1. It exits
-with status 1 only when it cannot read the registry. Add `--json` for
-machine-readable output. No other command looks up a newer Habitat CLI
-release: `--version`, `--help`, `agent plugins sync` and the rest never make
-that query.
+Earlier global installs do not include `habitat version check`; update them
+first with `bun add --global @habitat-ai/cli@latest`. The check reads the
+`latest` dist-tag from the registry that Bun is configured to use, and changes
+nothing. When a newer stable release exists, it prints the installed and latest
+versions along with `bun add --global @habitat-ai/cli@latest`. It exits with
+status 1 only when it cannot read the registry. Add `--json` for
+machine-readable output. No other command looks up a newer Habitat CLI release:
+`--version`, `--help`, `agent plugins sync` and the rest never make that query.
 
 Repositories that adopt Habitat pin the CLI with Bun and Nx, as described
 below, rather than through the global installation. To develop the CLI from a
