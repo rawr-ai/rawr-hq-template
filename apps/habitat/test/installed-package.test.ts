@@ -32,6 +32,7 @@ import {
   verifyDevStack,
   verifyDevWorktrees,
 } from "./support/dev-native-matrix.js";
+import { globalChildPath } from "./support/global-child-path.js";
 import { verifyInstalledAntigravity } from "./support/installed-antigravity.js";
 import {
   buildNativeRuntimeFixture,
@@ -1780,24 +1781,16 @@ describe("installed Habitat products", () => {
       const emptyCwd = path.join(acceptanceRoot, "empty cwd");
       await mkdir(globalProject, { recursive: true });
       await mkdir(emptyCwd);
-      const executablePath = (runtime: "bun" | "node") =>
-        execFileSync(runtime, ["-e", "console.log(process.execPath)"], {
-          cwd: workspaceRoot,
-          encoding: "utf8",
-        }).trim();
-      const bun = executablePath("bun");
-      // A fresh host PATH: Bun's global bin, Bun, and the Node that runs Nx's postinstall.
+      const bun = execFileSync("bun", ["-e", "console.log(process.execPath)"], {
+        cwd: workspaceRoot,
+        encoding: "utf8",
+      }).trim();
+      // The caller's PATH supplies Bun, the Node for Nx's postinstall, and any npm guard.
       const env = {
         BUN_INSTALL: bunGlobal,
         BUN_INSTALL_GLOBAL_DIR: globalProject,
         BUN_INSTALL_BIN: path.join(bunGlobal, "bin"),
-        PATH: [
-          path.join(bunGlobal, "bin"),
-          path.dirname(bun),
-          path.dirname(executablePath("node")),
-          "/usr/bin",
-          "/bin",
-        ].join(path.delimiter),
+        PATH: globalChildPath(path.join(bunGlobal, "bin"), process.env.PATH),
       };
 
       const installSpecifier =
