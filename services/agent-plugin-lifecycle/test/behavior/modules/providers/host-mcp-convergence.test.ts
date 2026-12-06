@@ -308,6 +308,7 @@ describe("host-scoped HTTP MCP convergence", () => {
         },
       ],
     });
+    httpsCollisionSession.setForeignPlugin("agent-bus", "independent", true);
     const { client } = createProviderLifecycleClient(
       content,
       new FakeNativeProviders([foreignPortSession, httpsCollisionSession])
@@ -325,6 +326,21 @@ describe("host-scoped HTTP MCP convergence", () => {
     expect(
       statusBlocked.issues.filter((issue) => issue.code === "McpServerCollision")
     ).toHaveLength(2);
+
+    const preview = await client.providers.sync(
+      { ...PRIVATE_CHANNEL_REQUEST, targets, dryRun: true },
+      testInvocation
+    );
+    expect(preview).toMatchObject({
+      classification: "Blocked",
+      dryRun: true,
+      targets: [
+        { classification: "Blocked", operations: [], plannedSteps: [] },
+        { classification: "Blocked", operations: [], plannedSteps: [] },
+      ],
+    });
+    expect(preview.issues.filter((issue) => issue.code === "McpServerCollision")).toHaveLength(2);
+    expect(preview.issues.some((issue) => issue.code === "PluginCollision")).toBe(false);
 
     const syncBlocked = await client.providers.sync(
       { ...PRIVATE_CHANNEL_REQUEST, targets },
@@ -716,7 +732,13 @@ describe("host-scoped HTTP MCP convergence", () => {
       testInvocation
     );
     expect(statusResult.classification).toBe("Converged");
-    expect(session.inventoryOptionsCalls).toEqual([{ observeMcpServers: false }]);
+    expect(session.inventoryOptionsCalls).toEqual([
+      {
+        observeMcpServers: false,
+        observeRuntimeCapabilities: true,
+        runtimeSelectedMarketplace: "rawr-hq",
+      },
+    ]);
 
     const syncResult = await client.providers.sync(
       { ...PRIVATE_CHANNEL_REQUEST, targets: [target] },
@@ -724,8 +746,16 @@ describe("host-scoped HTTP MCP convergence", () => {
     );
     expect(syncResult.classification).toBe("Converged");
     expect(session.inventoryOptionsCalls).toEqual([
-      { observeMcpServers: false },
-      { observeMcpServers: false },
+      {
+        observeMcpServers: false,
+        observeRuntimeCapabilities: true,
+        runtimeSelectedMarketplace: "rawr-hq",
+      },
+      {
+        observeMcpServers: false,
+        observeRuntimeCapabilities: true,
+        runtimeSelectedMarketplace: "rawr-hq",
+      },
     ]);
   });
 
@@ -1245,6 +1275,8 @@ describe("host-scoped HTTP MCP convergence", () => {
     expect(docsTestResult.classification).toBe("Converged");
     expect(docsTestSession.inventoryOptionsCalls[0]).toEqual({
       observeMcpServers: false,
+      observeRuntimeCapabilities: true,
+      runtimeSelectedMarketplace: "rawr-hq",
       relevantOwnerPluginIds: ["docs"],
     });
   });

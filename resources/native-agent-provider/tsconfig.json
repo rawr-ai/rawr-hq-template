@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "files": ["antigravity-projection.ts", "contract.ts", "runtime.ts"]
+  "files": ["antigravity-projection.ts", "contract.ts", "plugin-runtime.ts", "runtime.ts"]
 }

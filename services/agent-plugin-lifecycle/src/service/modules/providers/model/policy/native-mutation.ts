@@ -8,13 +8,12 @@ import type {
   NativeOperationAttempt,
   ProviderIssue,
   ProviderMutationTargetResult,
+  ProviderSyncCommandCondition,
+  ProviderSyncPlannedStep,
+  ProviderSyncPreviewTarget,
   VerificationFact,
 } from "../dto/provider-lifecycle";
-import {
-  MAX_CONFIRMED_NATIVE_OPERATIONS,
-  MAX_PROVIDER_FACTS,
-  MAX_PROVIDER_ISSUES,
-} from "../dto/provider-lifecycle";
+import { MAX_CONFIRMED_NATIVE_OPERATIONS, MAX_PROVIDER_FACTS } from "../dto/provider-lifecycle";
 import type { SelectedContent } from "../dto/selected-content";
 import type {
   NativeAvailableTargetAssessment,
@@ -31,20 +30,13 @@ import {
   observedPlugin,
   verificationFiles,
 } from "./native-state";
+import { boundProviderIssues } from "./operation-result";
 import { providerIssue } from "./selected-content";
-
-type NativeCommandCondition =
-  | "Always"
-  | "IfInstalled"
-  | "IfMissing"
-  | "IfPluginNotEnabled"
-  | "IfMcpOrLedgerPresent"
-  | "IfMcpNotExact";
 
 interface NativeCommandPlan {
   readonly kind: "Command";
   readonly operation: ConfirmedNativeOperation;
-  readonly condition: NativeCommandCondition;
+  readonly condition: ProviderSyncCommandCondition;
 }
 
 interface NativeMarketplaceRemovalGuard {
@@ -60,7 +52,8 @@ interface NativeOmittedRetirementPlan {
   readonly kind: "RetireOmitted";
 }
 
-type NativeMutationPlanStep =
+/** Identifies one executable command, guard or verification step in a sync plan. */
+export type NativeMutationPlanStep =
   | NativeCommandPlan
   | NativeMarketplaceRemovalGuard
   | NativeMemberVerificationPlan
@@ -453,7 +446,7 @@ export function failedMutationTarget(
     classification: "Failed",
     operations: Object.freeze([...operations]),
     facts: Object.freeze([...facts].slice(0, MAX_PROVIDER_FACTS)),
-    issues: Object.freeze([...issues].slice(0, MAX_PROVIDER_ISSUES)),
+    issues: boundProviderIssues(issues),
   });
 }
 
@@ -479,7 +472,7 @@ export function uncertainMutationTarget(
     operations: Object.freeze([...operations]),
     attempted,
     facts: Object.freeze([...facts].slice(0, MAX_PROVIDER_FACTS)),
-    issues: Object.freeze([...issues].slice(0, MAX_PROVIDER_ISSUES)),
+    issues: boundProviderIssues(issues),
   });
 }
 
@@ -501,7 +494,7 @@ export function completedMutationTarget(
     target: assessment.target,
     operations: Object.freeze([...operations]),
     facts: Object.freeze([...facts].slice(0, MAX_PROVIDER_FACTS)),
-    issues: Object.freeze([...issues].slice(0, MAX_PROVIDER_ISSUES)),
+    issues: boundProviderIssues(issues),
   };
   return operations.length === 0
     ? Object.freeze({ ...base, classification: "Converged" as const })
@@ -572,10 +565,83 @@ export function retiredOmittedMcpFacts(
 }
 
 function commandPlan(
-  operation: ConfirmedNativeOperation,
-  condition: NativeCommandCondition
+  operation: NativeCommandPlan["operation"],
+  condition: ProviderSyncCommandCondition
 ): NativeCommandPlan {
   return Object.freeze({ kind: "Command", operation, condition });
+}
+
+/** Shows the admitted native sequence without evaluating post-mutation conditions. */
+export function previewNativeTargetPlan(
+  content: SelectedContent,
+  assessment: NativeAvailableTargetAssessment,
+  plan: readonly NativeMutationPlanStep[]
+): ProviderSyncPreviewTarget {
+  const observed = {
+    target: assessment.target,
+    operations: [] as const,
+    issues: assessment.issues,
+    facts: assessment.facts,
+  };
+  if (!assessment.needsMutation) {
+    return Object.freeze({ ...observed, classification: "Converged", plannedSteps: [] });
+  }
+  const identity = content.marketplace.identity;
+  return Object.freeze({
+    ...observed,
+    classification: "Planned",
+    plannedSteps: Object.freeze(
+      plan.map((step): ProviderSyncPlannedStep => {
+        switch (step.kind) {
+          case "GuardMarketplaceRemoval":
+            return { kind: "guard-marketplace-removal", identity };
+          case "VerifyMember":
+            return { kind: "verify-member", selector: step.plan.selector };
+          case "RetireOmitted":
+            return {
+              kind: "retire-omitted",
+              identity,
+              observedPluginSelectors: assessment.observedOmittedPluginSelectors,
+              observedMcpNames: assessment.omittedMcpServers,
+            };
+          case "Command":
+            return previewNativeCommand(
+              step,
+              assessment.inventory.antigravityHomeState === "Uninitialized"
+            );
+        }
+      })
+    ),
+  });
+}
+
+function previewNativeCommand(
+  step: NativeCommandPlan,
+  initializesAntigravityHome: boolean
+): ProviderSyncPlannedStep {
+  const { condition, operation } = step;
+  const command = { kind: "command", condition } as const;
+  switch (operation.kind) {
+    case "marketplace-added":
+      return {
+        ...command,
+        action: "marketplace-add",
+        identity: operation.identity,
+        ...(initializesAntigravityHome ? { initializesAntigravityHome: true as const } : {}),
+      };
+    case "marketplace-removed":
+      return { ...command, action: "marketplace-remove", identity: operation.identity };
+    case "plugin-installed":
+      return { ...command, action: "plugin-install", selector: operation.selector };
+    case "plugin-enabled":
+      return { ...command, action: "plugin-enable", selector: operation.selector };
+    case "plugin-removed":
+      return { ...command, action: "plugin-remove", selector: operation.selector };
+    case "mcp-added":
+      return { ...command, action: "mcp-add", name: operation.name, url: operation.url };
+    case "mcp-removed":
+      return { ...command, action: "mcp-remove", name: operation.name };
+  }
 }
 
 function nativeOperationPostcondition(

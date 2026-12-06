@@ -424,11 +424,11 @@ export function member(
   const codexManifest =
     mcpConfig?.codexPluginJson !== undefined
       ? encoder.encode(`${JSON.stringify(mcpConfig.codexPluginJson)}\n`)
-      : encoder.encode(`{"name":"${pluginId}","provider":"codex"}\n`);
+      : encoder.encode(`{"name":"${pluginId}"}\n`);
   const claudeManifest =
     mcpConfig?.claudePluginJson !== undefined
       ? encoder.encode(`${JSON.stringify(mcpConfig.claudePluginJson)}\n`)
-      : encoder.encode(`{"name":"${pluginId}","provider":"claude"}\n`);
+      : encoder.encode(`{"name":"${pluginId}"}\n`);
   const packageBytes =
     mcpConfig?.rawPackageText !== undefined
       ? encoder.encode(mcpConfig.rawPackageText)
@@ -468,7 +468,9 @@ export function member(
   }
   const skill =
     customBytesByPluginPath?.get(`${pluginId}\u0000skills/${pluginId}/SKILL.md`) ??
-    encoder.encode(`# ${pluginId}\n`);
+    encoder.encode(
+      `---\nname: ${pluginId}\ndescription: Example ${pluginId} skill\n---\n\n# ${pluginId}\n`
+    );
   const reference = encoder.encode(`Reference for ${pluginId}\n`);
   const setupScript = encoder.encode("#!/bin/sh\nset -eu\n");
   const executableEntries = includeExecutableScript
@@ -1219,6 +1221,14 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       return Effect.succeed({
         ...this.inventoryValue,
         ...(pluginConfig === undefined ? {} : { pluginConfig }),
+        ...(this.provider === "codex" && options?.observeRuntimeCapabilities
+          ? {
+              codexSkillOverrides: this.inventoryValue.codexSkillOverrides ?? {
+                names: [],
+                hasPaths: false,
+              },
+            }
+          : {}),
         mcpServers: observeMcp ? this.inventoryValue.mcpServers : [],
       });
     });
@@ -1684,7 +1694,23 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     this.upsertPlugin({ ...live, installed });
   }
 
-  setForeignPlugin(name: string, marketplaceIdentity: string, installed: boolean): void {
+  setCodexRuntimeInventory(
+    options: Pick<
+      NativeProviderInventory,
+      "codexSkillOverrides" | "localMarketplaceCatalogCacheOverlaps"
+    >
+  ): void {
+    this.inventoryValue = { ...this.inventoryValue, ...options };
+  }
+
+  setForeignPlugin(
+    name: string,
+    marketplaceIdentity: string,
+    installed: boolean,
+    observation: Partial<
+      Pick<NativeProviderPluginObservation, "enabled" | "runtime" | "localMarketplaceCacheOverlap">
+    > = {}
+  ): void {
     this.upsertPlugin({
       selector: `${name}@${marketplaceIdentity}`,
       marketplaceIdentity,
@@ -1693,6 +1719,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       enabled: null,
       version: null,
       root: null,
+      ...observation,
     });
   }
 
@@ -2155,10 +2182,10 @@ function file(path: string, bytes: Uint8Array, mode: 0o644 | 0o755 = 0o644) {
 
 function expectedBytes(pluginId: string, path: string): Uint8Array {
   if (path === ".codex-plugin/plugin.json") {
-    return encoder.encode(`{"name":"${pluginId}","provider":"codex"}\n`);
+    return encoder.encode(`{"name":"${pluginId}"}\n`);
   }
   if (path === ".claude-plugin/plugin.json") {
-    return encoder.encode(`{"name":"${pluginId}","provider":"claude"}\n`);
+    return encoder.encode(`{"name":"${pluginId}"}\n`);
   }
   if (path === `skills/${pluginId}/references/guide.md`) {
     return encoder.encode(`Reference for ${pluginId}\n`);
@@ -2166,7 +2193,9 @@ function expectedBytes(pluginId: string, path: string): Uint8Array {
   if (path === "scripts/setup.sh") {
     return encoder.encode("#!/bin/sh\nset -eu\n");
   }
-  return encoder.encode(`# ${pluginId}\n`);
+  return encoder.encode(
+    `---\nname: ${pluginId}\ndescription: Example ${pluginId} skill\n---\n\n# ${pluginId}\n`
+  );
 }
 
 function requirePluginId(input: string): PluginId {

@@ -1,5 +1,6 @@
-import { homedir } from "node:os";
-import { Effect, FileSystem, Path, type PlatformError, Semaphore, Stream } from "effect";
+import { opendir } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { Effect, FileSystem, Option, Path, type PlatformError, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
@@ -10,6 +11,7 @@ import type {
   NativeAgentProviderOperation,
   NativeManagedMcpServerRecord,
   NativeMarketplaceSource,
+  NativePluginRuntimeObservation,
   NativeProviderCommandPhase,
   NativeProviderInventoryOptions,
   NativeProviderMarketplaceIdentityInput,
@@ -19,6 +21,7 @@ import type {
   NativeProviderPluginFileRead,
   NativeProviderPluginFileRequest,
   NativeProviderPluginFilesReadInput,
+  NativeProviderPluginObservation,
   NativeProviderPluginSelectorInput,
   NativeProviderSessionInput,
 } from "../contract";
@@ -34,10 +37,15 @@ import {
   NativeProviderSessionInputSchema,
 } from "../contract";
 import {
+  observePluginRuntime,
+  pluginRuntimeDeclaredHookPaths,
+  pluginRuntimeFileNeedsBytes,
+} from "../plugin-runtime";
+import {
   HOST_MCP_LEDGER_FILENAME,
+  type NormalizedInventoryOptions as HostMcpInventoryOptions,
   isAlreadyExistsPlatformError,
   isProcessAlive,
-  type NormalizedInventoryOptions,
   readBoundedOptionalHomeJson,
   readProviderManagedMcpLedger,
   readResilientAntigravityMcpConfigJson,
@@ -56,7 +64,6 @@ export {
   HOST_MCP_LEDGER_FILENAME,
   isAlreadyExistsPlatformError,
   isProcessAlive,
-  type NormalizedInventoryOptions,
   removeEmptyDirectoryNonRecursive,
   requireSupportedClaudeOAuthEnvironment,
   rollbackWriteAheadMcpLedger,
@@ -64,6 +71,12 @@ export {
   shouldSweepLedgerTempFile,
   sweepTransientMcpLedgerArtifacts,
 };
+
+export type NormalizedInventoryOptions = HostMcpInventoryOptions &
+  Readonly<{
+    observeRuntimeCapabilities: boolean;
+    runtimeSelectedMarketplace: string | undefined;
+  }>;
 
 const MAX_PROCESS_OUTPUT_BYTES = 4 * 1_024 * 1_024;
 const PROCESS_START_TIMEOUT = "10 seconds";
@@ -123,6 +136,12 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
     root: string,
     input: NativeProviderPluginFileRequest
   ) => Effect.Effect<NativeProviderPluginFileRead, NativeAgentProviderFailure>;
+  observePluginRuntimes: (
+    provider: "codex" | "claude",
+    plugins: readonly NativeProviderPluginObservation[],
+    installedRoot: (plugin: NativeProviderPluginObservation) => string | null,
+    selectedMarketplace: string | undefined
+  ) => Effect.Effect<readonly NativeProviderPluginObservation[]>;
   readOptionalHomeJson: (
     operation: NativeAgentProviderOperation,
     relativePath: string
@@ -310,6 +329,23 @@ export function acquireEffectPlatformNodeProvider(
       request
     ) => readBoundedPluginFile(fs, paths, provider, operation, home, claudeUserHome, root, request);
 
+    const observePluginRuntimes: EffectPlatformNodeProviderKernel["observePluginRuntimes"] = (
+      runtimeProvider,
+      plugins,
+      installedRoot,
+      selectedMarketplace
+    ) =>
+      observeInstalledPluginRuntimes(
+        fs,
+        paths,
+        runtimeProvider,
+        home,
+        claudeUserHome,
+        plugins,
+        installedRoot,
+        selectedMarketplace
+      );
+
     const readOptionalHomeJson: EffectPlatformNodeProviderKernel["readOptionalHomeJson"] = (
       operation,
       relativePath
@@ -392,6 +428,7 @@ export function acquireEffectPlatformNodeProvider(
       mutation,
       requireLocalDirectory,
       readPluginEntry,
+      observePluginRuntimes,
       readOptionalHomeJson,
       readClaudeUserConfigJson,
       readCodexConfigToml,
@@ -547,6 +584,8 @@ export function requireInventoryOptions(
       Object.freeze({
         observeMcpServers: true,
         observePluginConfigForMarketplace: undefined,
+        observeRuntimeCapabilities: false,
+        runtimeSelectedMarketplace: undefined,
         relevantOwnerPluginIds: undefined,
       })
     );
@@ -556,6 +595,8 @@ export function requireInventoryOptions(
         Object.freeze({
           observeMcpServers: options.observeMcpServers ?? true,
           observePluginConfigForMarketplace: options.observePluginConfigForMarketplace,
+          observeRuntimeCapabilities: options.observeRuntimeCapabilities ?? false,
+          runtimeSelectedMarketplace: options.runtimeSelectedMarketplace,
           relevantOwnerPluginIds:
             options.relevantOwnerPluginIds === undefined
               ? undefined
@@ -734,8 +775,24 @@ function runCommand(
   return Effect.gen(function* () {
     const cwd =
       input.provider === "antigravity"
-        ? yield* prepareAntigravityGeminiRoot(input.fs, input.paths, input.operation, input.home)
+        ? yield* prepareAntigravityGeminiRoot(
+            input.fs,
+            input.paths,
+            input.operation,
+            input.home
+          ).pipe(
+            Effect.catchIf(
+              (error) =>
+                input.operation === "probe" &&
+                input.args.length === 1 &&
+                input.args[0] === "--version" &&
+                error.reason === "Missing" &&
+                error.path === antigravityHomeLayout(input.paths, input.home).geminiRoot,
+              () => Effect.succeed(null)
+            )
+          )
         : input.home;
+    if (cwd === null) return yield* probeAntigravityInScratchHome(input);
     const env = providerEnvironment(input.paths, input.provider, input.home, input.claudeUserHome);
     return yield* spawnBoundedCommand({
       provider: input.provider,
@@ -749,6 +806,62 @@ function runCommand(
   });
 }
 
+function probeAntigravityInScratchHome(
+  input: CommandRunInput
+): Effect.Effect<NativeCommandOutput, NativeAgentProviderFailure> {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const { fs, paths } = input;
+      // A configured TMPDIR can point into a native home. Use the POSIX
+      // system scratch location where available and still check containment.
+      const systemTemp = process.platform === "win32" ? tmpdir() : "/tmp";
+      const tempRoot = yield* fs
+        .realPath(systemTemp)
+        .pipe(mapPlatform("antigravity", "probe", undefined, "not-started"));
+      if (tempRoot === input.home || isContained(paths, input.home, tempRoot)) {
+        return yield* fail(
+          "antigravity",
+          "probe",
+          "InvalidInput",
+          "not-started",
+          input.home,
+          "Antigravity version probe needs a temporary directory outside the target home"
+        );
+      }
+      const scratch = yield* fs
+        .makeTempDirectoryScoped({ directory: tempRoot, prefix: "habitat-agy-version-probe-" })
+        .pipe(mapPlatform("antigravity", "probe", undefined, "not-started"));
+      const home = yield* requireCanonicalDirectory(fs, paths, "antigravity", "probe", scratch);
+      const cwd = paths.join(home, ".gemini");
+      yield* requireNoAncestorAgentsDirectory(fs, paths, "probe", home);
+      yield* fs
+        .makeDirectory(cwd, { mode: 0o700 })
+        .pipe(mapPlatform("antigravity", "probe", undefined, "not-started"));
+      const searchPath = process.env.PATH;
+      return yield* spawnBoundedCommand({
+        provider: "antigravity",
+        operation: "probe",
+        command: input.command,
+        args: ["--version"],
+        cwd,
+        env: {
+          ...(searchPath === undefined ? {} : { PATH: searchPath }),
+          HOME: home,
+          USERPROFILE: home,
+          TMPDIR: home,
+          TMP: home,
+          TEMP: home,
+          XDG_CONFIG_HOME: paths.join(home, ".config"),
+          XDG_CACHE_HOME: paths.join(home, ".cache"),
+          XDG_DATA_HOME: paths.join(home, ".local", "share"),
+          XDG_STATE_HOME: paths.join(home, ".local", "state"),
+        },
+        spawner: input.spawner,
+      });
+    })
+  );
+}
+
 function prepareAntigravityGeminiRoot(
   fs: FileSystem.FileSystem,
   paths: Path.Path,
@@ -756,17 +869,45 @@ function prepareAntigravityGeminiRoot(
   home: string
 ): Effect.Effect<string, NativeAgentProviderFailure> {
   const { agyProcessHome, geminiRoot } = antigravityHomeLayout(paths, home);
+  const observeOnly =
+    operation === "probe" || operation === "inventory" || operation === "plugin-files-read";
+  const requireRoot = requireCanonicalDirectory(fs, paths, "antigravity", operation, geminiRoot);
+  const readRoot = fs.lstat(geminiRoot).pipe(
+    mapPlatform("antigravity", operation, geminiRoot, "not-started"),
+    Effect.flatMap((status) =>
+      status.type === "SymbolicLink"
+        ? fail(
+            "antigravity",
+            operation,
+            "Aliased",
+            "not-started",
+            geminiRoot,
+            "Antigravity Gemini root is aliased"
+          )
+        : requireRoot
+    ),
+    Effect.catchIf(
+      (error) => error.reason === "Missing",
+      () =>
+        fail(
+          "antigravity",
+          operation,
+          "Missing",
+          "not-started",
+          geminiRoot,
+          "Antigravity Gemini root has not been initialized"
+        )
+    )
+  );
   return requireNoAncestorAgentsDirectory(fs, paths, operation, agyProcessHome).pipe(
     Effect.andThen(
-      geminiRoot === home
-        ? Effect.succeed(geminiRoot)
+      observeOnly || geminiRoot === home
+        ? readRoot
         : fs
             .makeDirectory(geminiRoot, { recursive: true })
             .pipe(
               mapPlatform("antigravity", operation, geminiRoot, "not-started"),
-              Effect.andThen(
-                requireCanonicalDirectory(fs, paths, "antigravity", operation, geminiRoot)
-              )
+              Effect.andThen(requireRoot)
             )
     )
   );
@@ -966,6 +1107,387 @@ function resolvePluginRootInput(
             "Directory path is aliased"
           )
     )
+  );
+}
+
+function requireInstalledPluginRoot(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  home: string,
+  claudeUserHome: string | null,
+  rootInput: string
+): Effect.Effect<string, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const root = yield* resolvePluginRootInput(
+      fs,
+      paths,
+      provider,
+      operation,
+      home,
+      claudeUserHome,
+      rootInput
+    );
+    if (!isCanonicalAbsolutePath(paths, root) || !isContained(paths, home, root)) {
+      return yield* fail(
+        provider,
+        operation,
+        "Aliased",
+        "not-started",
+        root,
+        "Installed plugin root is outside the canonical provider home"
+      );
+    }
+    return yield* requireCanonicalDirectory(fs, paths, provider, operation, root);
+  });
+}
+
+// Runtime metadata has smaller limits than explicit plugin-file verification. An
+// exhausted budget leaves an observation gap so absence cannot justify removal.
+const MAX_RUNTIME_ENTRIES_PER_PLUGIN = 2_048;
+const MAX_RUNTIME_ENTRIES_PER_INVENTORY = 16_384;
+const MAX_RUNTIME_PATH_DEPTH = 16;
+const MAX_RUNTIME_FILE_BYTES = 1024 * 1024;
+const MAX_RUNTIME_BYTES_PER_PLUGIN = 8 * MAX_RUNTIME_FILE_BYTES;
+const MAX_RUNTIME_BYTES_PER_INVENTORY = 32 * MAX_RUNTIME_FILE_BYTES;
+const UNREAD_RUNTIME_FILE = new Uint8Array();
+const SKIPPED_RUNTIME_DIRECTORIES = new Set(["node_modules", ".git"]);
+const CLAUDE_MARKDOWN_ROOTS = new Set(["agents", "commands", "output-styles"]);
+const UNSUPPORTED_RUNTIME_ROOTS = {
+  codex: new Set([
+    ".agents",
+    ".codex",
+    ".migrated-command-skills",
+    "agents",
+    "commands",
+    "output-styles",
+  ]),
+  claude: new Set([".claude", "bin", "evals", "mods", "monitors", "themes", "workflows"]),
+};
+
+type RuntimeReadBudget = { entries: number; bytes: number };
+type RuntimeReadContext = Readonly<{
+  provider: "codex" | "claude";
+  fs: FileSystem.FileSystem;
+  paths: Path.Path;
+  budget: RuntimeReadBudget;
+  inventoryBudget: RuntimeReadBudget;
+  files: Map<string, Uint8Array>;
+  gaps: Set<string>;
+}>;
+
+function observeInstalledPluginRuntimes(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: "codex" | "claude",
+  home: string,
+  claudeUserHome: string | null,
+  plugins: readonly NativeProviderPluginObservation[],
+  installedRoot: (plugin: NativeProviderPluginObservation) => string | null,
+  selectedMarketplace: string | undefined
+): Effect.Effect<readonly NativeProviderPluginObservation[]> {
+  return Effect.suspend(() => {
+    const inventoryBudget = {
+      entries: MAX_RUNTIME_ENTRIES_PER_INVENTORY,
+      bytes: MAX_RUNTIME_BYTES_PER_INVENTORY,
+    };
+    // The selected payload has its own declarations. Foreign installed packages
+    // need this finite observation budget to supply collision evidence.
+    const prioritized =
+      selectedMarketplace === undefined
+        ? plugins
+        : [...plugins].sort(
+            (left, right) =>
+              Number(left.marketplaceIdentity === selectedMarketplace) -
+              Number(right.marketplaceIdentity === selectedMarketplace)
+          );
+    return Effect.forEach(prioritized, (plugin) => {
+      if (!plugin.installed) return Effect.succeed(plugin);
+      const context: RuntimeReadContext = {
+        provider,
+        fs,
+        paths,
+        inventoryBudget,
+        budget: { entries: MAX_RUNTIME_ENTRIES_PER_PLUGIN, bytes: MAX_RUNTIME_BYTES_PER_PLUGIN },
+        files: new Map(),
+        gaps: new Set(),
+      };
+      if (plugin.enabled === null) context.gaps.add("Plugin enablement is unknown");
+      const rootInput = installedRoot(plugin);
+      const read =
+        inventoryBudget.entries === 0
+          ? Effect.fail("Plugin runtime inventory exceeded the entry limit")
+          : rootInput === null
+            ? Effect.fail("Installed plugin root is unknown")
+            : requireInstalledPluginRoot(
+                fs,
+                paths,
+                provider,
+                "inventory",
+                home,
+                claudeUserHome,
+                rootInput
+              ).pipe(
+                Effect.mapError(
+                  (error) => `Installed plugin root is unavailable (${error.reason})`
+                ),
+                Effect.flatMap((root) =>
+                  readPluginRuntimeDirectory(context, root, "").pipe(
+                    Effect.andThen(readDeclaredPluginRuntimeHooks(context, root))
+                  )
+                )
+              );
+      return read.pipe(
+        Effect.catch((gap) =>
+          Effect.sync(() => {
+            context.gaps.add(gap);
+          })
+        ),
+        Effect.map(() => {
+          const observation = observePluginRuntime(provider, plugin.name, context.files);
+          const runtime: NativePluginRuntimeObservation = Object.freeze({
+            ...observation,
+            unobserved: Object.freeze(
+              [...new Set([...context.gaps, ...observation.unobserved])].sort()
+            ),
+          });
+          return Object.freeze({ ...plugin, runtime });
+        })
+      );
+    }).pipe(
+      Effect.map((observed) =>
+        observed.sort((left, right) =>
+          left.selector < right.selector ? -1 : Number(left.selector > right.selector)
+        )
+      )
+    );
+  });
+}
+
+function readPluginRuntimeDirectory(
+  context: RuntimeReadContext,
+  root: string,
+  relative: string
+): Effect.Effect<void, string> {
+  return Effect.gen(function* () {
+    if (relative !== "" && relative.split("/").length > MAX_RUNTIME_PATH_DEPTH) {
+      return yield* Effect.fail("Plugin runtime paths exceeded the depth limit");
+    }
+    const directory = relative === "" ? root : context.paths.join(root, relative);
+    const available = Math.min(context.budget.entries, context.inventoryBudget.entries);
+    if (available === 0) return yield* Effect.fail("Plugin runtime paths exceeded the entry limit");
+    const listing = yield* listPluginRuntimeEntries(context.fs, directory, available);
+    context.budget.entries -= listing.names.length;
+    context.inventoryBudget.entries -= listing.names.length;
+    if (listing.truncated)
+      return yield* Effect.fail("Plugin runtime paths exceeded the entry limit");
+    for (const name of listing.names.sort()) {
+      if (SKIPPED_RUNTIME_DIRECTORIES.has(name)) continue;
+      const child = relative === "" ? name : `${relative}/${name}`;
+      yield* readPluginRuntimeEntry(context, root, child).pipe(
+        Effect.catch((gap) =>
+          Effect.sync(() => {
+            context.gaps.add(gap);
+          })
+        )
+      );
+    }
+  });
+}
+
+function listPluginRuntimeEntries(
+  fs: FileSystem.FileSystem,
+  directory: string,
+  limit: number
+): Effect.Effect<{ names: string[]; truncated: boolean }, string> {
+  return Effect.gen(function* () {
+    yield* requireCanonicalRuntimePath(fs, directory);
+    const listing = yield* Effect.tryPromise({
+      try: async (signal) => {
+        const handle = await opendir(directory, { bufferSize: Math.min(32, limit + 1) });
+        const names: string[] = [];
+        for await (const entry of handle) {
+          signal.throwIfAborted();
+          if (names.length === limit) return { names, truncated: true };
+          names.push(entry.name);
+        }
+        return { names, truncated: false };
+      },
+      catch: () => "A plugin runtime directory could not be read",
+    });
+    yield* requireCanonicalRuntimePath(fs, directory);
+    return listing;
+  });
+}
+
+function inspectRuntimeSubdirectory(
+  context: RuntimeReadContext,
+  root: string,
+  relative: string
+): Effect.Effect<void, string> {
+  const segments = relative.split("/");
+  const [directory = ""] = segments;
+  const depth = segments.length;
+  const markdownRoot = context.provider === "claude" && CLAUDE_MARKDOWN_ROOTS.has(directory);
+  const supported =
+    directory === "skills" ||
+    directory === "hooks" ||
+    (depth === 1 && (directory === `.${context.provider}-plugin` || markdownRoot));
+  if (supported) return readPluginRuntimeDirectory(context, root, relative);
+  if ((depth === 1 && UNSUPPORTED_RUNTIME_ROOTS[context.provider].has(directory)) || markdownRoot) {
+    return Effect.fail(`Unobserved plugin effects in ${relative}/`);
+  }
+  return Effect.void;
+}
+
+function readPluginRuntimeEntry(
+  context: RuntimeReadContext,
+  root: string,
+  relative: string,
+  readDeclaredHook = false
+): Effect.Effect<void, string> {
+  return Effect.gen(function* () {
+    if (
+      canonicalRelativeFile(relative) === undefined ||
+      /[\u0000-\u001f\u007f\ufffd]/u.test(relative)
+    ) {
+      return yield* Effect.fail("A plugin runtime entry has an unsupported path");
+    }
+    const { fs, paths, budget, inventoryBudget } = context;
+    const candidate = paths.join(root, relative);
+    yield* requireCanonicalRuntimePath(fs, candidate);
+    const status = yield* fs
+      .lstat(candidate)
+      .pipe(Effect.mapError(() => "A plugin runtime entry could not be inspected"));
+    if (status.type === "Directory") {
+      if (readDeclaredHook) return yield* Effect.fail("A plugin runtime hook path is not a file");
+      return yield* inspectRuntimeSubdirectory(context, root, relative);
+    }
+    if (status.type !== "File") {
+      return yield* Effect.fail("A plugin runtime entry is not a regular file or directory");
+    }
+    if (!readDeclaredHook && !pluginRuntimeFileNeedsBytes(context.provider, relative)) {
+      // Hook commands can use ordinary script support files without making
+      // those files independent hook declarations. Keep nested runtime artifacts visible.
+      if (relative.startsWith("hooks/scripts/")) {
+        if (/\/SKILL\.md$/iu.test(relative)) {
+          return yield* Effect.fail(`Unobserved plugin effects in ${relative}`);
+        }
+        if (
+          !/(?:\.(?:mcpb|dxt)$|\/\.(?:codex-plugin|claude-plugin)\/plugin\.json$)/iu.test(relative)
+        ) {
+          return;
+        }
+      }
+      context.files.set(relative, UNREAD_RUNTIME_FILE);
+      return;
+    }
+    const limit = Math.min(budget.bytes, inventoryBudget.bytes, MAX_RUNTIME_FILE_BYTES);
+    if (status.size < 0n || status.size > BigInt(limit)) {
+      return yield* Effect.fail("Plugin runtime files exceeded the byte limit");
+    }
+    const size = Number(status.size);
+    budget.bytes -= size;
+    inventoryBudget.bytes -= size;
+    const bytes = yield* readPluginRuntimeFile(fs, candidate, status, size);
+    context.files.set(relative, bytes);
+  });
+}
+
+function readDeclaredPluginRuntimeHooks(
+  context: RuntimeReadContext,
+  root: string
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const manifest = context.files.get(`.${context.provider}-plugin/plugin.json`);
+    for (const relative of pluginRuntimeDeclaredHookPaths(context.provider, manifest)) {
+      const observed = context.files.get(relative);
+      if (observed !== undefined && observed !== UNREAD_RUNTIME_FILE) continue;
+      const segments = relative.split("/");
+      if (segments.some((segment) => SKIPPED_RUNTIME_DIRECTORIES.has(segment))) {
+        context.gaps.add("A declared plugin hook uses an excluded directory");
+        continue;
+      }
+      if (segments.length > MAX_RUNTIME_PATH_DEPTH) {
+        context.gaps.add("Plugin runtime paths exceeded the depth limit");
+        continue;
+      }
+      if (observed === undefined) {
+        if (context.budget.entries === 0 || context.inventoryBudget.entries === 0) {
+          context.gaps.add("Plugin runtime paths exceeded the entry limit");
+          break;
+        }
+        context.budget.entries -= 1;
+        context.inventoryBudget.entries -= 1;
+      }
+      context.files.delete(relative);
+      yield* readPluginRuntimeEntry(context, root, relative, true).pipe(
+        Effect.catch((gap) =>
+          Effect.sync(() => {
+            context.gaps.add(gap);
+          })
+        )
+      );
+    }
+  });
+}
+
+function requireCanonicalRuntimePath(
+  fs: FileSystem.FileSystem,
+  candidate: string
+): Effect.Effect<void, string> {
+  return fs.realPath(candidate).pipe(
+    Effect.mapError(() => "A plugin runtime entry could not be resolved"),
+    Effect.flatMap((resolved) =>
+      resolved === candidate ? Effect.void : Effect.fail("A plugin runtime entry is aliased")
+    )
+  );
+}
+
+function readPluginRuntimeFile(
+  fs: FileSystem.FileSystem,
+  path: string,
+  status: FileSystem.File.Info,
+  size: number
+): Effect.Effect<Uint8Array, string> {
+  return Effect.gen(function* () {
+    const handle = yield* fs.open(path, { flag: "r", noFollow: true });
+    const opened = yield* handle.stat;
+    yield* requireCanonicalRuntimePath(fs, path);
+    if (!sameRuntimeFile(status, opened)) {
+      return yield* Effect.fail("A plugin runtime file changed while opening");
+    }
+    const bytes = new Uint8Array(size + 1);
+    let read = 0;
+    while (read < bytes.length) {
+      const count = yield* handle.read(bytes.subarray(read));
+      if (count === 0) break;
+      read += count;
+    }
+    const current = yield* fs.lstat(path);
+    if (read !== size || !sameRuntimeFile(status, current)) {
+      return yield* Effect.fail("A plugin runtime file changed while reading");
+    }
+    yield* requireCanonicalRuntimePath(fs, path);
+    return bytes.subarray(0, size);
+  }).pipe(
+    Effect.scoped,
+    Effect.mapError((error) =>
+      typeof error === "string" ? error : "A plugin runtime file could not be read"
+    )
+  );
+}
+
+function sameRuntimeFile(left: FileSystem.File.Info, right: FileSystem.File.Info): boolean {
+  return (
+    right.type === "File" &&
+    Option.isSome(left.ino) &&
+    Option.isSome(right.ino) &&
+    left.ino.value === right.ino.value &&
+    left.dev === right.dev &&
+    left.size === right.size &&
+    Option.getOrUndefined(left.mtime)?.getTime() === Option.getOrUndefined(right.mtime)?.getTime()
   );
 }
 

@@ -213,12 +213,15 @@ export const MAX_NATIVE_PROVIDER_MCP_SERVERS = 1_024;
  * Callers may skip reading user-scope MCP configuration when neither desired content nor a
  * relevant managed MCP ledger owner requires MCP server observation. Codex can also report
  * user-config plugin selectors for one marketplace, including selectors its catalog omits.
+ * Codex and Claude can inspect installed plugin runtime capabilities on request.
  */
 export const NativeProviderInventoryOptionsSchema = Type.Readonly(
   Type.Object(
     {
       observeMcpServers: Type.Optional(Type.Boolean()),
       observePluginConfigForMarketplace: Type.Optional(MarketplaceIdentitySchema),
+      observeRuntimeCapabilities: Type.Optional(Type.Boolean()),
+      runtimeSelectedMarketplace: Type.Optional(MarketplaceIdentitySchema),
       relevantOwnerPluginIds: Type.Optional(
         Type.Readonly(
           Type.Array(OwnerPluginIdSchema, {
@@ -403,6 +406,88 @@ export const NativeProviderMarketplaceObservationSchema = Type.Readonly(
   )
 );
 
+const NativePluginRuntimeCapabilitySchema = ReadonlyObject(
+  Type.Object(
+    {
+      surface: Type.Union([
+        Type.Literal("skill"),
+        Type.Literal("agent"),
+        Type.Literal("output-style"),
+        Type.Literal("hook-loader"),
+        Type.Literal("mcp"),
+      ]),
+      name: BoundedTextSchema,
+    },
+    { additionalProperties: false }
+  )
+);
+
+const NativePluginRuntimeHookSchema = ReadonlyObject(
+  Type.Object({
+    event: Type.String({ minLength: 1, maxLength: 128 }),
+    matcher: Type.Union([Type.String({ maxLength: 4_096 }), Type.Null()]),
+    actionDigest: Type.Union([
+      Type.String({ pattern: "^[0-9a-f]{64}$", maxLength: 64 }),
+      Type.Null(),
+    ]),
+    comparableAcrossPackages: Type.Optional(Type.Literal(true)),
+    invocationUnobserved: Type.Optional(
+      Type.Union([
+        Type.Literal("shell-command"),
+        Type.Literal("environment-launcher"),
+        Type.Literal("argument-substitution"),
+      ])
+    ),
+  }),
+  { additionalProperties: false }
+);
+
+const CodexLocalCatalogCacheOverlapSchema = ReadonlyObject(
+  Type.Object({
+    selector: ObservedPluginSelectorSchema,
+    cacheRoot: CanonicalProviderPathSchema,
+    sourceRoot: CanonicalProviderPathSchema,
+    registration: Type.Literal("unknown"),
+  }),
+  { additionalProperties: false }
+);
+
+const CodexLocalCatalogGapSchema = ReadonlyObject(
+  Type.Object({
+    marketplaceIdentity: MarketplaceIdentitySchema,
+    reason: Type.Union([
+      Type.Literal("OutsideProviderHome"),
+      Type.Literal("CatalogLimit"),
+      Type.Literal("MissingCatalog"),
+      Type.Literal("UnreadableCatalog"),
+      Type.Literal("MalformedCatalog"),
+      Type.Literal("UnsupportedLocalSourcePath"),
+      Type.Literal("SourceUnavailable"),
+      Type.Literal("SourceLimit"),
+    ]),
+  }),
+  { additionalProperties: false }
+);
+
+/** Reports native lookup names found in an installed package and gaps in that observation. */
+export const NativePluginRuntimeObservationSchema = Type.Readonly(
+  Type.Object(
+    {
+      capabilities: Type.Readonly(
+        Type.Unsafe<readonly Static<typeof NativePluginRuntimeCapabilitySchema>[]>(
+          Type.Array(NativePluginRuntimeCapabilitySchema)
+        )
+      ),
+      unobserved: Type.Readonly(Type.Unsafe<readonly string[]>(Type.Array(BoundedTextSchema))),
+      hooks: Type.Optional(
+        ReadonlyObject(Type.Array(NativePluginRuntimeHookSchema, { maxItems: 256 }))
+      ),
+      hookExecutionTrust: Type.Optional(Type.Literal("unobserved")),
+    },
+    { additionalProperties: false }
+  )
+);
+
 /**
  * Validates one plugin entry from live native-provider inventory.
  * Installation, enablement, version, and root evidence feed status, sync, and disposable test
@@ -418,6 +503,20 @@ export const NativeProviderPluginObservationSchema = Type.Readonly(
       enabled: Type.Union([Type.Boolean(), Type.Null()]),
       version: NullablePluginVersionSchema,
       root: NullablePathSchema,
+      runtime: Type.Optional(NativePluginRuntimeObservationSchema),
+      localMarketplaceCacheOverlap: Type.Optional(
+        ReadonlyObject(
+          Type.Object({
+            cacheRoot: CanonicalProviderPathSchema,
+            sourceRoot: CanonicalProviderPathSchema,
+          }),
+          {
+            additionalProperties: false,
+            description:
+              "A Codex local marketplace source within this installed plugin's cache base.",
+          }
+        )
+      ),
     },
     { additionalProperties: false }
   )
@@ -476,6 +575,65 @@ export const NativeProviderInventorySchema = Refine(
             maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
           })
         ),
+        runtimeCapabilitiesScope: Type.Optional(
+          Type.Literal("provider-home", {
+            description: "The native runtime view from the provider home's working directory.",
+          })
+        ),
+        antigravityHomeState: Type.Optional(Type.Literal("Uninitialized")),
+        localMarketplaceCatalogCacheOverlaps: Type.Optional(
+          ReadonlyObject(
+            Type.Array(CodexLocalCatalogCacheOverlapSchema, {
+              maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+            }),
+            {
+              description:
+                "Codex catalog sources in the matching cache base with no installed row.",
+            }
+          )
+        ),
+        codexLocalCatalogGaps: Type.Optional(
+          ReadonlyObject(
+            Type.Array(CodexLocalCatalogGapSchema, {
+              maxItems: 8 * MAX_NATIVE_PROVIDER_MARKETPLACES,
+            }),
+            { description: "Limits on evidence from the relevant Codex local catalogs." }
+          )
+        ),
+        codexSkillOverrides: Type.Optional(
+          ReadonlyObject(
+            Type.Object({
+              names: ReadonlyObject(
+                Type.Array(BoundedTextSchema, { maxItems: MAX_NATIVE_PROVIDER_PLUGINS })
+              ),
+              hasPaths: Type.Boolean(),
+              selectors: Type.Optional(
+                ReadonlyObject(
+                  Type.Array(ObservedPluginSelectorSchema, {
+                    maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+                  })
+                )
+              ),
+              unobserved: Type.Optional(
+                ReadonlyObject(
+                  Type.Array(
+                    Type.Union([
+                      Type.Literal("MalformedConfig"),
+                      Type.Literal("UnreadableConfig"),
+                      Type.Literal("UnsupportedSkillOverrides"),
+                    ]),
+                    { minItems: 1, maxItems: 3 }
+                  )
+                )
+              ),
+            }),
+            {
+              additionalProperties: false,
+              description:
+                "Obstruction evidence from Codex user-home skills.config. An absent value or explicit gaps leave the override view unknown.",
+            }
+          )
+        ),
         pluginConfig: Type.Optional(
           Type.Readonly(
             Type.Object(
@@ -506,10 +664,37 @@ export const NativeProviderInventorySchema = Refine(
     )
   ),
   (inventory) => {
-    const { pluginConfig } = inventory;
+    const {
+      pluginConfig,
+      localMarketplaceCatalogCacheOverlaps,
+      codexLocalCatalogGaps,
+      codexSkillOverrides,
+      antigravityHomeState,
+    } = inventory;
     return (
       isCanonicalDistinctOrder(inventory.marketplaces.map((marketplace) => marketplace.identity)) &&
       isCanonicalDistinctOrder(inventory.plugins.map((plugin) => plugin.selector)) &&
+      (antigravityHomeState === undefined ||
+        (inventory.provider === "antigravity" &&
+          inventory.marketplaces.length === 0 &&
+          inventory.plugins.length === 0 &&
+          inventory.mcpServers.length === 0 &&
+          inventory.managedMcpServers.length === 0)) &&
+      (localMarketplaceCatalogCacheOverlaps === undefined ||
+        (inventory.provider === "codex" &&
+          isCanonicalDistinctOrder(
+            localMarketplaceCatalogCacheOverlaps.map((source) => source.selector)
+          ))) &&
+      (codexLocalCatalogGaps === undefined ||
+        (inventory.provider === "codex" &&
+          isCanonicalDistinctOrder(
+            codexLocalCatalogGaps.map((gap) => `${gap.marketplaceIdentity}\0${gap.reason}`)
+          ))) &&
+      (codexSkillOverrides === undefined ||
+        (inventory.provider === "codex" &&
+          isCanonicalDistinctOrder(codexSkillOverrides.names) &&
+          (codexSkillOverrides.selectors === undefined ||
+            isCanonicalDistinctOrder(codexSkillOverrides.selectors)))) &&
       (pluginConfig === undefined ||
         (isCanonicalDistinctOrder(pluginConfig.selectors) &&
           pluginConfig.selectors.every(
@@ -734,6 +919,9 @@ export type NativeProviderMarketplaceObservation = Static<
   typeof NativeProviderMarketplaceObservationSchema
 >;
 export type NativeProviderPluginObservation = Static<typeof NativeProviderPluginObservationSchema>;
+export type NativePluginRuntimeCapability = Static<typeof NativePluginRuntimeCapabilitySchema>;
+export type NativePluginRuntimeHook = Static<typeof NativePluginRuntimeHookSchema>;
+export type NativePluginRuntimeObservation = Static<typeof NativePluginRuntimeObservationSchema>;
 export type NativeProviderMcpServerObservation = Static<
   typeof NativeProviderMcpServerObservationSchema
 >;

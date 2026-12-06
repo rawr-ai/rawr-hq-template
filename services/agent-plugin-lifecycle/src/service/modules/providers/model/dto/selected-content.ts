@@ -1,4 +1,7 @@
-import { NativeMarketplaceSourceSchema } from "@habitat-ai/resource-native-agent-provider";
+import {
+  NativeMarketplaceSourceSchema,
+  NativePluginRuntimeObservationSchema,
+} from "@habitat-ai/resource-native-agent-provider";
 import { ReadonlyObject, type Static, Type } from "typebox";
 
 import {
@@ -95,6 +98,15 @@ export const SelectedContentMemberSchema = ReadonlyObject(
       maxItems: MAX_PAYLOAD_ENTRIES_PER_MEMBER,
       uniqueItems: true,
     }),
+    runtime: Type.Optional(
+      ReadonlyObject(
+        Type.Object({
+          codex: NativePluginRuntimeObservationSchema,
+          claude: NativePluginRuntimeObservationSchema,
+        }),
+        { additionalProperties: false }
+      )
+    ),
     antigravityManifest: Type.Union([
       ReadonlyObject(Type.Array(SelectedContentFileSchema), {
         minItems: 1,

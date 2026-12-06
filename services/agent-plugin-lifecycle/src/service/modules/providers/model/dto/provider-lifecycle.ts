@@ -35,6 +35,7 @@ export const MAX_CONFIRMED_NATIVE_OPERATIONS =
 export const MAX_PROVIDER_FACTS = 4_096;
 /** Maximum public issues returned by one Provider operation or target. */
 export const MAX_PROVIDER_ISSUES = 256;
+export const MAX_RUNTIME_UNOBSERVED_SELECTORS = 256;
 const MAX_DETAIL_LENGTH = 4_096;
 
 export const ProviderIdSchema = NativeAgentProviderIdSchema;
@@ -109,9 +110,15 @@ export const ProviderStatusRequestSchema = ReadonlyObject(Type.Object(channelReq
   additionalProperties: false,
 });
 
-export const ProviderSyncRequestSchema = ReadonlyObject(Type.Object(channelRequestProperties), {
-  additionalProperties: false,
-});
+export const ProviderSyncRequestSchema = ReadonlyObject(
+  Type.Object({
+    ...channelRequestProperties,
+    dryRun: Type.Optional(
+      Type.Literal(true, { description: "Preview the admitted sync plan without applying it." })
+    ),
+  }),
+  { additionalProperties: false }
+);
 
 export const ProviderIssueCodeSchema = Type.Union([
   Type.Literal("SelectionRejected"),
@@ -121,6 +128,12 @@ export const ProviderIssueCodeSchema = Type.Union([
   Type.Literal("CapabilityMissing"),
   Type.Literal("MarketplaceCollision"),
   Type.Literal("PluginCollision"),
+  Type.Literal("RuntimeCapabilityConflict"),
+  Type.Literal("RuntimeCapabilityUnobserved"),
+  Type.Literal("RuntimeCapabilityShadowed"),
+  Type.Literal("RuntimeRegistrationDisabled"),
+  Type.Literal("ProviderObservationsOmitted"),
+  Type.Literal("CatalogSourceRemovalRisk"),
   Type.Literal("McpServerCollision"),
   Type.Literal("MarketplaceDrift"),
   Type.Literal("PluginMissing"),
@@ -143,6 +156,88 @@ export const ProviderIssueSchema = ReadonlyObject(
     code: ProviderIssueCodeSchema,
     detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
     pluginId: Type.Optional(PluginIdSchema),
+    omittedCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    catalogSourceRemovalRisk: Type.Optional(
+      ReadonlyObject(
+        Type.Object({
+          selector: Type.String({ minLength: 3, maxLength: MAX_DETAIL_LENGTH }),
+          selectedSelector: Type.String({ minLength: 3, maxLength: MAX_DETAIL_LENGTH }),
+          observedRegistration: Type.Union([
+            Type.Literal("InstalledEnabled"),
+            Type.Literal("InstalledDisabled"),
+            Type.Literal("InstalledEnablementUnknown"),
+            Type.Literal("CatalogSourceRetained"),
+          ]),
+          cacheRoot: ProviderHomeSchema,
+          sourceRoot: ProviderHomeSchema,
+        }),
+        { additionalProperties: false }
+      )
+    ),
+    runtimeConflict: Type.Optional(
+      ReadonlyObject(
+        Type.Object({
+          surface: Type.Union([
+            Type.Literal("skill"),
+            Type.Literal("agent"),
+            Type.Literal("output-style"),
+            Type.Literal("hook-loader"),
+            Type.Literal("hook-effect"),
+            Type.Literal("mcp"),
+          ]),
+          name: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+          selectedSelector: Type.String({ minLength: 3, maxLength: MAX_DETAIL_LENGTH }),
+          contender: Type.Union([
+            ReadonlyObject(
+              Type.Object({
+                kind: Type.Literal("plugin"),
+                selector: Type.String({ minLength: 3, maxLength: MAX_DETAIL_LENGTH }),
+                ownership: Type.Union([
+                  Type.Literal("selected"),
+                  Type.Literal("foreign"),
+                  Type.Literal("same-marketplace"),
+                ]),
+              }),
+              { additionalProperties: false }
+            ),
+            ReadonlyObject(Type.Object({ kind: Type.Literal("host-mcp") }), {
+              additionalProperties: false,
+            }),
+          ]),
+          hookComparison: Type.Optional(
+            ReadonlyObject(
+              Type.Object({
+                event: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+                selectedMatcher: Type.Union([
+                  Type.String({ maxLength: MAX_DETAIL_LENGTH }),
+                  Type.Null(),
+                ]),
+                contenderMatcher: Type.Union([
+                  Type.String({ maxLength: MAX_DETAIL_LENGTH }),
+                  Type.Null(),
+                ]),
+                declaredAction: Type.Union([
+                  Type.Literal("same"),
+                  Type.Literal("different"),
+                  Type.Literal("unknown"),
+                ]),
+                executionTrust: Type.Literal("unobserved"),
+                comparisonCount: Type.Optional(Type.Integer({ minimum: 2 })),
+              }),
+              { additionalProperties: false }
+            )
+          ),
+          effectiveEnabledAfterSync: ReadonlyObject(
+            Type.Object({
+              selected: Type.Literal(true),
+              contender: Type.Union([Type.Literal(true), Type.Null()]),
+            }),
+            { additionalProperties: false }
+          ),
+        }),
+        { additionalProperties: false }
+      )
+    ),
   }),
   { additionalProperties: false }
 );
@@ -212,24 +307,43 @@ export const AntigravityOmittedMcpServerReasonSchema = Type.Union([
   Type.Literal("invalid-config"),
 ]);
 
+/** Gives unread registrations a bounded structured result independently of issues. */
+const RuntimeVisibilityFactSchema = ReadonlyObject(
+  Type.Object({
+    kind: Type.Literal("runtime-visibility"),
+    subject: Type.String({ minLength: 1, maxLength: 2_048 }),
+    detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+    selectors: BoundedReadonlyArray(Type.String({ minLength: 3, maxLength: 512 }), {
+      maxItems: MAX_RUNTIME_UNOBSERVED_SELECTORS,
+    }),
+    additionalCount: Type.Integer({ minimum: 0 }),
+  }),
+  { additionalProperties: false }
+);
+
+const SimpleVerificationFactSchema = ReadonlyObject(
+  Type.Object({
+    kind: Type.Union([
+      Type.Literal("marketplace-source"),
+      Type.Literal("plugin-installed"),
+      Type.Literal("plugin-enabled"),
+      Type.Literal("plugin-file"),
+      Type.Literal("plugin-absent"),
+      Type.Literal("mcp-configured"),
+      Type.Literal("mcp-absent"),
+    ]),
+    subject: Type.String({ minLength: 1, maxLength: 2_048 }),
+    detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
+  }),
+  { additionalProperties: false }
+);
+
+export type SimpleVerificationFactKind = Static<typeof SimpleVerificationFactSchema>["kind"];
+
 /** Validates one inline target verification fact returned by status, test, or sync. */
 export const VerificationFactSchema = Type.Union([
-  ReadonlyObject(
-    Type.Object({
-      kind: Type.Union([
-        Type.Literal("marketplace-source"),
-        Type.Literal("plugin-installed"),
-        Type.Literal("plugin-enabled"),
-        Type.Literal("plugin-file"),
-        Type.Literal("plugin-absent"),
-        Type.Literal("mcp-configured"),
-        Type.Literal("mcp-absent"),
-      ]),
-      subject: Type.String({ minLength: 1, maxLength: 2_048 }),
-      detail: Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH }),
-    }),
-    { additionalProperties: false }
-  ),
+  RuntimeVisibilityFactSchema,
+  SimpleVerificationFactSchema,
   ReadonlyObject(
     Type.Object({
       kind: Type.Literal("mcp-omitted"),
@@ -356,7 +470,7 @@ const mutationResultClassification = Type.Union([
   Type.Literal("Uncertain"),
 ]);
 
-export const ProviderSyncResultSchema = ReadonlyObject(
+const ProviderAppliedSyncResultSchema = ReadonlyObject(
   Type.Object({
     ...resultProperties,
     targets: BoundedReadonlyArray(ProviderMutationTargetResultSchema, { maxItems: MAX_TARGETS }),
@@ -365,6 +479,147 @@ export const ProviderSyncResultSchema = ReadonlyObject(
   }),
   { additionalProperties: false }
 );
+
+const ProviderSyncCommandConditionSchema = Type.Union([
+  Type.Literal("Always"),
+  Type.Literal("IfInstalled"),
+  Type.Literal("IfMissing"),
+  Type.Literal("IfPluginNotEnabled"),
+  Type.Literal("IfMcpOrLedgerPresent"),
+  Type.Literal("IfMcpNotExact"),
+]);
+
+const plannedCommandProperties = {
+  kind: Type.Literal("command"),
+  condition: ProviderSyncCommandConditionSchema,
+} as const;
+
+/** Describes one command or execution-time check in the preview of an admitted sync plan. */
+export const ProviderSyncPlannedStepSchema = Type.Union([
+  ReadonlyObject(
+    Type.Object({
+      ...plannedCommandProperties,
+      action: Type.Literal("marketplace-add"),
+      identity: MarketplaceIdentitySchema,
+      initializesAntigravityHome: Type.Optional(Type.Literal(true)),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      ...plannedCommandProperties,
+      action: Type.Literal("marketplace-remove"),
+      identity: MarketplaceIdentitySchema,
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      ...plannedCommandProperties,
+      action: Type.Union([
+        Type.Literal("plugin-install"),
+        Type.Literal("plugin-enable"),
+        Type.Literal("plugin-remove"),
+      ]),
+      selector: PluginSelectorSchema,
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      ...plannedCommandProperties,
+      action: Type.Literal("mcp-add"),
+      name: HostMcpServerNameSchema,
+      url: HostMcpServerUrlSchema,
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      ...plannedCommandProperties,
+      action: Type.Literal("mcp-remove"),
+      name: HostMcpServerNameSchema,
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("guard-marketplace-removal"),
+      identity: MarketplaceIdentitySchema,
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("retire-omitted"),
+      identity: MarketplaceIdentitySchema,
+      observedPluginSelectors: BoundedReadonlyArray(PluginSelectorSchema, {
+        maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+      }),
+      observedMcpNames: BoundedReadonlyArray(HostMcpServerNameSchema, {
+        maxItems: MAX_NATIVE_PROVIDER_MCP_SERVERS,
+      }),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({ kind: Type.Literal("verify-member"), selector: PluginSelectorSchema }),
+    { additionalProperties: false }
+  ),
+]);
+
+const previewTargetProperties = {
+  ...targetObservationProperties,
+  operations: EmptyReadonlyArray(ConfirmedNativeOperationSchema),
+} as const;
+
+const providerSyncPreviewTargetSchema = Type.Union([
+  ReadonlyObject(
+    Type.Object({
+      ...previewTargetProperties,
+      classification: Type.Literal("Planned"),
+      plannedSteps: ReadonlyObject(Type.Array(ProviderSyncPlannedStepSchema), {
+        minItems: 1,
+        maxItems: MAX_CONFIRMED_NATIVE_OPERATIONS + MAX_RELEASE_MEMBERS + 2,
+      }),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      ...previewTargetProperties,
+      classification: Type.Union([
+        Type.Literal("Converged"),
+        Type.Literal("Blocked"),
+        Type.Literal("Failed"),
+        Type.Literal("NotAttempted"),
+      ]),
+      plannedSteps: EmptyReadonlyArray(ProviderSyncPlannedStepSchema),
+    }),
+    { additionalProperties: false }
+  ),
+]);
+
+const ProviderSyncPreviewResultSchema = ReadonlyObject(
+  Type.Object({
+    ...resultProperties,
+    targets: BoundedReadonlyArray(providerSyncPreviewTargetSchema, { maxItems: MAX_TARGETS }),
+    operation: Type.Literal("sync"),
+    dryRun: Type.Literal(true),
+    classification: Type.Union([
+      Type.Literal("Planned"),
+      Type.Literal("Converged"),
+      Type.Literal("Blocked"),
+      Type.Literal("Failed"),
+    ]),
+  }),
+  { additionalProperties: false }
+);
+
+export const ProviderSyncResultSchema = Type.Union([
+  ProviderAppliedSyncResultSchema,
+  ProviderSyncPreviewResultSchema,
+]);
 
 export const ProviderTestResultSchema = ReadonlyObject(
   Type.Object({
@@ -393,4 +648,13 @@ export type ProviderStatusTargetResult = Static<typeof ProviderStatusTargetResul
 export type SelectedContentObservation = Static<typeof SelectedContentObservationSchema>;
 export type ProviderStatusResult = Static<typeof ProviderStatusResultSchema>;
 export type ProviderSyncResult = Static<typeof ProviderSyncResultSchema>;
+export type ProviderAppliedSyncResult = Static<typeof ProviderAppliedSyncResultSchema>;
+export type ProviderSyncPreviewResult = Static<typeof ProviderSyncPreviewResultSchema>;
+export type ProviderSyncPreviewTarget = Static<typeof providerSyncPreviewTargetSchema>;
+export type ProviderSyncPlannedStep = Static<typeof ProviderSyncPlannedStepSchema>;
+export type ProviderSyncCommandCondition = Static<typeof ProviderSyncCommandConditionSchema>;
+export type ProviderSyncPreflightTarget = Extract<
+  ProviderMutationTargetResult,
+  { classification: "Converged" | "Blocked" | "Failed" | "NotAttempted" }
+>;
 export type ProviderTestResult = Static<typeof ProviderTestResultSchema>;

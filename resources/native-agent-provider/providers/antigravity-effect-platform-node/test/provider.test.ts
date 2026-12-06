@@ -63,6 +63,7 @@ afterEach(async () => {
 describe("antigravity-effect-platform-node", () => {
   it("resolves the ordinary agy command from PATH and isolates both disposable and .gemini home shapes", async () => {
     const fixture = await makeFixture("agy");
+    await mkdir(path.join(fixture.home, ".gemini"));
     const liveShapedUserRoot = path.join(fixture.root, "live-user");
     const liveShapedGeminiHome = path.join(liveShapedUserRoot, ".gemini");
     await mkdir(liveShapedGeminiHome, { recursive: true });
@@ -142,6 +143,103 @@ describe("antigravity-effect-platform-node", () => {
     });
     const spanEntries = await lines(path.join(fixture.home, ".gemini", "spans.log"));
     expect(spanEntries).toEqual(["enter", "exit", "enter", "exit"]);
+  });
+
+  it("probes an uninitialized named home in private scratch and initializes only on explicit apply", async () => {
+    const fixture = await makeFixture();
+    const geminiRoot = path.join(fixture.home, ".gemini");
+    const capture = path.join(fixture.root, "version-probe.json");
+    await writeFile(fixture.command, fakeAgyScript(capture));
+    expect(await readdir(fixture.home)).toEqual([]);
+    const session = await acquire(fixture);
+    await withEnvironment(
+      {
+        CODEX_HOME: fixture.home,
+        CLAUDE_CONFIG_DIR: fixture.home,
+        AGY_FIXTURE_TRUST: "fixture",
+        ...(process.platform === "win32" ? {} : { TMPDIR: fixture.home }),
+      },
+      async () => {
+        expect(await Effect.runPromise(session.probe())).toMatchObject({
+          provider: "antigravity",
+          home: fixture.home,
+          version: "1.5.20",
+        });
+      }
+    );
+    const witness = JSON.parse(await readFile(capture, "utf8"));
+    expect(witness).toEqual({
+      home: expect.stringContaining("habitat-agy-version-probe-"),
+      cwd: path.join(witness.home, ".gemini"),
+      args: ["--version"],
+      claudeConfig: null,
+      codexConfig: null,
+      trust: null,
+      temp: witness.home,
+    });
+    expect(witness.home).not.toBe(fixture.home);
+    expect(witness.home.startsWith(`${fixture.home}${path.sep}`)).toBe(false);
+    expect(existsSync(witness.home)).toBe(false);
+    expect(await Effect.runPromise(session.inventory())).toEqual({
+      provider: "antigravity",
+      antigravityHomeState: "Uninitialized",
+      marketplaces: [],
+      plugins: [],
+      mcpServers: [],
+      managedMcpServers: [],
+    });
+    expect(
+      failure(
+        await Effect.runPromiseExit(
+          session.readPluginFiles({
+            selector: "missing@fixture-hq",
+            files: [{ relativePath: "plugin.json", maxBytes: 128 }],
+          })
+        )
+      )
+    ).toMatchObject({ reason: "Missing", commandPhase: "not-started" });
+    const resource = makeNodeAntigravityNativeAgentProviderResource({ command: fixture.command });
+    expect(
+      failure(await Effect.runPromiseExit(resource.acquire({ home: geminiRoot })))
+    ).toMatchObject({
+      operation: "acquire",
+      reason: "Missing",
+      commandPhase: "not-started",
+    });
+    expect(await readdir(fixture.home)).toEqual([]);
+
+    await symlink(path.join(fixture.root, "absent"), geminiRoot);
+    expect(failure(await Effect.runPromiseExit(session.probe()))).toMatchObject({
+      operation: "probe",
+      reason: "Aliased",
+      commandPhase: "not-started",
+      path: geminiRoot,
+    });
+    expect(failure(await Effect.runPromiseExit(session.inventory()))).toMatchObject({
+      operation: "inventory",
+      reason: "Aliased",
+      commandPhase: "not-started",
+      path: geminiRoot,
+    });
+    await rm(geminiRoot);
+    expect(await readdir(fixture.home)).toEqual([]);
+
+    const market = await createSampleMarketplace(
+      path.join(fixture.root, "first-use-marketplace"),
+      "fixture-hq"
+    );
+    await Effect.runPromise(session.addMarketplace({ kind: "local", root: market }));
+    await Effect.runPromise(session.installPlugin({ selector: "cognition@fixture-hq" }));
+    const initialized = await Effect.runPromise(session.inventory());
+    expect(initialized.antigravityHomeState).toBeUndefined();
+    expect(initialized.plugins).toContainEqual(
+      expect.objectContaining({
+        selector: "cognition@fixture-hq",
+        installed: true,
+        enabled: true,
+      })
+    );
+    expect((await Effect.runPromise(session.probe())).provider).toBe("antigravity");
   });
 
   it("stages local and Git marketplaces, classifies plugin provenance, and reads bounded plugin files", async () => {
@@ -444,6 +542,7 @@ describe("antigravity-effect-platform-node", () => {
 
   it("exposes enablement and matches the closed session surface", async () => {
     const fixture = await makeFixture();
+    await mkdir(path.join(fixture.home, ".gemini"));
     const session = await acquire(fixture);
     expect(Object.keys(session).sort()).toEqual([
       "addMarketplace",
@@ -961,7 +1060,7 @@ describe("antigravity-effect-platform-node", () => {
       const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
       roots.push(root);
       const disposableHome = path.join(root, "antigravity");
-      await mkdir(disposableHome, { recursive: true });
+      await mkdir(path.join(disposableHome, ".gemini"), { recursive: true });
 
       const marketplaceDir = await createSampleMarketplace(
         path.join(root, "marketplace"),
@@ -2541,7 +2640,7 @@ function waitForCommandStart(geminiRoot: string, command: string): Effect.Effect
   });
 }
 
-function fakeAgyScript(): string {
+function fakeAgyScript(probeCapture?: string): string {
   return `#!/usr/bin/env bun
 import fs from "node:fs";
 import path from "node:path";
@@ -2554,6 +2653,21 @@ if (path.join(home, ".gemini") !== pwd) {
 }
 
 const args = process.argv.slice(2);
+${
+  probeCapture === undefined
+    ? ""
+    : `
+if (args[0] === "--version") {
+  fs.writeFileSync(${JSON.stringify(probeCapture)}, JSON.stringify({
+    home, cwd: pwd, args,
+    claudeConfig: process.env.CLAUDE_CONFIG_DIR ?? null,
+    codexConfig: process.env.CODEX_HOME ?? null,
+    trust: process.env.AGY_FIXTURE_TRUST ?? null,
+    temp: process.env.TMPDIR ?? null
+  }));
+}
+`
+}
 fs.appendFileSync(path.join(pwd, "commands.log"), \`\${args.join(" ")}\\n\`);
 fs.appendFileSync(
   path.join(pwd, "env.log"),

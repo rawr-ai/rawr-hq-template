@@ -64,6 +64,7 @@ const ClaudePluginListSchema = Type.Array(
       version: Type.Optional(NullableStringSchema),
       enabled: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
       installPath: Type.Optional(NullableStringSchema),
+      readFromFolder: Type.Optional(Type.Unknown()),
     },
     { additionalProperties: true }
   ),
@@ -317,10 +318,22 @@ function claudeInventory(
     });
     const plugins = yield* Effect.forEach(pluginRecord, normalizePlugin, { concurrency: 1 });
     yield* requireUniqueInventory(marketplaces, plugins, mcpServers);
+    const orderedPlugins = [...plugins].sort(bySelector);
+    const observedPlugins = options.observeRuntimeCapabilities
+      ? yield* observeClaudePluginRuntime(
+          kernel,
+          pluginRecord,
+          orderedPlugins,
+          options.runtimeSelectedMarketplace
+        )
+      : orderedPlugins;
     const normalized = Object.freeze({
       provider: "claude",
       marketplaces: [...marketplaces].sort(byIdentity),
-      plugins: [...plugins].sort(bySelector),
+      plugins: observedPlugins,
+      ...(options.observeRuntimeCapabilities
+        ? { runtimeCapabilitiesScope: "provider-home" as const }
+        : {}),
       mcpServers: [...mcpServers].sort(byMcpName),
       managedMcpServers,
     });
@@ -334,6 +347,26 @@ function claudeInventory(
           )
         );
   });
+}
+
+function observeClaudePluginRuntime(
+  kernel: EffectPlatformNodeProviderKernel,
+  entries: ClaudePluginList,
+  plugins: readonly NativeProviderPluginObservation[],
+  selectedMarketplace: string | undefined
+): Effect.Effect<readonly NativeProviderPluginObservation[]> {
+  const runtimeRoots = new Map(
+    entries.map(({ id, installPath, readFromFolder }) => {
+      const root = readFromFolder ?? installPath;
+      return [id, typeof root === "string" ? root : null] as const;
+    })
+  );
+  return kernel.observePluginRuntimes(
+    "claude",
+    plugins,
+    (plugin) => runtimeRoots.get(plugin.selector) ?? null,
+    selectedMarketplace
+  );
 }
 
 function normalizeMarketplace(

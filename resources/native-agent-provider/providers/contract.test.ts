@@ -13,6 +13,7 @@ import {
   NativeAgentProviderFailureSchema,
   NativeManagedMcpServerRecordSchema,
   NativeMarketplaceSourceSchema,
+  NativePluginRuntimeObservationSchema,
   NativeProviderCapabilitiesSchema,
   NativeProviderInventoryOptionsSchema,
   NativeProviderInventorySchema,
@@ -138,6 +139,12 @@ describe("native agent provider contract", () => {
     expect(
       Value.Check(NativeProviderInventoryOptionsSchema, { observeMcpServers: true, extra: 1 })
     ).toBe(false);
+    expect(
+      Value.Check(NativeProviderInventoryOptionsSchema, { observeRuntimeCapabilities: true })
+    ).toBe(true);
+    expect(
+      Value.Check(NativeProviderInventoryOptionsSchema, { observeRuntimeCapabilities: "true" })
+    ).toBe(false);
 
     expect(
       Value.Check(NativeProviderCapabilitiesSchema, {
@@ -254,6 +261,39 @@ describe("native agent provider contract", () => {
         ],
       })
     ).toBe(true);
+  });
+
+  it("admits native runtime observations with a closed surface and field vocabulary", () => {
+    const hook = {
+      event: "SessionStart",
+      matcher: null,
+      actionDigest: "0".repeat(64),
+      invocationUnobserved: "shell-command",
+    };
+    const runtime = {
+      capabilities: [{ surface: "skill", name: "cognition:plan" }],
+      unobserved: ["Plugin enablement is unknown"],
+      hooks: [hook],
+    };
+    expect(Value.Check(NativePluginRuntimeObservationSchema, runtime)).toBe(true);
+    expect(
+      Value.Check(NativePluginRuntimeObservationSchema, {
+        ...runtime,
+        capabilities: [{ surface: "connector", name: "unqualified" }],
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativePluginRuntimeObservationSchema, {
+        ...runtime,
+        providerRaw: "unexpected",
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(NativePluginRuntimeObservationSchema, {
+        ...runtime,
+        hooks: [{ ...hook, invocationUnobserved: "unknown-reason" }],
+      })
+    ).toBe(false);
   });
 
   it("keeps normalized inventory free of raw provider JSON", () => {

@@ -373,7 +373,7 @@ function antigravityInstalledPlugins(
   kernel: EffectPlatformNodeProviderKernel
 ): Effect.Effect<readonly NativeProviderPluginObservation[], NativeAgentProviderFailure> {
   return Effect.gen(function* () {
-    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    const pluginOutput = yield* kernel.run("plugin-files-read", ["plugin", "list", "--json"]);
     const pluginRecord = yield* decodeProviderJson(
       "antigravity",
       "inventory",
@@ -406,7 +406,25 @@ function antigravityInventory(
   options: NormalizedInventoryOptions
 ): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> {
   return Effect.gen(function* () {
-    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]).pipe(
+      Effect.catchIf(
+        (error) =>
+          error.reason === "Missing" &&
+          error.commandPhase === "not-started" &&
+          error.path === kernel.geminiRoot,
+        () => Effect.succeed(null)
+      )
+    );
+    if (pluginOutput === null) {
+      return Object.freeze({
+        provider: "antigravity" as const,
+        antigravityHomeState: "Uninitialized" as const,
+        marketplaces: [],
+        plugins: [],
+        mcpServers: [],
+        managedMcpServers: [],
+      });
+    }
     const pluginRecord = yield* decodeProviderJson(
       "antigravity",
       "inventory",

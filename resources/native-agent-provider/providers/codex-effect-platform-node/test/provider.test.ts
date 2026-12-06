@@ -1105,6 +1105,391 @@ describe("codex-effect-platform-node", () => {
     ]);
   });
 
+  it("observes the exact installed runtime cache only on request and reports incomplete reads", async () => {
+    const fixture = await makeFixture();
+    const root = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");
+    const disabledRoot = path.join(
+      fixture.home,
+      "plugins",
+      "cache",
+      "rawr-hq",
+      "disabled",
+      "1.2.3"
+    );
+    const skill = path.join(root, "skills", "plan");
+    await mkdir(path.join(root, ".codex-plugin"), { recursive: true });
+    await mkdir(skill, { recursive: true });
+    await mkdir(path.join(root, "support"));
+    await mkdir(path.join(disabledRoot, ".codex-plugin"), { recursive: true });
+    await mkdir(path.join(disabledRoot, "hooks"));
+    await writeFile(
+      path.join(root, ".codex-plugin", "plugin.json"),
+      JSON.stringify({
+        name: "cognition",
+        hooks: "./support/events.json",
+      })
+    );
+    await writeFile(
+      path.join(disabledRoot, ".codex-plugin", "plugin.json"),
+      '{"name":"disabled"}\n'
+    );
+    for (const [file, command] of [
+      [path.join(root, "support", "events.json"), "fixture-custom"],
+      [path.join(disabledRoot, "hooks", "hooks.json"), "fixture-default"],
+    ]) {
+      await writeFile(
+        file!,
+        JSON.stringify({
+          hooks: { SessionStart: [{ hooks: [{ type: "command", command }] }] },
+        })
+      );
+    }
+    await writeFile(
+      path.join(skill, "SKILL.md"),
+      "---\nname: plan\ndescription: Make a plan.\n---\n"
+    );
+    await writeFile(path.join(root, ".mcp.json"), '{"fixture":{"command":"fixture"}}\n');
+    const unrelated = path.join(root, "large-image.png");
+    await writeFile(unrelated, "");
+    await truncate(unrelated, 1024 * 1024 + 1);
+    await writeProviderJson(fixture.home, "codex-plugins.json", {
+      installed: [
+        { name: "cognition", installed: true, enabled: true },
+        { name: "disabled", installed: true, enabled: false },
+        { name: "residue", installed: false, enabled: true },
+        { name: "unknown", installed: true, enabled: null },
+      ].map((plugin) => ({
+        ...plugin,
+        pluginId: `${plugin.name}@rawr-hq`,
+        marketplaceName: "rawr-hq",
+        version: "1.2.3",
+      })),
+    });
+    const session = await acquire(fixture);
+    const ordinary = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+    expect(ordinary.plugins.every((plugin) => plugin.runtime === undefined)).toBe(true);
+
+    const optedIn = () =>
+      Effect.runPromise(
+        session.inventory({ observeMcpServers: false, observeRuntimeCapabilities: true })
+      );
+    const complete = await optedIn();
+    expect(complete.plugins.find((plugin) => plugin.name === "cognition")?.runtime).toMatchObject({
+      capabilities: [
+        { surface: "mcp", name: "fixture" },
+        { surface: "skill", name: "cognition:plan" },
+      ],
+      hooks: [
+        {
+          event: "SessionStart",
+          matcher: null,
+          actionDigest: new Bun.CryptoHasher("sha256").update("fixture-custom").digest("hex"),
+        },
+      ],
+      unobserved: [],
+      hookExecutionTrust: "unobserved",
+    });
+    expect(complete.plugins.find((plugin) => plugin.name === "disabled")).toMatchObject({
+      enabled: false,
+      runtime: {
+        hookExecutionTrust: "unobserved",
+        hooks: [
+          {
+            event: "SessionStart",
+            matcher: null,
+            actionDigest: new Bun.CryptoHasher("sha256").update("fixture-default").digest("hex"),
+          },
+        ],
+      },
+    });
+    expect(complete.plugins.find((plugin) => plugin.name === "residue")?.runtime).toBeUndefined();
+    expect(
+      complete.plugins.find((plugin) => plugin.name === "unknown")?.runtime?.unobserved
+    ).toContain("Plugin enablement is unknown");
+
+    const outsideSkill = path.join(fixture.root, "outside-skill");
+    await mkdir(outsideSkill);
+    await writeFile(
+      path.join(outsideSkill, "SKILL.md"),
+      "---\nname: outside\ndescription: This skill is outside the plugin root.\n---\n"
+    );
+    await symlink(outsideSkill, path.join(root, "skills", "outside"));
+    const nestedSkill = path.join(skill, "nested", "unobserved", "SKILL.md");
+    await mkdir(path.dirname(nestedSkill), { recursive: true });
+    await writeFile(nestedSkill, "---\nname: nested\ndescription: Nested fixture.\n---\n");
+    const oversized = path.join(root, "skills", "large", "SKILL.md");
+    await mkdir(path.dirname(oversized), { recursive: true });
+    await writeFile(oversized, "");
+    await truncate(oversized, 1024 * 1024 + 1);
+    const incomplete = (await optedIn()).plugins.find(
+      (plugin) => plugin.name === "cognition"
+    )?.runtime;
+    expect(incomplete?.capabilities).toEqual(complete.plugins[0]?.runtime?.capabilities);
+    expect(incomplete?.unobserved).toContain("A plugin runtime entry is aliased");
+    expect(incomplete?.unobserved).toContain("Plugin runtime files exceeded the byte limit");
+    expect(incomplete?.unobserved).toContain(
+      "Unsupported skill layout in skills/plan/nested/unobserved/SKILL.md"
+    );
+    expect((await commandLines(fixture.home)).every((line) => line.startsWith("plugin "))).toBe(
+      true
+    );
+  });
+
+  it("observes foreign runtime first and keeps unrelated dependency trees out of the scan", async () => {
+    const fixture = await makeFixture();
+    const selected = { name: "a-selected", marketplaceName: "selected-hq" };
+    const foreign = { name: "z-witness", marketplaceName: "other-hq" };
+    for (const { name, marketplaceName } of [selected, foreign]) {
+      const pluginRoot = path.join(fixture.home, "plugins", "cache", marketplaceName, name, "1");
+      await mkdir(path.join(pluginRoot, ".codex-plugin"), { recursive: true });
+      await writeFile(
+        path.join(pluginRoot, ".codex-plugin", "plugin.json"),
+        JSON.stringify({ name })
+      );
+      await writeFile(path.join(pluginRoot, ".mcp.json"), '{"shared":{"command":"fixture"}}\n');
+    }
+    const dependencyRoot = path.join(
+      fixture.home,
+      "plugins",
+      "cache",
+      selected.marketplaceName,
+      selected.name,
+      "1",
+      "node_modules"
+    );
+    await mkdir(dependencyRoot);
+    for (let offset = 0; offset < 2_100; offset += 50) {
+      await Promise.all(
+        Array.from({ length: 50 }, (_, index) =>
+          writeFile(path.join(dependencyRoot, `dependency-${offset + index}.js`), "")
+        )
+      );
+    }
+    await writeProviderJson(fixture.home, "codex-plugins.json", {
+      installed: [selected, foreign].map((plugin) => ({
+        ...plugin,
+        pluginId: `${plugin.name}@${plugin.marketplaceName}`,
+        version: "1",
+        installed: true,
+        enabled: true,
+      })),
+    });
+    const manifests = new Set<string>();
+    const observed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const traced = {
+          ...fs,
+          realPath: (candidate: string) => {
+            if (candidate.endsWith("/.codex-plugin/plugin.json")) {
+              manifests.add(path.basename(path.dirname(path.dirname(path.dirname(candidate)))));
+            }
+            return fs.realPath(candidate);
+          },
+        };
+        const session = yield* makeCodexEffectPlatformNodeProvider({ command: fixture.command })
+          .acquire({ home: fixture.home })
+          .pipe(Effect.provideService(FileSystem.FileSystem, traced));
+        return yield* session.inventory({
+          observeMcpServers: false,
+          observeRuntimeCapabilities: true,
+          runtimeSelectedMarketplace: selected.marketplaceName,
+        });
+      }).pipe(Effect.provide(NodeServices.layer))
+    );
+
+    expect([...manifests]).toEqual([foreign.name, selected.name]);
+    expect(observed.plugins.map(({ name }) => name)).toEqual([selected.name, foreign.name]);
+    for (const plugin of observed.plugins) {
+      expect(plugin.runtime).toMatchObject({
+        capabilities: [{ surface: "mcp", name: "shared" }],
+        unobserved: [],
+      });
+    }
+  });
+
+  it("reports an installed-disabled plugin's exact local catalog source inside its cache base", async () => {
+    const fixture = await makeFixture();
+    const manifestRoot = path.join(fixture.home, ".agents", "plugins");
+    const cacheRoot = path.join(fixture.home, "plugins", "cache", "legacy-hq", "legacy");
+    const sourceRelative = "plugins/cache/legacy-hq/legacy/0.9.0";
+    const sourceRoot = path.join(fixture.home, sourceRelative);
+    await mkdir(manifestRoot, { recursive: true });
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(
+      path.join(manifestRoot, "marketplace.json"),
+      JSON.stringify({
+        name: "legacy-hq",
+        plugins: [
+          { name: "legacy", source: { source: "local", path: `./${sourceRelative}` } },
+          { name: "other", source: { source: "local", path: `./${sourceRelative}` } },
+        ],
+      })
+    );
+    await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+      marketplaces: [
+        {
+          name: "legacy-hq",
+          root: fixture.home,
+          marketplaceSource: { sourceType: "local", source: fixture.home },
+        },
+      ],
+    });
+    await writeProviderJson(fixture.home, "codex-plugins.json", {
+      installed: ["legacy", "other"].map((name) => ({
+        name,
+        pluginId: `${name}@legacy-hq`,
+        marketplaceName: "legacy-hq",
+        installed: true,
+        enabled: false,
+        version: "1.0.0",
+      })),
+    });
+    const session = await acquire(fixture);
+    const ordinary = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+    expect(ordinary.plugins[0]?.localMarketplaceCacheOverlap).toBeUndefined();
+    const observed = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, observeRuntimeCapabilities: true })
+    );
+    expect(observed.plugins[0]).toMatchObject({
+      selector: "legacy@legacy-hq",
+      installed: true,
+      enabled: false,
+      localMarketplaceCacheOverlap: { cacheRoot, sourceRoot },
+    });
+    expect(observed.plugins[0]?.runtime?.unobserved).toContain(
+      "Installed plugin root is unavailable (Missing)"
+    );
+    expect(observed.plugins[1]?.localMarketplaceCacheOverlap).toBeUndefined();
+    expect(observed.localMarketplaceCatalogCacheOverlaps).toEqual([]);
+
+    await writeProviderJson(fixture.home, "codex-plugins.json", { installed: [] });
+    const catalogOnly = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, observeRuntimeCapabilities: true })
+    );
+    expect(catalogOnly.plugins).toEqual([]);
+    expect(catalogOnly.localMarketplaceCatalogCacheOverlaps).toEqual([
+      { selector: "legacy@legacy-hq", cacheRoot, sourceRoot, registration: "unknown" },
+    ]);
+    expect(catalogOnly.codexLocalCatalogGaps).toEqual([]);
+    await writeFile(
+      path.join(manifestRoot, "marketplace.json"),
+      JSON.stringify({
+        name: "legacy-hq",
+        plugins: [{ name: "legacy", source: { source: "local", path: sourceRelative } }],
+      })
+    );
+    const unsupported = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, observeRuntimeCapabilities: true })
+    );
+    expect(unsupported.localMarketplaceCatalogCacheOverlaps).toEqual([]);
+    expect(unsupported.codexLocalCatalogGaps).toEqual([
+      { marketplaceIdentity: "legacy-hq", reason: "UnsupportedLocalSourcePath" },
+    ]);
+    await writeFile(path.join(manifestRoot, "marketplace.json"), "{invalid\n");
+    const malformed = await Effect.runPromise(
+      session.inventory({ observeMcpServers: false, observeRuntimeCapabilities: true })
+    );
+    expect(malformed.codexLocalCatalogGaps).toEqual([
+      { marketplaceIdentity: "legacy-hq", reason: "MalformedCatalog" },
+    ]);
+  });
+
+  it("observes only structural Codex user skill overrides on runtime opt-in", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const config = path.join(fixture.home, "config.toml");
+    const fixturePath = path.join(fixture.home, "fixture-private-sentinel");
+    await writeFile(fixturePath, "private fixture bytes");
+    await writeFile(
+      config,
+      [
+        "[[skills.config]]",
+        'name = "fixture:z-last"',
+        "enabled = false",
+        "[[skills.config]]",
+        'name = "fixture:a-first"',
+        "enabled = false",
+        "[[skills.config]]",
+        `path = ${JSON.stringify(fixturePath)}`,
+        "enabled = false",
+        "",
+      ].join("\n")
+    );
+    const ordinary = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+    expect(ordinary.codexSkillOverrides).toBeUndefined();
+    expect(ordinary.localMarketplaceCatalogCacheOverlaps).toBeUndefined();
+    const optedIn = () =>
+      Effect.runPromise(
+        session.inventory({ observeMcpServers: false, observeRuntimeCapabilities: true })
+      );
+    const observed = await optedIn();
+    expect(observed.codexSkillOverrides).toEqual({
+      names: ["fixture:a-first", "fixture:z-last"],
+      hasPaths: false,
+    });
+    expect(JSON.stringify(observed)).not.toContain(fixturePath);
+
+    const cachedSkill = path.join(
+      fixture.home,
+      "plugins",
+      "cache",
+      "other-hq",
+      "unrelated",
+      "1",
+      "skills",
+      "example",
+      "SKILL.md"
+    );
+    await mkdir(path.dirname(cachedSkill), { recursive: true });
+    await writeFile(cachedSkill, "fixture skill");
+    await rm(fixturePath);
+    await symlink(cachedSkill, fixturePath);
+    expect((await optedIn()).codexSkillOverrides).toEqual({
+      names: ["fixture:a-first", "fixture:z-last"],
+      hasPaths: false,
+      selectors: ["unrelated@other-hq"],
+    });
+    const unattributedPath = path.join(fixture.home, "plugins", "cache", "unattributed");
+    await writeFile(unattributedPath, "fixture placeholder");
+    const previousConfig = await readFile(config, "utf8");
+    await writeFile(
+      config,
+      `${previousConfig}[[skills.config]]\npath = ${JSON.stringify(unattributedPath)}\nenabled = false\n`
+    );
+    expect((await optedIn()).codexSkillOverrides).toEqual({
+      names: ["fixture:a-first", "fixture:z-last"],
+      hasPaths: true,
+      selectors: ["unrelated@other-hq"],
+    });
+
+    await writeFile(config, "[invalid\n");
+    expect((await optedIn()).codexSkillOverrides?.unobserved).toEqual(["MalformedConfig"]);
+    expect(
+      failure(
+        await Effect.runPromiseExit(
+          session.inventory({
+            observeMcpServers: false,
+            observeRuntimeCapabilities: true,
+            observePluginConfigForMarketplace: "rawr-hq",
+          })
+        )
+      )
+    ).toMatchObject({ reason: "ProtocolFailed" });
+
+    await writeFile(config, "[[skills.config]]\nenabled = false\n");
+    expect((await optedIn()).codexSkillOverrides?.unobserved).toEqual([
+      "UnsupportedSkillOverrides",
+    ]);
+    const aliasedConfig = path.join(fixture.root, "other-config.toml");
+    await writeFile(aliasedConfig, "");
+    await rm(config);
+    await symlink(aliasedConfig, config);
+    expect((await optedIn()).codexSkillOverrides?.unobserved).toEqual(["UnreadableConfig"]);
+    await rm(config);
+    expect((await optedIn()).codexSkillOverrides).toEqual({ names: [], hasPaths: false });
+  });
+
   it("reads one bounded point-addressed file batch without touching MCP config, ledger, or mcp list", async () => {
     const fixture = await makeFixture();
     const pluginRoot = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");

@@ -3,6 +3,11 @@ import {
   boundOmittedMcpServerName,
   projectAntigravityPluginBundle,
 } from "@habitat-ai/resource-native-agent-provider";
+import {
+  observePluginRuntime,
+  pluginRuntimeDeclaredHookPaths,
+  pluginRuntimeFileNeedsBytes,
+} from "@habitat-ai/resource-native-agent-provider/plugin-runtime";
 import { Value } from "typebox/value";
 import {
   MAX_PAYLOAD_ENTRIES_PER_MEMBER,
@@ -103,17 +108,37 @@ export function constructSelectedContent(
       (entry) => entry.path === ".codex-plugin/plugin.json"
     );
     const mcpEntry = release.payload.entries.find((entry) => entry.path === ".mcp.json");
+    const claudeManifestBytes =
+      claudeEntry === undefined ? undefined : payloadEntryBytes(claudeEntry);
+    const codexManifestBytes = codexEntry === undefined ? undefined : payloadEntryBytes(codexEntry);
     const extracted = extractPluginHostMcpServers({
       pluginId: body.pluginId,
       packageJsonBytes: packageEntry === undefined ? undefined : payloadEntryBytes(packageEntry),
-      claudeManifestBytes: claudeEntry === undefined ? undefined : payloadEntryBytes(claudeEntry),
-      codexManifestBytes: codexEntry === undefined ? undefined : payloadEntryBytes(codexEntry),
+      claudeManifestBytes,
+      codexManifestBytes,
       mcpConfigBytes: mcpEntry === undefined ? undefined : payloadEntryBytes(mcpEntry),
     });
     if (!extracted.ok) {
       return selectedContentRejected("DesiredContentInvalid", extracted.detail, body.pluginId);
     }
     hostMcpServers.push(...extracted.servers);
+    const hookPaths = new Set([
+      ...pluginRuntimeDeclaredHookPaths("codex", codexManifestBytes),
+      ...pluginRuntimeDeclaredHookPaths("claude", claudeManifestBytes),
+    ]);
+    const entries = new Map(
+      release.payload.entries.map(
+        (entry) =>
+          [
+            entry.path,
+            hookPaths.has(entry.path) ||
+            pluginRuntimeFileNeedsBytes("codex", entry.path) ||
+            pluginRuntimeFileNeedsBytes("claude", entry.path)
+              ? payloadEntryBytes(entry)
+              : new Uint8Array(),
+          ] as const
+      )
+    );
     members.push(
       Object.freeze({
         pluginId: body.pluginId,
@@ -121,6 +146,10 @@ export function constructSelectedContent(
         payloadDigest: body.payloadDigest,
         releaseDigest: release.releaseDigest,
         manifest: body.payloadManifest.map((entry) => Object.freeze({ ...entry })),
+        runtime: Object.freeze({
+          codex: observePluginRuntime("codex", body.pluginId, entries),
+          claude: observePluginRuntime("claude", body.pluginId, entries),
+        }),
         antigravityManifest: antigravity.manifest,
         ...(antigravity.projectionError === undefined
           ? {}

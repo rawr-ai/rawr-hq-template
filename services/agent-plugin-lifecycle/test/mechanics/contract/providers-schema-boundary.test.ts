@@ -18,7 +18,10 @@ import {
   ProviderTestResultSchema,
   SelectedContentObservationSchema,
 } from "../../../src/service/modules/providers/model/dto/provider-lifecycle";
-import { mutationClassification } from "../../../src/service/modules/providers/model/policy/operation-result";
+import {
+  collectTargetIssues,
+  mutationClassification,
+} from "../../../src/service/modules/providers/model/policy/operation-result";
 import {
   channelRequest,
   createProviderLifecycleClient,
@@ -30,6 +33,44 @@ import {
 import { testInvocation } from "../../support/service/client";
 
 describe("provider public schema boundary", () => {
+  it("preserves decisive aggregate issues and counts prior target omissions", () => {
+    const advisory = {
+      code: "RuntimeCapabilityShadowed",
+      detail: "A runtime name is shadowed.",
+    } as const;
+    const failure = {
+      code: "TargetUnavailable",
+      detail: "Could not inspect the native target.",
+    } as const;
+    const result = collectTargetIssues([
+      {
+        target: { provider: "claude", home: "/tmp/runtime-observed" },
+        classification: "Blocked",
+        operations: [],
+        facts: [],
+        issues: [
+          ...Array.from({ length: 255 }, () => advisory),
+          {
+            code: "ProviderObservationsOmitted",
+            detail: "Seven further observations omitted.",
+            omittedCount: 7,
+          },
+        ],
+      },
+      {
+        target: { provider: "codex", home: "/tmp/runtime-unavailable" },
+        classification: "Failed",
+        operations: [],
+        facts: [],
+        issues: [failure],
+      },
+    ]);
+
+    expect(result).toHaveLength(256);
+    expect(result[0]).toEqual(failure);
+    expect(result.at(-1)).toMatchObject({ code: "ProviderObservationsOmitted", omittedCount: 8 });
+  });
+
   it("derives every public provider contract type from its TypeBox schema", () => {
     type ContractInputs = InferRouterContractInputs<typeof contract>;
     type ContractOutputs = InferRouterContractOutputs<typeof contract>;
@@ -233,6 +274,39 @@ describe("provider public schema boundary", () => {
     expect(result).not.toHaveProperty("receipt");
     expect(result).not.toHaveProperty("projection");
     expect(result).not.toHaveProperty("evidence");
+  });
+
+  it("admits preview only on sync and separates planned steps from confirmed operations", async () => {
+    const request = { ...channelRequest, dryRun: true } as const;
+    expect(Value.Check(ProviderSyncRequestSchema, request)).toBe(true);
+    expect(Value.Check(ProviderStatusRequestSchema, request)).toBe(false);
+    expect(Value.Check(ProviderSyncRequestSchema, { ...request, dryRun: false })).toBe(false);
+    const content = selectedContent();
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "absent",
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const preview = await client.providers.sync(request, testInvocation);
+    expect(Value.Check(ProviderSyncResultSchema, preview)).toBe(true);
+    expect(
+      Value.Check(ProviderSyncResultSchema, {
+        ...preview,
+        targets: preview.targets.map((target) => ({
+          ...target,
+          operations: [{ kind: "plugin-installed", selector: "cognition@rawr-hq" }],
+        })),
+      })
+    ).toBe(false);
+    const applied = await client.providers.sync(channelRequest, testInvocation);
+    expect(Value.Check(ProviderSyncResultSchema, applied)).toBe(true);
+    expect(
+      Value.Check(ProviderSyncResultSchema, {
+        ...applied,
+        targets: applied.targets.map((target) => ({ ...target, plannedSteps: [] })),
+      })
+    ).toBe(false);
   });
 
   it("validates the disposable-test result and rejects surplus public fields", async () => {

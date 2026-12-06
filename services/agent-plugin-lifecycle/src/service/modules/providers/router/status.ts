@@ -48,6 +48,10 @@ import {
   rejectedStatusTargets,
 } from "../model/policy/operation-result";
 import {
+  observesCodexRuntimeMcp,
+  runtimeInventoryOptions,
+} from "../model/policy/runtime-capabilities";
+import {
   constructSelectedContent,
   providerIssue,
   providerSelectionResolution,
@@ -104,8 +108,7 @@ export const status = module.status.effect(function* ({ context, errors, input }
    */
   const observeTarget = (
     content: SelectedContent,
-    target: ProviderTarget,
-    mutationIntent: boolean
+    target: ProviderTarget
   ): Effect.Effect<NativeTargetAssessment> =>
     Effect.gen(function* () {
       const acquire: Effect.Effect<NativeAgentProviderSession, NativeAgentProviderFailure> =
@@ -142,7 +145,10 @@ export const status = module.status.effect(function* ({ context, errors, input }
         [
           session.probe(),
           session.inventory({
-            observeMcpServers: content.hostMcpServers.length > 0,
+            observeMcpServers:
+              content.hostMcpServers.length > 0 ||
+              (session.provider === "codex" && observesCodexRuntimeMcp(content)),
+            ...runtimeInventoryOptions(content, session.provider),
             ...(target.provider === "codex"
               ? { observePluginConfigForMarketplace: content.marketplace.identity }
               : {}),
@@ -214,17 +220,13 @@ export const status = module.status.effect(function* ({ context, errors, input }
         inventory,
         fileAssessments,
         nativePolicy,
-        mutationIntent
+        false
       );
     });
 
   /** Observes targets in canonical order without inter-target concurrency. */
-  const observeTargets = (
-    content: SelectedContent,
-    targets: readonly ProviderTarget[],
-    mutationIntent: boolean
-  ) =>
-    Effect.forEach(targets, (target) => observeTarget(content, target, mutationIntent), {
+  const observeTargets = (content: SelectedContent, targets: readonly ProviderTarget[]) =>
+    Effect.forEach(targets, (target) => observeTarget(content, target), {
       concurrency: 1,
     }).pipe(Effect.map((assessments) => Object.freeze(assessments)));
   const currentMain = !locator.ok
@@ -478,7 +480,7 @@ export const status = module.status.effect(function* ({ context, errors, input }
       issues: selected.issues,
     } satisfies ProviderStatusResult;
   }
-  const assessments = yield* observeTargets(selected.content, canonicalRequest.targets, false);
+  const assessments = yield* observeTargets(selected.content, canonicalRequest.targets);
   const targets = Object.freeze(assessments.map(statusTargetResult));
   const classification = targets.some((target) => target.classification === "Blocked")
     ? "Blocked"
