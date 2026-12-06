@@ -1771,6 +1771,126 @@ describe("installed Habitat products", () => {
     }
   );
 
+  it.skipIf(process.platform === "win32")(
+    "runs the packaged bin from an isolated Bun global install without implicit update lookups",
+    async () => {
+      // Paths with spaces cover the global bin link, its target and the caller's directory.
+      const bunGlobal = path.join(acceptanceRoot, "bun global");
+      const globalProject = path.join(bunGlobal, "install", "global");
+      const emptyCwd = path.join(acceptanceRoot, "empty cwd");
+      await mkdir(globalProject, { recursive: true });
+      await mkdir(emptyCwd);
+      const executablePath = (runtime: "bun" | "node") =>
+        execFileSync(runtime, ["-e", "console.log(process.execPath)"], {
+          cwd: workspaceRoot,
+          encoding: "utf8",
+        }).trim();
+      const bun = executablePath("bun");
+      // A fresh host PATH: Bun's global bin, Bun, and the Node that runs Nx's postinstall.
+      const env = {
+        BUN_INSTALL: bunGlobal,
+        PATH: [
+          path.join(bunGlobal, "bin"),
+          path.dirname(bun),
+          path.dirname(executablePath("node")),
+          "/usr/bin",
+          "/bin",
+        ].join(path.delimiter),
+      };
+
+      let installSpecifiers = [`@habitat-ai/cli@${installVersion}`];
+      if (publishedRegistryVersion === undefined) {
+        const tarball = (name: PublicProduct["name"]) =>
+          path.join(acceptanceRoot, "packages", publicProduct(name).filename);
+        // The override keeps the CLI's exact SDK dependency on the candidate tarball.
+        await writeFile(
+          path.join(globalProject, "package.json"),
+          `${JSON.stringify({ overrides: { "@habitat-ai/sdk": `file:${tarball("@habitat-ai/sdk")}` } })}\n`
+        );
+        installSpecifiers = [tarball("@habitat-ai/cli"), tarball("@habitat-ai/sdk")];
+      }
+      const installed = await run(bun, ["add", "--global", ...installSpecifiers], {
+        cwd: emptyCwd,
+        env,
+        timeoutMs: 180_000,
+      });
+      expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
+
+      const globalBin = await run(bun, ["pm", "bin", "-g"], { cwd: emptyCwd, env });
+      expect(globalBin).toMatchObject({ exitCode: 0, stdout: `${path.join(bunGlobal, "bin")}\n` });
+      const located = await run("/bin/sh", ["-c", "command -v habitat"], { cwd: emptyCwd, env });
+      expect(located).toMatchObject({
+        exitCode: 0,
+        stdout: `${path.join(bunGlobal, "bin", "habitat")}\n`,
+      });
+      const cliRoot = await realpath(path.join(globalProject, "node_modules/@habitat-ai/cli"));
+      expect(await realpath(path.join(bunGlobal, "bin", "habitat"))).toBe(
+        path.join(cliRoot, "bin", "run.js")
+      );
+      const sdkRoot = await realpath(
+        path.dirname(
+          createRequire(path.join(cliRoot, "package.json")).resolve("@habitat-ai/sdk/package.json")
+        )
+      );
+      expect(sdkRoot.startsWith(`${globalProject}${path.sep}`)).toBe(true);
+      expect(JSON.parse(await readFile(path.join(sdkRoot, "package.json"), "utf8"))).toMatchObject({
+        name: "@habitat-ai/sdk",
+        version: installVersion,
+      });
+
+      // Candidate commands use the loopback registry, which holds only the candidate pair.
+      const registryAddress = localRegistry?.address();
+      const commandEnv =
+        registryAddress !== undefined &&
+        registryAddress !== null &&
+        typeof registryAddress !== "string"
+          ? { ...env, BUN_CONFIG_REGISTRY: `http://127.0.0.1:${registryAddress.port}/` }
+          : env;
+      let registryRequests = 0;
+      const countRequest = () => {
+        registryRequests += 1;
+      };
+      localRegistry?.on("request", countRequest);
+      try {
+        const version = await run("habitat", ["--version"], { cwd: emptyCwd, env: commandEnv });
+        expect(version, version.stderr || version.stdout).toMatchObject({ exitCode: 0 });
+        expect(version.stdout).toContain(`@habitat-ai/cli/${installVersion}`);
+        const help = await run("habitat", ["--help"], { cwd: emptyCwd, env: commandEnv });
+        expect(help, help.stderr || help.stdout).toMatchObject({ exitCode: 0 });
+        expect(help.stdout).toMatch(/^ {2}version {2,}/mu);
+        expect(registryRequests).toBe(0);
+
+        const checked = await run("habitat", ["version", "check"], {
+          cwd: emptyCwd,
+          env: commandEnv,
+          timeoutMs: 60_000,
+        });
+        expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
+        expect(checked.stdout).toContain(`Installed: @habitat-ai/cli@${installVersion}\n`);
+        expect(checked.stdout).toContain("Latest stable: @habitat-ai/cli@");
+        if (publishedRegistryVersion === undefined) {
+          // A positive control: the same environment does reach the counted registry.
+          expect(registryRequests).toBeGreaterThan(0);
+          const json = await run("habitat", ["version", "check", "--json"], {
+            cwd: emptyCwd,
+            env: commandEnv,
+            timeoutMs: 60_000,
+          });
+          expect(json, json.stderr || json.stdout).toMatchObject({ exitCode: 0 });
+          expect(JSON.parse(json.stdout)).toEqual({
+            status: "current",
+            packageName: "@habitat-ai/cli",
+            installed: installVersion,
+            latest: installVersion,
+          });
+        }
+      } finally {
+        localRegistry?.off("request", countRequest);
+      }
+    },
+    300_000
+  );
+
   describe("native admission through the installed CLI host", () => {
     let nativeRuntimeRoot = "";
     beforeAll(async () => {

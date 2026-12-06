@@ -13,28 +13,14 @@ mirrors, or merges Habitat implementation.
 
 ## Global CLI
 
-Install or update the released CLI globally with Bun (Bun `>=1.3.14` and Node
-`^24.18.1` required; macOS and Linux only; Bun is the only package manager and
-npm is the registry only):
+Install the released CLI with Bun:
 
 ```bash
 bun add --global @habitat-ai/cli@latest
 ```
 
-Keep `${BUN_INSTALL:-$HOME/.bun}/bin` on `PATH` for interactive terminals and
-ordinary SSH sessions, then verify from a fresh shell:
-
-```bash
-command -v bun habitat
-habitat --version
-habitat --help
-```
-
-Use the released global `habitat` binary for ordinary operations, check for a
-newer stable release with `habitat version check`, and run
-`bun apps/habitat/src/index.ts ...` explicitly for source development. See
-[`apps/habitat/README.md`](apps/habitat/README.md) for prerequisites, SSH
-`PATH` setup, and update instructions.
+For `PATH` and SSH setup, update checks, and source development, see
+[Install Globally](apps/habitat/README.md#install-globally).
 
 ## Quickstart
 

@@ -5,17 +5,9 @@ Habitat, Rawr, and Marketplace update independently from their own canonical
 
 ## Global CLI
 
-Bun is the only package manager for Habitat; npm serves as the public registry
-only. Update a globally installed Habitat CLI with:
-
-```bash
-bun add --global @habitat-ai/cli@latest
-```
-
-Confirm the updated release from a fresh shell with `habitat --version`, or
-check whether a newer stable release exists with `habitat version check`. See
-[`apps/habitat/README.md`](apps/habitat/README.md) for prerequisites and SSH
-`PATH` setup.
+Run `habitat version check`. If it reports a newer stable release, run the
+update command it prints. See
+[Install Globally](apps/habitat/README.md#install-globally).
 
 ## Habitat Repository
 
