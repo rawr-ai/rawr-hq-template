@@ -346,6 +346,11 @@ export const NativeOperationAttemptSchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
+const RemoteApplyAttemptSchema = ReadonlyObject(
+  Type.Object({ kind: Type.Literal("remote-apply") }),
+  { additionalProperties: false }
+);
+
 /** Identifies why a `.mcp.json` server entry was omitted from Antigravity's bundle projection. */
 export const AntigravityOmittedMcpServerReasonSchema = Type.Union([
   Type.Literal("unsupported-transport"),
@@ -447,7 +452,7 @@ export const ProviderMutationTargetResultSchema = Type.Union([
       ...targetObservationProperties,
       classification: Type.Literal("Uncertain"),
       operations: boundedNativeOperations(),
-      attempted: NativeOperationAttemptSchema,
+      attempted: Type.Union([NativeOperationAttemptSchema, RemoteApplyAttemptSchema]),
     }),
     { additionalProperties: false }
   ),

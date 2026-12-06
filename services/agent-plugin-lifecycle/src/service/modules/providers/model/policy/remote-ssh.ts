@@ -4,7 +4,6 @@ import { ChildProcess } from "effect/process";
 import { type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import type {
-  ConfirmedNativeOperation,
   ProviderAppliedSyncResult,
   ProviderIssue,
   ProviderMutationTargetResult,
@@ -16,6 +15,7 @@ import type {
   ProviderSyncPreviewResult,
   ProviderSyncPreviewTarget,
   ProviderTarget,
+  SelectedContentObservation,
 } from "../dto/provider-lifecycle";
 import {
   MAX_PROVIDER_ISSUES,
@@ -23,6 +23,12 @@ import {
   ProviderStatusResultSchema,
   ProviderSyncPreviewResultSchema,
 } from "../dto/provider-lifecycle";
+import {
+  hasPossibleConfirmedOperationHistory,
+  mutationClassification,
+  previewClassification,
+  statusClassification,
+} from "./operation-result";
 import { providerIssue } from "./selected-content";
 
 const REMOTE_STATUS_TIMEOUT_MS = 60_000;
@@ -165,13 +171,13 @@ export function buildSshCommandArgs(
 export function runRemoteStatus(input: {
   readonly childProcess: ChildProcessResource | undefined;
   readonly group: RemoteSshTargetGroup;
-  readonly repositoryIdentity: string;
+  readonly selection: SelectedContentObservation;
   readonly expectedSelectionPin: ProviderSelectionPin;
 }): Effect.Effect<readonly ProviderStatusTargetResult[]> {
   const remoteCommand = buildRemoteCliCommand({
     subcommand: "status",
     contentWorkspace: input.group.location.contentWorkspace,
-    repositoryIdentity: input.repositoryIdentity,
+    repositoryIdentity: input.selection.repositoryIdentity,
     expectedSelectionPin: input.expectedSelectionPin,
     targets: input.group.targets,
   });
@@ -189,6 +195,7 @@ export function runRemoteStatus(input: {
       const validated = admitRemoteResultTargets(
         outcome.result,
         input.group,
+        input.selection,
         input.expectedSelectionPin
       );
       if (!validated.ok) {
@@ -203,13 +210,13 @@ export function runRemoteStatus(input: {
 export function runRemoteSyncPreview(input: {
   readonly childProcess: ChildProcessResource | undefined;
   readonly group: RemoteSshTargetGroup;
-  readonly repositoryIdentity: string;
+  readonly selection: SelectedContentObservation;
   readonly expectedSelectionPin: ProviderSelectionPin;
 }): Effect.Effect<readonly ProviderSyncPreviewTarget[]> {
   const remoteCommand = buildRemoteCliCommand({
     subcommand: "sync",
     contentWorkspace: input.group.location.contentWorkspace,
-    repositoryIdentity: input.repositoryIdentity,
+    repositoryIdentity: input.selection.repositoryIdentity,
     expectedSelectionPin: input.expectedSelectionPin,
     targets: input.group.targets,
     dryRun: true,
@@ -228,6 +235,7 @@ export function runRemoteSyncPreview(input: {
       const validated = admitRemoteResultTargets(
         outcome.result,
         input.group,
+        input.selection,
         input.expectedSelectionPin
       );
       if (!validated.ok) {
@@ -243,7 +251,7 @@ export function runRemoteSyncApply(input: {
   readonly childProcess: ChildProcessResource | undefined;
   readonly group: RemoteSshTargetGroup;
   readonly finalPreviewTargets: readonly ProviderSyncPreviewTarget[];
-  readonly repositoryIdentity: string;
+  readonly selection: SelectedContentObservation;
   readonly expectedSelectionPin: ProviderSelectionPin;
 }): Effect.Effect<readonly ProviderMutationTargetResult[]> {
   const plannedEntries = input.finalPreviewTargets
@@ -269,7 +277,7 @@ export function runRemoteSyncApply(input: {
   const remoteCommand = buildRemoteCliCommand({
     subcommand: "sync",
     contentWorkspace: input.group.location.contentWorkspace,
-    repositoryIdentity: input.repositoryIdentity,
+    repositoryIdentity: input.selection.repositoryIdentity,
     expectedSelectionPin: input.expectedSelectionPin,
     targets: applyTargets,
   });
@@ -284,17 +292,18 @@ export function runRemoteSyncApply(input: {
       let appliedTargets: readonly ProviderMutationTargetResult[];
       if (!outcome.ok) {
         appliedTargets = outcome.started
-          ? uncertainRemoteApplyTargets(plannedEntries, outcome.detail)
+          ? uncertainRemoteApplyTargets(applyTargets, outcome.detail)
           : failedRemoteApplyTargets(applyTargets, outcome.detail);
       } else {
         const validated = admitRemoteResultTargets(
           outcome.result,
           Object.freeze({ location: input.group.location, targets: applyTargets }),
+          input.selection,
           input.expectedSelectionPin
         );
         appliedTargets = validated.ok
           ? validated.targets
-          : uncertainRemoteApplyTargets(plannedEntries, validated.detail);
+          : uncertainRemoteApplyTargets(applyTargets, validated.detail);
       }
 
       const appliedByIndex = new Map<number, ProviderMutationTargetResult>(
@@ -492,20 +501,11 @@ function admitRemoteResultTargets<
 >(
   result: TResult,
   group: RemoteSshTargetGroup,
+  expectedSelection: SelectedContentObservation,
   expectedSelectionPin: ProviderSelectionPin
 ):
   | Readonly<{ ok: true; targets: readonly TResult["targets"][number][] }>
   | Readonly<{ ok: false; detail: string }> {
-  if (
-    result.selection !== null &&
-    result.selection.selectionPin !== expectedSelectionPin &&
-    result.classification !== "Blocked"
-  ) {
-    return Object.freeze({
-      ok: false as const,
-      detail: `Remote host ${group.location.destination} reported selection pin ${result.selection.selectionPin ?? "none"} instead of pinned ${expectedSelectionPin}.`,
-    });
-  }
   if (result.targets.length !== group.targets.length) {
     return Object.freeze({
       ok: false as const,
@@ -528,7 +528,62 @@ function admitRemoteResultTargets<
     }
     reattached.push(Object.freeze({ ...returned, target: expected }) as TResult["targets"][number]);
   }
+  if (!hasConsistentRemoteClassification(result)) {
+    return Object.freeze({
+      ok: false as const,
+      detail: `Remote host ${group.location.destination} returned inconsistent target or aggregate results.`,
+    });
+  }
+  const selectionRefused =
+    result.classification === "Blocked" &&
+    result.targets.every((target) => target.classification === "Blocked");
+  if (
+    !selectionRefused &&
+    !matchesRemoteSelection(result.selection, expectedSelection, expectedSelectionPin)
+  ) {
+    return Object.freeze({
+      ok: false as const,
+      detail: `Remote host ${group.location.destination} did not report the pinned selection ${expectedSelectionPin}.`,
+    });
+  }
   return Object.freeze({ ok: true as const, targets: Object.freeze(reattached) });
+}
+
+function hasConsistentRemoteClassification(
+  result: ProviderStatusResult | ProviderSyncPreviewResult | ProviderAppliedSyncResult
+): boolean {
+  if (result.operation === "status") {
+    return statusClassification(result.targets) === result.classification;
+  }
+  if ("dryRun" in result) {
+    return previewClassification(result.targets) === result.classification;
+  }
+  return (
+    result.targets.every(
+      (target) =>
+        hasPossibleConfirmedOperationHistory(target) &&
+        (target.classification !== "Uncertain" || !("kind" in target.attempted))
+    ) && mutationClassification(result.targets) === result.classification
+  );
+}
+
+function matchesRemoteSelection(
+  observed: SelectedContentObservation | null,
+  expected: SelectedContentObservation,
+  expectedPin: ProviderSelectionPin
+): boolean {
+  return (
+    observed !== null &&
+    observed.selectionPin === expectedPin &&
+    observed.repositoryIdentity === expected.repositoryIdentity &&
+    observed.sourceCommit === expected.sourceCommit &&
+    observed.sourceTree === expected.sourceTree &&
+    observed.releaseInputDigest === expected.releaseInputDigest &&
+    observed.releaseSetDigest === expected.releaseSetDigest &&
+    observed.sourceRef === expected.sourceRef &&
+    observed.pluginIds.length === expected.pluginIds.length &&
+    observed.pluginIds.every((id, index) => id === expected.pluginIds[index])
+  );
 }
 
 function unavailableRemoteStatusTargets(
@@ -587,68 +642,26 @@ function failedRemoteApplyTargets(
 }
 
 function uncertainRemoteApplyTargets(
-  entries: readonly Readonly<{ preview: ProviderSyncPreviewTarget }>[],
+  targets: readonly ProviderTarget[],
   detail: string
 ): readonly ProviderMutationTargetResult[] {
-  const issue = providerIssue("NativeCommandFailed", detail);
+  const issue = providerIssue(
+    "NativeObservationFailed",
+    `Remote apply outcome could not be observed: ${detail}`
+  );
   return Object.freeze(
-    entries.map(({ preview }): ProviderMutationTargetResult => {
-      const operation = firstPlannedOperation(preview);
-      if (operation === undefined) {
-        return Object.freeze({
-          target: preview.target,
-          classification: "Failed" as const,
+    targets.map(
+      (target): ProviderMutationTargetResult =>
+        Object.freeze({
+          target,
+          classification: "Uncertain" as const,
           operations: Object.freeze([]),
+          attempted: Object.freeze({ kind: "remote-apply" as const }),
           facts: Object.freeze([]),
           issues: Object.freeze([issue]),
-        });
-      }
-      return Object.freeze({
-        target: preview.target,
-        classification: "Uncertain" as const,
-        operations: Object.freeze([]),
-        attempted: Object.freeze({ operation, commandPhase: "started" as const }),
-        facts: Object.freeze([]),
-        issues: Object.freeze([issue]),
-      });
-    })
+        })
+    )
   );
-}
-
-function firstPlannedOperation(
-  preview: ProviderSyncPreviewTarget
-): ConfirmedNativeOperation | undefined {
-  for (const step of preview.plannedSteps) {
-    if (step.kind === "command") {
-      switch (step.action) {
-        case "marketplace-add":
-          return Object.freeze({ kind: "marketplace-added" as const, identity: step.identity });
-        case "marketplace-remove":
-          return Object.freeze({ kind: "marketplace-removed" as const, identity: step.identity });
-        case "plugin-install":
-          return Object.freeze({ kind: "plugin-installed" as const, selector: step.selector });
-        case "plugin-enable":
-          return Object.freeze({ kind: "plugin-enabled" as const, selector: step.selector });
-        case "plugin-remove":
-          return Object.freeze({ kind: "plugin-removed" as const, selector: step.selector });
-        case "mcp-add":
-          return Object.freeze({ kind: "mcp-added" as const, name: step.name, url: step.url });
-        case "mcp-remove":
-          return Object.freeze({ kind: "mcp-removed" as const, name: step.name });
-      }
-    }
-    if (step.kind === "retire-omitted") {
-      const mcpName = step.observedMcpNames[0];
-      if (mcpName !== undefined) {
-        return Object.freeze({ kind: "mcp-removed" as const, name: mcpName });
-      }
-      const selector = step.observedPluginSelectors[0];
-      if (selector !== undefined) {
-        return Object.freeze({ kind: "plugin-removed" as const, selector });
-      }
-    }
-  }
-  return undefined;
 }
 
 function sshLocationKey(location: ProviderSshLocation): string {

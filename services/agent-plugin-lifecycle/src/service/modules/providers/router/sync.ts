@@ -1127,7 +1127,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const observeRemoteGroups = (
     content: SelectedContent
   ): Effect.Effect<readonly RemoteGroupPreview[]> => {
-    const expectedPin = selectedContentPin(content);
+    const selection = selectedContentObservation(content);
+    const expectedPin = selection.selectionPin;
     return remoteGroups.length === 0 || expectedPin === undefined
       ? Effect.succeed(Object.freeze([]))
       : Effect.forEach(
@@ -1136,7 +1137,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
             runRemoteSyncPreview({
               childProcess: context.childProcess,
               group,
-              repositoryIdentity: content.repositoryIdentity,
+              selection,
               expectedSelectionPin: expectedPin,
             }).pipe(Effect.map((previews) => Object.freeze({ group, previews }))),
           { concurrency: 1 }
@@ -1385,8 +1386,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         childProcess: context.childProcess,
         group,
         finalPreviewTargets: previews,
-        repositoryIdentity: revalidated.content.repositoryIdentity,
-        expectedSelectionPin: selectedContentPin(revalidated.content)!,
+        selection,
+        expectedSelectionPin: selection.selectionPin!,
       });
       results.push(...applied);
       if (

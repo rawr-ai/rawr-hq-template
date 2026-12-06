@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Client } from "../../../../src/client";
 import type {
   ProviderStatusResult,
+  ProviderSyncPreviewResult,
   ProviderSyncRequest,
   ProviderSyncResult,
   ProviderTarget,
@@ -746,7 +747,10 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(settled.classification).toBe("Converged");
   });
 
-  it("reports Uncertain when SSH drops mid-apply and skips later hosts until safe rerun", async () => {
+  it.each([
+    "lost SSH reply",
+    "invalid confirmed operation history",
+  ] as const)("preserves confirmed progress and reports an unobserved remote apply after %s", async (failure) => {
     const content = selectedContent();
     const sharedHome = "/Users/dev/.codex";
     const localSession = fakeNativeSession({
@@ -772,16 +776,33 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       content,
       new FakeNativeProviders([hostBSession])
     ).client;
-    let dropHostAApply = true;
+    let loseHostAApplyResult = true;
 
     const { childProcess } = makeFakeSshChildProcess(async (call) => {
-      if (call.destination === "host-a" && !call.dryRun && dropHostAApply) {
-        return { exitCode: 255, stderr: "packet_write_wait: Broken pipe" };
-      }
-      return executeRemoteClientCli(
+      const response = await executeRemoteClientCli(
         call.destination === "host-a" ? hostAClient : hostBClient,
         call.remoteArgv
       );
+      if (call.destination !== "host-a" || call.dryRun || !loseHostAApplyResult) {
+        return response;
+      }
+      if (failure === "lost SSH reply") {
+        return { exitCode: 255, stderr: "packet_write_wait: Broken pipe" };
+      }
+      const envelope = JSON.parse(response.stdout!) as {
+        operation: string;
+        result: ProviderSyncResult;
+      };
+      return {
+        ...response,
+        stdout: JSON.stringify({
+          ...envelope,
+          result: {
+            ...envelope.result,
+            targets: envelope.result.targets.map((target) => ({ ...target, operations: [] })),
+          },
+        }),
+      };
     });
     const { client } = createProviderLifecycleClient(
       content,
@@ -814,24 +835,103 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       "Uncertain",
       "NotAttempted",
     ]);
-    const hostAResult = uncertain.targets[1]!;
-    expect(hostAResult.classification).toBe("Uncertain");
-    if (hostAResult.classification === "Uncertain") {
-      expect(hostAResult.attempted).toEqual({
-        operation: { kind: "marketplace-added", identity: "rawr-hq" },
-        commandPhase: "started",
-      });
-    }
+    expect(uncertain.targets[0]?.operations.length).toBeGreaterThan(0);
+    expect(uncertain.targets[1]).toMatchObject({
+      classification: "Uncertain",
+      attempted: { kind: "remote-apply" },
+      operations: [],
+    });
+    expect(hostASession.mutationCalls().length).toBeGreaterThan(0);
     expect(hostBSession.mutationCalls()).toEqual([]);
 
-    dropHostAApply = false;
+    loseHostAApplyResult = false;
     const rerun = await client.providers.sync(request, testInvocation);
     expect(rerun.classification).toBe("Changed");
     expect(rerun.targets.map((entry) => entry.classification)).toEqual([
       "Converged",
-      "Changed",
+      "Converged",
       "Changed",
     ]);
+  });
+
+  it.each([
+    ["absent selection", (result: ProviderSyncPreviewResult) => ({ ...result, selection: null })],
+    [
+      "different source with an echoed pin",
+      (result: ProviderSyncPreviewResult) => ({
+        ...result,
+        selection: { ...result.selection, sourceCommit: "b".repeat(40) },
+      }),
+    ],
+    [
+      "different target",
+      (result: ProviderSyncPreviewResult) => ({
+        ...result,
+        targets: result.targets.map((entry) => ({
+          ...entry,
+          target: { ...entry.target, home: "/Users/other/.codex" },
+        })),
+      }),
+    ],
+    [
+      "aggregate refusal with a plan and the wrong pin",
+      (result: ProviderSyncPreviewResult) => ({
+        ...result,
+        classification: "Blocked",
+        selection: { ...result.selection, selectionPin: `sp1_${"a".repeat(64)}` },
+      }),
+    ],
+  ] as const)("blocks all writes on a final remote preview with %s", async (_label, alter) => {
+    const content = selectedContent();
+    const localTarget = channelRequest.targets[0];
+    const remoteTarget = { provider: "codex", home: "/Users/remote/.codex" } as const;
+    const localSession = fakeNativeSession({ target: localTarget, content, marketplace: "absent" });
+    const remoteSession = fakeNativeSession({
+      target: remoteTarget,
+      content,
+      marketplace: "absent",
+    });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
+    let previews = 0;
+    const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
+      const response = await executeRemoteClientCli(remote.client, call.remoteArgv);
+      if (++previews !== 2) return response;
+      const envelope = JSON.parse(response.stdout!) as {
+        operation: string;
+        result: ProviderSyncPreviewResult;
+      };
+      return {
+        ...response,
+        stdout: JSON.stringify({ ...envelope, result: alter(envelope.result) }),
+      };
+    });
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([localSession]),
+      { childProcess }
+    );
+
+    const result = await client.providers.sync(
+      {
+        ...channelRequest,
+        targets: [
+          localTarget,
+          {
+            ...remoteTarget,
+            location: { kind: "ssh", destination: "remote-a", contentWorkspace: "/srv/rawr-hq" },
+          },
+        ],
+      },
+      testInvocation
+    );
+
+    expect(result.classification).toBe("Failed");
+    expect(result.targets.map((entry) => entry.classification)).toEqual(["NotAttempted", "Failed"]);
+    expect(result.targets[1]?.target.home).toBe(remoteTarget.home);
+    expect(result.targets[1]?.issues[0]?.code).toBe("TargetUnavailable");
+    expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+    expect(localSession.mutationCalls()).toEqual([]);
+    expect(remoteSession.mutationCalls()).toEqual([]);
   });
 
   it("safely quotes remote workspaces and homes containing spaces or shell metacharacters", () => {

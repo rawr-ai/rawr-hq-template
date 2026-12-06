@@ -1,6 +1,7 @@
 import type {
   ProviderIssue,
   ProviderMutationTargetResult,
+  ProviderStatusResult,
   ProviderStatusTargetResult,
   ProviderSyncPreflightTarget,
   ProviderSyncPreviewResult,
@@ -143,6 +144,16 @@ export function mutationClassification(
   return changed ? "Changed" : "Converged";
 }
 
+/** Classifies the aggregate of read-only native status observations. */
+export function statusClassification(
+  targets: readonly ProviderStatusTargetResult[]
+): ProviderStatusResult["classification"] {
+  if (targets.some((target) => target.classification === "Blocked")) return "Blocked";
+  if (targets.some((target) => target.classification === "Failed")) return "Failed";
+  if (targets.some((target) => target.classification === "Drifted")) return "Drifted";
+  return "Converged";
+}
+
 /** Projects an all-target sync outcome reached before there is any native work to execute. */
 export function syncPreflightResult(
   dryRun: boolean,
@@ -173,19 +184,29 @@ export function syncPreviewResult(
   selection: ProviderSyncPreviewResult["selection"],
   targets: readonly ProviderSyncPreviewTarget[]
 ): ProviderSyncPreviewResult {
-  const failed = targets.some(
-    (target) => target.classification === "Failed" || target.classification === "NotAttempted"
-  );
-  const blocked = targets.some((target) => target.classification === "Blocked");
-  const planned = targets.some((target) => target.classification === "Planned");
   return Object.freeze({
     operation: "sync",
     dryRun: true,
-    classification: failed ? "Failed" : blocked ? "Blocked" : planned ? "Planned" : "Converged",
+    classification: previewClassification(targets),
     selection,
     targets,
     issues: boundProviderIssues(targets.flatMap((target) => target.issues)),
   });
+}
+
+/** Classifies a read-only plan or preflight refusal. */
+export function previewClassification(
+  targets: readonly ProviderSyncPreviewTarget[]
+): ProviderSyncPreviewResult["classification"] {
+  if (
+    targets.some(
+      (target) => target.classification === "Failed" || target.classification === "NotAttempted"
+    )
+  )
+    return "Failed";
+  if (targets.some((target) => target.classification === "Blocked")) return "Blocked";
+  if (targets.some((target) => target.classification === "Planned")) return "Planned";
+  return "Converged";
 }
 
 /** Projects one completed disposable Provider test from target-local results. */
@@ -267,7 +288,7 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function hasPossibleConfirmedOperationHistory(
+export function hasPossibleConfirmedOperationHistory(
   result: Readonly<{
     classification: Exclude<ProviderTargetResult["classification"], "Drifted">;
     operations: readonly unknown[];

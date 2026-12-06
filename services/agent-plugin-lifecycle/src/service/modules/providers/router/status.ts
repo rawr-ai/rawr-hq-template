@@ -53,6 +53,7 @@ import {
   canonicalProviderTargets,
   collectTargetIssues,
   rejectedStatusTargets,
+  statusClassification,
 } from "../model/policy/operation-result";
 import { partitionProviderTargetsByLocation, runRemoteStatus } from "../model/policy/remote-ssh";
 import {
@@ -65,7 +66,6 @@ import {
   providerSelectionResolution,
   selectedContentFromReleaseDerivationFailure,
   selectedContentObservation,
-  selectedContentPin,
 } from "../model/policy/selected-content";
 import {
   CHANNEL_NATIVE_MARKETPLACE_SPARSE_PATHS,
@@ -496,7 +496,8 @@ export const status = module.status.effect(function* ({ context, errors, input }
       issues: selected.issues,
     } satisfies ProviderStatusResult;
   }
-  const selectionPin = selectedContentPin(selected.content);
+  const selection = selectedContentObservation(selected.content);
+  const selectionPin = selection.selectionPin;
   if (
     canonicalRequest.expectedSelectionPin !== undefined &&
     selectionPin !== canonicalRequest.expectedSelectionPin
@@ -509,7 +510,7 @@ export const status = module.status.effect(function* ({ context, errors, input }
     return {
       operation: "status",
       classification: "Blocked",
-      selection: selectedContentObservation(selected.content),
+      selection,
       targets,
       issues: collectTargetIssues(targets),
     } satisfies ProviderStatusResult;
@@ -532,7 +533,7 @@ export const status = module.status.effect(function* ({ context, errors, input }
       return {
         operation: "status",
         classification: "Blocked",
-        selection: selectedContentObservation(selected.content),
+        selection,
         targets,
         issues: collectTargetIssues(targets),
       } satisfies ProviderStatusResult;
@@ -542,24 +543,17 @@ export const status = module.status.effect(function* ({ context, errors, input }
         ...(yield* runRemoteStatus({
           childProcess: context.childProcess,
           group,
-          repositoryIdentity: selected.content.repositoryIdentity,
+          selection,
           expectedSelectionPin: selectionPin,
         }))
       );
     }
   }
   const targets = Object.freeze(targetResults);
-  const classification = targets.some((target) => target.classification === "Blocked")
-    ? "Blocked"
-    : targets.some((target) => target.classification === "Failed")
-      ? "Failed"
-      : targets.some((target) => target.classification === "Drifted")
-        ? "Drifted"
-        : "Converged";
   return {
     operation: "status",
-    classification,
-    selection: selectedContentObservation(selected.content),
+    classification: statusClassification(targets),
+    selection,
     targets,
     issues: collectTargetIssues(targets),
   } satisfies ProviderStatusResult;
