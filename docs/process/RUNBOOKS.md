@@ -19,6 +19,7 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 | Contain migration-doc drift with quarantine-first topology | [[docs/process/runbooks/QUARANTINE_FIRST_MIGRATION_DOCS_WORKFLOW]] |
 | Drain Graphite stacks safely (publish/merge/prune loop) | [[docs/process/runbooks/STACK_DRAIN_LOOP]] |
 | Validate Habitat/Rawr/Marketplace separation and released interfaces | [[docs/process/CROSS_REPO_WORKFLOWS]] |
+| Sync curated agent plugins to several local or SSH locations | [Sync several locations](#sync-agent-plugins-to-several-locations) |
 
 ## Command Surface Invariant
 
@@ -44,6 +45,54 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 
 Do not mix command families. App, web, and runtime composition are not lifecycle
 fallbacks.
+
+## Sync agent plugins to several locations
+
+One `habitat agent plugins sync` run converges any mix of local and SSH
+provider homes. Name each home with `--target`. An SSH home uses
+`provider=ssh://[user@]host[:port]/absolute/home`. Give each SSH destination
+exactly one `--remote-workspace [user@]host[:port]=/absolute/workspace`, the
+Marketplace checkout on that host.
+
+```sh
+set -- --channel current-main \
+  --content-workspace "${content_workspace:?}" \
+  --repository-identity "${repository_identity:?}" \
+  --target "codex=$HOME/.codex" \
+  --target "codex=ssh://build-host/Users/dev/.codex" \
+  --remote-workspace "build-host=/Users/dev/marketplace" --json
+habitat agent plugins sync "$@" --dry-run
+```
+
+The dry run reports `selection.selectionPin`. Pass it back with
+`--selection-pin` so the apply refuses any other reviewed selection:
+
+```sh
+habitat agent plugins sync "$@" --selection-pin "${selection_pin:?}"
+```
+
+- The local run selects `current-main` once. Every SSH location runs its own
+  `habitat agent plugins` command against that pin.
+- Every location completes both preflight rounds before any location is
+  written. Local homes are written first, then SSH locations in order. The
+  first failure stops the run; later locations report `NotAttempted`.
+- `Uncertain` on an SSH location means its result was not observed. When the
+  issue says the remote sync may still be running, confirm it has exited on
+  that host, then run `habitat agent plugins status` with the same arguments
+  before you sync again.
+
+Each SSH destination needs:
+
+- key-based SSH that succeeds without a prompt (`BatchMode=yes`; an unknown
+  host key fails, and agent forwarding is off);
+- a POSIX-compatible login shell and a `habitat` that supports
+  `--selection-pin` on its non-interactive `PATH`, with the provider CLIs it
+  manages;
+- a Marketplace checkout at the remote workspace with the same repository
+  identity and the reviewed `current-main` record.
+
+Two names for one host, such as an alias and its address, count as two
+locations. Name each host once.
 
 ## Recover a blocked Codex plugin retirement
 

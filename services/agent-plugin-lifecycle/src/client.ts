@@ -140,24 +140,23 @@ export const serviceRuntimeExport = sealService(definition, {
     serviceId: definition.id,
     withInvocation: () =>
       clients.bind({
-        context: () =>
-          ({
-            deps: {
-              childProcess: deps.childProcess,
-              contentWorkspace: deps.contentWorkspace,
-              packageOutput: deps.packageOutput,
-              nativeProviders: {
-                codex: deps.codex,
-                claude: deps.claude,
-                antigravity: deps.antigravity,
-              },
-              versionedContent: deps.versionedContent,
+        context: (): Context => ({
+          deps: {
+            childProcess: deps.childProcess,
+            contentWorkspace: deps.contentWorkspace,
+            packageOutput: deps.packageOutput,
+            nativeProviders: {
+              codex: deps.codex,
+              claude: deps.claude,
+              antigravity: deps.antigravity,
             },
-            scope: {},
-            config: {},
-            invocation: {},
-            provided: {},
-          }) satisfies Context,
+            versionedContent: deps.versionedContent,
+          },
+          scope: {},
+          config: {},
+          invocation: {},
+          provided: {},
+        }),
         createNativeClient: (options) => createRouterClient(router, options),
       }),
   }),

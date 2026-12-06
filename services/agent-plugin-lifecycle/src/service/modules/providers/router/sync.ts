@@ -11,7 +11,8 @@ import {
   NativeProviderPluginFilesSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
-import { Effect, Result } from "effect";
+import { Cause, Effect, Result, Stream } from "effect";
+import { ChildProcess } from "effect/process";
 import { Value } from "typebox/value";
 import type { ReleaseRelativePath } from "../../../model/dto/release-identity";
 import { decodeGitLocator } from "../../../model/policy/current-main-locator";
@@ -94,12 +95,22 @@ import {
   syncPreviewResult,
 } from "../model/policy/operation-result";
 import {
+  appendRemoteOutput,
   blockedGroupPreflightTargets,
   notAttemptedRemoteTargets,
   partitionProviderTargetsByLocation,
+  REMOTE_STDERR_LIMIT_BYTES,
+  REMOTE_STDOUT_LIMIT_BYTES,
+  type RemoteProcessFacts,
+  type RemoteSshRequest,
   type RemoteSshTargetGroup,
-  runRemoteSyncApply,
-  runRemoteSyncPreview,
+  remoteApplyRequest,
+  remoteApplyTargets,
+  remoteOutputCapture,
+  remotePreviewRequest,
+  remotePreviewTargets,
+  SSH_FORCE_KILL_AFTER,
+  unavailableRemoteProcessFacts,
 } from "../model/policy/remote-ssh";
 import {
   observesCodexRuntimeMcp,
@@ -161,6 +172,71 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     );
   }
   const locator = decodeGitLocator(canonicalRequest.locator);
+
+  /**
+   * Dispatches one policy-built SSH request through the ready child-process resource and
+   * returns only bounded observed facts; policy classifies them.
+   */
+  const dispatchRemote = (request: RemoteSshRequest): Effect.Effect<RemoteProcessFacts> => {
+    const childProcess = context.childProcess;
+    if (childProcess === undefined) return Effect.succeed(unavailableRemoteProcessFacts());
+    return Effect.gen(function* () {
+      const stdout = remoteOutputCapture(REMOTE_STDOUT_LIMIT_BYTES);
+      const stderr = remoteOutputCapture(REMOTE_STDERR_LIMIT_BYTES);
+      const capture = (stream: Stream.Stream<Uint8Array, unknown>, into: typeof stdout) =>
+        Stream.runForEach(stream, (chunk) =>
+          appendRemoteOutput(into, chunk)
+            ? Effect.void
+            : Effect.fail(new Error(`SSH output exceeded ${into.limit} bytes.`))
+        );
+      let started = false;
+      let exitCode: number | undefined;
+      const attempt = yield* Effect.result(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const child = yield* childProcess.spawn(
+              ChildProcess.make("ssh", request.args, {
+                extendEnv: true,
+                stdin: Stream.empty,
+                forceKillAfter: SSH_FORCE_KILL_AFTER,
+              })
+            );
+            started = true;
+            yield* Effect.all(
+              [
+                capture(child.stdout, stdout),
+                capture(child.stderr, stderr),
+                child.exitCode.pipe(
+                  Effect.tap((code) =>
+                    Effect.sync(() => {
+                      exitCode = Number(code);
+                    })
+                  )
+                ),
+              ],
+              { concurrency: "unbounded" }
+            );
+          })
+        ).pipe(Effect.timeout(request.timeoutMs))
+      );
+      const failed = Result.isFailure(attempt);
+      return Object.freeze({
+        capability: true,
+        started,
+        timedOut: failed && Cause.isTimeoutError(attempt.failure),
+        failure:
+          failed && !Cause.isTimeoutError(attempt.failure)
+            ? attempt.failure instanceof Error && attempt.failure.message.length > 0
+              ? attempt.failure.message
+              : String(attempt.failure)
+            : undefined,
+        exitCode: failed ? undefined : exitCode,
+        stdout,
+        stderr,
+      });
+    });
+  };
+
   const dryRun = canonicalRequest.dryRun === true;
   const nativePolicy: NativeReconciliationPolicy = Object.freeze({ retireOmitted: true });
 
@@ -1134,12 +1210,12 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       : Effect.forEach(
           remoteGroups,
           (group) =>
-            runRemoteSyncPreview({
-              childProcess: context.childProcess,
-              group,
-              selection,
-              expectedSelectionPin: expectedPin,
-            }).pipe(Effect.map((previews) => Object.freeze({ group, previews }))),
+            Effect.gen(function* () {
+              const request = remotePreviewRequest(group, selection, expectedPin);
+              const facts = yield* dispatchRemote(request);
+              const previews = remotePreviewTargets(facts, request, group, selection, expectedPin);
+              return Object.freeze({ group, previews });
+            }),
           { concurrency: 1 }
         ).pipe(Effect.map((groups) => Object.freeze(groups)));
   };
@@ -1377,18 +1453,24 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         break;
       }
     }
+    // Remote previews exist only for a pinned selection; an absent pin leaves nothing to apply.
+    const selectionPin = selection.selectionPin;
     for (const [groupIndex, { group, previews }] of finalRemotePreviews.entries()) {
-      if (halted) {
+      if (halted || selectionPin === undefined) {
         results.push(...notAttemptedRemoteTargets(group.targets));
         continue;
       }
-      const applied = yield* runRemoteSyncApply({
-        childProcess: context.childProcess,
+      const applyRequest = remoteApplyRequest(group, previews, selection, selectionPin);
+      const applyFacts =
+        applyRequest === undefined ? undefined : yield* dispatchRemote(applyRequest);
+      const applied = remoteApplyTargets(
+        applyFacts,
+        applyRequest,
         group,
-        finalPreviewTargets: previews,
+        previews,
         selection,
-        expectedSelectionPin: selection.selectionPin!,
-      });
+        selectionPin
+      );
       results.push(...applied);
       if (
         applied.some(

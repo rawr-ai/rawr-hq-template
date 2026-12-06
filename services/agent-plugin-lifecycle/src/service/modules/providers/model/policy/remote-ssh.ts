@@ -1,6 +1,3 @@
-import type { ChildProcessResource } from "@habitat-ai/resource-child-process";
-import { Cause, Effect, Stream } from "effect";
-import { ChildProcess } from "effect/process";
 import { type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import type {
@@ -11,6 +8,7 @@ import type {
   ProviderSshLocation,
   ProviderStatusResult,
   ProviderStatusTargetResult,
+  ProviderSyncPlannedStep,
   ProviderSyncPreflightTarget,
   ProviderSyncPreviewResult,
   ProviderSyncPreviewTarget,
@@ -31,11 +29,21 @@ import {
 } from "./operation-result";
 import { providerIssue } from "./selected-content";
 
-const REMOTE_STATUS_TIMEOUT_MS = 60_000;
-const REMOTE_SYNC_TIMEOUT_MS = 180_000;
-const REMOTE_STDOUT_LIMIT_BYTES = 16 * 1_024 * 1_024;
-const REMOTE_STDERR_LIMIT_BYTES = 256 * 1_024;
-const SSH_FORCE_KILL_AFTER = "5 seconds";
+/** Remote CLI start, current-main selection, and tag check before any target work. */
+const REMOTE_INVOCATION_MS = 60_000;
+/** One target's probe, inventory, and plugin-file reads in one preflight or verification pass. */
+const REMOTE_TARGET_READ_MS = 60_000;
+/**
+ * One remote native command: the native provider's own 10-second start bound plus its 2-minute
+ * run bound, so the SSH limit never ends a command the remote provider still admits.
+ */
+const REMOTE_NATIVE_COMMAND_MS = 130_000;
+/** Byte bound for one remote Habitat CLI JSON result on stdout. */
+export const REMOTE_STDOUT_LIMIT_BYTES = 16 * 1_024 * 1_024;
+/** Byte bound for remote and SSH diagnostics on stderr. */
+export const REMOTE_STDERR_LIMIT_BYTES = 256 * 1_024;
+/** Grace period between terminating and killing the local SSH client. */
+export const SSH_FORCE_KILL_AFTER = "5 seconds";
 
 const RemoteStatusEnvelopeSchema = Type.Readonly(
   Type.Object(
@@ -167,163 +175,288 @@ export function buildSshCommandArgs(
   ]);
 }
 
-/** Runs one read-only `habitat agent plugins status` invocation for one SSH location. */
-export function runRemoteStatus(input: {
-  readonly childProcess: ChildProcessResource | undefined;
-  readonly group: RemoteSshTargetGroup;
-  readonly selection: SelectedContentObservation;
-  readonly expectedSelectionPin: ProviderSelectionPin;
-}): Effect.Effect<readonly ProviderStatusTargetResult[]> {
-  const remoteCommand = buildRemoteCliCommand({
-    subcommand: "status",
-    contentWorkspace: input.group.location.contentWorkspace,
-    repositoryIdentity: input.selection.repositoryIdentity,
-    expectedSelectionPin: input.expectedSelectionPin,
-    targets: input.group.targets,
+/** One bounded SSH invocation a handler dispatches through its ready child-process resource. */
+export interface RemoteSshRequest {
+  readonly location: ProviderSshLocation;
+  readonly args: readonly string[];
+  readonly timeoutMs: number;
+}
+
+/** Byte-bounded capture of one SSH output stream, filled by the dispatching handler. */
+export interface RemoteOutputCapture {
+  readonly limit: number;
+  readonly chunks: Uint8Array[];
+  bytes: number;
+  exceeded: boolean;
+}
+
+/** Facts the dispatching handler observed for one SSH invocation; policy classifies them. */
+export interface RemoteProcessFacts {
+  readonly capability: boolean;
+  readonly started: boolean;
+  readonly timedOut: boolean;
+  readonly failure: string | undefined;
+  readonly exitCode: number | undefined;
+  readonly stdout: RemoteOutputCapture;
+  readonly stderr: RemoteOutputCapture;
+}
+
+/** Creates one empty output capture with an explicit byte bound. */
+export function remoteOutputCapture(limit: number): RemoteOutputCapture {
+  return { limit, chunks: [], bytes: 0, exceeded: false };
+}
+
+/** Appends one chunk within the capture bound; returns false once the bound is exceeded. */
+export function appendRemoteOutput(capture: RemoteOutputCapture, chunk: Uint8Array): boolean {
+  const remaining = capture.limit - capture.bytes;
+  if (chunk.byteLength > remaining) {
+    if (remaining > 0) capture.chunks.push(chunk.slice(0, remaining));
+    capture.bytes = capture.limit;
+    capture.exceeded = true;
+    return false;
+  }
+  capture.chunks.push(chunk);
+  capture.bytes += chunk.byteLength;
+  return true;
+}
+
+/** Facts for a client constructed without the child-process resource; nothing was started. */
+export function unavailableRemoteProcessFacts(): RemoteProcessFacts {
+  return Object.freeze({
+    capability: false,
+    started: false,
+    timedOut: false,
+    failure: undefined,
+    exitCode: undefined,
+    stdout: remoteOutputCapture(0),
+    stderr: remoteOutputCapture(0),
   });
-  return runRemoteCliJson<ProviderStatusResult>({
-    childProcess: input.childProcess,
-    location: input.group.location,
-    remoteCommand,
-    timeoutMs: REMOTE_STATUS_TIMEOUT_MS,
-    envelopeSchema: RemoteStatusEnvelopeSchema,
-  }).pipe(
-    Effect.map((outcome) => {
-      if (!outcome.ok) {
-        return unavailableRemoteStatusTargets(input.group.targets, outcome.detail);
-      }
-      const validated = admitRemoteResultTargets(
-        outcome.result,
-        input.group,
-        input.selection,
-        input.expectedSelectionPin
-      );
-      if (!validated.ok) {
-        return unavailableRemoteStatusTargets(input.group.targets, validated.detail);
-      }
-      return validated.targets;
-    })
+}
+
+/** Bounds one read-only remote CLI call by its fixed start cost and its target reads. */
+export function remoteReadTimeoutMs(targetCount: number): number {
+  return REMOTE_INVOCATION_MS + targetCount * REMOTE_TARGET_READ_MS;
+}
+
+/**
+ * Bounds one remote apply by everything the remote sync legitimately runs: its two preflight
+ * rounds and final verification per target, plus every native command its final preview planned.
+ */
+export function remoteApplyTimeoutMs(plannedTargets: readonly ProviderSyncPreviewTarget[]): number {
+  const nativeCommands = plannedTargets.reduce(
+    (total, target) =>
+      total + target.plannedSteps.reduce((count, step) => count + nativeCommandCount(step), 0),
+    0
+  );
+  return (
+    REMOTE_INVOCATION_MS +
+    plannedTargets.length * 3 * REMOTE_TARGET_READ_MS +
+    nativeCommands * REMOTE_NATIVE_COMMAND_MS
   );
 }
 
-/** Runs one read-only `habitat agent plugins sync --dry-run` preflight for one SSH location. */
-export function runRemoteSyncPreview(input: {
-  readonly childProcess: ChildProcessResource | undefined;
-  readonly group: RemoteSshTargetGroup;
-  readonly selection: SelectedContentObservation;
-  readonly expectedSelectionPin: ProviderSelectionPin;
-}): Effect.Effect<readonly ProviderSyncPreviewTarget[]> {
-  const remoteCommand = buildRemoteCliCommand({
-    subcommand: "sync",
-    contentWorkspace: input.group.location.contentWorkspace,
-    repositoryIdentity: input.selection.repositoryIdentity,
-    expectedSelectionPin: input.expectedSelectionPin,
-    targets: input.group.targets,
-    dryRun: true,
-  });
-  return runRemoteCliJson<ProviderSyncPreviewResult>({
-    childProcess: input.childProcess,
-    location: input.group.location,
-    remoteCommand,
-    timeoutMs: REMOTE_STATUS_TIMEOUT_MS,
-    envelopeSchema: RemoteSyncPreviewEnvelopeSchema,
-  }).pipe(
-    Effect.map((outcome) => {
-      if (!outcome.ok) {
-        return unavailableRemotePreviewTargets(input.group.targets, outcome.detail);
-      }
-      const validated = admitRemoteResultTargets(
-        outcome.result,
-        input.group,
-        input.selection,
-        input.expectedSelectionPin
-      );
-      if (!validated.ok) {
-        return unavailableRemotePreviewTargets(input.group.targets, validated.detail);
-      }
-      return validated.targets;
-    })
+function nativeCommandCount(step: ProviderSyncPlannedStep): number {
+  switch (step.kind) {
+    case "command":
+      return 1;
+    case "retire-omitted":
+      return step.observedPluginSelectors.length + step.observedMcpNames.length;
+    default:
+      return 0;
+  }
+}
+
+/** Builds the read-only remote status request for one SSH location. */
+export function remoteStatusRequest(
+  group: RemoteSshTargetGroup,
+  selection: SelectedContentObservation,
+  expectedSelectionPin: ProviderSelectionPin
+): RemoteSshRequest {
+  return remoteRequest(
+    group.location,
+    buildRemoteCliCommand({
+      subcommand: "status",
+      contentWorkspace: group.location.contentWorkspace,
+      repositoryIdentity: selection.repositoryIdentity,
+      expectedSelectionPin,
+      targets: group.targets,
+    }),
+    remoteReadTimeoutMs(group.targets.length)
   );
 }
 
-/** Applies one remote location's planned sync mutations against the pinned selection pin. */
-export function runRemoteSyncApply(input: {
-  readonly childProcess: ChildProcessResource | undefined;
-  readonly group: RemoteSshTargetGroup;
-  readonly finalPreviewTargets: readonly ProviderSyncPreviewTarget[];
-  readonly selection: SelectedContentObservation;
-  readonly expectedSelectionPin: ProviderSelectionPin;
-}): Effect.Effect<readonly ProviderMutationTargetResult[]> {
-  const plannedEntries = input.finalPreviewTargets
+/** Classifies one remote status invocation into per-target status results. */
+export function remoteStatusTargets(
+  facts: RemoteProcessFacts,
+  request: RemoteSshRequest,
+  group: RemoteSshTargetGroup,
+  selection: SelectedContentObservation,
+  expectedSelectionPin: ProviderSelectionPin
+): readonly ProviderStatusTargetResult[] {
+  const outcome = classifyRemoteCli<ProviderStatusResult>(
+    facts,
+    request,
+    RemoteStatusEnvelopeSchema
+  );
+  if (!outcome.ok) return unavailableRemoteStatusTargets(group.targets, outcome.detail);
+  const validated = admitRemoteResultTargets(
+    outcome.result,
+    group,
+    selection,
+    expectedSelectionPin
+  );
+  return validated.ok
+    ? validated.targets
+    : unavailableRemoteStatusTargets(group.targets, validated.detail);
+}
+
+/** Builds the read-only remote `sync --dry-run` preflight request for one SSH location. */
+export function remotePreviewRequest(
+  group: RemoteSshTargetGroup,
+  selection: SelectedContentObservation,
+  expectedSelectionPin: ProviderSelectionPin
+): RemoteSshRequest {
+  return remoteRequest(
+    group.location,
+    buildRemoteCliCommand({
+      subcommand: "sync",
+      contentWorkspace: group.location.contentWorkspace,
+      repositoryIdentity: selection.repositoryIdentity,
+      expectedSelectionPin,
+      targets: group.targets,
+      dryRun: true,
+    }),
+    remoteReadTimeoutMs(group.targets.length)
+  );
+}
+
+/** Classifies one remote preflight invocation into per-target preview results. */
+export function remotePreviewTargets(
+  facts: RemoteProcessFacts,
+  request: RemoteSshRequest,
+  group: RemoteSshTargetGroup,
+  selection: SelectedContentObservation,
+  expectedSelectionPin: ProviderSelectionPin
+): readonly ProviderSyncPreviewTarget[] {
+  const outcome = classifyRemoteCli<ProviderSyncPreviewResult>(
+    facts,
+    request,
+    RemoteSyncPreviewEnvelopeSchema
+  );
+  if (!outcome.ok) return unavailableRemotePreviewTargets(group.targets, outcome.detail);
+  const validated = admitRemoteResultTargets(
+    outcome.result,
+    group,
+    selection,
+    expectedSelectionPin
+  );
+  return validated.ok
+    ? validated.targets
+    : unavailableRemotePreviewTargets(group.targets, validated.detail);
+}
+
+/**
+ * Builds the remote apply request for only the location's planned targets, or returns undefined
+ * when the final preflight planned no work there.
+ */
+export function remoteApplyRequest(
+  group: RemoteSshTargetGroup,
+  finalPreviewTargets: readonly ProviderSyncPreviewTarget[],
+  selection: SelectedContentObservation,
+  expectedSelectionPin: ProviderSelectionPin
+): RemoteSshRequest | undefined {
+  const planned = finalPreviewTargets.filter((preview) => preview.classification === "Planned");
+  if (planned.length === 0) return undefined;
+  return remoteRequest(
+    group.location,
+    buildRemoteCliCommand({
+      subcommand: "sync",
+      contentWorkspace: group.location.contentWorkspace,
+      repositoryIdentity: selection.repositoryIdentity,
+      expectedSelectionPin,
+      targets: planned.map((preview) => preview.target),
+    }),
+    remoteApplyTimeoutMs(planned)
+  );
+}
+
+/**
+ * Projects one location's apply into per-target results. Without a request every target stays
+ * converged; transport loss after start keeps group-level uncertainty for every applied target.
+ */
+export function remoteApplyTargets(
+  facts: RemoteProcessFacts | undefined,
+  request: RemoteSshRequest | undefined,
+  group: RemoteSshTargetGroup,
+  finalPreviewTargets: readonly ProviderSyncPreviewTarget[],
+  selection: SelectedContentObservation,
+  expectedSelectionPin: ProviderSelectionPin
+): readonly ProviderMutationTargetResult[] {
+  const plannedEntries = finalPreviewTargets
     .map((preview, index) => ({ preview, index }))
     .filter((entry) => entry.preview.classification === "Planned");
-  if (plannedEntries.length === 0) {
-    return Effect.succeed(
-      Object.freeze(
-        input.finalPreviewTargets.map((preview) =>
-          Object.freeze({
-            target: preview.target,
-            classification: "Converged" as const,
-            operations: Object.freeze([]),
-            facts: preview.facts,
-            issues: preview.issues,
-          })
-        )
-      )
+  let appliedTargets: readonly ProviderMutationTargetResult[] = Object.freeze([]);
+  if (facts !== undefined && request !== undefined && plannedEntries.length > 0) {
+    const applyTargets = plannedEntries.map((entry) => entry.preview.target);
+    const outcome = classifyRemoteCli<ProviderAppliedSyncResult>(
+      facts,
+      request,
+      RemoteSyncAppliedEnvelopeSchema
     );
+    if (!outcome.ok) {
+      appliedTargets = outcome.started
+        ? uncertainRemoteApplyTargets(
+            applyTargets,
+            outcome.mayStillRun ? `${outcome.detail} ${stillRunningNotice(group)}` : outcome.detail
+          )
+        : failedRemoteApplyTargets(applyTargets, outcome.detail);
+    } else {
+      const validated = admitRemoteResultTargets(
+        outcome.result,
+        Object.freeze({ location: group.location, targets: applyTargets }),
+        selection,
+        expectedSelectionPin
+      );
+      appliedTargets = validated.ok
+        ? validated.targets
+        : uncertainRemoteApplyTargets(applyTargets, validated.detail);
+    }
   }
-
-  const applyTargets = plannedEntries.map((entry) => entry.preview.target);
-  const remoteCommand = buildRemoteCliCommand({
-    subcommand: "sync",
-    contentWorkspace: input.group.location.contentWorkspace,
-    repositoryIdentity: input.selection.repositoryIdentity,
-    expectedSelectionPin: input.expectedSelectionPin,
-    targets: applyTargets,
-  });
-  return runRemoteCliJson<ProviderAppliedSyncResult>({
-    childProcess: input.childProcess,
-    location: input.group.location,
-    remoteCommand,
-    timeoutMs: REMOTE_SYNC_TIMEOUT_MS,
-    envelopeSchema: RemoteSyncAppliedEnvelopeSchema,
-  }).pipe(
-    Effect.map((outcome) => {
-      let appliedTargets: readonly ProviderMutationTargetResult[];
-      if (!outcome.ok) {
-        appliedTargets = outcome.started
-          ? uncertainRemoteApplyTargets(applyTargets, outcome.detail)
-          : failedRemoteApplyTargets(applyTargets, outcome.detail);
-      } else {
-        const validated = admitRemoteResultTargets(
-          outcome.result,
-          Object.freeze({ location: input.group.location, targets: applyTargets }),
-          input.selection,
-          input.expectedSelectionPin
-        );
-        appliedTargets = validated.ok
-          ? validated.targets
-          : uncertainRemoteApplyTargets(applyTargets, validated.detail);
-      }
-
-      const appliedByIndex = new Map<number, ProviderMutationTargetResult>(
-        plannedEntries.map((entry, appliedIndex) => [entry.index, appliedTargets[appliedIndex]!])
-      );
-      return Object.freeze(
-        input.finalPreviewTargets.map(
-          (preview, index): ProviderMutationTargetResult =>
-            appliedByIndex.get(index) ??
-            Object.freeze({
-              target: preview.target,
-              classification: "Converged" as const,
-              operations: Object.freeze([]),
-              facts: preview.facts,
-              issues: preview.issues,
-            })
-        )
-      );
+  const appliedByIndex = new Map<number, ProviderMutationTargetResult>(
+    plannedEntries.flatMap((entry, appliedIndex) => {
+      const applied = appliedTargets[appliedIndex];
+      return applied === undefined ? [] : [[entry.index, applied] as const];
     })
   );
+  return Object.freeze(
+    finalPreviewTargets.map(
+      (preview, index): ProviderMutationTargetResult =>
+        appliedByIndex.get(index) ??
+        Object.freeze({
+          target: preview.target,
+          classification: "Converged" as const,
+          operations: Object.freeze([]),
+          facts: preview.facts,
+          issues: preview.issues,
+        })
+    )
+  );
+}
+
+function stillRunningNotice(group: RemoteSshTargetGroup): string {
+  return `The remote sync on ${group.location.destination} may still be running and was not stopped; confirm it has exited there and run status before retrying.`;
+}
+
+function remoteRequest(
+  location: ProviderSshLocation,
+  remoteCommand: string,
+  timeoutMs: number
+): RemoteSshRequest {
+  return Object.freeze({
+    location,
+    args: buildSshCommandArgs(location, remoteCommand),
+    timeoutMs,
+  });
 }
 
 /** Projects a blocked or failed multi-location group preflight uniformly across all targets. */
@@ -395,105 +528,74 @@ export function notAttemptedRemoteTargets(
 
 type RemoteCliOutcome<T> =
   | Readonly<{ ok: true; result: T }>
-  | Readonly<{ ok: false; started: boolean; detail: string }>;
+  | Readonly<{ ok: false; started: boolean; mayStillRun: boolean; detail: string }>;
 
-function runRemoteCliJson<TResult>(input: {
-  readonly childProcess: ChildProcessResource | undefined;
-  readonly location: ProviderSshLocation;
-  readonly remoteCommand: string;
-  readonly timeoutMs: number;
-  readonly envelopeSchema: TSchema;
-}): Effect.Effect<RemoteCliOutcome<TResult>> {
-  if (input.childProcess === undefined) {
-    return Effect.succeed(
-      Object.freeze({
-        ok: false as const,
-        started: false,
-        detail: `SSH child-process capability is unavailable for ${input.location.destination}.`,
-      })
-    );
+/**
+ * Classifies handler-observed SSH facts. `mayStillRun` marks a started remote command whose
+ * exit was not observed (time limit, lost stream, or SSH transport exit 255).
+ */
+function classifyRemoteCli<TResult>(
+  facts: RemoteProcessFacts,
+  request: RemoteSshRequest,
+  envelopeSchema: TSchema
+): RemoteCliOutcome<TResult> {
+  const destination = request.location.destination;
+  if (!facts.capability) {
+    return Object.freeze({
+      ok: false as const,
+      started: false,
+      mayStillRun: false,
+      detail: `SSH child-process capability is unavailable for ${destination}.`,
+    });
   }
-  const spawner = input.childProcess;
-  const sshArgs = buildSshCommandArgs(input.location, input.remoteCommand);
-  return Effect.gen(function* () {
-    const stdoutChunks: Uint8Array[] = [];
-    const stderrChunks: Uint8Array[] = [];
-    let exitCode: number | null = null;
-    let started = false;
-    const attempt = yield* Effect.result(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const child = yield* spawner.spawn(
-            ChildProcess.make("ssh", sshArgs, {
-              extendEnv: true,
-              stdin: Stream.empty,
-              forceKillAfter: SSH_FORCE_KILL_AFTER,
-            })
-          );
-          started = true;
-          yield* Effect.all(
-            [
-              collectBoundedStream(child.stdout, stdoutChunks, REMOTE_STDOUT_LIMIT_BYTES, "stdout"),
-              collectBoundedStream(child.stderr, stderrChunks, REMOTE_STDERR_LIMIT_BYTES, "stderr"),
-              child.exitCode.pipe(
-                Effect.tap((code) =>
-                  Effect.sync(() => {
-                    exitCode = Number(code);
-                  })
-                )
-              ),
-            ],
-            { concurrency: "unbounded" }
-          );
-        })
-      ).pipe(Effect.timeout(input.timeoutMs))
-    );
-
-    const stdout = decodeUtf8(stdoutChunks);
-    const stderr = decodeUtf8(stderrChunks).trim();
-    if (attempt._tag === "Failure") {
-      const reason = Cause.isTimeoutError(attempt.failure)
-        ? `SSH command to ${input.location.destination} timed out after ${input.timeoutMs}ms`
-        : `SSH command to ${input.location.destination} failed: ${errorMessage(attempt.failure)}`;
-      return Object.freeze({
-        ok: false as const,
-        started,
-        detail: stderr.length > 0 ? `${reason} (${stderr})` : reason,
-      });
-    }
-
-    if (exitCode !== 0 && exitCode !== 1 && exitCode !== 2) {
-      const missingHint =
-        exitCode === 127 ? " (remote habitat CLI not found on non-interactive PATH)" : "";
-      const detail = stderr || stdout.trim();
-      return Object.freeze({
-        ok: false as const,
-        started,
-        detail: `SSH remote Habitat CLI on ${input.location.destination} exited ${exitCode ?? "unknown"}${missingHint}${detail.length > 0 ? `: ${detail}` : ""}`,
-      });
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(stdout);
-    } catch {
-      const detail = stderr || stdout.trim();
-      return Object.freeze({
-        ok: false as const,
-        started,
-        detail: `SSH remote Habitat CLI on ${input.location.destination} exited ${exitCode} without valid JSON${detail.length > 0 ? `: ${detail}` : ""}`,
-      });
-    }
-    if (!Value.Check(input.envelopeSchema, parsed)) {
-      return Object.freeze({
-        ok: false as const,
-        started,
-        detail: `SSH remote Habitat CLI on ${input.location.destination} returned an unexpected result shape.`,
-      });
-    }
-    const envelope = parsed as Readonly<{ result: TResult }>;
-    return Object.freeze({ ok: true as const, result: envelope.result });
-  });
+  const stdout = decodeUtf8(facts.stdout.chunks);
+  const stderr = decodeUtf8(facts.stderr.chunks).trim();
+  const unobservedExit = facts.timedOut || facts.failure !== undefined;
+  if (unobservedExit || facts.exitCode === undefined) {
+    const reason = facts.timedOut
+      ? `SSH command to ${destination} reached its ${Math.round(request.timeoutMs / 1_000)}s limit`
+      : `SSH command to ${destination} failed: ${facts.failure ?? "exit status was not observed"}`;
+    return Object.freeze({
+      ok: false as const,
+      started: facts.started,
+      mayStillRun: facts.started,
+      detail: stderr.length > 0 ? `${reason} (${stderr})` : reason,
+    });
+  }
+  const exitCode = facts.exitCode;
+  if (exitCode !== 0 && exitCode !== 1 && exitCode !== 2) {
+    const missingHint =
+      exitCode === 127 ? " (remote habitat CLI not found on non-interactive PATH)" : "";
+    const detail = stderr || stdout.trim();
+    return Object.freeze({
+      ok: false as const,
+      started: facts.started,
+      mayStillRun: facts.started && exitCode === 255,
+      detail: `SSH remote Habitat CLI on ${destination} exited ${exitCode}${missingHint}${detail.length > 0 ? `: ${detail}` : ""}`,
+    });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    const detail = stderr || stdout.trim();
+    return Object.freeze({
+      ok: false as const,
+      started: facts.started,
+      mayStillRun: false,
+      detail: `SSH remote Habitat CLI on ${destination} exited ${exitCode} without valid JSON${detail.length > 0 ? `: ${detail}` : ""}`,
+    });
+  }
+  if (!Value.Check(envelopeSchema, parsed)) {
+    return Object.freeze({
+      ok: false as const,
+      started: facts.started,
+      mayStillRun: false,
+      detail: `SSH remote Habitat CLI on ${destination} returned an unexpected result shape.`,
+    });
+  }
+  const envelope = parsed as Readonly<{ result: TResult }>;
+  return Object.freeze({ ok: true as const, result: envelope.result });
 }
 
 function admitRemoteResultTargets<
@@ -673,25 +775,6 @@ function quotePosixShellArg(value: string): string {
   return `'${value.replace(/'/gu, "'\\''")}'`;
 }
 
-function collectBoundedStream<E>(
-  stream: Stream.Stream<Uint8Array, E>,
-  chunks: Uint8Array[],
-  limit: number,
-  name: string
-) {
-  let length = 0;
-  return Stream.runForEach(stream, (chunk) => {
-    const remaining = limit - length;
-    if (chunk.byteLength > remaining) {
-      if (remaining > 0) chunks.push(chunk.slice(0, remaining));
-      return Effect.fail(new Error(`SSH remote ${name} exceeded ${limit} bytes.`));
-    }
-    chunks.push(chunk);
-    length += chunk.byteLength;
-    return Effect.void;
-  });
-}
-
 function decodeUtf8(chunks: readonly Uint8Array[]): string {
   const length = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
   const bytes = new Uint8Array(length);
@@ -701,8 +784,4 @@ function decodeUtf8(chunks: readonly Uint8Array[]): string {
     offset += chunk.byteLength;
   }
   return new TextDecoder("utf-8").decode(bytes);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message.length > 0 ? error.message : String(error);
 }

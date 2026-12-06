@@ -9,7 +9,8 @@ type EmptyContextLane = Readonly<Record<PropertyKey, never>>;
 /** Host and invocation lanes admitted before lifecycle middleware narrows context. */
 export type Context = {
   readonly deps: {
-    readonly childProcess: ChildProcessResource;
+    /** Required only by SSH provider targets; direct local clients may omit it. */
+    readonly childProcess?: ChildProcessResource;
     readonly contentWorkspace: ContentWorkspaceResource<never>;
     readonly nativeProviders: NativeAgentProviderResources;
     readonly packageOutput: AgentPluginPackageOutputResource<never>;

@@ -29,7 +29,6 @@ export function clockInvocation(now: () => Date) {
 
 export function createLifecycleTestClient(overrides: Partial<LifecycleTestDeps> = {}): Client {
   const deps: LifecycleTestDeps = {
-    childProcess: unavailableChildProcess(),
     contentWorkspace: unavailableContentWorkspace(),
     packageOutput: unavailablePackageOutput(),
     versionedContent: unavailableVersionedContent(),
