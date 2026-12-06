@@ -1003,6 +1003,29 @@ describe("antigravity-effect-platform-node", () => {
       });
       await writeFile(guardPath, guardBytes);
 
+      const sourcePlugin = path.join(marketplaceDir, "plugins", "agents", "cognition");
+      const skillPath = "skills/framing-design/SKILL.md";
+      const guidePath = "CONNECTORS.md";
+      const sourceSkill = path.join(sourcePlugin, skillPath);
+      const skill = `${await readFile(sourceSkill, "utf8")}\n[Connector guide](../../${guidePath}).\n`;
+      const guide = "# Connector guide\r\n";
+      await writeFile(sourceSkill, skill);
+      // The adapter may allocate temporary staging. Inventory below checks committed native state.
+      const missingGuide = await Effect.runPromiseExit(
+        session.addMarketplace({ kind: "local", root: marketplaceDir })
+      );
+      expect(failure(missingGuide)).toMatchObject({
+        operation: "marketplace-add",
+        reason: "ProtocolFailed",
+        commandPhase: "not-started",
+        detail: expect.stringContaining(`${skillPath}: ${guidePath} is absent`),
+      });
+      expect(await Effect.runPromise(session.inventory())).toMatchObject({
+        marketplaces: [],
+        plugins: [],
+      });
+
+      await writeFile(path.join(sourcePlugin, guidePath), guide);
       await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
       await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
       await Effect.runPromise(session.enablePlugin({ selector: "cognition@rawr-hq" }));
@@ -1056,6 +1079,7 @@ describe("antigravity-effect-platform-node", () => {
       ]);
       const installedTopEntries = (await readdir(installedDir)).sort();
       expect(installedTopEntries).toEqual([
+        guidePath,
         "LICENSE.txt",
         "agents",
         "hooks",
@@ -1067,6 +1091,11 @@ describe("antigravity-effect-platform-node", () => {
         "skills",
         "workflow-sources",
       ]);
+      const installedSkill = path.join(installedDir, skillPath);
+      expect(await readFile(installedSkill, "utf8")).toBe(skill);
+      expect(
+        await readFile(path.resolve(path.dirname(installedSkill), "../..", guidePath), "utf8")
+      ).toBe(guide);
       const workflow = path.join(installedDir, "workflow-sources", "legacy.md");
       expect(await readFile(workflow, "utf8")).toBe(
         "# Legacy\n\nSee ./references/guide.md and ../skills/framing-design/SKILL.md.\n"
@@ -1102,9 +1131,7 @@ describe("antigravity-effect-platform-node", () => {
         "logic.ts",
       ]);
 
-      const sourceFiles = await readSampleSourceEntries(
-        path.join(marketplaceDir, "plugins", "agents", "cognition")
-      );
+      const sourceFiles = await readSampleSourceEntries(sourcePlugin);
       const expectedProjection = projectAntigravityPluginBundle({
         entries: sourceFiles,
         repositoryUrl: null,

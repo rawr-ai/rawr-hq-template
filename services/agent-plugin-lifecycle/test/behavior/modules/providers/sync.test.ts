@@ -18,6 +18,7 @@ import {
   selectedContent,
   selectedContentWithAliases,
   selectedContentWithClaudeHook,
+  selectedContentWithMissingLinkedGuide,
   wrongRepositoryChannelRequest,
 } from "../../../support/modules/providers/fixture";
 import { testInvocation } from "../../../support/service/client";
@@ -48,6 +49,60 @@ describe("provider sync", () => {
     expect(result.targets.map((target) => target.operations)).toEqual([[], []]);
     expect(remoteObservationCalls).toEqual([]);
     for (const session of sessions) expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("reports a missing Antigravity skill guide before mutating a drifted target", async () => {
+    const content = selectedContentWithMissingLinkedGuide();
+    const antigravity = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
+    const codex = channelRequest.targets[0];
+    const sessions = [
+      fakeNativeSession({ target: antigravity, content, marketplace: "exact" }),
+      fakeNativeSession({
+        target: codex,
+        content,
+        marketplace: "stale",
+        installed: ["cognition"],
+      }),
+    ];
+    const nativeProviders = new FakeNativeProviders(sessions);
+    const { client, remoteObservationCalls } = createProviderLifecycleClient(
+      content,
+      nativeProviders
+    );
+    const result = await client.providers.sync(
+      { ...channelRequest, targets: [antigravity, codex] },
+      testInvocation
+    );
+
+    expect(result.classification).toBe("Failed");
+    expect(result.targets).toEqual([
+      expect.objectContaining({
+        target: antigravity,
+        classification: "Failed",
+        operations: [],
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            code: "DesiredContentInvalid",
+            pluginId: "cognition",
+            detail: expect.stringContaining("skills/cognition/SKILL.md: CONNECTORS.md is absent"),
+          }),
+        ]),
+      }),
+      expect.objectContaining({
+        target: codex,
+        classification: "NotAttempted",
+        operations: [],
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: "MarketplaceDrift" }),
+          expect.objectContaining({ code: "NotAttempted" }),
+        ]),
+      }),
+    ]);
+    expect(remoteObservationCalls).toEqual([]);
+    for (const session of sessions) {
+      expect(session.calls).toContain("inventory");
+      expect(session.mutationCalls()).toEqual([]);
+    }
   });
 
   it("refuses a wrong current-main repository before resolving selected content or observing native state", async () => {

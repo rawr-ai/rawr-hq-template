@@ -167,7 +167,25 @@ export function selectedContentWithClaudeHook(matcher: "^Bash$" | "Bash"): Selec
     "complete-set",
     undefined,
     {},
-    { pluginName: "cognition", matcher }
+    { claudeHook: { pluginName: "cognition", matcher } }
+  );
+}
+
+/** Supplies an exact selected skill payload with a missing in-package guide. */
+export function selectedContentWithMissingLinkedGuide(): SelectedContent {
+  return buildSelectedContent(
+    ["cognition"],
+    {},
+    selectedContent().marketplace.source,
+    "complete-set",
+    undefined,
+    {},
+    {
+      skill: {
+        pluginName: "cognition",
+        markdown: "# Cognition\n\nSee [the guide](../../CONNECTORS.md).\n",
+      },
+    }
   );
 }
 
@@ -236,10 +254,21 @@ function buildSelectedContent(
   selectionKind: SelectedContent["selectionKind"],
   executableScriptPlugin?: string,
   mcpByPlugin: Readonly<Record<string, HostMcpFixturePluginConfig>> = {},
-  claudeHook?: Readonly<{ pluginName: string; matcher: string }>
+  authored?: Readonly<{
+    claudeHook?: Readonly<{ pluginName: string; matcher: string }>;
+    skill?: Readonly<{ pluginName: string; markdown: string }>;
+  }>
 ): SelectedContent {
   const repositoryUrl = source.kind === "git" ? source.repositoryUrl : null;
   const customBytesByPluginPath = new Map<string, Uint8Array>();
+  if (authored?.skill !== undefined) {
+    const { pluginName, markdown } = authored.skill;
+    customBytesByPluginPath.set(
+      `${pluginName}\u0000skills/${pluginName}/SKILL.md`,
+      encoder.encode(markdown)
+    );
+  }
+  const claudeHook = authored?.claudeHook;
   const members = pluginNames.map((pluginName) =>
     member(
       pluginName,
@@ -437,7 +466,9 @@ export function member(
       customBytesByPluginPath.set(`${pluginId}\u0000.mcp.json`, mcpBytes);
     }
   }
-  const skill = encoder.encode(`# ${pluginId}\n`);
+  const skill =
+    customBytesByPluginPath?.get(`${pluginId}\u0000skills/${pluginId}/SKILL.md`) ??
+    encoder.encode(`# ${pluginId}\n`);
   const reference = encoder.encode(`Reference for ${pluginId}\n`);
   const setupScript = encoder.encode("#!/bin/sh\nset -eu\n");
   const executableEntries = includeExecutableScript
