@@ -585,6 +585,14 @@ if (!ok) process.exit(1);
           (r) => r.rawPath === "/@habitat-ai%2fsdk" || r.rawPath === "/@habitat-ai%2fcli"
         )
       ).toBe(true);
+      expect(packumentRequests.filter((r) => r.status === 404)).toEqual(
+        expect.arrayContaining([
+          { accept: "application/json", rawPath: "/@habitat-ai%2fsdk", status: 404 },
+          { accept: BUN_PACKUMENT_ACCEPT, rawPath: "/@habitat-ai%2fsdk", status: 404 },
+          { accept: "application/json", rawPath: "/@habitat-ai%2fcli", status: 404 },
+          { accept: BUN_PACKUMENT_ACCEPT, rawPath: "/@habitat-ai%2fcli", status: 404 },
+        ])
+      );
       const installV1Reqs = packumentRequests.filter(
         (r) => r.accept === BUN_PACKUMENT_ACCEPT && r.status === 200
       );
@@ -904,6 +912,32 @@ if (!ok) process.exit(1);
       forcePackument = { body: "<html>404</html>", status: 404 };
       expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
 
+      expect((await readCalls()).filter((c) => c.tool === "npm")).toHaveLength(0);
+    },
+    INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "refuses before any stub publish when preflight version returns 404 and full packument is stale while abbreviated packument lists the version",
+    async ({ signal }) => {
+      const { dir, manifestSha } = await writeHandoff();
+      putOnRegistry("@habitat-ai/sdk", sdkBytes);
+      // Exact version doc returns 404 and full packument is stale, while abbreviated packument already lists VERSION.
+      skipFirstVersionFor = { "@habitat-ai/sdk": 1 };
+      skipFirstFullPackumentFor = { "@habitat-ai/sdk": 1 };
+
+      const res = await runScript(["publish", dir, manifestSha], { signal });
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain("ambiguous registry absence (abbreviated packument HTTP 200)");
+      expect(versionRequests).toContainEqual({
+        accept: "application/json",
+        rawPath: `/%40habitat-ai%2Fsdk/${VERSION}`,
+        status: 404,
+      });
+      expect(packumentRequests).toEqual([
+        { accept: "application/json", rawPath: "/@habitat-ai%2fsdk", status: 200 },
+        { accept: BUN_PACKUMENT_ACCEPT, rawPath: "/@habitat-ai%2fsdk", status: 200 },
+      ]);
       expect((await readCalls()).filter((c) => c.tool === "npm")).toHaveLength(0);
     },
     INTEGRATION_TEST_TIMEOUT_MS

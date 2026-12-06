@@ -321,20 +321,30 @@ probe_pre_publish_state() {
   local step_dir
   step_dir="$(mktemp -d "${WORK_DIR}/probe.XXXXXX")" || return 1
 
-  local ver_status pack_status
+  local ver_status pack_kind pack_accept pack_label pack_file pack_status
   ver_status="$(curl -sS --max-time 30 -o "${step_dir}/ver.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${encoded}/${version}")" || ver_status="000"
   if [[ "${ver_status}" == "404" ]]; then
-    pack_status="$(curl -sS --max-time 30 -o "${step_dir}/pack.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${packument_path}")" || pack_status="000"
-    if [[ "${pack_status}" == "200" ]] && jq -e --arg name "${pkg_name}" --arg ver "${version}" '.name == $name and (.versions | type == "object" and (has($ver) | not))' "${step_dir}/pack.json" >/dev/null 2>&1; then
-      printf 'absent\n'
-      return 0
-    fi
-    if [[ "${pack_status}" == "404" ]] && jq -e '(.error | type == "string") and (.error | test("not found"; "i"))' "${step_dir}/pack.json" >/dev/null 2>&1; then
-      printf 'absent\n'
-      return 0
-    fi
-    printf '%s@%s: ambiguous registry absence (packument HTTP %s).\n' "${pkg_name}" "${version}" "${pack_status}" >&2
-    return 1
+    for pack_kind in full abbreviated; do
+      if [[ "${pack_kind}" == "abbreviated" ]]; then
+        pack_accept="${BUN_PACKUMENT_ACCEPT}"
+        pack_label="abbreviated packument"
+      else
+        pack_accept="application/json"
+        pack_label="full packument"
+      fi
+      pack_file="${step_dir}/pack-${pack_kind}.json"
+      pack_status="$(curl -sS --max-time 30 -o "${pack_file}" -w '%{http_code}' -H "Accept: ${pack_accept}" "${REGISTRY}/${packument_path}")" || pack_status="000"
+      if [[ "${pack_status}" == "200" ]] && jq -e --arg name "${pkg_name}" --arg ver "${version}" '.name == $name and (.versions | type == "object" and (has($ver) | not))' "${pack_file}" >/dev/null 2>&1; then
+        continue
+      fi
+      if [[ "${pack_status}" == "404" ]] && jq -e '(.error | type == "string") and (.error | test("not found"; "i"))' "${pack_file}" >/dev/null 2>&1; then
+        continue
+      fi
+      printf '%s@%s: ambiguous registry absence (%s HTTP %s).\n' "${pkg_name}" "${version}" "${pack_label}" "${pack_status}" >&2
+      return 1
+    done
+    printf 'absent\n'
+    return 0
   fi
   if [[ "${ver_status}" == "200" ]]; then
     if ! verify_published_product "${pkg_name}" "${version}" "${commit}" "${tgz_path}" "${exp_sri}" "${exp_hex}" "0"; then
