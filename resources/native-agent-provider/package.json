@@ -11,6 +11,7 @@
     "dist",
     "antigravity-projection.ts",
     "contract.ts",
+    "plugin-runtime.ts",
     "runtime.ts",
     "providers/host-mcp-ledger.ts",
     "providers/effect-platform-node-shared.ts",
@@ -30,6 +31,10 @@
     "#native-agent-provider-effect-platform-node": "./providers/effect-platform-node-shared.ts"
   },
   "exports": {
+    "./plugin-runtime": {
+      "types": "./plugin-runtime.ts",
+      "default": "./plugin-runtime.ts"
+    },
     "./runtime": {
       "types": "./dist/runtime.d.ts",
       "default": "./dist/runtime.js"
@@ -65,7 +70,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "bun test providers/contract.test.ts",
+    "test": "bun test providers/contract.test.ts test/plugin-runtime.test.ts",
     "typecheck": "tsc -p tsconfig.build.json --noEmit"
   },
   "dependencies": {

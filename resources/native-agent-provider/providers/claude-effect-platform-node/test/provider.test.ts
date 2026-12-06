@@ -1662,6 +1662,111 @@ describe("claude-effect-platform-node", () => {
     expect(failure(notStarted)).toMatchObject({ reason: "Missing", commandPhase: "not-started" });
   });
 
+  it("observes Claude runtime declarations from the active readFromFolder in the provider home", async () => {
+    const fixture = await makeFixture();
+    const cache = path.join(fixture.home, "cached-plugin");
+    const active = path.join(fixture.home, "marketplace", "active-plugin");
+    const external = path.join(fixture.root, "active-plugin");
+    for (const [root, manifest, skill] of [
+      [cache, "cached", "stale"],
+      [active, "actual", "current"],
+      [external, "external", "outside"],
+    ] as const) {
+      await mkdir(path.join(root, ".claude-plugin"), { recursive: true });
+      await mkdir(path.join(root, "skills", skill), { recursive: true });
+      await writeFile(
+        path.join(root, ".claude-plugin", "plugin.json"),
+        JSON.stringify({ name: manifest })
+      );
+      await writeFile(
+        path.join(root, "skills", skill, "SKILL.md"),
+        `---\nname: ${skill}\ndescription: Fixture.\n---\n`
+      );
+    }
+    const references = path.join(cache, "skills", "stale", "references");
+    const script = path.join(cache, "hooks", "scripts", "start.ts");
+    // Ignored trees can contain files that otherwise look like runtime declarations.
+    for (const name of ["node_modules", ".git"]) {
+      await mkdir(path.join(references, name), { recursive: true });
+      await writeFile(path.join(references, name, "SKILL.md"), "ignored fixture");
+    }
+    await writeFile(path.join(references, "guide.md"), "A readable skill guide.");
+    await mkdir(path.dirname(script), { recursive: true });
+    await writeFile(script, "export {};\n");
+    await writeFile(
+      path.join(cache, "hooks", "hooks.json"),
+      JSON.stringify({
+        hooks: { SessionStart: [{ hooks: [{ type: "command", command: "fixture-default" }] }] },
+      })
+    );
+    await writeProviderJson(fixture.home, "claude-plugins.json", [
+      {
+        id: "cached@rawr-hq",
+        version: "1.2.3",
+        enabled: false,
+        installPath: cache,
+      },
+      {
+        id: "catalog-name@rawr-hq",
+        version: "1.2.3",
+        enabled: true,
+        installPath: cache,
+        readFromFolder: active,
+      },
+      {
+        id: "external@rawr-hq",
+        version: "1.2.3",
+        enabled: true,
+        installPath: cache,
+        readFromFolder: external,
+      },
+    ]);
+    const session = await acquire(fixture);
+    const options = { observeMcpServers: false };
+    const ordinary = await Effect.runPromise(session.inventory(options));
+    expect(ordinary.runtimeCapabilitiesScope).toBeUndefined();
+    expect(ordinary.plugins[0]?.runtime).toBeUndefined();
+
+    const observed = await Effect.runPromise(
+      session.inventory({ ...options, observeRuntimeCapabilities: true })
+    );
+    expect(observed.runtimeCapabilitiesScope).toBe("provider-home");
+    expect(observed.plugins.find(({ name }) => name === "catalog-name")).toMatchObject({
+      selector: "catalog-name@rawr-hq",
+      root: cache,
+      runtime: { capabilities: [{ surface: "skill", name: "actual:current" }] },
+    });
+    expect(observed.plugins.find(({ name }) => name === "cached")).toMatchObject({
+      enabled: false,
+      runtime: {
+        unobserved: [],
+        capabilities: [
+          { surface: "hook-loader", name: "cached" },
+          { surface: "skill", name: "cached:stale" },
+        ],
+        hooks: [
+          {
+            event: "SessionStart",
+            matcher: null,
+            actionDigest: new Bun.CryptoHasher("sha256").update("fixture-default").digest("hex"),
+          },
+        ],
+      },
+    });
+    const outside = observed.plugins.find(({ name }) => name === "external");
+    expect(outside?.runtime?.capabilities).toEqual([]);
+    expect(outside?.runtime?.unobserved).toContain(
+      "Installed plugin root is unavailable (Aliased)"
+    );
+    await writeFile(path.join(path.dirname(script), "bundle.mcpb"), "fixture bundle");
+    const withArtifact = await Effect.runPromise(
+      session.inventory({ ...options, observeRuntimeCapabilities: true })
+    );
+    expect(withArtifact.plugins.find(({ name }) => name === "cached")?.runtime?.unobserved).toEqual(
+      ["Unobserved plugin effects in hooks/scripts/bundle.mcpb"]
+    );
+  });
+
   it("reads only one selected bounded native package batch per inventory pair", async () => {
     const fixture = await makeFixture();
     const pluginRoot = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");

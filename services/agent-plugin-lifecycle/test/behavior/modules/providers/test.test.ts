@@ -220,6 +220,57 @@ describe("provider disposable-home test", () => {
     expect(fixture.materializedRoots).toEqual([DISPOSABLE_MARKETPLACE_ROOT]);
   });
 
+  it("blocks a Codex skill conflict found during final disposable preflight", async () => {
+    const content = selectedContent(["cognition"], {
+      kind: "local",
+      root: DISPOSABLE_MARKETPLACE_ROOT,
+    });
+    let inventories = 0;
+    const session = fakeNativeSession({
+      target: testRequest.targets[0],
+      content,
+      marketplace: "absent",
+      onInventory: () => {
+        if (++inventories !== 2) return;
+        session.setForeignPlugin("legacy-tools", "independent", true, {
+          enabled: true,
+          runtime: {
+            capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+            unobserved: [],
+          },
+        });
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.test(testRequest, testInvocation);
+
+    expect(result.classification).toBe("Blocked");
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "RuntimeCapabilityConflict",
+        runtimeConflict: {
+          surface: "skill",
+          name: "cognition:cognition",
+          selectedSelector: "cognition@rawr-hq",
+          contender: { kind: "plugin", selector: "legacy-tools@independent", ownership: "foreign" },
+          effectiveEnabledAfterSync: { selected: true, contender: true },
+        },
+      })
+    );
+    const expectedInventoryOptions = {
+      observeMcpServers: false,
+      observeRuntimeCapabilities: true,
+      runtimeSelectedMarketplace: "rawr-hq",
+      relevantOwnerPluginIds: ["cognition"],
+    };
+    expect(session.inventoryOptionsCalls).toEqual([
+      expectedInventoryOptions,
+      expectedInventoryOptions,
+    ]);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
   it("selects exactly the requested member without acting on unselected content", async () => {
     const content = selectedContentWithExecutableScript(
       ["cognition", "docs"],

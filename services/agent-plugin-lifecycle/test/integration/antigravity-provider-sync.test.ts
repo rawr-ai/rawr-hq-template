@@ -143,6 +143,87 @@ describe("Antigravity real native provider lifecycle integration", () => {
     };
 
     await withEnvironment(gitEnv, async () => {
+      const uninitializedHome = path.join(
+        path.dirname(antigravityHome),
+        "antigravity-uninitialized"
+      );
+      await mkdir(uninitializedHome);
+      const firstUseRequest = {
+        ...request,
+        targets: [{ provider: "antigravity" as const, home: uninitializedHome }],
+      };
+      const firstUsePreview = await v1Fixture.client.providers.sync(
+        { ...firstUseRequest, dryRun: true },
+        testInvocation
+      );
+      expect(firstUsePreview).toMatchObject({
+        dryRun: true,
+        classification: "Planned",
+        targets: [
+          {
+            classification: "Planned",
+            operations: [],
+            plannedSteps: expect.arrayContaining([
+              expect.objectContaining({
+                kind: "command",
+                action: "marketplace-add",
+                identity: "rawr-hq",
+                initializesAntigravityHome: true,
+              }),
+            ]),
+          },
+        ],
+      });
+      expect(await readdir(uninitializedHome)).toEqual([]);
+
+      const firstUseSync = await v1Fixture.client.providers.sync(firstUseRequest, testInvocation);
+      expect(firstUseSync).toMatchObject({ classification: "Changed" });
+      expect(await readdir(path.join(uninitializedHome, ".gemini", "config", "plugins"))).toEqual(
+        expect.arrayContaining(["cognition", "docs"])
+      );
+
+      const homePathsBefore = (await readdir(geminiRoot, { recursive: true })).sort();
+      const homeFilesBefore = await Promise.all([
+        readFile(path.join(geminiRoot, "agy-plugins.json")),
+        readFile(path.join(myPluginDir, "plugin.json")),
+        readFile(path.join(foreignSearchDir, "plugin.json")),
+      ]);
+      const preview = await v1Fixture.client.providers.sync(
+        { ...request, dryRun: true },
+        testInvocation
+      );
+      expect(preview).toMatchObject({
+        dryRun: true,
+        classification: "Planned",
+        targets: [
+          {
+            operations: [],
+            plannedSteps: expect.arrayContaining([
+              {
+                kind: "command",
+                action: "marketplace-add",
+                identity: "rawr-hq",
+                condition: "Always",
+              },
+              {
+                kind: "command",
+                action: "plugin-install",
+                selector: "cognition@rawr-hq",
+                condition: "IfMissing",
+              },
+            ]),
+          },
+        ],
+      });
+      expect((await readdir(geminiRoot, { recursive: true })).sort()).toEqual(homePathsBefore);
+      expect(
+        await Promise.all([
+          readFile(path.join(geminiRoot, "agy-plugins.json")),
+          readFile(path.join(myPluginDir, "plugin.json")),
+          readFile(path.join(foreignSearchDir, "plugin.json")),
+        ])
+      ).toEqual(homeFilesBefore);
+
       // 1. v1 canonical sync stages `rawr-hq`, installs & enables `cognition` + `docs`, and leaves `MyPlugin` & `search` untouched.
       const v1Sync = await v1Fixture.client.providers.sync(request, testInvocation);
       expect(v1Sync.classification).toBe("Changed");
@@ -171,6 +252,27 @@ describe("Antigravity real native provider lifecycle integration", () => {
       );
       const v2Fixture = createProviderLifecycleClient(contentV2, nativeProviders, {
         workspaceRoot,
+      });
+
+      const v2Preview = await v2Fixture.client.providers.sync(
+        { ...request, dryRun: true },
+        testInvocation
+      );
+      expect(v2Preview).toMatchObject({
+        classification: "Planned",
+        targets: [
+          {
+            operations: [],
+            plannedSteps: expect.arrayContaining([
+              {
+                kind: "retire-omitted",
+                identity: "rawr-hq",
+                observedPluginSelectors: ["docs@rawr-hq"],
+                observedMcpNames: [],
+              },
+            ]),
+          },
+        ],
       });
 
       const failedV2Sync = await v2Fixture.client.providers.sync(request, testInvocation);

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { serviceRuntimeExport } from "@habitat-ai/agent-plugin-lifecycle-service/client";
+import { readOclifCommandSource } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Effect } from "effect";
 import { checkCommand } from "../src/commands/check.js";
 import { packageCommand } from "../src/commands/package.js";
@@ -161,6 +162,13 @@ const cases = [
     input: { channel: "current-main", locator, targets },
   },
   {
+    name: "sync dry-run",
+    command: syncCommand,
+    argv: ["--channel", "current-main", ...locatorArgv, ...targetArgv, "--dry-run"],
+    operation: "providers.sync",
+    input: { channel: "current-main", locator, targets, dryRun: true },
+  },
+  {
     name: "disposable targeted test",
     command: testCommand,
     argv: [
@@ -258,13 +266,31 @@ for (const entry of cases) {
     expect(recording.invocations).toEqual([]);
     const outcome = await Effect.runPromise(effect);
     expect(recording.invocations).toEqual([{ invocation: undefined }]);
-    expect(recording.calls).toEqual([{ operation: entry.operation, input: entry.input }]);
+    expect(recording.calls).toStrictEqual([{ operation: entry.operation, input: entry.input }]);
     expect<unknown>(outcome).toEqual({
       operation: entry.operation,
       result: recording.result,
       json: true,
     });
     expect<unknown>(outcome?.result).toBe(recording.result);
+  });
+}
+
+test("sync exposes the preview flag in native Oclif help metadata", () => {
+  const { flags } = readOclifCommandSource(syncCommand.source);
+  expect(flags["dry-run"]).toMatchObject({
+    type: "boolean",
+    description: "Preview sync without applying changes",
+  });
+  expect(flags["dry-run"]?.hidden).not.toBe(true);
+});
+
+for (const command of commands) {
+  if (command === syncCommand) continue;
+  test(`${command.id} rejects --dry-run with otherwise valid arguments`, async () => {
+    const entry = cases.find((candidate) => candidate.command === command);
+    if (entry === undefined) throw new Error("Missing valid command arguments");
+    await expect(parse(command, [...entry.argv, "--dry-run"])).rejects.toThrow("--dry-run");
   });
 }
 
@@ -461,7 +487,7 @@ for (const entry of refusals) {
 
 for (const command of commands) {
   test(`${command.id} does not advertise inherited mutation controls or aliases`, async () => {
-    for (const flag of ["--dry-run", "--yes", "--provider-home", "--rawr"]) {
+    for (const flag of ["--yes", "--provider-home", "--rawr"]) {
       await expect(parse(command, [flag])).rejects.toThrow();
     }
   });

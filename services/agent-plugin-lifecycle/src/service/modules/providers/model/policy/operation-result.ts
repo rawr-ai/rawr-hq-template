@@ -2,10 +2,15 @@ import type {
   ProviderIssue,
   ProviderMutationTargetResult,
   ProviderStatusTargetResult,
+  ProviderSyncPreflightTarget,
+  ProviderSyncPreviewResult,
+  ProviderSyncPreviewTarget,
+  ProviderSyncResult,
   ProviderTarget,
   ProviderTargetResult,
   ProviderTestResult,
 } from "../dto/provider-lifecycle";
+import { MAX_PROVIDER_ISSUES } from "../dto/provider-lifecycle";
 import type { SelectedContent } from "../dto/selected-content";
 import { providerIssue, selectedContentObservation } from "./selected-content";
 
@@ -13,7 +18,7 @@ import { providerIssue, selectedContentObservation } from "./selected-content";
 export function rejectedTargets(
   targets: readonly ProviderTarget[],
   issues: readonly ProviderIssue[]
-): readonly ProviderMutationTargetResult[] {
+): readonly ProviderSyncPreflightTarget[] {
   return Object.freeze(
     targets.map((target) =>
       Object.freeze({
@@ -49,8 +54,60 @@ export function rejectedStatusTargets(
 export function sourceChangedTargets(
   targets: readonly ProviderTarget[],
   detail = "Selected content changed immediately before native mutation."
-): readonly ProviderMutationTargetResult[] {
+): readonly ProviderSyncPreflightTarget[] {
   return rejectedTargets(targets, [providerIssue("SourceChanged", detail)]);
+}
+
+const decisiveIssueCodes = new Set<ProviderIssue["code"]>([
+  "SelectionRejected",
+  "SourceChanged",
+  "DesiredContentInvalid",
+  "CapabilityMissing",
+  "TargetUnavailable",
+  "MarketplaceCollision",
+  "PluginCollision",
+  "McpServerCollision",
+  "NativeObservationFailed",
+  "NativeCommandFailed",
+  "VerificationFailed",
+  "NotAttempted",
+]);
+
+/** Preserves decisive findings and counts omitted issues at either response boundary. */
+export function boundProviderIssues(
+  issues: readonly ProviderIssue[],
+  omitted = 0
+): readonly ProviderIssue[] {
+  const decisive: ProviderIssue[] = [];
+  const runtimeConflicts: ProviderIssue[] = [];
+  const summaries: ProviderIssue[] = [];
+  const observations: ProviderIssue[] = [];
+  for (const issue of issues) {
+    if (issue.code === "ProviderObservationsOmitted") omitted += issue.omittedCount ?? 0;
+    else if (decisiveIssueCodes.has(issue.code)) decisive.push(issue);
+    else if (issue.code === "RuntimeCapabilityConflict") runtimeConflicts.push(issue);
+    else if (
+      issue.code === "RuntimeCapabilityUnobserved" &&
+      issue.pluginId === undefined &&
+      issue.runtimeConflict === undefined
+    )
+      summaries.push(issue);
+    else observations.push(issue);
+  }
+  const prioritized = [...decisive, ...runtimeConflicts, ...summaries, ...observations];
+  if (prioritized.length <= MAX_PROVIDER_ISSUES && omitted === 0) return Object.freeze(prioritized);
+  const retained = prioritized.slice(0, MAX_PROVIDER_ISSUES - 1);
+  const omittedCount = prioritized.length - retained.length + omitted;
+  return Object.freeze([
+    ...retained,
+    Object.freeze({
+      ...providerIssue(
+        "ProviderObservationsOmitted",
+        `${omittedCount} further provider issues omitted.`
+      ),
+      omittedCount,
+    }),
+  ]);
 }
 
 /** Collects bounded target-local issues into one operation result. */
@@ -62,7 +119,7 @@ export function collectTargetIssues(
       throw new Error("Provider mutation result has an impossible confirmed-operation history");
     }
   }
-  return Object.freeze(targets.flatMap((target) => target.issues).slice(0, 256));
+  return boundProviderIssues(targets.flatMap((target) => target.issues));
 }
 
 /** Classifies the aggregate outcome of one Provider mutation operation. */
@@ -82,6 +139,51 @@ export function mutationClassification(
   if (failed) return changed ? "Partial" : "Failed";
   if (targets.some((target) => target.classification === "Blocked")) return "Blocked";
   return changed ? "Changed" : "Converged";
+}
+
+/** Projects an all-target sync outcome reached before there is any native work to execute. */
+export function syncPreflightResult(
+  dryRun: boolean,
+  selection: ProviderSyncResult["selection"],
+  targets: readonly ProviderSyncPreflightTarget[]
+): ProviderSyncResult {
+  if (dryRun) {
+    return syncPreviewResult(
+      selection,
+      Object.freeze(
+        targets.map((target) =>
+          Object.freeze({ ...target, operations: [] as const, plannedSteps: [] as const })
+        )
+      )
+    );
+  }
+  return Object.freeze({
+    operation: "sync",
+    classification: mutationClassification(targets),
+    selection,
+    targets,
+    issues: collectTargetIssues(targets),
+  });
+}
+
+/** Summarizes a preview without representing planned work as confirmed execution. */
+export function syncPreviewResult(
+  selection: ProviderSyncPreviewResult["selection"],
+  targets: readonly ProviderSyncPreviewTarget[]
+): ProviderSyncPreviewResult {
+  const failed = targets.some(
+    (target) => target.classification === "Failed" || target.classification === "NotAttempted"
+  );
+  const blocked = targets.some((target) => target.classification === "Blocked");
+  const planned = targets.some((target) => target.classification === "Planned");
+  return Object.freeze({
+    operation: "sync",
+    dryRun: true,
+    classification: failed ? "Failed" : blocked ? "Blocked" : planned ? "Planned" : "Converged",
+    selection,
+    targets,
+    issues: boundProviderIssues(targets.flatMap((target) => target.issues)),
+  });
 }
 
 /** Projects one completed disposable Provider test from target-local results. */

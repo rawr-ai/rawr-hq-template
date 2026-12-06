@@ -67,7 +67,8 @@ export function exitCode(outcome: LifecycleOutcome): 0 | 1 | 2 {
       return outcome.result.classification === "Blocked"
         ? 2
         : outcome.result.classification === "Converged" ||
-            outcome.result.classification === "Changed"
+            outcome.result.classification === "Changed" ||
+            (outcome.operation === "providers.sync" && outcome.result.classification === "Planned")
           ? 0
           : 1;
   }

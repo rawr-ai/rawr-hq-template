@@ -32,9 +32,10 @@ import { deriveReleaseSelection } from "../../../model/policy/release-derivation
 import { MAX_RELEASE_SET_PAYLOAD_BYTES } from "../../../model/policy/release-payload-accounting";
 import type {
   ConfirmedNativeOperation,
+  ProviderAppliedSyncResult,
   ProviderIssue,
   ProviderMutationTargetResult,
-  ProviderSyncResult,
+  ProviderSyncPreviewTarget,
   ProviderTarget,
   VerificationFact,
 } from "../model/dto/provider-lifecycle";
@@ -49,11 +50,13 @@ import {
   marketplaceRemovalIssue,
   type NativeCommandAttempt,
   type NativeInventoryAttempt,
+  type NativeMutationPlanStep,
   type NativeMutationStep,
   nativeCommandIsRequired,
   notAttemptedAfterMutation,
   planNativeTargetMutation,
   planOmittedRetirement,
+  previewNativeTargetPlan,
   retainCodexRefreshProof,
   retiredOmittedMcpFacts,
   retirementMarketplaceIssue,
@@ -83,7 +86,13 @@ import {
   mutationClassification,
   rejectedTargets,
   sourceChangedTargets,
+  syncPreflightResult,
+  syncPreviewResult,
 } from "../model/policy/operation-result";
+import {
+  observesCodexRuntimeMcp,
+  runtimeInventoryOptions,
+} from "../model/policy/runtime-capabilities";
 import {
   constructSelectedContent,
   providerIssue,
@@ -132,6 +141,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     );
   }
   const locator = decodeGitLocator(canonicalRequest.locator);
+  const dryRun = canonicalRequest.dryRun === true;
   const nativePolicy: NativeReconciliationPolicy = Object.freeze({ retireOmitted: true });
 
   type AvailableNativeTarget = Readonly<{
@@ -148,13 +158,19 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const observeInventory = (
     content: SelectedContent,
     session: NativeAgentProviderSession,
-    observeMcpServers = content.hostMcpServers.length > 0
+    observeMcpServers = content.hostMcpServers.length > 0,
+    observeRuntimeCapabilities = false
   ): Effect.Effect<NativeProviderInventory, NativeAgentProviderFailure> => {
     const marketplaceIdentity =
       session.provider === "codex" ? content.marketplace.identity : undefined;
     return session
       .inventory({
-        observeMcpServers,
+        observeMcpServers:
+          observeMcpServers ||
+          (observeRuntimeCapabilities &&
+            session.provider === "codex" &&
+            observesCodexRuntimeMcp(content)),
+        ...runtimeInventoryOptions(content, session.provider, observeRuntimeCapabilities),
         ...(marketplaceIdentity === undefined
           ? {}
           : { observePluginConfigForMarketplace: marketplaceIdentity }),
@@ -270,9 +286,12 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const observation: Effect.Effect<
         readonly [NativeProviderCapabilities, NativeProviderInventory],
         NativeAgentProviderFailure
-      > = Effect.all([session.probe(), observeInventory(content, session)] as const, {
-        concurrency: 2,
-      });
+      > = Effect.all(
+        [session.probe(), observeInventory(content, session, undefined, true)] as const,
+        {
+          concurrency: 2,
+        }
+      );
       const observed = yield* Effect.result(observation);
       if (Result.isFailure(observed)) {
         return Object.freeze({
@@ -303,18 +322,15 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         });
       }
 
-      return Object.freeze({
-        kind: "Available" as const,
+      const assessment = yield* assessInventory(
+        content,
+        target,
         session,
-        assessment: yield* assessInventory(
-          content,
-          target,
-          session,
-          capabilities,
-          inventory,
-          mutationIntent
-        ),
-      });
+        capabilities,
+        inventory,
+        mutationIntent
+      );
+      return Object.freeze({ kind: "Available" as const, session, assessment });
     });
 
   /** Preflights every target sequentially before any target can mutate. */
@@ -465,7 +481,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   /** Applies one final-preflight mutation plan through its retained session. */
   const mutateTarget = (
     content: SelectedContent,
-    observation: AvailableNativeTarget
+    observation: AvailableNativeTarget,
+    planSteps: readonly NativeMutationPlanStep[]
   ): Effect.Effect<ProviderMutationTargetResult> =>
     Effect.gen(function* () {
       const { assessment, session } = observation;
@@ -530,7 +547,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         codexRefreshProof = retainCodexRefreshProof(candidates, inventory);
       };
 
-      for (const plan of planNativeTargetMutation(content, assessment, nativePolicy)) {
+      for (const plan of planSteps) {
         if (plan.kind === "GuardMarketplaceRemoval") {
           const guardAttempt = yield* Effect.result(observeInventory(content, session));
           if (Result.isFailure(guardAttempt)) {
@@ -699,7 +716,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
           content.hostMcpServers.length > 0 ||
             operations.some(
               (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
-            )
+            ),
+          true
         )
       );
       if (Result.isFailure(finalInventoryAttempt)) {
@@ -748,7 +766,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         assessment,
         operations,
         [...finalAssessment.facts, ...retiredFacts],
-        issues
+        [...issues, ...finalAssessment.issues]
       );
     });
 
@@ -1029,13 +1047,11 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
 
   const selected = yield* selectChannel();
   if (selected.kind === "Rejected") {
-    return {
-      operation: "sync",
-      classification: "Blocked",
-      selection: null,
-      targets: rejectedTargets(canonicalRequest.targets, selected.issues),
-      issues: selected.issues,
-    } satisfies ProviderSyncResult;
+    return syncPreflightResult(
+      dryRun,
+      null,
+      rejectedTargets(canonicalRequest.targets, selected.issues)
+    );
   }
   const initialObservations = yield* observeTargets(
     selected.content,
@@ -1046,24 +1062,18 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     initialObservations.map((observation) => observation.assessment)
   );
   if (hasBlockingAssessment(initialAssessments)) {
-    const targets = blockedTargetResults(initialAssessments);
-    return {
-      operation: "sync",
-      classification: mutationClassification(targets),
-      selection: selectedContentObservation(selected.content),
-      targets,
-      issues: collectTargetIssues(targets),
-    } satisfies ProviderSyncResult;
+    return syncPreflightResult(
+      dryRun,
+      selectedContentObservation(selected.content),
+      blockedTargetResults(initialAssessments)
+    );
   }
   if (allTargetsConverged(initialAssessments)) {
-    const targets = Object.freeze(initialAssessments.map(convergedMutationTargetResult));
-    return {
-      operation: "sync",
-      classification: "Converged",
-      selection: selectedContentObservation(selected.content),
-      targets,
-      issues: collectTargetIssues(targets),
-    } satisfies ProviderSyncResult;
+    return syncPreflightResult(
+      dryRun,
+      selectedContentObservation(selected.content),
+      Object.freeze(initialAssessments.map(convergedMutationTargetResult))
+    );
   }
 
   const revalidated = yield* selectChannel();
@@ -1071,14 +1081,11 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     revalidated.kind === "Rejected" ||
     !sameSelectedContent(selected.content, revalidated.content)
   ) {
-    const targets = sourceChangedTargets(canonicalRequest.targets);
-    return {
-      operation: "sync",
-      classification: "Blocked",
-      selection: selectedContentObservation(selected.content),
-      targets,
-      issues: collectTargetIssues(targets),
-    } satisfies ProviderSyncResult;
+    return syncPreflightResult(
+      dryRun,
+      selectedContentObservation(selected.content),
+      sourceChangedTargets(canonicalRequest.targets)
+    );
   }
 
   const finalObservations = yield* observeTargets(
@@ -1089,88 +1096,106 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const finalAssessments = Object.freeze(
     finalObservations.map((observation) => observation.assessment)
   );
+  const selection = selectedContentObservation(revalidated.content);
   if (hasBlockingAssessment(finalAssessments)) {
-    const targets = blockedTargetResults(finalAssessments);
-    return {
-      operation: "sync",
-      classification: mutationClassification(targets),
-      selection: selectedContentObservation(revalidated.content),
-      targets,
-      issues: collectTargetIssues(targets),
-    } satisfies ProviderSyncResult;
+    return syncPreflightResult(dryRun, selection, blockedTargetResults(finalAssessments));
   }
-  if (!allTargetsConverged(finalAssessments)) {
-    const remoteAttempt = yield* Effect.result(
-      context.versionedContent.observeRemote({
-        repositoryIdentity: revalidated.sourceRepositoryUrl,
-        refName: revalidated.sourceRef,
-        sourcePath: "",
-        maxEntries: MAX_VERSIONED_CONTENT_ENTRIES,
-      })
+  if (allTargetsConverged(finalAssessments)) {
+    return syncPreflightResult(
+      dryRun,
+      selection,
+      Object.freeze(finalAssessments.map(convergedMutationTargetResult))
     );
-    if (
-      Result.isFailure(remoteAttempt) ||
-      remoteAttempt.success.commit !== revalidated.content.sourceCommit ||
-      remoteAttempt.success.tree !== revalidated.content.sourceTree
-    ) {
-      const targets = sourceChangedTargets(
-        canonicalRequest.targets,
-        Result.isFailure(remoteAttempt)
-          ? `Native marketplace source could not be revalidated immediately before mutation: ${remoteAttempt.failure.detail}`
-          : "Native marketplace tag no longer resolves to the selected commit and tree."
-      );
-      return {
-        operation: "sync",
-        classification: "Blocked",
-        selection: selectedContentObservation(revalidated.content),
-        targets,
-        issues: collectTargetIssues(targets),
-      } satisfies ProviderSyncResult;
-    }
   }
-  const targets: readonly ProviderMutationTargetResult[] = allTargetsConverged(finalAssessments)
-    ? Object.freeze(finalAssessments.map(convergedMutationTargetResult))
-    : yield* Effect.gen(function* () {
-        const results: ProviderMutationTargetResult[] = [];
-        for (const [index, observation] of finalObservations.entries()) {
-          if (observation.kind === "Unavailable") {
-            results.push(
-              failedMutationTarget(
-                observation.assessment,
-                Object.freeze([]),
-                observation.assessment.facts,
-                observation.assessment.issues
-              )
-            );
-            results.push(
-              ...notAttemptedAfterMutation(
-                finalObservations.slice(index + 1).map((remaining) => remaining.assessment)
-              )
-            );
-            break;
-          }
-          if (!observation.assessment.needsMutation) {
-            results.push(convergedMutationTargetResult(observation.assessment));
-            continue;
-          }
-          const result = yield* mutateTarget(revalidated.content, observation);
-          results.push(result);
-          if (result.classification === "Failed" || result.classification === "Uncertain") {
-            results.push(
-              ...notAttemptedAfterMutation(
-                finalObservations.slice(index + 1).map((remaining) => remaining.assessment)
-              )
-            );
-            break;
-          }
-        }
-        return Object.freeze(results);
-      });
+  const remoteAttempt = yield* Effect.result(
+    context.versionedContent.observeRemote({
+      repositoryIdentity: revalidated.sourceRepositoryUrl,
+      refName: revalidated.sourceRef,
+      sourcePath: "",
+      maxEntries: MAX_VERSIONED_CONTENT_ENTRIES,
+    })
+  );
+  if (
+    Result.isFailure(remoteAttempt) ||
+    remoteAttempt.success.commit !== revalidated.content.sourceCommit ||
+    remoteAttempt.success.tree !== revalidated.content.sourceTree
+  ) {
+    const targets = sourceChangedTargets(
+      canonicalRequest.targets,
+      Result.isFailure(remoteAttempt)
+        ? `Native marketplace source could not be revalidated immediately before mutation: ${remoteAttempt.failure.detail}`
+        : "Native marketplace tag no longer resolves to the selected commit and tree."
+    );
+    return syncPreflightResult(dryRun, selection, targets);
+  }
+  const plannedTargets = finalObservations.map((observation) => ({
+    observation,
+    plan:
+      observation.kind === "Available" && observation.assessment.needsMutation
+        ? planNativeTargetMutation(revalidated.content, observation.assessment, nativePolicy)
+        : Object.freeze([]),
+  }));
+  if (dryRun) {
+    return syncPreviewResult(
+      selection,
+      Object.freeze(
+        plannedTargets.map(
+          ({ observation, plan }): ProviderSyncPreviewTarget =>
+            observation.kind === "Available"
+              ? previewNativeTargetPlan(revalidated.content, observation.assessment, plan)
+              : {
+                  target: observation.assessment.target,
+                  classification: "Failed",
+                  operations: [],
+                  plannedSteps: [],
+                  facts: observation.assessment.facts,
+                  issues: observation.assessment.issues,
+                }
+        )
+      )
+    );
+  }
+  const targets = yield* Effect.gen(function* () {
+    const results: ProviderMutationTargetResult[] = [];
+    for (const [index, { observation, plan }] of plannedTargets.entries()) {
+      if (observation.kind === "Unavailable") {
+        results.push(
+          failedMutationTarget(
+            observation.assessment,
+            Object.freeze([]),
+            observation.assessment.facts,
+            observation.assessment.issues
+          )
+        );
+        results.push(
+          ...notAttemptedAfterMutation(
+            finalObservations.slice(index + 1).map((remaining) => remaining.assessment)
+          )
+        );
+        break;
+      }
+      if (!observation.assessment.needsMutation) {
+        results.push(convergedMutationTargetResult(observation.assessment));
+        continue;
+      }
+      const result = yield* mutateTarget(revalidated.content, observation, plan);
+      results.push(result);
+      if (result.classification === "Failed" || result.classification === "Uncertain") {
+        results.push(
+          ...notAttemptedAfterMutation(
+            finalObservations.slice(index + 1).map((remaining) => remaining.assessment)
+          )
+        );
+        break;
+      }
+    }
+    return Object.freeze(results);
+  });
   return {
     operation: "sync",
     classification: mutationClassification(targets),
-    selection: selectedContentObservation(revalidated.content),
+    selection,
     targets,
     issues: collectTargetIssues(targets),
-  } satisfies ProviderSyncResult;
+  } satisfies ProviderAppliedSyncResult;
 });

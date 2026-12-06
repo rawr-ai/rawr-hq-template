@@ -379,6 +379,73 @@ test("the managed unknown byte carrier is checked only at the presentation bound
   expect(() => formatOutcome(invalid)).toThrow("non-byte record carrier");
 });
 
+test("sync dry-run preserves its plan and empty operation list in both output modes", () => {
+  const outcome = {
+    operation: "providers.sync",
+    json: true,
+    result: {
+      operation: "sync",
+      dryRun: true,
+      classification: "Planned",
+      selection: {
+        repositoryIdentity: clean.repositoryIdentity,
+        sourceCommit: clean.sourceCommit,
+        sourceTree: clean.sourceTree,
+        releaseInputDigest: digest,
+        releaseSetDigest: null,
+        pluginIds: ["cognition"],
+      },
+      targets: [
+        {
+          target: { provider: "codex", home: "/homes/codex" },
+          classification: "Planned",
+          operations: [],
+          plannedSteps: [
+            {
+              kind: "command",
+              action: "plugin-install",
+              selector: "cognition@rawr-hq",
+              condition: "IfMissing",
+            },
+          ],
+          facts: [],
+          issues: [],
+        },
+      ],
+      issues: [],
+    },
+  } satisfies LifecycleOutcome;
+  const projected = { operation: outcome.operation, result: outcome.result };
+  expect(exitCode(outcome)).toBe(0);
+  expect(formatOutcome(outcome)).toBe(`${JSON.stringify(projected)}\n`);
+  expect(formatOutcome({ ...outcome, json: false })).toBe(
+    `${JSON.stringify(projected, null, 2)}\n`
+  );
+});
+
+for (const [classification, code] of [
+  ["Converged", 0],
+  ["Blocked", 2],
+  ["Failed", 1],
+] as const) {
+  test(`sync dry-run returns exit code ${code} for ${classification}`, () => {
+    expect(
+      exitCode({
+        operation: "providers.sync",
+        json: true,
+        result: {
+          operation: "sync",
+          dryRun: true,
+          classification,
+          selection: null,
+          targets: [],
+          issues: [],
+        },
+      })
+    ).toBe(code);
+  });
+}
+
 test("status distinguishes invalid selection authority from an observed native collision", () => {
   const selection = {
     repositoryIdentity: clean.repositoryIdentity,

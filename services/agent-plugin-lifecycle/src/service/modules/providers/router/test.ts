@@ -90,6 +90,10 @@ import {
   sourceChangedTargets,
 } from "../model/policy/operation-result";
 import {
+  observesCodexRuntimeMcp,
+  runtimeInventoryOptions,
+} from "../model/policy/runtime-capabilities";
+import {
   constructSelectedContent,
   providerIssue,
   providerSelectionResolution,
@@ -466,6 +470,23 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
       Effect.map((admissions) => Object.freeze(admissions))
     );
 
+  /** Retains the selected owners' ledger scope for every disposable inventory read. */
+  const readInventory = (
+    content: SelectedContent,
+    session: NativeAgentProviderSession,
+    observeMcpServers: boolean,
+    observeRuntimeCapabilities: boolean
+  ) =>
+    session.inventory({
+      observeMcpServers:
+        observeMcpServers ||
+        (observeRuntimeCapabilities &&
+          session.provider === "codex" &&
+          observesCodexRuntimeMcp(content)),
+      relevantOwnerPluginIds: content.members.map((member) => member.pluginId),
+      ...runtimeInventoryOptions(content, session.provider, observeRuntimeCapabilities),
+    });
+
   /**
    * Reads and structurally admits one native inventory observation.
    *
@@ -476,16 +497,14 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
     content: SelectedContent,
     session: NativeAgentProviderSession,
     target: ProviderTarget,
-    observeMcpServers: boolean
+    observeMcpServers: boolean,
+    observeRuntimeCapabilities = false
   ): Effect.Effect<
     | Readonly<{ kind: "Observed"; inventory: NativeProviderInventory }>
     | Readonly<{ kind: "Failed"; detail: string }>
   > =>
     Effect.result(
-      session.inventory({
-        observeMcpServers,
-        relevantOwnerPluginIds: content.members.map((member) => member.pluginId),
-      })
+      readInventory(content, session, observeMcpServers, observeRuntimeCapabilities)
     ).pipe(
       Effect.map((attempt) => {
         if (Result.isFailure(attempt)) {
@@ -608,10 +627,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
       > = Effect.all(
         [
           session.probe(),
-          session.inventory({
-            observeMcpServers: content.hostMcpServers.length > 0,
-            relevantOwnerPluginIds: content.members.map((member) => member.pluginId),
-          }),
+          readInventory(content, session, content.hostMcpServers.length > 0, true),
         ] as const,
         { concurrency: 2 }
       );
@@ -868,7 +884,8 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         content.hostMcpServers.length > 0 ||
           operations.some(
             (operation) => operation.kind === "mcp-added" || operation.kind === "mcp-removed"
-          )
+          ),
+        true
       );
       if (finalInventory.kind === "Failed") {
         return failedMutationTarget(assessment, operations, Object.freeze([]), [
@@ -894,7 +911,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
             assessment,
             operations,
             [...finalAssessment.facts, ...retiredFacts],
-            issues
+            [...issues, ...finalAssessment.issues]
           )
         : failedMutationTarget(assessment, operations, finalAssessment.facts, [
             ...issues,

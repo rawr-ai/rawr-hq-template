@@ -2,6 +2,7 @@ import type {
   ContentWorkspaceFailure,
   ContentWorkspaceResource,
 } from "@habitat-ai/resource-content-workspace";
+import { observePluginRuntime } from "@habitat-ai/resource-native-agent-provider/plugin-runtime";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
@@ -18,6 +19,8 @@ import {
   selectedContent,
   selectedContentWithAliases,
   selectedContentWithClaudeHook,
+  selectedContentWithHostMcp,
+  selectedContentWithMcp,
   selectedContentWithMissingLinkedGuide,
   wrongRepositoryChannelRequest,
 } from "../../../support/modules/providers/fixture";
@@ -186,6 +189,169 @@ describe("provider sync", () => {
     expect(result.classification).toBe("Converged");
     expect(nativeProviders.acquisitionCalls).toEqual(["codex:/tmp/codex-home"]);
     expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("previews conditional replacement and owned retirement through the same guarded sync plan", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["cognition"],
+      staleFiles: ["cognition"],
+      omitted: ["docs"],
+    });
+    session.setForeignPlugin("docs", "independent", true);
+    const nativeProviders = new FakeNativeProviders([session]);
+    const { client, remoteObservationCalls, resourceCalls } = createProviderLifecycleClient(
+      content,
+      nativeProviders
+    );
+
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+
+    expect(preview).toMatchObject({
+      operation: "sync",
+      dryRun: true,
+      classification: "Planned",
+      selection: { sourceCommit: content.sourceCommit, sourceTree: content.sourceTree },
+      targets: [
+        {
+          classification: "Planned",
+          operations: [],
+          plannedSteps: [
+            { kind: "guard-marketplace-removal", identity: "rawr-hq" },
+            {
+              kind: "command",
+              action: "marketplace-remove",
+              identity: "rawr-hq",
+              condition: "Always",
+            },
+            {
+              kind: "command",
+              action: "marketplace-add",
+              identity: "rawr-hq",
+              condition: "Always",
+            },
+            {
+              kind: "command",
+              action: "plugin-remove",
+              selector: "cognition@rawr-hq",
+              condition: "IfInstalled",
+            },
+            {
+              kind: "command",
+              action: "plugin-install",
+              selector: "cognition@rawr-hq",
+              condition: "IfMissing",
+            },
+            { kind: "verify-member", selector: "cognition@rawr-hq" },
+            {
+              kind: "retire-omitted",
+              identity: "rawr-hq",
+              observedPluginSelectors: ["docs@rawr-hq"],
+              observedMcpNames: [],
+            },
+          ],
+        },
+      ],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+    expect(nativeProviders.acquisitionCalls).toHaveLength(2);
+    expect(countCompleteCurrentMainSelections(resourceCalls)).toBe(2);
+    expect(remoteObservationCalls).toEqual([
+      expect.objectContaining({ refName: "refs/tags/agent-plugins-v1", sourcePath: "" }),
+    ]);
+
+    const applied = await client.providers.sync(channelRequest, testInvocation);
+    expect(applied.selection).toEqual(preview.selection);
+    expect(applied.classification).toBe("Changed");
+    expect(applied.targets[0]?.operations).toEqual([
+      { kind: "marketplace-removed", identity: "rawr-hq" },
+      { kind: "marketplace-added", identity: "rawr-hq" },
+      { kind: "plugin-removed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
+      { kind: "plugin-removed", selector: "docs@rawr-hq" },
+    ]);
+    const inventory = await Effect.runPromise(session.inventory());
+    expect(inventory.plugins).toContainEqual(
+      expect.objectContaining({ selector: "docs@independent", installed: true })
+    );
+    const repeat = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    expect(repeat).toMatchObject({
+      dryRun: true,
+      classification: "Converged",
+      targets: [{ classification: "Converged", plannedSteps: [], operations: [] }],
+    });
+  });
+
+  it("returns no plan when preview detects an exact remote tree change", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "absent",
+    });
+    const { client, remoteObservationCalls } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([session]),
+      { remoteTree: "9".repeat(40) }
+    );
+    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+
+    expect(result).toMatchObject({
+      dryRun: true,
+      classification: "Blocked",
+      targets: [{ classification: "Blocked", plannedSteps: [], operations: [] }],
+      issues: [expect.objectContaining({ code: "SourceChanged" })],
+    });
+    expect(remoteObservationCalls).toHaveLength(1);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("withholds every preview plan when a flat Antigravity install identity is occupied", async () => {
+    const content = selectedContent();
+    const antigravity = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
+    const targets = [channelRequest.targets[0], antigravity] as const;
+    const codex = fakeNativeSession({ target: targets[0], content, marketplace: "absent" });
+    const agy = fakeNativeSession({ target: antigravity, content, marketplace: "absent" });
+    codex.setForeignPlugin("cognition", "independent", true);
+    agy.setForeignPlugin("Cognition", "antigravity-marketplace", true);
+    const { client, remoteObservationCalls } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([codex, agy])
+    );
+
+    const preview = await client.providers.sync(
+      { ...channelRequest, targets, dryRun: true },
+      testInvocation
+    );
+
+    expect(preview).toMatchObject({
+      dryRun: true,
+      classification: "Blocked",
+      targets: [
+        {
+          target: antigravity,
+          classification: "Blocked",
+          operations: [],
+          plannedSteps: [],
+          issues: expect.arrayContaining([expect.objectContaining({ code: "PluginCollision" })]),
+        },
+        {
+          target: targets[0],
+          classification: "Blocked",
+          operations: [],
+          plannedSteps: [],
+          issues: expect.arrayContaining([expect.objectContaining({ code: "NotAttempted" })]),
+        },
+      ],
+    });
+    expect(remoteObservationCalls).toEqual([]);
+    expect(codex.mutationCalls()).toEqual([]);
+    expect(agy.mutationCalls()).toEqual([]);
   });
 
   it("preflights every target again and mutates only through the retained final session", async () => {
@@ -1163,19 +1329,727 @@ describe("provider sync", () => {
     expect(session.hasPlugin("docs")).toBe(true);
   });
 
-  it("preserves and blocks foreign desired-name residue even when it is not installed", async () => {
+  it.each([
+    { installed: true, enabled: true, skill: "cognition:independent" },
+    { installed: true, enabled: false, skill: "cognition:cognition" },
+    { installed: false, enabled: true, skill: "cognition:cognition" },
+  ])("preserves the qualified Codex row with installed=$installed enabled=$enabled skill=$skill", async ({
+    installed,
+    enabled,
+    skill,
+  }) => {
     const content = selectedContent();
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    const foreignSelector = "cognition@claude-cowork";
+    session.setForeignPlugin("cognition", "claude-cowork", installed, {
+      enabled,
+      runtime: { capabilities: [{ surface: "skill", name: skill }], unobserved: [] },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+    expect(preview).toMatchObject({
+      classification: "Planned",
+      targets: [
+        {
+          plannedSteps: expect.arrayContaining([
+            expect.objectContaining({ action: "plugin-install", selector: "cognition@rawr-hq" }),
+          ]),
+        },
+      ],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+
+    const result = await client.providers.sync(channelRequest, testInvocation);
+    expect(result.classification).toBe("Changed");
+    expect(session.mutationCalls().filter((call) => call.includes("@"))).toEqual([
+      "mutate:plugin-install:cognition@rawr-hq",
+    ]);
+    const inventory = await Effect.runPromise(session.inventory());
+    expect(inventory.plugins).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ selector: foreignSelector, installed, enabled }),
+        expect.objectContaining({ selector: "cognition@rawr-hq", installed: true }),
+      ])
+    );
+    const repeat = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    expect(repeat.classification).toBe("Converged");
+  });
+
+  it.each([
+    { provider: "codex" as const, entry: "cognition" },
+    { provider: "claude" as const, entry: "legacy-entry" },
+  ])("blocks all writes for a shared enabled $provider skill lookup", async ({
+    provider,
+    entry,
+  }) => {
+    const content = selectedContent();
+    const target = { provider, home: "/tmp/runtime-overlap" };
+    const other = { provider: "antigravity" as const, home: "/tmp/runtime-overlap-other" };
+    const session = fakeNativeSession({ target, content });
+    const otherSession = fakeNativeSession({ target: other, content });
+    session.setForeignPlugin(entry, "independent", true, {
+      enabled: true,
+      runtime: {
+        capabilities: [
+          { surface: "skill", name: "cognition:cognition" },
+          { surface: "skill", name: "cognition:only-in-old-bundle" },
+        ],
+        unobserved: [],
+      },
+    });
+    const request = { ...channelRequest, targets: [target, other] };
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([session, otherSession])
+    );
+    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+    const live = await client.providers.sync(request, testInvocation);
+    for (const result of [preview, live]) {
+      expect(result.classification).toBe("Blocked");
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: "RuntimeCapabilityConflict",
+          detail: expect.stringContaining("cognition:only-in-old-bundle"),
+          runtimeConflict: {
+            surface: "skill",
+            name: "cognition:cognition",
+            selectedSelector: "cognition@rawr-hq",
+            contender: { kind: "plugin", ownership: "foreign", selector: `${entry}@independent` },
+            effectiveEnabledAfterSync: { selected: true, contender: true },
+          },
+        })
+      );
+      expect(result.targets.every((result) => result.operations.length === 0)).toBe(true);
+    }
+    expect(
+      preview.targets.every(
+        (result) => "plannedSteps" in result && result.plannedSteps.length === 0
+      )
+    ).toBe(true);
+    expect(session.mutationCalls()).toEqual([]);
+    expect(otherSession.mutationCalls()).toEqual([]);
+  });
+
+  it("refuses a real skill conflict detected during final preflight before any target writes", async () => {
+    const content = selectedContent();
+    let inventories = 0;
     const session = fakeNativeSession({
       target: channelRequest.targets[0],
       content,
+      onInventory: () => {
+        if (++inventories !== 2) return;
+        session.setForeignPlugin("cognition", "independent", true, {
+          enabled: true,
+          runtime: {
+            capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+            unobserved: [],
+          },
+        });
+      },
     });
-    session.setForeignPlugin("cognition", "other", false);
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
-    const result = await client.providers.sync(channelRequest, testInvocation);
-
+    const { client, remoteObservationCalls } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([session])
+    );
+    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
     expect(result.classification).toBe("Blocked");
-    expect(result.issues.some((issue) => issue.code === "PluginCollision")).toBe(true);
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ code: "RuntimeCapabilityConflict" })
+    );
+    expect(inventories).toBe(2);
+    expect(remoteObservationCalls).toEqual([]);
     expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("reports an already-disabled imported entry whose uninstall would delete catalog source", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    const cacheRoot = "/tmp/codex-home/plugins/cache/imported/cognition";
+    const sourceRoot = `${cacheRoot}/1.0.0`;
+    session.setForeignPlugin("cognition", "imported", true, {
+      enabled: false,
+      localMarketplaceCacheOverlap: { cacheRoot, sourceRoot },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+
+    expect(preview.classification).toBe("Planned");
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({
+        code: "CatalogSourceRemovalRisk",
+        catalogSourceRemovalRisk: {
+          selector: "cognition@imported",
+          selectedSelector: "cognition@rawr-hq",
+          observedRegistration: "InstalledDisabled",
+          cacheRoot,
+          sourceRoot,
+        },
+      })
+    );
+    expect(preview.targets[0]).toMatchObject({
+      plannedSteps: expect.not.arrayContaining([
+        expect.objectContaining({ selector: "cognition@imported" }),
+      ]),
+    });
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("reports a retained catalog source even when its installed inventory row is gone", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    const selector = "cognition@imported";
+    const cacheRoot = "/tmp/codex-home/plugins/cache/imported/cognition";
+    const sourceRoot = `${cacheRoot}/1.0.0`;
+    session.setCodexRuntimeInventory({
+      localMarketplaceCatalogCacheOverlaps: [
+        { selector, cacheRoot, sourceRoot, registration: "unknown" },
+      ],
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+
+    expect(preview.classification).toBe("Planned");
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({
+        code: "CatalogSourceRemovalRisk",
+        catalogSourceRemovalRisk: {
+          selector,
+          selectedSelector: "cognition@rawr-hq",
+          observedRegistration: "CatalogSourceRetained",
+          cacheRoot,
+          sourceRoot,
+        },
+      })
+    );
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it.each([
+    {
+      override: { names: ["cognition:cognition"], hasPaths: false },
+      detail: "rule targets this skill name",
+    },
+    { override: { names: [], hasPaths: true }, detail: "path in the plugin cache" },
+    {
+      override: { names: [], hasPaths: false, unobserved: ["MalformedConfig"] as const },
+      detail: "user configuration is malformed",
+    },
+    {
+      override: { names: [], hasPaths: false, unobserved: ["UnreadableConfig"] as const },
+      detail: "user configuration could not be read",
+    },
+  ])("reports an unresolved Codex skill override: $detail", async ({ override, detail }) => {
+    const content = selectedContent();
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    session.setCodexRuntimeInventory({
+      codexSkillOverrides: override,
+    });
+    session.setForeignPlugin("cognition", "independent", true, {
+      enabled: true,
+      runtime: {
+        capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+        unobserved: [],
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+
+    expect(preview.classification).toBe("Planned");
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({
+        code: "RuntimeCapabilityUnobserved",
+        detail: expect.stringContaining("Effective Codex skill overrides were not resolved"),
+        runtimeConflict: expect.objectContaining({
+          name: "cognition:cognition",
+          effectiveEnabledAfterSync: { selected: true, contender: null },
+        }),
+      })
+    );
+    expect(preview.issues.some((issue) => issue.code === "RuntimeCapabilityConflict")).toBe(false);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("reports a Codex MCP lookup shared by differently named enabled plugins", async () => {
+    const content = selectedContentWithMcp(["connections"], {
+      connections: { example: { url: "https://mcp.example.test/" } },
+    });
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    session.setForeignPlugin("different-plugin", "independent", true, {
+      enabled: true,
+      runtime: { capabilities: [{ surface: "mcp", name: "example" }], unobserved: [] },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    expect(result.classification).toBe("Planned");
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "RuntimeCapabilityShadowed",
+        runtimeConflict: expect.objectContaining({
+          surface: "mcp",
+          name: "example",
+          selectedSelector: "connections@rawr-hq",
+          contender: {
+            kind: "plugin",
+            selector: "different-plugin@independent",
+            ownership: "foreign",
+          },
+        }),
+      })
+    );
+    expect(session.inventoryOptionsCalls).toContainEqual(
+      expect.objectContaining({ observeMcpServers: true })
+    );
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("reports a disabled foreign Claude copy in the observed provider-home scope", async () => {
+    const content = selectedContent();
+    const target = { provider: "claude" as const, home: "/tmp/claude-runtime-disabled" };
+    const session = fakeNativeSession({ target, content });
+    session.setForeignPlugin("cognition", "external", true, {
+      enabled: false,
+      runtime: {
+        capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+        unobserved: [],
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const result = await client.providers.sync(
+      { ...channelRequest, targets: [target], dryRun: true },
+      testInvocation
+    );
+    expect(result.classification).toBe("Planned");
+    const observation = result.issues.find(({ code }) => code === "RuntimeRegistrationDisabled");
+    expect(observation?.detail).toContain("cognition@external remains installed and disabled");
+    expect(observation?.detail).toContain("Project settings can re-enable this copy");
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("reports incomplete evidence for differently named enabled registrations", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    session.setForeignPlugin("unreadable", "external", true, { enabled: true });
+    session.setForeignPlugin("over-budget", "external", true, {
+      enabled: true,
+      runtime: { capabilities: [], unobserved: ["Plugin file inventory exceeded its bound"] },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    expect(result.classification).toBe("Planned");
+    expect(result.targets[0]?.facts).toContainEqual({
+      kind: "runtime-visibility",
+      subject: "codex",
+      detail: expect.stringContaining("incomplete"),
+      selectors: ["over-budget@external", "unreadable@external"],
+      additionalCount: 0,
+    });
+
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("preserves bounded structured runtime visibility and hard failures past the issue cap", async () => {
+    const target = channelRequest.targets[0];
+    const endpoint = "http://127.0.0.1:8096/mcp";
+    const content = selectedContentWithHostMcp(["example"], {
+      example: {
+        hostMcpServers: { example: { type: "http", url: endpoint } },
+        codexPluginJson: {
+          name: "example",
+          hooks: {
+            hooks: {
+              SessionStart: [
+                { hooks: [{ type: "command", command: "/opt/tools/bin/guard --check" }] },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const session = fakeNativeSession({
+      target,
+      content,
+      mcpServers: [
+        { name: "example", transport: "http", url: "http://127.0.0.1:8097/mcp", enabled: true },
+      ],
+    });
+    for (let index = 0; index < 270; index++) {
+      session.setForeignPlugin(`foreign-${String(index).padStart(3, "0")}`, "external", true, {
+        enabled: true,
+        runtime: {
+          capabilities: [],
+          hooks: [
+            { event: "SessionStart", matcher: null, actionDigest: null },
+            { event: "SessionStart", matcher: null, actionDigest: "a".repeat(64) },
+          ],
+          unobserved: ["Installed runtime payload exceeded its bound"],
+        },
+      });
+    }
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    expect(result.classification).toBe("Blocked");
+    expect(result.targets[0]?.issues).toHaveLength(256);
+    expect(result.targets[0]?.issues[0]?.code).toBe("McpServerCollision");
+    expect(result.targets[0]?.issues.at(-1)?.code).toBe("ProviderObservationsOmitted");
+    const hookRows = result.targets[0]?.issues.filter(
+      ({ runtimeConflict }) =>
+        runtimeConflict?.contender.kind === "plugin" &&
+        runtimeConflict.contender.selector === "foreign-000@external"
+    );
+    expect(hookRows).toHaveLength(1);
+    expect(hookRows?.[0]?.runtimeConflict?.hookComparison?.comparisonCount).toBe(2);
+    const scope = result.targets[0]?.facts.find(({ kind }) => kind === "runtime-visibility");
+    expect(scope).toMatchObject({ kind: "runtime-visibility", additionalCount: 14 });
+    if (scope?.kind !== "runtime-visibility") throw new Error("Missing runtime visibility fact");
+    expect(scope.selectors).toHaveLength(256);
+    expect(scope.selectors[0]).toBe("foreign-000@external");
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it.each([
+    { selector: "cognition@independent", classification: "Planned" },
+    { selector: "another@independent", classification: "Blocked" },
+  ])("limits Codex path override uncertainty to $selector", async ({
+    selector,
+    classification,
+  }) => {
+    const content = selectedContent();
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    session.setCodexRuntimeInventory({
+      codexSkillOverrides: { names: [], hasPaths: false, selectors: [selector] },
+    });
+    session.setForeignPlugin("cognition", "independent", true, {
+      enabled: true,
+      runtime: {
+        capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+        unobserved: [],
+      },
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+    expect(preview.classification).toBe(classification);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("reports user-scope Codex MCP precedence over a selected bundled name", async () => {
+    const target = channelRequest.targets[0];
+    const content = selectedContentWithMcp(["connections"], {
+      connections: { example: { url: "https://mcp.example.test/" } },
+    });
+    const session = fakeNativeSession({
+      target,
+      content,
+      mcpServers: [
+        { name: "example", transport: "http", url: "https://mcp.another.test/", enabled: true },
+      ],
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    expect(result.classification).toBe("Planned");
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "RuntimeCapabilityShadowed",
+        runtimeConflict: expect.objectContaining({
+          surface: "mcp",
+          name: "example",
+          contender: { kind: "host-mcp" },
+        }),
+      })
+    );
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("converges a matching unmanaged host MCP in dry run without planning to adopt it", async () => {
+    const target = channelRequest.targets[0];
+    const endpoint = "http://127.0.0.1:8096/mcp";
+    const content = selectedContentWithHostMcp(["example"], {
+      example: { hostMcpServers: { example: { type: "http", url: endpoint } } },
+    });
+    const session = fakeNativeSession({
+      target,
+      content,
+      installed: ["example"],
+      mcpServers: [{ name: "example", transport: "http", url: endpoint, enabled: true }],
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    expect(result).toMatchObject({
+      classification: "Converged",
+      targets: [{ plannedSteps: [], operations: [] }],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+    expect((await Effect.runPromise(session.inventory())).managedMcpServers).toEqual([]);
+  });
+
+  const hookComparisonCases = [
+    ["identical", "^compact$", "^compact$", "Conflict"],
+    ["identical wildcard", "*", "*", "Conflict"],
+    ["identical empty", "", "", "Conflict"],
+    ["identical omitted", undefined, undefined, "Conflict"],
+    ["guarded", "^compact$", "^compact$", "Unobserved"],
+    ["package-relative", "^compact$", "^compact$", "Unobserved"],
+    ["wildcard versus omitted", "*", undefined, "Unobserved"],
+    ["empty versus omitted", "", undefined, "Unobserved"],
+    ["wildcard versus empty", "*", "", "Unobserved"],
+    ["unsupported matchers", "[", "[", "Unobserved"],
+    ["explicit null versus omitted", null, undefined, "Unobserved"],
+    ["direct literal invocation", "*", "*", "Conflict", "/opt/tools/bin/guard --check"],
+    [
+      "shell command string",
+      "^compact$",
+      "^compact$",
+      "Unobserved",
+      "/bin/sh -c guard",
+      "A shell command-string option",
+    ],
+    [
+      "env launcher",
+      "^compact$",
+      "^compact$",
+      "Unobserved",
+      "/usr/bin/env guard",
+      "An env launcher can change the environment or resolve a command through PATH.",
+    ],
+    [
+      "substitution-shaped argument",
+      "^compact$",
+      "^compact$",
+      "Unobserved",
+      "/opt/tools/bin/guard %PATH%",
+      "A substitution-shaped argument",
+    ],
+    [
+      "dollar substitution-shaped argument",
+      "^compact$",
+      "^compact$",
+      "Unobserved",
+      "/opt/tools/bin/guard $PATH",
+      "A substitution-shaped argument",
+    ],
+  ] as const;
+
+  it.each(
+    (["codex", "claude"] as const).flatMap((provider) =>
+      hookComparisonCases.map(
+        ([
+          action,
+          selectedMatcher,
+          contenderMatcher,
+          outcome,
+          authoredCommand,
+          invocationDetail,
+        ]) => ({
+          provider,
+          action,
+          selectedMatcher,
+          contenderMatcher,
+          outcome,
+          authoredCommand,
+          invocationDetail,
+        })
+      )
+    )
+  )("reports $provider same-event declarations for $action", async ({
+    provider,
+    action,
+    selectedMatcher,
+    contenderMatcher,
+    outcome,
+    authoredCommand,
+    invocationDetail,
+  }) => {
+    const command =
+      authoredCommand ??
+      (action === "package-relative" ? "./hooks/compact.sh" : "/usr/bin/printf ready");
+    const encoder = new TextEncoder();
+    const manifest = (name: string, action: string, matcher: string | null | undefined) => {
+      const definitions = {
+        SessionStart: [
+          {
+            matcher,
+            hooks: [
+              {
+                type: "command",
+                command: action,
+                timeout: 5,
+                async: false,
+                statusMessage: "Checking",
+              },
+            ],
+          },
+        ],
+      };
+      return { name, hooks: provider === "codex" ? { hooks: definitions } : definitions };
+    };
+    const pluginName = "selected-plugin";
+    const foreignName = "foreign-plugin";
+    const content = selectedContentWithHostMcp([pluginName], {
+      [pluginName]:
+        provider === "codex"
+          ? { codexPluginJson: manifest(pluginName, command, selectedMatcher) }
+          : { claudePluginJson: manifest(pluginName, command, selectedMatcher) },
+    });
+    const target = { provider, home: "/tmp/runtime-hooks" };
+    const session = fakeNativeSession({ target, content });
+    const otherCommand =
+      action === "guarded" ? `if test -x /usr/bin/printf; then ${command}; fi` : command;
+    const runtime = observePluginRuntime(
+      provider,
+      foreignName,
+      new Map([
+        [
+          `.${provider}-plugin/plugin.json`,
+          encoder.encode(JSON.stringify(manifest(foreignName, otherCommand, contenderMatcher))),
+        ],
+      ])
+    );
+    session.setForeignPlugin(foreignName, "external", true, { enabled: true, runtime });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const preview = await client.providers.sync(
+      { ...channelRequest, targets: [target], dryRun: true },
+      testInvocation
+    );
+    const differentObservedMatchers = (selectedMatcher ?? null) !== (contenderMatcher ?? null);
+    expect(preview.classification).toBe(outcome === "Conflict" ? "Blocked" : "Planned");
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({
+        code: `RuntimeCapability${outcome}`,
+        ...(differentObservedMatchers
+          ? { detail: expect.stringContaining("Matcher equivalence was not established.") }
+          : {}),
+        runtimeConflict: expect.objectContaining({
+          surface: "hook-effect",
+          name: "SessionStart",
+          contender: { kind: "plugin", ownership: "foreign", selector: `${foreignName}@external` },
+          hookComparison: {
+            event: "SessionStart",
+            selectedMatcher: selectedMatcher ?? null,
+            contenderMatcher: contenderMatcher ?? null,
+            declaredAction: action === "guarded" ? "different" : "same",
+            executionTrust: "unobserved",
+          },
+        }),
+      })
+    );
+    const hookIssue = preview.issues.find(
+      (issue) => issue.runtimeConflict?.surface === "hook-effect"
+    );
+    if (differentObservedMatchers || action === "unsupported matchers") {
+      expect(hookIssue?.detail).toContain("The event matcher");
+      expect(hookIssue?.detail).not.toContain("execution targets");
+    }
+    if (action === "package-relative") {
+      expect(hookIssue?.detail).toContain("execution targets could not be compared");
+    }
+    if (action === "explicit null versus omitted") {
+      expect(hookIssue?.detail).not.toContain("execution targets");
+      expect(preview.issues).toContainEqual(
+        expect.objectContaining({
+          code: "RuntimeCapabilityUnobserved",
+          detail: expect.stringContaining("Unobserved hook matcher"),
+        })
+      );
+    }
+    if (invocationDetail !== undefined) {
+      expect(hookIssue?.detail).toContain(invocationDetail);
+      expect(hookIssue?.detail).not.toContain(command);
+      expect(preview.targets[0]?.facts).not.toContainEqual(
+        expect.objectContaining({ kind: "runtime-visibility" })
+      );
+    }
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("blocks the duplicate Agent Bus skill and reports distinct compact hook declarations", async () => {
+    const target = channelRequest.targets[0];
+    const oldCommand = "agent-bus compact-context --runtime codex";
+    const guardedCommand =
+      '[ -f "$HOME/.local/bin/agent-bus" ] && [ -x "$HOME/.local/bin/agent-bus" ] || exit 0; ' +
+      'PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH" exec "$HOME/.local/bin/agent-bus" compact-context --runtime codex';
+    const manifest = (command: string) => ({
+      name: "agent-bus",
+      hooks: {
+        hooks: {
+          SessionStart: [
+            { matcher: "^compact$", hooks: [{ type: "command", command, timeout: 5 }] },
+          ],
+        },
+      },
+    });
+    const endpoint = "http://127.0.0.1:8096/mcp";
+    const content = selectedContentWithHostMcp(["agent-bus"], {
+      "agent-bus": {
+        hostMcpServers: { "agent-bus": { type: "http", url: endpoint } },
+        codexPluginJson: manifest(guardedCommand),
+      },
+    });
+    const session = fakeNativeSession({
+      target,
+      content,
+      mcpServers: [{ name: "agent-bus", transport: "http", enabled: true, url: endpoint }],
+    });
+    const encoder = new TextEncoder();
+    const oldRuntime = observePluginRuntime(
+      "codex",
+      "agent-bus",
+      new Map([
+        [".codex-plugin/plugin.json", encoder.encode(JSON.stringify(manifest(oldCommand)))],
+        [
+          "skills/agent-bus/SKILL.md",
+          encoder.encode("---\nname: agent-bus\ndescription: Example skill\n---\n"),
+        ],
+      ])
+    );
+    session.setForeignPlugin("agent-bus", "agent-bus", true, {
+      enabled: true,
+      runtime: oldRuntime,
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+
+    expect(preview.classification).toBe("Blocked");
+    expect(preview.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "RuntimeCapabilityConflict",
+          runtimeConflict: expect.objectContaining({
+            surface: "skill",
+            name: "agent-bus:agent-bus",
+          }),
+        }),
+        expect.objectContaining({
+          code: "RuntimeCapabilityUnobserved",
+          runtimeConflict: expect.objectContaining({
+            surface: "hook-effect",
+            hookComparison: expect.objectContaining({
+              event: "SessionStart",
+              declaredAction: "different",
+            }),
+          }),
+        }),
+      ])
+    );
+    expect(session.mutationCalls()).toEqual([]);
+    expect((await Effect.runPromise(session.inventory())).managedMcpServers).toEqual([]);
   });
 
   it("refuses a reported disabled Codex plugin without inventing enablement", async () => {

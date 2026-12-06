@@ -15,22 +15,21 @@ import { contentDigest } from "../../../../model/policy/release-digest";
 import type {
   ProviderId,
   ProviderIssue,
-  ProviderMutationTargetResult,
   ProviderStatusTargetResult,
+  ProviderSyncPreflightTarget,
   ProviderTarget,
+  SimpleVerificationFactKind,
   VerificationFact,
 } from "../dto/provider-lifecycle";
-import {
-  MAX_CONFIRMED_NATIVE_OPERATIONS,
-  MAX_PROVIDER_FACTS,
-  MAX_PROVIDER_ISSUES,
-} from "../dto/provider-lifecycle";
+import { MAX_CONFIRMED_NATIVE_OPERATIONS, MAX_PROVIDER_FACTS } from "../dto/provider-lifecycle";
 import type {
   SelectedContent,
   SelectedContentFile,
   SelectedContentMember,
   SelectedHostMcpServer,
 } from "../dto/selected-content";
+import { boundProviderIssues } from "./operation-result";
+import { assessRuntimeCapabilities } from "./runtime-capabilities";
 import { parseCanonicalLoopbackHttpUrl, providerIssue } from "./selected-content";
 
 const MAX_OPERATIONS_PER_TARGET = MAX_CONFIRMED_NATIVE_OPERATIONS;
@@ -95,6 +94,7 @@ export interface NativeAvailableTargetAssessment extends NativeTargetAssessmentB
   readonly kind: "Available";
   readonly capabilities: NativeProviderCapabilities;
   readonly inventory: NativeProviderInventory;
+  readonly observedOmittedPluginSelectors: readonly string[];
 }
 
 /** Typed target refusal produced when native observation cannot be admitted. */
@@ -353,25 +353,23 @@ export function assessNativeTarget(
     pushFact(facts, "marketplace-source", identity, "Marketplace source matches the selection.");
   }
 
-  const desiredNames = new Set<string>(
-    content.members.flatMap((member) => [member.pluginId, ...member.aliases])
-  );
-  for (const live of inventory.plugins) {
-    const normalizedLiveName =
-      target.provider === "antigravity" ? live.name.toLowerCase() : live.name;
-    if (live.marketplaceIdentity === identity || !desiredNames.has(normalizedLiveName)) continue;
-    collision = true;
-    issues.push(
-      providerIssue(
-        "PluginCollision",
-        `Plugin name ${live.name} is associated with marketplace ${live.marketplaceIdentity}.`,
-        content.members.find(
-          (member) =>
-            member.pluginId === normalizedLiveName ||
-            member.aliases.some((alias) => alias === normalizedLiveName)
-        )?.pluginId
-      )
+  if (target.provider === "antigravity") {
+    const desiredNames = new Map<string, SelectedContentMember["pluginId"]>(
+      content.members.map((member) => [member.pluginId, member.pluginId])
     );
+    for (const live of inventory.plugins) {
+      if (!live.installed || live.marketplaceIdentity === identity) continue;
+      const pluginId = desiredNames.get(live.name.toLowerCase());
+      if (pluginId === undefined) continue;
+      collision = true;
+      issues.push(
+        providerIssue(
+          "PluginCollision",
+          `Plugin name ${live.name} occupies the Antigravity install slot under ${live.marketplaceIdentity}.`,
+          pluginId
+        )
+      );
+    }
   }
 
   const members: NativeMemberAssessment[] = [];
@@ -710,6 +708,18 @@ export function assessNativeTarget(
   const candidateOmittedMcpServers = Object.freeze(omittedStaleNames.sort(compareText));
 
   const staleMcpRemovals = [...selectedStaleMcpServers, ...candidateOmittedMcpServers];
+  const retiredPlugins =
+    policy.retireOmitted &&
+    ownershipIssue === undefined &&
+    marketplaceMatches.length === 1 &&
+    marketplace !== undefined &&
+    marketplaceSourceIsRelated(marketplace, content.marketplace.source)
+      ? candidateOmitted
+      : [];
+  const runtime = assessRuntimeCapabilities(content, inventory, retiredPlugins, staleMcpRemovals);
+  collision ||= runtime.issues.some((issue) => issue.code === "RuntimeCapabilityConflict");
+  if (runtime.visibility !== undefined) facts.unshift(runtime.visibility);
+  issues.unshift(...runtime.issues);
 
   if (mutationIntent && !collision && !failed && needsMutation) {
     if (
@@ -752,11 +762,18 @@ export function assessNativeTarget(
     }
   }
 
+  const boundedIssues = boundProviderIssues(issues, runtime.omitted);
   return Object.freeze({
     kind: "Available",
     target,
     capabilities,
     inventory,
+    observedOmittedPluginSelectors:
+      marketplaceMatches.length === 1 &&
+      marketplace !== undefined &&
+      marketplaceSourceIsRelated(marketplace, content.marketplace.source)
+        ? candidateOmitted
+        : Object.freeze([]),
     marketplacePresent: marketplace !== undefined,
     marketplaceExact,
     marketplaceRefreshRequired,
@@ -764,8 +781,8 @@ export function assessNativeTarget(
     mcpServers: Object.freeze(mcpServers),
     selectedStaleMcpServers,
     omittedMcpServers: candidateOmittedMcpServers,
-    facts: Object.freeze(facts),
-    issues: Object.freeze(issues.slice(0, MAX_PROVIDER_ISSUES)),
+    facts: Object.freeze(facts.slice(0, MAX_PROVIDER_FACTS)),
+    issues: boundedIssues,
     collision,
     failed,
     needsMutation,
@@ -813,7 +830,7 @@ export function statusTargetResult(assessment: NativeTargetAssessment): Provider
 /** Projects a mutation preflight that already matches selected content. */
 export function convergedMutationTargetResult(
   assessment: NativeAvailableTargetAssessment
-): ProviderMutationTargetResult {
+): ProviderSyncPreflightTarget {
   return Object.freeze({
     target: assessment.target,
     classification: "Converged",
@@ -826,7 +843,7 @@ export function convergedMutationTargetResult(
 /** Projects one all-target mutation refusal without losing target-local observations. */
 export function blockedTargetResults(
   assessments: readonly NativeTargetAssessment[]
-): readonly ProviderMutationTargetResult[] {
+): readonly ProviderSyncPreflightTarget[] {
   const hasCollision = assessments.some((assessment) => assessment.collision);
   const hasFailure = assessments.some((assessment) => assessment.failed);
   return Object.freeze(
@@ -834,19 +851,17 @@ export function blockedTargetResults(
       const ownBlocking = assessment.collision || assessment.failed;
       const issues = ownBlocking
         ? assessment.issues
-        : Object.freeze(
-            [
-              ...assessment.issues,
-              providerIssue(
-                "NotAttempted",
-                hasCollision
-                  ? "No target was mutated because another target has an ownership collision."
-                  : hasFailure
-                    ? "No target was mutated because another target could not be completely inspected."
-                    : "No target was mutated."
-              ),
-            ].slice(0, MAX_PROVIDER_ISSUES)
-          );
+        : boundProviderIssues([
+            ...assessment.issues,
+            providerIssue(
+              "NotAttempted",
+              hasCollision
+                ? "No target was mutated because another target has a preflight conflict."
+                : hasFailure
+                  ? "No target was mutated because another target could not be completely inspected."
+                  : "No target was mutated."
+            ),
+          ]);
       return Object.freeze({
         target: assessment.target,
         classification: assessment.failed
@@ -1070,7 +1085,7 @@ function maximumPlannedOperations(
 
 function pushFact(
   facts: VerificationFact[],
-  kind: Exclude<VerificationFact["kind"], "mcp-omitted">,
+  kind: SimpleVerificationFactKind,
   subject: string,
   detail: string
 ): void {

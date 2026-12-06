@@ -47,6 +47,51 @@ describe("provider status and preflight", () => {
     expect(session.calls).toEqual([]);
   });
 
+  it("reports when Codex user-scope MCP shadows a bundled server", async () => {
+    const content = selectedContentWithMcp(["connections"], {
+      connections: { example: { url: "https://mcp.example.test/" } },
+    });
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      installed: ["connections"],
+      mcpServers: [
+        {
+          name: "example",
+          transport: "http",
+          url: "https://user-mcp.example.test/",
+          enabled: true,
+        },
+      ],
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.status(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Converged");
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "RuntimeCapabilityShadowed",
+        runtimeConflict: {
+          surface: "mcp",
+          name: "example",
+          selectedSelector: "connections@rawr-hq",
+          contender: { kind: "host-mcp" },
+          effectiveEnabledAfterSync: { selected: true, contender: true },
+        },
+      })
+    );
+    expect(session.inventoryOptionsCalls).toEqual([
+      {
+        observeMcpServers: true,
+        observePluginConfigForMarketplace: "rawr-hq",
+        observeRuntimeCapabilities: true,
+        runtimeSelectedMarketplace: "rawr-hq",
+      },
+    ]);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
   it("requests one bounded native file batch per selected member", async () => {
     const content = selectedContent();
     const session = fakeNativeSession({
@@ -119,8 +164,14 @@ describe("provider status and preflight", () => {
       testInvocation
     );
     expect(claudeOnly.classification).toBe("Converged");
-    expect(claudeOnly.issues).toEqual([]);
-    expect(claudeOnly.targets[0]?.issues).toEqual([]);
+    expect(claudeOnly.issues).toEqual([
+      expect.objectContaining({
+        code: "RuntimeCapabilityUnobserved",
+        pluginId: "cognition",
+        detail: expect.stringContaining("Unobserved MCP server configuration in .mcp.json"),
+      }),
+    ]);
+    expect(claudeOnly.targets[0]?.issues).toEqual(claudeOnly.issues);
     expect(claudeOnly.targets[0]?.facts.filter((fact) => fact.kind === "mcp-omitted")).toEqual([]);
 
     const antigravityOnly = await client.providers.status(

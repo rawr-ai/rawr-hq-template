@@ -17,6 +17,8 @@ import type {
 import {
   MAX_NATIVE_PROVIDER_PLUGINS,
   NativeProviderInventorySchema,
+  NativeProviderMarketplaceObservationSchema,
+  NativeProviderPluginObservationSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { Effect } from "effect";
 import { type Static, Type } from "typebox";
@@ -310,10 +312,22 @@ function codexInventory(
     const managedMcpServers = yield* kernel.readManagedMcpLedger("inventory");
     const shouldObserveMcp = shouldObserveProviderMcpConfig(options, managedMcpServers);
     const pluginConfigMarketplace = options.observePluginConfigForMarketplace;
-    const configToml =
-      shouldObserveMcp || pluginConfigMarketplace !== undefined
-        ? yield* kernel.readCodexConfigToml("inventory")
-        : null;
+    const requireConfig = shouldObserveMcp || pluginConfigMarketplace !== undefined;
+    const config: CodexConfigRead =
+      requireConfig || options.observeRuntimeCapabilities
+        ? yield* kernel.readCodexConfigToml("inventory").pipe(
+            Effect.map((value) => ({ value })),
+            Effect.catchIf(
+              () => !requireConfig,
+              (error) =>
+                Effect.succeed({
+                  value: undefined,
+                  gap: error.reason === "ProtocolFailed" ? "MalformedConfig" : "UnreadableConfig",
+                } as const)
+            )
+          )
+        : { value: undefined };
+    const configToml = config.value;
     const mcpServers = shouldObserveMcp
       ? yield* decodeCodexMcpServers("inventory", "not-started", configToml)
       : Object.freeze([]);
@@ -342,10 +356,23 @@ function codexInventory(
       concurrency: 1,
     });
     yield* requireUniqueInventory(marketplaces, plugins, mcpServers);
+    const orderedPlugins = [...plugins].sort(bySelector);
+    const observedRuntime = options.observeRuntimeCapabilities
+      ? yield* observeCodexPluginRuntime(
+          kernel,
+          orderedPlugins,
+          marketplaces,
+          options.runtimeSelectedMarketplace
+        )
+      : { plugins: orderedPlugins };
+    const codexSkillOverrides = options.observeRuntimeCapabilities
+      ? yield* decodeCodexSkillOverrides(kernel, config)
+      : undefined;
     const normalized = Object.freeze({
       provider: "codex",
       marketplaces: [...marketplaces].sort(byIdentity),
-      plugins: [...plugins].sort(bySelector),
+      ...observedRuntime,
+      ...(codexSkillOverrides === undefined ? {} : { codexSkillOverrides }),
       ...(pluginConfig === undefined ? {} : { pluginConfig }),
       mcpServers: [...mcpServers].sort(byMcpName),
       managedMcpServers,
@@ -364,10 +391,324 @@ function codexInventory(
 
 // Codex allows ASCII letters, digits, hyphens, underscores, and dots between name segments.
 const CODEX_PLUGIN_NAME = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u;
+const CODEX_MARKETPLACE_MANIFEST = ".agents/plugins/marketplace.json";
+const MAX_LOCAL_MARKETPLACE_CATALOG_READS = 16;
+const NativeLocalCatalogSchema = Type.Object({
+  name: Type.String(),
+  plugins: Type.Array(Type.Object({ name: Type.String(), source: Type.Optional(Type.Unknown()) }), {
+    maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+  }),
+});
+const NativeLocalCatalogPluginSourceSchema = Type.Object({
+  source: Type.Literal("local"),
+  path: Type.Optional(Type.Unknown()),
+});
+
+type CatalogCacheSource = NonNullable<
+  NativeProviderInventory["localMarketplaceCatalogCacheOverlaps"]
+>[number];
+type CatalogGap = NonNullable<NativeProviderInventory["codexLocalCatalogGaps"]>[number];
+type CatalogRead = Readonly<{
+  sources?: ReadonlyMap<string, string>;
+  gap?: CatalogGap["reason"];
+}>;
+type RuntimeInventory = Readonly<{
+  plugins: readonly NativeProviderPluginObservation[];
+  localMarketplaceCatalogCacheOverlaps: readonly CatalogCacheSource[];
+  codexLocalCatalogGaps: readonly CatalogGap[];
+}>;
+
+function observeCodexPluginRuntime(
+  kernel: EffectPlatformNodeProviderKernel,
+  plugins: readonly NativeProviderPluginObservation[],
+  marketplaces: readonly NativeProviderMarketplaceObservation[],
+  selectedMarketplace: string | undefined
+): Effect.Effect<RuntimeInventory> {
+  return Effect.gen(function* () {
+    const localRoots = new Map(
+      [...marketplaces]
+        .sort(byIdentity)
+        .flatMap((marketplace) =>
+          Value.Check(NativeProviderMarketplaceObservationSchema, marketplace) &&
+          marketplace.source?.kind === "local"
+            ? [[marketplace.identity, marketplace.source.root] as const]
+            : []
+        )
+    );
+    const catalog = yield* observeCodexCatalogCacheSources(kernel, localRoots);
+    const catalogBySelector = new Map(catalog.sources.map((source) => [source.selector, source]));
+    const installedSelectors = new Set(
+      plugins.filter((plugin) => plugin.installed).map((plugin) => plugin.selector)
+    );
+    const observedPlugins = yield* kernel.observePluginRuntimes(
+      "codex",
+      plugins,
+      (plugin) => (isCanonicalObservedPlugin(plugin) ? codexPluginCacheRoot(kernel, plugin) : null),
+      selectedMarketplace
+    );
+    const annotated = yield* Effect.forEach(observedPlugins, (plugin) => {
+      const localRoot = localRoots.get(plugin.marketplaceIdentity);
+      if (!plugin.installed || localRoot === undefined || !isCanonicalObservedPlugin(plugin)) {
+        return Effect.succeed(plugin);
+      }
+      const exact = catalogBySelector.get(plugin.selector);
+      if (exact !== undefined) {
+        return Effect.succeed(withCodexCacheOverlap(plugin, exact.cacheRoot, exact.sourceRoot));
+      }
+      const cacheRoot = codexPluginCacheBase(kernel, plugin);
+      if (!pathContains(cacheRoot, localRoot)) return Effect.succeed(plugin);
+      return kernel.requireLocalDirectory("inventory", localRoot).pipe(
+        Effect.map((canonical) => withCodexCacheOverlap(plugin, cacheRoot, canonical)),
+        Effect.catch(() => Effect.succeed(plugin))
+      );
+    });
+    return Object.freeze({
+      plugins: annotated,
+      localMarketplaceCatalogCacheOverlaps: Object.freeze(
+        catalog.sources.filter(({ selector }) => !installedSelectors.has(selector))
+      ),
+      codexLocalCatalogGaps: catalog.gaps,
+    });
+  });
+}
+
+function observeCodexCatalogCacheSources(
+  kernel: EffectPlatformNodeProviderKernel,
+  localRoots: ReadonlyMap<string, string>
+): Effect.Effect<
+  Readonly<{ sources: readonly CatalogCacheSource[]; gaps: readonly CatalogGap[] }>
+> {
+  return Effect.gen(function* () {
+    const sources: CatalogCacheSource[] = [];
+    const gaps: CatalogGap[] = [];
+    let catalogsRead = 0;
+    let remaining = MAX_NATIVE_PROVIDER_PLUGINS;
+    for (const [marketplaceIdentity, root] of localRoots) {
+      const cache = kernel.homePath("plugins", "cache", marketplaceIdentity);
+      if (!pathContains(root, cache) && !pathContains(cache, root)) continue;
+      if (!pathContains(kernel.home, root)) {
+        gaps.push({ marketplaceIdentity, reason: "OutsideProviderHome" });
+        continue;
+      }
+      if (catalogsRead === MAX_LOCAL_MARKETPLACE_CATALOG_READS) {
+        gaps.push({ marketplaceIdentity, reason: "CatalogLimit" });
+        continue;
+      }
+      catalogsRead += 1;
+      const observed = yield* readCodexLocalCatalog(kernel, root, marketplaceIdentity);
+      const reasons = new Set<CatalogGap["reason"]>();
+      if (observed.gap !== undefined) reasons.add(observed.gap);
+      for (const [name, source] of observed.sources ?? []) {
+        if (name.length > 256 || !CODEX_PLUGIN_NAME.test(name)) continue;
+        const cacheRoot = kernel.homePath("plugins", "cache", marketplaceIdentity, name);
+        if (!pathContains(cacheRoot, source)) continue;
+        if (remaining === 0) {
+          reasons.add("SourceLimit");
+          break;
+        }
+        remaining -= 1;
+        const sourceRoot = yield* kernel
+          .requireLocalDirectory("inventory", source)
+          .pipe(Effect.catch(() => Effect.succeed(null)));
+        if (sourceRoot === null) {
+          reasons.add("SourceUnavailable");
+        } else {
+          sources.push(
+            Object.freeze({
+              selector: `${name}@${marketplaceIdentity}`,
+              cacheRoot,
+              sourceRoot,
+              registration: "unknown",
+            })
+          );
+        }
+      }
+      for (const reason of [...reasons].sort()) gaps.push({ marketplaceIdentity, reason });
+    }
+    return Object.freeze({
+      sources: Object.freeze(
+        sources.sort((left, right) => compareText(left.selector, right.selector))
+      ),
+      gaps: Object.freeze(gaps),
+    });
+  });
+}
+
+function isCanonicalObservedPlugin(plugin: NativeProviderPluginObservation): boolean {
+  return (
+    Value.Check(NativeProviderPluginObservationSchema, plugin) &&
+    CODEX_PLUGIN_NAME.test(plugin.name)
+  );
+}
+
+function pathContains(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function readCodexLocalCatalog(
+  kernel: EffectPlatformNodeProviderKernel,
+  marketplaceRoot: string,
+  marketplaceName: string
+): Effect.Effect<CatalogRead> {
+  const manifest = path.join(marketplaceRoot, CODEX_MARKETPLACE_MANIFEST);
+  const relative = path.relative(kernel.home, manifest).split(path.sep).join("/");
+  return kernel.readOptionalHomeJson("inventory", relative).pipe(
+    Effect.map((raw): CatalogRead => {
+      if (raw === null) return { gap: "MissingCatalog" };
+      if (!Value.Check(NativeLocalCatalogSchema, raw) || raw.name !== marketplaceName) {
+        return { gap: "MalformedCatalog" };
+      }
+      if (new Set(raw.plugins.map(({ name }) => name)).size !== raw.plugins.length) {
+        return { gap: "MalformedCatalog" };
+      }
+      const sources = new Map<string, string>();
+      let invalidLocalPath = false;
+      for (const plugin of raw.plugins) {
+        if (!Value.Check(NativeLocalCatalogPluginSourceSchema, plugin.source)) continue;
+        const source = codexLocalCatalogPath(plugin.source.path);
+        if (source === undefined) invalidLocalPath = true;
+        else sources.set(plugin.name, path.join(marketplaceRoot, source));
+      }
+      return invalidLocalPath ? { sources, gap: "UnsupportedLocalSourcePath" } : { sources };
+    }),
+    Effect.catch((error) =>
+      Effect.succeed({
+        gap: error.reason === "InvalidJson" ? "MalformedCatalog" : "UnreadableCatalog",
+      } as const)
+    )
+  );
+}
+
+function codexLocalCatalogPath(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 1_024 || !value.startsWith("./")) {
+    return undefined;
+  }
+  const relative = value.slice(2);
+  return relative.includes("\\") ||
+    /[\u0000-\u001f\u007f]/u.test(relative) ||
+    relative.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+    ? undefined
+    : relative;
+}
+
+function withCodexCacheOverlap(
+  plugin: NativeProviderPluginObservation,
+  cacheRoot: string,
+  sourceRoot: string
+): NativeProviderPluginObservation {
+  return Object.freeze({
+    ...plugin,
+    localMarketplaceCacheOverlap: Object.freeze({ cacheRoot, sourceRoot }),
+  });
+}
+
 const CodexConfigTableSchema = Type.Record(Type.String(), Type.Unknown());
 const CodexPluginConfigEntrySchema = Type.Object({
   enabled: Type.Optional(Type.Boolean()),
 });
+const CodexSkillsConfigSchema = Type.Object({
+  config: Type.Optional(
+    Type.Array(
+      Type.Object({
+        name: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 4096,
+            pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+          })
+        ),
+        path: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 16_384,
+            pattern: "^[^\\u0000-\\u001f\\u007f]+$",
+          })
+        ),
+        enabled: Type.Boolean(),
+      }),
+      { maxItems: MAX_NATIVE_PROVIDER_PLUGINS }
+    )
+  ),
+});
+
+type CodexSkillOverrides = NonNullable<NativeProviderInventory["codexSkillOverrides"]>;
+type CodexSkillGap = NonNullable<CodexSkillOverrides["unobserved"]>[number];
+type CodexConfigRead = Readonly<{ value: unknown; gap?: CodexSkillGap }>;
+type CodexSkillPathScope =
+  | Readonly<{ kind: "outside" | "unknown" }>
+  | Readonly<{ kind: "selector"; selector: string }>;
+
+function decodeCodexSkillOverrides(
+  kernel: EffectPlatformNodeProviderKernel,
+  config: CodexConfigRead
+): Effect.Effect<CodexSkillOverrides> {
+  return Effect.gen(function* () {
+    if (config.gap !== undefined) return unknownCodexSkillOverrides(config.gap);
+    const value = config.value;
+    if (value !== null && !Value.Check(CodexConfigTableSchema, value)) {
+      return unknownCodexSkillOverrides("MalformedConfig");
+    }
+    const skills = value?.skills ?? {};
+    if (!Value.Check(CodexSkillsConfigSchema, skills)) {
+      return unknownCodexSkillOverrides("UnsupportedSkillOverrides");
+    }
+    const names = new Set<string>();
+    const selectors = new Set<string>();
+    let hasPaths = false;
+    const cache = kernel.homePath("plugins", "cache");
+    for (const { name, path: selector } of skills.config ?? []) {
+      if (name !== undefined && selector === undefined && name.trim() !== "") {
+        names.add(name.trim());
+      } else if (selector !== undefined && name === undefined) {
+        const scope = yield* attributeCodexSkillPath(kernel, cache, selector);
+        if (scope.kind === "selector") selectors.add(scope.selector);
+        else if (scope.kind === "unknown") hasPaths = true;
+      } else {
+        return unknownCodexSkillOverrides("UnsupportedSkillOverrides");
+      }
+    }
+    return Object.freeze({
+      names: Object.freeze([...names].sort()),
+      hasPaths,
+      ...(selectors.size === 0 ? {} : { selectors: Object.freeze([...selectors].sort()) }),
+    });
+  });
+}
+
+function unknownCodexSkillOverrides(gap: CodexSkillGap): CodexSkillOverrides {
+  return Object.freeze({ names: [], hasPaths: false, unobserved: Object.freeze([gap]) });
+}
+
+function attributeCodexSkillPath(
+  kernel: EffectPlatformNodeProviderKernel,
+  cache: string,
+  selector: string
+): Effect.Effect<CodexSkillPathScope> {
+  if (!path.isAbsolute(selector)) return Effect.succeed({ kind: "unknown" });
+  // Codex canonicalizes path selectors before matching and falls back to the
+  // specified path for a missing file. Resolve aliases without opening the file.
+  return kernel.fs.realPath(selector).pipe(
+    Effect.match({
+      onSuccess: (canonical): CodexSkillPathScope => {
+        if (!pathContains(cache, canonical)) return { kind: "outside" };
+        const [marketplace, name, insideBase] = path.relative(cache, canonical).split(path.sep);
+        return marketplace !== undefined &&
+          /^[a-z0-9][a-z0-9_-]{0,127}$/u.test(marketplace) &&
+          name !== undefined &&
+          name.length <= 256 &&
+          CODEX_PLUGIN_NAME.test(name) &&
+          insideBase !== undefined
+          ? { kind: "selector", selector: `${name}@${marketplace}` }
+          : { kind: "unknown" };
+      },
+      onFailure: (error): CodexSkillPathScope =>
+        error.reason._tag === "NotFound" && !pathContains(cache, selector)
+          ? { kind: "outside" }
+          : { kind: "unknown" },
+    })
+  );
+}
 
 function decodeCodexPluginConfig(
   marketplaceIdentity: string,
@@ -516,7 +857,8 @@ function selectPluginRoot(
       )
     );
   }
-  if (selected.version === null) {
+  const root = codexPluginCacheRoot(kernel, selected);
+  if (root === null) {
     return Effect.fail(
       providerFailure(
         "plugin-files-read",
@@ -525,15 +867,23 @@ function selectPluginRoot(
       )
     );
   }
-  return Effect.succeed(
-    kernel.homePath(
-      "plugins",
-      "cache",
-      selected.marketplaceIdentity,
-      selected.name,
-      selected.version
-    )
-  );
+  return Effect.succeed(root);
+}
+
+function codexPluginCacheRoot(
+  kernel: EffectPlatformNodeProviderKernel,
+  plugin: NativeProviderPluginObservation
+): string | null {
+  return plugin.version === null
+    ? null
+    : path.join(codexPluginCacheBase(kernel, plugin), plugin.version);
+}
+
+function codexPluginCacheBase(
+  kernel: EffectPlatformNodeProviderKernel,
+  plugin: NativeProviderPluginObservation
+): string {
+  return kernel.homePath("plugins", "cache", plugin.marketplaceIdentity, plugin.name);
 }
 
 function codexMarketplaceAddArgs(
