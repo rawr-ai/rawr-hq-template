@@ -28,9 +28,10 @@
   remote commit or root-tree mismatch.
 - A target with an SSH location is served by the same `habitat agent plugins`
   operation on that host, pinned to this invocation's selection. Status and
-  sync handlers dispatch that one bounded SSH command per location through the
-  ready child-process resource. Module policy builds the command and its time
-  limit and classifies the observed exit and bounded output; it never spawns.
+  sync handlers dispatch one SSH command per location in each phase through
+  the ready child-process resource. Module policy builds the arguments for
+  SSH connection and liveness checks and classifies the observed exit and
+  bounded output. The remote lifecycle governs operation limits.
   A client without the child-process resource still serves local targets and
   reports SSH targets unavailable.
 - A native-provider session remains local to the operation that acquired it.
