@@ -53,11 +53,13 @@ export interface VendorWorkspaceObservation {
 export interface VendorUpstreamObservation {
   readonly remote: RemoteContentTree;
   readonly identity: VendorSourceIdentity;
+  readonly observedLatest?: VendorSourceIdentity;
   readonly ancestry: "same" | "fast-forward" | "diverged";
 }
 
 export interface VendorPreparedPayload {
   readonly identity: VendorSourceIdentity;
+  readonly observedLatest?: VendorSourceIdentity;
   readonly entries: readonly MaterializedContentTreeEntry[];
   readonly observedAt: string;
 }

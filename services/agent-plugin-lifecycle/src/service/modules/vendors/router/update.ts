@@ -11,6 +11,7 @@ import {
   VENDOR_LOCK_PROTOCOL,
   VENDOR_PROVENANCE_PROTOCOL,
   VENDOR_SOURCE_PROTOCOL,
+  type VendorSourceDeclaration,
 } from "../model/dto/vendor-records";
 import type {
   VendorDeclaredSourceObservation,
@@ -117,16 +118,21 @@ export const update = module.update.effect(function* ({ context, input: request 
     });
 
   const observeDestination = (
-    path: string,
+    declaration: VendorSourceDeclaration,
     objectFormat: "sha1" | "sha256"
   ): Effect.Effect<VendorPolicyResult<VendorDestinationObservation>> =>
     Effect.gen(function* () {
       const entriesAttempt = yield* Effect.result(
         context.contentWorkspace.readTree({
           root: request.contentWorkspace.locator,
-          path,
-          objectFormat,
-          maxEntries: MAX_PAYLOAD_ENTRIES_PER_MEMBER,
+          path: declaration.destinationPath,
+          ...(declaration.file === undefined
+            ? { maxEntries: MAX_PAYLOAD_ENTRIES_PER_MEMBER, objectFormat }
+            : {
+                pathKind: "file",
+                maxEntries: 1,
+                objectFormat: declaration.file.commit.length === 64 ? "sha256" : "sha1",
+              }),
           maxBytes: MAX_PAYLOAD_BYTES_PER_MEMBER,
         })
       );
@@ -151,7 +157,7 @@ export const update = module.update.effect(function* ({ context, input: request 
           )
         );
       }
-      return policySuccess(createVendorDestinationObservation(entriesAttempt.success));
+      return policySuccess(createVendorDestinationObservation(entriesAttempt.success, declaration));
     });
 
   const observeWorkspace = Effect.gen(function* () {
@@ -238,10 +244,7 @@ export const update = module.update.effect(function* ({ context, input: request 
             ? null
             : yield* readRecord(lockBinding.id, "lock", decodeVendorLockRecord);
         if (lockRead !== null && !lockRead.ok) return lockRead;
-        const destination = yield* observeDestination(
-          declaration.destinationPath,
-          identity.objectFormat
-        );
+        const destination = yield* observeDestination(declaration, identity.objectFormat);
         if (!destination.ok) return destination;
         sources.push(
           createVendorDeclaredSourceObservation({
@@ -314,11 +317,7 @@ export const update = module.update.effect(function* ({ context, input: request 
       }
       isAncestor = ancestryAttempt.success;
     }
-    const upstream = createVendorUpstreamObservation(
-      validated.value.remote,
-      validated.value.identity,
-      isAncestor
-    );
+    const upstream = createVendorUpstreamObservation(validated.value, isAncestor);
     const assessment = classifyVendorSource(source, upstream);
     if (assessment.issue !== undefined) assessmentIssues.push(assessment.issue);
     if (assessment.candidate !== undefined) {

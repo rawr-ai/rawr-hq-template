@@ -45,6 +45,116 @@ afterEach(async () => {
 });
 
 describe("Git Effect Platform Node versioned-content provider", () => {
+  test("binds one pinned file and independently observes the same path at the selected ref tip", async () => {
+    const root = await createRepository();
+    const sourcePath = "payload/nested/guide.txt";
+    await mkdir(path.dirname(path.join(root, sourcePath)), { recursive: true });
+    const original = Uint8Array.of(0, 0xff, 10);
+    await writeFile(path.join(root, sourcePath), original);
+    await git(root, "add", sourcePath);
+    await git(root, "commit", "-m", "original guide");
+    const fileCommit = gitOutput(root, "rev-parse", "HEAD");
+    await git(root, "branch", "earlier", "HEAD~1");
+    await git(root, "update-index", "--chmod=+x", sourcePath);
+    await git(root, "commit", "-m", "guide mode only");
+    const modeOnlyCommit = gitOutput(root, "rev-parse", "HEAD");
+    await git(root, "branch", "mode-only", modeOnlyCommit);
+    await writeFile(path.join(root, sourcePath), "latest guide\n");
+    await git(root, "add", sourcePath);
+    await git(root, "update-index", "--chmod=+x", sourcePath);
+    await git(root, "update-index", "--add", "--cacheinfo", `160000,${fileCommit},payload/link`);
+    await git(root, "commit", "-m", "latest guide");
+    const refTip = gitOutput(root, "rev-parse", "HEAD");
+
+    await withIsolatedProviderTemp(root, async () => {
+      const resource = makeNodeVersionedContentResource();
+      const input = {
+        repositoryIdentity: root,
+        refName: "refs/heads/main",
+        sourcePath,
+        fileCommit,
+        maxEntries: 1,
+      };
+      const observed = unwrap(await runVersionedContent(resource.observeRemote(input)));
+      const modeOnly = unwrap(
+        await runVersionedContent(
+          resource.observeRemote({ ...input, refName: "refs/heads/mode-only" })
+        )
+      );
+      const pinnedBlob = gitOutput(root, "rev-parse", `${fileCommit}:${sourcePath}`);
+      expect(gitOutput(root, "rev-parse", `${modeOnlyCommit}^`)).toBe(fileCommit);
+      expect(modeOnly).toMatchObject({
+        commit: fileCommit,
+        entries: [{ path: sourcePath, blob: pinnedBlob, mode: "100644" }],
+        refTip: {
+          commit: modeOnlyCommit,
+          tree: gitOutput(root, "rev-parse", `${modeOnlyCommit}^{tree}`),
+          file: { path: sourcePath, blob: pinnedBlob, mode: "100755" },
+        },
+      });
+      expect(observed).toMatchObject({
+        commit: fileCommit,
+        tree: gitOutput(root, "rev-parse", `${fileCommit}^{tree}`),
+        entries: [
+          {
+            path: sourcePath,
+            mode: "100644",
+            blob: pinnedBlob,
+          },
+        ],
+        refTip: {
+          commit: refTip,
+          tree: gitOutput(root, "rev-parse", "HEAD^{tree}"),
+          file: {
+            path: sourcePath,
+            mode: "100755",
+            blob: gitOutput(root, "rev-parse", `HEAD:${sourcePath}`),
+          },
+        },
+      });
+      const materialized = unwrap(
+        await runVersionedContent(resource.materializeRemote({ ...input, maxBytes: 3 }))
+      );
+      expect(materialized.entries[0]?.bytes).toEqual(original);
+
+      for (const nonregular of ["payload", "payload/link"]) {
+        expect(
+          await runVersionedContent(
+            resource.observeRemote({ ...input, fileCommit: refTip, sourcePath: nonregular })
+          )
+        ).toMatchObject({ ok: false, failure: { reason: "UnsupportedEntry" } });
+      }
+      expect(
+        await runVersionedContent(
+          resource.observeRemote({ ...input, refName: "refs/heads/earlier" })
+        )
+      ).toMatchObject({ ok: false });
+    });
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "refuses a pinned Git symlink as a regular file",
+    async () => {
+      const root = await createRepository();
+      await symlink(".gitkeep", path.join(root, "link"));
+      await git(root, "add", "link");
+      await git(root, "commit", "-m", "add a symlink");
+      await withIsolatedProviderTemp(root, async () => {
+        const resource = makeNodeVersionedContentResource();
+        const result = await runVersionedContent(
+          resource.observeRemote({
+            repositoryIdentity: root,
+            refName: "refs/heads/main",
+            sourcePath: "link",
+            fileCommit: gitOutput(root, "rev-parse", "HEAD"),
+            maxEntries: 1,
+          })
+        );
+        expect(result).toMatchObject({ ok: false, failure: { reason: "UnsupportedEntry" } });
+      });
+    }
+  );
+
   test("observes, materializes, and checks ancestry at the exact selected ref", async () => {
     const root = await createRepository();
     await mkdir(path.join(root, "payload", "nested"), { recursive: true });

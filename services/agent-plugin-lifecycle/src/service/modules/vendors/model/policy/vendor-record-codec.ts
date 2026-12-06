@@ -83,6 +83,9 @@ export function encodeVendorSourceDeclaration(value: VendorSourceDeclaration): U
   return canonicalJsonLine({
     curationRevision: value.curationRevision,
     destinationPath: value.destinationPath,
+    ...(value.file === undefined
+      ? {}
+      : { file: { blob: value.file.blob, commit: value.file.commit } }),
     lockPath: value.lockPath,
     policy: value.policy,
     provenancePath: value.provenancePath,
@@ -165,7 +168,10 @@ function decodeRecord<const Schema extends TSchema, ValueType>(
 function freezeDeclaration(
   value: Static<typeof VendorSourceDeclarationSchema>
 ): VendorSourceDeclaration {
-  return Object.freeze({ ...value });
+  return Object.freeze({
+    ...value,
+    ...(value.file === undefined ? {} : { file: Object.freeze({ ...value.file }) }),
+  });
 }
 
 function freezeProvenance(
@@ -193,6 +199,7 @@ function identityValue(value: VendorSourceIdentity): CanonicalJsonValue {
     payloadDigest: value.payloadDigest,
     refName: value.refName,
     repositoryIdentity: value.repositoryIdentity,
+    ...(value.sourceBlob === undefined ? {} : { sourceBlob: value.sourceBlob }),
     sourceCommit: value.sourceCommit,
     sourceTree: value.sourceTree,
   };

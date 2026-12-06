@@ -1,7 +1,11 @@
-import { type Static, Type } from "typebox";
+import { ReadonlyObject, type Static, Type } from "typebox";
 
 import { ContentDigestSchema } from "../../../../model/dto/release-digest";
-import { GitCommitIdSchema, GitTreeIdSchema } from "../../../../model/dto/release-identity";
+import {
+  GitCommitIdSchema,
+  GitObjectIdSchema,
+  GitTreeIdSchema,
+} from "../../../../model/dto/release-identity";
 
 export const VENDOR_SOURCE_PROTOCOL = "rawr-vendor-source@v1" as const;
 export const VENDOR_PROVENANCE_PROTOCOL = "rawr-vendor-provenance@v1" as const;
@@ -66,6 +70,7 @@ export const VendorSourceIdentitySchema = Type.Object(
     refName: QualifiedHeadRefSchema,
     sourceCommit: GitCommitIdSchema,
     sourceTree: GitTreeIdSchema,
+    sourceBlob: Type.Optional(GitObjectIdSchema),
     payloadDigest: ContentDigestSchema,
   },
   { additionalProperties: false }
@@ -92,6 +97,14 @@ export const VendorSourceDeclarationSchema = Type.Object(
     repositoryIdentity: VendorRepositoryLocatorSchema,
     refName: QualifiedHeadRefSchema,
     sourcePath: NormalizedRelativePathSchema,
+    file: Type.Optional(
+      ReadonlyObject(
+        Type.Object(
+          { commit: GitCommitIdSchema, blob: GitObjectIdSchema },
+          { additionalProperties: false }
+        )
+      )
+    ),
     destinationPath: NormalizedRelativePathSchema,
     provenancePath: NormalizedRelativePathSchema,
     lockPath: NormalizedRelativePathSchema,
@@ -124,6 +137,7 @@ export const VendorProvenanceRecordSchema = Type.Object(
       Type.Literal("admitted"),
       Type.Literal("held"),
       Type.Literal("review-required"),
+      Type.Literal("pending-import"),
     ]),
   },
   { additionalProperties: false }

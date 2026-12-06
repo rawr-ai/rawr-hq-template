@@ -68,6 +68,7 @@ export const VendorSourceStatusSchema = ReadonlyObject(
     ]),
     admitted: Type.Union([ReadonlyVendorSourceIdentitySchema, Type.Null()]),
     observed: Type.Union([ReadonlyVendorSourceIdentitySchema, Type.Null()]),
+    target: Type.Optional(ReadonlyVendorSourceIdentitySchema),
     detail: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PUBLIC_ISSUE_DETAIL_LENGTH })),
   }),
   { additionalProperties: false }

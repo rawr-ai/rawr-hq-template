@@ -39,7 +39,7 @@ const RefNameSchema = Refine(
 const SourcePathSchema = Refine(
   Type.String({
     maxLength: MAX_VERSIONED_CONTENT_PATH_LENGTH,
-    description: "Canonical repository-relative source tree path, or empty for the root tree",
+    description: "Canonical repository-relative source path, or empty for the root tree",
   }),
   (value) => isCanonicalRelativePath(value, true),
   () => "Expected a canonical repository-relative path or the empty root path"
@@ -59,6 +59,12 @@ const GitObjectIdSchema = Type.String({
   pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
   description: "Lowercase SHA-1 or SHA-256 Git object identifier",
 });
+const FileCommitSchema = Type.Optional(
+  Type.String({
+    ...GitObjectIdSchema,
+    description: "Exact commit reachable from the selected ref when selecting one regular file",
+  })
+);
 const MaxEntriesSchema = Type.Integer({
   minimum: 1,
   maximum: MAX_VERSIONED_CONTENT_ENTRIES,
@@ -116,23 +122,25 @@ export const MaterializedVersionedContentTreeEntrySchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
-/** Structural schema for a bounded remote-tree observation request. */
+/** Structural schema for bounded remote tree or single-file observation. */
 export const ObserveRemoteInputSchema = ReadonlyObject(
   Type.Object({
     repositoryIdentity: RepositoryIdentitySchema,
     refName: RefNameSchema,
     sourcePath: SourcePathSchema,
+    fileCommit: FileCommitSchema,
     maxEntries: MaxEntriesSchema,
   }),
   { additionalProperties: false }
 );
 
-/** Structural schema for a bounded remote-tree materialization request. */
+/** Structural schema for bounded remote tree or single-file materialization. */
 export const MaterializeRemoteInputSchema = ReadonlyObject(
   Type.Object({
     repositoryIdentity: RepositoryIdentitySchema,
     refName: RefNameSchema,
     sourcePath: SourcePathSchema,
+    fileCommit: FileCommitSchema,
     maxEntries: MaxEntriesSchema,
     maxBytes: MaxBytesSchema,
   }),
@@ -155,8 +163,21 @@ const remoteObservationProperties = {
   refName: RefNameSchema,
   sourcePath: SourcePathSchema,
   commit: GitObjectIdSchema,
-  tree: GitObjectIdSchema,
+  tree: Type.String({
+    ...GitObjectIdSchema,
+    description: "Selected subtree ID, or the commit root tree ID for a single-file selection",
+  }),
   objectFormat: VersionedContentObjectFormatSchema,
+  refTip: Type.Optional(
+    ReadonlyObject(
+      Type.Object({
+        commit: GitObjectIdSchema,
+        tree: GitObjectIdSchema,
+        file: VersionedContentTreeEntrySchema,
+      }),
+      { additionalProperties: false }
+    )
+  ),
 } as const;
 
 /** Structural schema for exact remote Git facts and regular-file entries. */
@@ -303,8 +324,8 @@ export interface VersionedContentResource<R = never> {
   ) => Effect.Effect<RemoteContentTree, VersionedContentFailure, R>;
 
   /**
-   * Materializes the selected tree with the exact bytes named by each reported
-   * blob identifier.
+   * Materializes the selected tree or file with the exact bytes named by each
+   * reported blob identifier.
    */
   readonly materializeRemote: (
     input: MaterializeRemoteInput

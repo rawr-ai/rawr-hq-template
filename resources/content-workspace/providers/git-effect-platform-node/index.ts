@@ -602,6 +602,7 @@ export function makeContentWorkspaceResource(
     input: Readonly<{
       root: string;
       path: string;
+      pathKind?: "file";
       objectFormat: GitObjectFormat;
       maxEntries: number;
       maxBytes: number;
@@ -611,8 +612,26 @@ export function makeContentWorkspaceResource(
     const root = yield* requireCanonicalRoot(fs, input.root, "read-tree");
     const candidate = yield* checked("read-tree", () => {
       validateLimits(input.maxEntries, input.maxBytes, "read-tree");
-      return resolveContained(root, input.path, true, "read-tree");
+      return resolveContained(root, input.path, input.pathKind !== "file", "read-tree");
     });
+    if (input.pathKind === "file") {
+      if (!(yield* workspacePathExists(fs, candidate, "read-tree"))) {
+        return yield* fail("read-tree", "Missing", candidate, "Selected regular file is missing");
+      }
+      const { bytes, mode } = yield* readBoundedRegularFileSnapshot(
+        fs,
+        candidate,
+        input.maxBytes,
+        "read-tree"
+      );
+      return Object.freeze([
+        Object.freeze({
+          path: input.path,
+          mode,
+          blob: gitBlobId(bytes, input.objectFormat),
+        }),
+      ]);
+    }
     return yield* readLocalTree(
       fs,
       candidate,
@@ -694,7 +713,7 @@ export function makeContentWorkspaceResource(
         const candidate = yield* checked("capture", () =>
           resolveContained(root, relative, false, "capture")
         );
-        const present = yield* fs.exists(candidate).pipe(mapPlatform("capture", candidate));
+        const present = yield* workspacePathExists(fs, candidate, "capture");
         if (!present) return Object.freeze({ path: relative, entries: null });
         const captured = yield* captureTree(fs, candidate, "capture", budget);
         return Object.freeze({ path: relative, entries: captured });
@@ -1335,7 +1354,7 @@ function removePathIfPresent(
   budget: CaptureBudget
 ) {
   return Effect.gen(function* () {
-    if (!(yield* fs.exists(candidate).pipe(mapPlatform(operation, candidate)))) return;
+    if (!(yield* workspacePathExists(fs, candidate, operation))) return;
     const entries = yield* captureTree(fs, candidate, operation, budget);
     for (const entry of [...entries].reverse()) {
       const target = entry.path === "" ? candidate : path.join(candidate, ...entry.path.split("/"));
@@ -1360,10 +1379,25 @@ function observePreimage(
     const candidate = yield* checked(operation, () =>
       resolveContained(root, relative, false, operation)
     );
-    const present = yield* fs.exists(candidate).pipe(mapPlatform(operation, candidate));
+    const present = yield* workspacePathExists(fs, candidate, operation);
     if (!present) return Object.freeze({ path: relative, entries: null });
     const entries = yield* captureTree(fs, candidate, operation, budget);
     return Object.freeze({ path: relative, entries });
+  });
+}
+
+function workspacePathExists(
+  fs: FileSystem.FileSystem,
+  candidate: string,
+  operation: "read-tree" | "capture" | "apply" | "restore"
+) {
+  return Effect.gen(function* () {
+    if (yield* fs.exists(candidate).pipe(mapPlatform(operation, candidate))) return true;
+    const target = yield* Effect.result(fs.readLink(candidate));
+    if (target._tag === "Success") {
+      return yield* fail(operation, "Aliased", candidate, "Refusing a dangling symbolic link");
+    }
+    return false;
   });
 }
 
@@ -2098,6 +2132,17 @@ function readBoundedRegularFile(
   maxBytes: number,
   operation: "capture-git-evidence" | "read-file" | "read-tree" | "capture" | "apply" | "restore"
 ) {
+  return readBoundedRegularFileSnapshot(fs, candidate, maxBytes, operation).pipe(
+    Effect.map(({ bytes }) => bytes)
+  );
+}
+
+function readBoundedRegularFileSnapshot(
+  fs: FileSystem.FileSystem,
+  candidate: string,
+  maxBytes: number,
+  operation: "capture-git-evidence" | "read-file" | "read-tree" | "capture" | "apply" | "restore"
+) {
   return Effect.gen(function* () {
     const canonical = yield* fs.realPath(candidate).pipe(mapPlatform(operation, candidate));
     if (canonical !== candidate)
@@ -2114,6 +2159,7 @@ function readBoundedRegularFile(
       before.dev !== after.dev ||
       !Equal.equals(before.ino, after.ino) ||
       before.size !== after.size ||
+      before.mode !== after.mode ||
       bytes.byteLength !== Number(after.size)
     ) {
       return yield* fail(
@@ -2123,7 +2169,8 @@ function readBoundedRegularFile(
         "File identity changed while reading"
       );
     }
-    return bytes;
+    const mode: ContentFileMode = (after.mode & 0o111) === 0 ? "100644" : "100755";
+    return { bytes, mode };
   });
 }
 

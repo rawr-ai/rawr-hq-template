@@ -11,6 +11,51 @@ Vendor management MUST derive its selected sources from versioned per-plugin dec
 - **WHEN** status or update is asked to operate on a source, destination, plugin, or upstream ref absent from canonical declarations
 - **THEN** it rejects before network, temporary materialization, or repository mutation
 
+### Requirement: An explicit file declaration binds one regular Git blob
+
+A `rawr-vendor-source@v1` declaration MAY include `file` with exactly
+`commit` and `blob`, each a full Git object ID. With this field, `sourcePath`
+selects one regular Git file and `destinationPath` selects one regular
+workspace file. Existing declarations without `file` select a skill tree.
+The CLI that evaluates a file declaration MUST support the file form. Earlier
+versions with closed tree-only schemas reject file declarations.
+
+The selected commit MUST be reachable from the declared qualified branch.
+The source path MUST resolve to the exact declared blob in mode `100644` or
+`100755`. File identities in lock and provenance records include
+`sourceBlob` and use the root tree of the corresponding commit as
+`sourceTree`. The file payload digest is the SHA-256 content digest of the
+canonical JSON line `[{"blob":"<blob>","mode":"<mode>","path":"<sourcePath>"}]`.
+The path in this digest is always the upstream path, even when the destination
+has a different name. The existing release input MUST bind the exact canonical
+declaration, provenance, and lock bytes.
+
+File status MUST report the exact reviewed pin as `target` and the actual
+qualified branch tip as `observed`. A successful authoring transaction MUST
+record that observed tip as provenance `observedLatest`. Only an exact
+reviewed pin can select materialized bytes. Branch movement alone does not
+change the admitted payload. If the destination is current and the branch tip
+has different file bytes or mode, status MUST report that difference while
+keeping the `Current` classification. To refresh an admitted file, a reviewer
+updates the pin and its declaration binding while preserving the admitted state. The
+operation MUST verify that the new target is a fast-forward of the admitted
+commit and that the destination still matches the admitted bytes and mode.
+
+#### Scenario: First import creates one governed file
+
+- **WHEN** a tracked file declaration and its bound lock and provenance agree
+  on the exact first pin, the provenance disposition is `pending-import`,
+  and the selected destination is absent
+- **THEN** status reports `UpdateAvailable` with a first-import diagnostic
+- **AND** update verifies and authors the file through the ordinary transaction
+  and records provenance disposition `review-required`
+
+#### Scenario: An occupied or removed destination blocks authoring
+
+- **WHEN** a pending import selects an occupied path, or a previously admitted
+  file is absent, modified, or no longer regular
+- **THEN** update rejects before authoring any workspace change
+
 ### Requirement: Vendor status is read-only and truthful
 Status MUST compare admitted provenance/lock/destination state with the exact declared upstream observation and return one closed classification per source: `Current`, `UpdateAvailable`, `Held`, `Diverged`, `Invalid`, or `Unavailable`. Status MUST NOT author content, provenance, locks, release input, artifacts, acceptance, channels, providers, exports, Oclif state, or temporary persistent state.
 
