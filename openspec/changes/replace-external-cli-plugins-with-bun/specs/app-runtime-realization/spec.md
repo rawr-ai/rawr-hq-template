@@ -19,23 +19,33 @@ For `@habitat-ai/cli`, the root Oclif `COMMANDS` inventory MUST map exactly two
 explicitly admitted sources: (1) selected Habitat commands projected by
 `createOclifSourceBundle(...)` into `sourceBundle.entries` and
 `sourceBundle.COMMANDS`, and (2) the closed app-native command set attached
-through the app-private `attachAppNativeCommand(...)` seam in
-`apps/habitat/src/harness/oclif/source-bundle.ts`. That closed app-native set MUST
-admit only the already-admitted `version:check` command and the seven canonical
-external-extension commands (`plugins`, `plugins:inspect`, `plugins:install`,
-`plugins:link`, `plugins:reset`, `plugins:uninstall`, `plugins:update`, with
-native aliases `plugins:add`, `plugins:remove`, and `plugins:unlink`). Collision
-with any selected Habitat command ID or duplicate app-native ID MUST refuse.
-Public `@habitat-ai/cli/host` MUST NOT export `attachAppNativeCommand` or any
-arbitrary root-command bypass. Exact root inventory validation in the Oclif
-harness MUST still compare every loaded root command ID and exact class identity
-(`===`) against that admitted two-source `COMMANDS` inventory before dispatch.
-Live mounting and admission invocation MUST remain strictly scoped to
-`sourceBundle.entries`; attached app-native commands MUST NOT enter
-`sourceBundle.entries`, MUST NOT parse through Habitat's admission binding, and
-MUST NOT start Habitat or install Habitat managed signal handlers. The curated
-`habitat agent plugins` channel MUST remain selected SDK topic work through
-`@habitat-ai/plugin-agent-plugins` and MUST NOT become an app-native command.
+through the existing app-private `attachAppNativeCommand(...)` seam in
+`apps/habitat/src/harness/oclif/source-bundle.ts` (reused after `#1061` is merged
+on `main`). That closed app-native set admits the `version:check` command shipped
+by `#1061` together with the seven canonical external-extension
+commands (`plugins`, `plugins:inspect`, `plugins:install`, `plugins:link`,
+`plugins:reset`, `plugins:uninstall`, `plugins:update`, with native aliases
+`plugins:add`, `plugins:remove`, and `plugins:unlink`). Map-key collision with
+any selected Habitat command ID or duplicate app-native key MUST refuse at
+`attachAppNativeCommand(...)`; Oclif assigns the runtime class ID during
+explicit discovery. Public `@habitat-ai/cli/host` MUST NOT export
+`attachAppNativeCommand` or any arbitrary root-command bypass.
+
+Stock Oclif `Config.load({ root })` owns native root/core/`user`/`link`
+discovery, alias/hook loading, and direct dispatch without `habitatRuntime` for
+app-native and external-extension commands, while selected Habitat commands still
+refuse without an admission binding. Exact root inventory validation and tamper
+rejection belong to `createOclifHost`: `loadNativeConfig()` MUST still compare
+every loaded root command ID against the exact admitted two-source `COMMANDS`
+keys and verify strict class identity (`(await command.load()) === bundle.COMMANDS[id]`)
+for every loaded root command before dispatch, rejecting missing, extra, or
+class-swapped root commands with zero Habitat SDK startup. Live mounting and
+admission invocation MUST remain strictly scoped to `sourceBundle.entries`;
+attached app-native commands MUST NOT enter `sourceBundle.entries`, MUST NOT
+parse through Habitat's admission binding, and MUST NOT start Habitat or install
+Habitat managed signal handlers. The curated `habitat agent plugins` channel MUST
+remain selected SDK topic work through `@habitat-ai/plugin-agent-plugins` and
+MUST NOT become an app-native command.
 
 The native host MUST defer live Habitat startup until the selected Command's
 single native parse admits input. Native Args/Flags parsers and flag
@@ -100,26 +110,36 @@ command implementations or overlay interiors.
 - **WHEN** the Habitat app selects one or more private CLI topics
 - **THEN** the derived private source bundle contains exactly the selected
   topic-owned commands in `sourceBundle.entries`, live mounting verifies the
-  compiled callbacks against that same selected inventory, and root discovery
-  verifies every loaded root command ID and class identity against the exact
-  disjoint union of selected Habitat commands and the closed app-native command
-  set without scanning or reconstructing membership
+  compiled callbacks against that same selected inventory, and `createOclifHost`
+  verifies every loaded root command ID and strict class identity against the
+  exact disjoint union of selected Habitat commands and the closed app-native
+  command set without scanning or reconstructing membership
 - **AND** command bodies for selected topics remain owned by their topic packages
   while `@habitat-ai/cli` owns only the public host, loader, harness, closed
-  app-native CLI commands (`version:check` and `plugins*`), and native Nx
-  generator mechanics
+  app-native CLI commands (`version:check` after `#1061` lands and `plugins*`),
+  and native Nx generator mechanics
 
-#### Scenario: Closed app-native commands coexist with selected commands without SDK startup
+#### Scenario: Stock Config discovers and dispatches app-native commands without SDK startup
 
-- **WHEN** standard `Config.load({ root })` or the packed `habitat` binary
-  discovers and dispatches an admitted app-native command (`version:check` or one
-  of the seven `plugins` commands and their aliases)
-- **THEN** Oclif discovers and dispatches it with exact root ID and class-identity
-  validation and zero Habitat SDK startup, zero `sourceBundle.entries` membership,
-  and zero provider acquisition
-- **AND** adding an un-admitted root command, swapping a root command class, or
-  attempting to import an arbitrary root-command bypass from `@habitat-ai/cli/host`
-  fails before Oclif dispatch
+- **WHEN** stock `Config.load({ root })` (without `habitatRuntime`) discovers
+  `@habitat-ai/cli` and dispatches an admitted app-native command (`version:check`
+  or one of the seven `plugins` commands and their aliases) or preexisting typed
+  `user`/`link` extension
+- **THEN** Oclif discovers and dispatches it with zero Habitat SDK startup, zero
+  `sourceBundle.entries` membership, and zero provider acquisition
+- **AND** dispatching a selected Habitat command through stock `Config` without
+  an admission binding still refuses
+
+#### Scenario: Habitat host validates exact root inventory and rejects tampering
+
+- **WHEN** `createOclifHost` loads `@habitat-ai/cli` for dispatch
+- **THEN** it verifies exact root command-ID equality and strict `===` class
+  identity for every loaded root command and dispatches admitted app-native
+  commands with zero Habitat SDK startup
+- **AND** an extra or missing root command, a single swapped root command class
+  within the same package root, a map-key collision in `attachAppNativeCommand`,
+  or an attempt to import an arbitrary root-command bypass from
+  `@habitat-ai/cli/host` fails before Oclif dispatch with zero Habitat SDK startup
 
 #### Scenario: Unselected or public topic authority is attempted
 

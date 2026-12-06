@@ -7,7 +7,7 @@ The `habitat plugins` command surface MUST be distributed by
 `apps/habitat/src` and attached to the root Oclif command inventory without
 creating a third Habitat package or adding `@oclif/plugin-plugins`. Oclif
 (`@oclif/core`) MUST remain the native runtime loader for command discovery, argv
-parsing, dispatch, help, `user` and `link` plugin loading, and legacy
+parsing, dispatch, help, `user` and `link` plugin loading, and typed
 `dataDir/package.json` (`oclif.schema: 1`) state reads. Neither boundary may
 provide another extension registry, guarded command delegates, candidate staging,
 a runtime import sandbox, or shared authority with curated agent-plugin lifecycle.
@@ -25,67 +25,149 @@ All package-manager operations for external CLI extensions MUST execute through
 the exact Bun runtime running `bin/run.js` (`process.execPath` verified as Bun).
 Neither real `npm` via `PATH`, nor bundled `npm-cli.js`, nor `@oclif/plugin-plugins`,
 nor `yarn` may be reachable from CLI-owned external lifecycle. Mutating lifecycle
-operations MUST fail closed rather than fall back to an ambient package manager if
-invoked outside a verified Bun runtime. For `plugins:link` (retaining
-`--[no-]install`), automatic dependency installation MUST run exact-runtime
-`bun install --frozen-lockfile --no-save` only when the linked extension root
-already contains a native Bun lockfile (`bun.lock` or `bun.lockb`), preserving the
-linked manifest and lockfile byte-for-byte; foreign (`package-lock.json`,
-`yarn.lock`, `pnpm-lock.yaml`) or absent lockfiles MUST skip automatic dependency
-installation with a warning rather than invoking `npm`/`yarn` or writing a new
-`bun.lock` into the linked repository.
+operations—including `plugins:install`, `plugins:update`, the native `update`
+hook, `plugins:uninstall` for `type: "user"` entries, `plugins:reset`, and
+`plugins:link --install` on a native Bun lockfile—MUST fail closed with a
+`CLIError` and zero package-manager spawns if invoked outside a verified Bun
+runtime (such as a Node host).
+
+For `plugins:link` (retaining `--[no-]install` with default `--install`):
+- When `--install` is active and the linked extension root contains an existing
+  native Bun lockfile (`bun.lock` or `bun.lockb`), the writer MUST run
+  exact-runtime `bun install --frozen-lockfile --no-save` inside that linked root.
+  That install applies the linked project's own manifest, trust, and script policy,
+  MAY execute project-owned lifecycle scripts, preserves package-manager-owned
+  manifest and lockfile bytes, and MUST report any blocked dependency scripts with
+  remediation scoped to that linked root. Habitat MUST NOT write
+  `trustedDependencies` into the linked project's manifest.
+- When `--install` is active and the linked extension root contains only a foreign
+  lockfile (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`) or no lockfile,
+  the writer MUST warn, register the `type: "link"` entry in `dataDir/package.json`,
+  create no `bun.lock` or `bun.lockb`, and perform zero package-manager spawns.
+- When `--no-install` is passed, the writer MUST register the `type: "link"` entry
+  with zero package-manager spawns, no lockfile warning, and no changes to the
+  linked root.
 
 The app-private writer MUST preserve preexisting npm-created `dataDir/package.json`
-state—including `type: "user"`, `type: "link"`, and normalized legacy string
-registrations—and MUST honor Bun's normal install-script trust rules without adding
-an extra Habitat command or auto-approving scripts. It MUST NOT auto-trust a
-requested extension or any transitive dependency. Users record explicit script
-trust directly in the existing Oclif data project (`<dataDir>`) via Bun's native
-action `bun pm trust --cwd=<dataDir> <package-name>...` (or running `bun pm trust`
-inside `<dataDir>`, or editing `trustedDependencies` in `<dataDir>/package.json`).
-When Bun blocks lifecycle scripts during `install`, `update`, `UPDATE_HOOK`, or
-`reset --reinstall`, the writer MUST detect and report the blocked package(s) and
-surface `<dataDir>` plus that explicit Bun trust action.
+typed `type: "user"` and `type: "link"` registrations. Because pinned `@oclif/core`
+cold loading filters typed `oclif.plugins` entries and does not discover bare
+string records, the app-private writer MUST normalize legacy string records in
+`oclif.plugins` to `{ name, tag: "latest", type: "user" }` during an admitted
+writer operation so a subsequent native Oclif process discovers them.
 
-An already-explicit `trustedDependencies` array in `dataDir/package.json` MUST be
-preserved verbatim across `plugins:install`, `plugins:update`, `UPDATE_HOOK`,
-`plugins:uninstall`, and soft `plugins:reset` (without `--hard`).
-`plugins:reset --hard` without `--reinstall` MUST delete `node_modules`,
-`package.json`, `bun.lock`, `bun.lockb`, `yarn.lock`, and `package-lock.json` in
-`dataDir` (clearing `trustedDependencies` along with `package.json`).
-`plugins:reset --hard --reinstall` MUST snapshot the existing explicit
-`trustedDependencies` array from `dataDir/package.json` before deleting those files
-and MUST restore that exact preserved `trustedDependencies` array into the
-recreated `dataDir/package.json` before replaying reinstalls, while keeping any
-untrusted package on Bun's default blocked-script path. External-extension commands
-MUST NOT parse through Habitat's admission binding or start the Habitat SDK runtime.
+Registry updates (`plugins:update` and the native `update` hook) MUST resolve
+newer matching versions for `latest`/dist-tag and semver-range `type: "user"`
+registrations (for example `1.0.0` to `1.1.0`) while preserving exact version pins
+(for example `1.0.0` stays pinned at `1.0.0`).
+
+The app-private writer MUST preserve Bun's native `trustedDependencies` tri-state
+semantics (`absent` vs empty `[]` vs populated array) for both fresh and legacy
+`dataDir/package.json` without adding an extra Habitat command, auto-approving
+scripts, or implicitly initializing or merging `trustedDependencies`:
+- When `trustedDependencies` is absent, Bun's built-in default-trusted list applies
+  only to npm-registry resolutions; non-registry resolutions and unlisted registry
+  packages with lifecycle scripts remain blocked.
+- When `trustedDependencies` is present (including empty `[]` or populated), that
+  explicit array replaces Bun's built-in default-trusted list. Running the first
+  explicit `bun pm trust <package-name>...` inside `<dataDir>` creates
+  `trustedDependencies`, so previously default-trusted registry packages may later
+  require explicit approval.
+- Users explicitly trust scripts that Bun blocks directly in the owning project
+  directory (`bun pm trust <package-name>...` in `<dataDir>` for installed
+  extensions, or in the linked extension root for linked dependencies). When Bun
+  blocks lifecycle scripts, the writer MUST report the blocked package(s) and
+  remediation in the owning directory.
+- Existing `trustedDependencies` tri-state (`absent` vs `[]` vs exact populated
+  array) MUST be preserved verbatim across `plugins:install`, `plugins:link`
+  registration, `plugins:update`, the native `update` hook, `plugins:uninstall`,
+  and soft `plugins:reset` (without `--hard`).
+- `plugins:reset --hard` without `--reinstall` MUST delete `node_modules`,
+  `package.json`, `bun.lock`, `bun.lockb`, `yarn.lock`, and `package-lock.json` in
+  `dataDir`, returning the data project to the absent state on later install.
+- `plugins:reset --hard --reinstall` MUST snapshot the existing
+  `trustedDependencies` tri-state (`absent`, `[]`, or populated copy) before
+  deleting those files, restore that exact tri-state into the recreated
+  `dataDir/package.json` before replaying user reinstalls without auto-trusting
+  anything new, and relink linked extensions with dependency installation disabled
+  (`install: false`) leaving each linked root unchanged.
+
+External-extension commands and the native `update` hook MUST NOT parse through
+Habitat's admission binding or start the Habitat SDK runtime.
 
 #### Scenario: Installed native extension lifecycle is complete
 
 - **WHEN** the installed `@habitat-ai/cli` artifact is exercised with explicit
   disposable `HOME`, XDG data/config/cache, Bun cache, and loopback registry inputs
-  serving distinct `1.0.0` and `1.1.0` extension releases, plus local file and Git
-  extension fixtures and preexisting npm-created `dataDir/package.json` user and
-  linked registrations
+  serving distinct `1.0.0` and `1.1.0` releases (both dist-tag/range and exact-pin
+  controls), qualified local file and loopback `git+http` extension fixtures, and
+  preexisting npm-created `dataDir/package.json` user and linked registrations
 - **THEN** root `habitat plugins` listing plus native `install`, `link`,
-  `inspect`, `update` (and the native `update` hook), `reset`, and `uninstall`
-  routes operate through the app-private Bun lifecycle writer using the exact Bun
-  runtime of `bin/run.js`
-- **AND** installing `1.0.0`, invoking its command, updating to `1.1.0`, invoking
-  the updated command, preserving preexisting legacy installed and linked
-  registrations, resetting, and uninstalling all succeed with commands invokable
-  exactly while present and undiscoverable in a new process after uninstall
-- **AND** an extension or dependency with lifecycle install scripts has its scripts
-  blocked by default with explicit operator reporting naming `<dataDir>` and the
-  explicit Bun trust action (`bun pm trust --cwd=<dataDir> <package-name>...`),
-  executes those scripts only after explicit trust is recorded in
-  `dataDir/package.json` `trustedDependencies`, and retains that explicit
-  `trustedDependencies` list verbatim across `update`, `uninstall`, soft `reset`,
-  and `reset --hard --reinstall` while keeping untrusted packages blocked by default
-  (and clearing `trustedDependencies` only on `reset --hard` without `--reinstall`)
+  `inspect`, `update`, `reset`, and `uninstall` routes operate through the
+  app-private Bun lifecycle writer using the exact Bun runtime of `bin/run.js`
+- **AND** installing `1.0.0` by dist-tag/range, invoking its command, updating to
+  `1.1.0`, invoking `1.1.0`, keeping an exact `1.0.0` pin unchanged on update,
+  preserving preexisting legacy installed and linked registrations, resetting, and
+  uninstalling all succeed with commands invokable exactly while present and
+  undiscoverable in a new process after uninstall
 - **AND** neither real `npm` via `PATH`, nor bundled `npm-cli.js`, nor
   `@oclif/plugin-plugins` is reachable or invoked, and Habitat SDK startup,
   lifecycle services, and provider adapters record zero calls
+
+#### Scenario: Native update hook updates user extensions through Bun
+
+- **WHEN** Oclif invokes the root `update` hook on an installed `@habitat-ai/cli`
+  data directory containing `type: "user"` extensions (dist-tag/range and exact pin)
+  under Bun
+- **THEN** the `update` hook updates eligible user extensions through the exact
+  Bun runtime, preserves exact pins and `trustedDependencies` tri-state, reports
+  any blocked scripts, and triggers zero Habitat SDK startup
+- **AND** invoking the `update` hook or any mutating lifecycle command under a
+  non-Bun (Node) host fails closed with a `CLIError` and zero package-manager
+  spawns
+
+#### Scenario: Bun native trustedDependencies tri-state is preserved across lifecycle routes
+
+- **WHEN** fresh and legacy `dataDir/package.json` states are exercised across
+  `absent`, empty `[]`, and populated `trustedDependencies` using both a
+  built-in-list npm-registry control and unlisted script-bearing fixtures
+- **THEN** when `trustedDependencies` is absent, only the built-in-list
+  npm-registry control runs scripts while unlisted fixtures and non-registry
+  resolutions are blocked and reported with `<dataDir>` remediation
+- **AND** when `trustedDependencies` is present (empty `[]` or populated after
+  explicit `bun pm trust` in `<dataDir>`), the explicit array replaces Bun's
+  built-in list, never initializes or merges implicitly, and is preserved verbatim
+  across `install`, `link` registration, `update`, `update` hook, `uninstall`,
+  soft `reset`, and `reset --hard --reinstall`
+- **AND** `reset --hard --reinstall` keeps previously trusted packages executing
+  scripts while an untrusted sibling remains on the default blocked-script path
+  and every linked root remains unchanged, whereas `reset --hard` without
+  `--reinstall` clears `dataDir/package.json`
+
+#### Scenario: Link command honors native Bun lockfiles and protects foreign roots
+
+- **WHEN** `habitat plugins link` runs with default `--install` against (a) a
+  linked root with `bun.lock`, (b) a linked root with `bun.lockb`, (c) a linked
+  root with a foreign (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`) or
+  missing lockfile, and (d) `--no-install`
+- **THEN** cases (a) and (b) execute exact-runtime
+  `bun install --frozen-lockfile --no-save` under the linked project's own policy,
+  preserve package-manager-owned manifest and lockfile bytes, report any blocked
+  scripts with linked-root remediation, and never write `trustedDependencies` into
+  the linked manifest
+- **AND** case (c) warns, registers the `type: "link"` entry, creates no `bun.lock`
+  or `bun.lockb`, and performs zero package-manager spawns
+- **AND** case (d) registers the `type: "link"` entry with zero package-manager
+  spawns, no lockfile warning, and no changes to the linked root
+
+#### Scenario: Legacy string oclif.plugins entries normalize on an admitted write
+
+- **WHEN** a legacy `dataDir/package.json` contains bare string entries in
+  `oclif.plugins`
+- **THEN** an admitted app-writer operation normalizes those entries to typed
+  `{ name, tag: "latest", type: "user" }` records without dropping existing
+  `trustedDependencies` tri-state
+- **AND** a subsequent native Oclif process discovers the normalized extensions
+  through stock `Config` loading
 
 #### Scenario: Installed extension receipt is closed
 

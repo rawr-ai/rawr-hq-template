@@ -8,8 +8,8 @@ into hoisted consumer `node_modules/.bin`. Packaging a private bundled core plug
 with `ENOENT`.
 
 Habitat needs external CLI extensions to execute package-manager lifecycle operations
-through the exact Bun runtime running `bin/run.js`, honor Bun's normal install-script
-trust rules, and eliminate `@oclif/plugin-plugins` and `npm` reachability without adding a
+through the exact Bun runtime running `bin/run.js`, preserve Bun's native install-script
+trust rules, and remove `@oclif/plugin-plugins` and `npm` reachability without adding a
 third Habitat package, changing Oclif's native loader role, or coupling external
 extensions to Habitat SDK runtime startup.
 
@@ -18,31 +18,33 @@ extensions to Habitat SDK runtime startup.
 - Amend `external-cli-extension-boundary` to admit one app-private native Bun lifecycle
   writer inside `@habitat-ai/cli` (`apps/habitat/src`) for the existing Oclif
   `dataDir/package.json` (`oclif.schema: 1`) while retaining Oclif as the native loader
-  for discovery, argv parsing, dispatch, help, `user`/`link` plugin loading, and legacy
+  for discovery, argv parsing, dispatch, help, `user`/`link` plugin loading, and typed
   state reads.
 - Retain all seven canonical command IDs (`plugins`, `plugins:inspect`, `plugins:install`,
   `plugins:link`, `plugins:reset`, `plugins:uninstall`, `plugins:update`), three aliases
   (`plugins:add`, `plugins:remove`, `plugins:unlink`), existing flags, and the native
   `update` hook, while removing `@oclif/plugin-plugins` and all `npm`/`yarn` reachability
   from CLI-owned external lifecycle.
-- Honor Bun's normal install-script trust rules: do not add an extra Habitat trust
-  command or auto-trust requested extensions or their transitive dependencies, preserve
-  already-explicit `trustedDependencies` in `dataDir/package.json` across `install`,
-  `update`, `uninstall`, soft `reset`, and `reset --hard --reinstall`, and report blocked
-  lifecycle scripts with the explicit Bun trust action in the existing Oclif data project
-  (`bun pm trust --cwd=<dataDir> <package-name>...` or running `bun pm trust` inside
-  `<dataDir>`).
+- Preserve Bun's native `trustedDependencies` tri-state semantics (`absent` vs empty `[]`
+  vs populated) across `install`, `link` registration, `update`, `update` hook,
+  `uninstall`, soft `reset`, and `reset --hard --reinstall` without adding an extra
+  Habitat command, implicitly initializing or merging the list, or auto-approving scripts;
+  report blocked lifecycle scripts with the explicit Bun trust action in the owning project
+  directory (`bun pm trust <package-name>...` in `<dataDir>` or the linked extension root).
+- Narrow `plugins:link` default `--install` to run exact-runtime
+  `bun install --frozen-lockfile --no-save` only when an existing native Bun lockfile
+  (`bun.lock` or `bun.lockb`) is present, skipping with a warning on foreign or missing
+  lockfiles and retaining `--no-install`.
 - Update the vendor supplier wording in `agent-plugin-command-lifecycle` only where needed
   to keep external and curated plugin channels cleanly separated.
-- Amend `app-runtime-realization` narrowly so exact root Oclif command inventory compares
-  every loaded root command ID and class identity across two explicitly admitted sources:
-  selected Habitat commands (`createOclifSourceBundle`) and the closed app-native command
-  set attached via the app-private `attachAppNativeCommand` seam introduced in HAB-14
-  (`1413eebe5f28bb93c52fdcfd4f67c86c90dcef02`), preserving `version:check` alongside the
-  seven external-extension IDs with no arbitrary root command bypass and zero SDK startup.
-- Keep HAB-17 independent of the `0.9.0` release cohort; rebase implementation onto the
-  post-`0.9.0` / HAB-14 baseline so `attachAppNativeCommand` is reused directly rather than
-  introducing a parallel inventory layer.
+- Amend `app-runtime-realization` narrowly to record app-native `version:check` after
+  `#1061` lands alongside the seven external-extension IDs through the existing app-private
+  `attachAppNativeCommand` seam in `apps/habitat/src/harness/oclif/source-bundle.ts`,
+  keeping stock `Config` discovery/dispatch distinct from `createOclifHost` exact root-ID
+  and strict class-identity validation, with zero arbitrary root bypass, zero SDK startup
+  for app-native commands, and selected SDK ownership of the curated channel.
+- Keep HAB-17 independent of the `0.9.0` release cohort; production implementation stays
+  parked until this proposal is approved and `#1061` is merged on `main`.
 
 ## Capabilities
 
@@ -53,17 +55,18 @@ None.
 ### Modified Capabilities
 
 - `external-cli-extension-boundary`: Admit one app-private native Bun lifecycle writer in
-  `@habitat-ai/cli` over the existing Oclif `dataDir` schema with Bun's default trust
-  rules and exact-runtime Bun execution, removing `@oclif/plugin-plugins` and `npm`
-  reachability.
+  `@habitat-ai/cli` over the existing Oclif `dataDir` schema with exact-runtime Bun
+  execution, Bun's native tri-state `trustedDependencies` semantics, native-lockfile link
+  policy, and removal of `@oclif/plugin-plugins` and `npm` reachability.
 - `agent-plugin-command-lifecycle`: Replace the `@oclif/plugin-plugins` vendor wording in
   the channel-separation discovery scenario with `@habitat-ai/cli`'s app-private native
   external-extension surface.
-- `app-runtime-realization`: Narrowly admit the closed app-native command set (`version:check`
-  and the seven `plugins` IDs) alongside selected Habitat commands through app-private
-  `attachAppNativeCommand` while preserving exact root ID/class validation, zero arbitrary
-  root bypass, zero SDK startup for app-native commands, and selected SDK ownership of the
-  curated channel.
+- `app-runtime-realization`: Narrowly admit the closed app-native command set
+  (`version:check` after `#1061` lands plus the seven `plugins` IDs) alongside selected
+  Habitat commands through app-private `attachAppNativeCommand`, keeping stock `Config`
+  discovery/dispatch distinct from `createOclifHost` exact root-ID and strict class
+  validation, zero arbitrary root bypass, zero SDK startup for app-native commands, and
+  selected SDK ownership of the curated channel.
 
 ## Impact
 
@@ -74,8 +77,9 @@ None.
 - `@habitat-ai/cli/host` public exports remain unchanged (`FINALLY_HOOK`, `createOclifHost`,
   `createOclifSourceBundle`, `writeJsonResult`); `attachAppNativeCommand` remains
   app-private and never opens an arbitrary root bypass for downstream apps.
-- No third Habitat package, no new Habitat blueprint kind, no upstream vendor patch/fork,
-  and no new Bun runtime floor beyond the existing `engines.bun: ">=1.3.14"` (verified on
-  Bun `1.3.14`).
+- Implementation depends on `#1061` merged on `main` (post-`0.9.0`). No third Habitat
+  package, no new Habitat blueprint kind, no upstream vendor patch/fork, and no new Bun
+  runtime floor beyond the existing `engines.bun: ">=1.3.14"` (verified on Bun `1.3.14`).
 - Affected tests (`native-oclif-extension-roundtrip.test.ts`, `installed-package.test.ts`,
-  `projection.test.ts`) and CLI docs update when implementation lands after `0.9.0`.
+  `projection.test.ts`) and CLI docs update when implementation lands after approval and
+  `#1061` merges on `main`.
