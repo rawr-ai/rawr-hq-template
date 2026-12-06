@@ -52,7 +52,14 @@ For `plugins:link` (retaining `--[no-]install` with default `--install`):
   linked root.
 
 The app-private writer MUST preserve preexisting npm-created `dataDir/package.json`
-typed `type: "user"` and `type: "link"` registrations. Because pinned `@oclif/core`
+typed `type: "user"` and `type: "link"` registrations and unrelated manifest
+fields. Mutating production install and update operations MUST use `--omit=dev`
+(rather than `--production`, which freezes the lockfile on Bun `1.3.14`); on the
+first normal Bun mutation of a preexisting npm-era `dataDir` containing
+`package-lock.json`, the writer MUST allow Bun to create `bun.lock` while
+retaining the original `package-lock.json` byte-for-byte alongside existing
+`oclif` registrations, `trustedDependencies` tri-state, and unrelated manifest
+fields, without expanding the public CLI API. Because pinned `@oclif/core`
 cold loading filters typed `oclif.plugins` entries and does not discover bare
 string records, the app-private writer MUST normalize legacy string records in
 `oclif.plugins` to `{ name, tag: "latest", type: "user" }` during an admitted
@@ -194,15 +201,18 @@ Habitat's admission binding or start the Habitat SDK runtime.
 - **AND** case (d) registers the `type: "link"` entry with zero package-manager
   spawns, no lockfile warning, and no changes to the linked root
 
-#### Scenario: Legacy string oclif.plugins entries normalize on an admitted write
+#### Scenario: Legacy string oclif.plugins entries and npm-era dataDir survive first Bun mutation
 
-- **WHEN** a legacy `dataDir/package.json` contains bare string entries in
-  `oclif.plugins`
-- **THEN** an admitted app-writer operation normalizes those entries to typed
-  `{ name, tag: "latest", type: "user" }` records without dropping existing
-  `trustedDependencies` tri-state
-- **AND** a subsequent native Oclif process discovers the normalized extensions
-  through stock `Config` loading
+- **WHEN** a preexisting npm-era `dataDir` contains `package-lock.json`,
+  unrelated `package.json` fields, explicit `trustedDependencies` tri-state, and
+  legacy `oclif.plugins` entries (including bare string records) and an admitted
+  mutating Bun operation (`--omit=dev`) runs
+- **THEN** Bun creates `bun.lock`, preserves the original `package-lock.json`
+  byte-for-byte, preserves unrelated manifest fields and `trustedDependencies`
+  tri-state, and normalizes legacy bare string entries to typed
+  `{ name, tag: "latest", type: "user" }` records
+- **AND** a subsequent native Oclif process discovers the preserved and
+  normalized extensions through stock `Config` loading
 
 #### Scenario: Installed extension receipt is closed
 

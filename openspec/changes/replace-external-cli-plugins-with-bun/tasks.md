@@ -1,9 +1,10 @@
 ## 1. Post-0.9.0 Rebase And Root-Inventory Reuse
 
-- [ ] 1.1 Keep production code untouched until this OpenSpec change is approved and
-  `#1061` is merged on `main` (post-`0.9.0`), then rebase onto `main` so implementation
-  reuses `attachAppNativeCommand` in `apps/habitat/src/harness/oclif/source-bundle.ts`
-  directly without shipping a parallel root-inventory layer or touching `0.9.0`.
+- [ ] 1.1 Keep production code untouched until this OpenSpec change is approved,
+  `#1061` is merged on `main` (post-`0.9.0`), and canonical `#1064` is ready, then rebase
+  onto `main` so implementation reuses `attachAppNativeCommand` in
+  `apps/habitat/src/harness/oclif/source-bundle.ts` directly without shipping a parallel
+  root-inventory layer or touching `0.9.0`.
 - [ ] 1.2 Keep `attachAppNativeCommand` app-private (unexported from
   `apps/habitat/src/host.ts`), retaining its map-key collision refusal against selected
   Habitat commands and duplicate native keys (with no invented static `command.id`
@@ -125,10 +126,13 @@
     and proving linked root unchanged
   - Non-Bun (Node) host refusal oracle across mutating commands and `UPDATE_HOOK` with
     zero package-manager spawns
-  - Legacy npm-created `dataDir/package.json` preservation, legacy bare-string
-    `oclif.plugins` normalization on an admitted write followed by discovery in a new
-    native Oclif process, and implementation evidence for first-write interaction with a
-    preexisting legacy `package-lock.json` in `dataDir`
+  - Legacy npm-era `dataDir` end-to-end case (without expanding public API): start from a
+    preexisting npm-created `dataDir` with `package-lock.json`, unrelated manifest fields,
+    explicit `trustedDependencies`, and `oclif.plugins` registrations (including bare
+    string entries); prove the first normal mutating Bun operation (`--omit=dev`, not
+    `--production`) creates `bun.lock`, preserves `package-lock.json` byte-for-byte,
+    retains registrations, trust, and unrelated fields, and normalizes bare string
+    entries for discovery in a new native Oclif process
   - Bun native `trustedDependencies` tri-state qualification (`absent` vs `[]` vs
     populated) on fresh and legacy data projects: built-in-list npm-registry control
     (including via configured registry) with and without an explicit array, plus unlisted

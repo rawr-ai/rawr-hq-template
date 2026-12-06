@@ -136,9 +136,13 @@ state helpers, and the Bun process runner live inside `apps/habitat/src/external
   normalizes legacy string entries in `oclif.plugins` to
   `{ name, tag: "latest", type: "user" }` and deduplicates entries under Oclif's
   `schema: 1` contract so subsequent native Oclif processes discover them normally.
-- Exact first-write interaction with a preexisting legacy `package-lock.json` inside
-  `dataDir` remains an implementation evidence point to qualify directly on Bun `1.3.14`
-  rather than pre-committing ungrounded migration mechanics.
+- On the first normal mutating Bun operation (`--omit=dev`, matching the retired npm
+  wrapper's `--omit dev` path; Bun `1.3.14` `--production` implies `--frozen-lockfile` and
+  fails mutating `bun add`) against a preexisting npm-era `dataDir` containing
+  `package-lock.json`, Bun creates `bun.lock`, preserves the original `package-lock.json`
+  byte-for-byte, and preserves `oclif` registrations, explicit `trustedDependencies`, and
+  unrelated manifest fields. Implementation must include a focused native end-to-end case
+  for this preexisting legacy `dataDir` path without expanding the public API.
 
 #### Bun Native `trustedDependencies` Tri-State Semantics
 
@@ -222,7 +226,8 @@ is an implementation gate for the post-`#1061` phase:
     acceptance), while rejected or unsupported installer forms must refuse with a precise
     `CLIError`, restore prior `dataDir` project state and registrations, and never fall
     back to another package manager. Emits `plugins:preinstall`; runs exact-runtime Bun
-    install (`bun add` with `--production` and registry/force/log flags) in `dataDir`;
+    install (`bun add --omit=dev` with registry/force/log flags; never `--production`,
+    which freezes the lockfile on Bun `1.3.14`) in `dataDir`;
     validates the installed plugin via
     `Config.load({ devPlugins: false, userPlugins: false, name, root })`; writes the
     `type: "user"` registration; reports blocked scripts via `bun pm untrusted` (including
@@ -231,7 +236,7 @@ is an implementation gate for the post-`#1061` phase:
     `plugins:postinstall`; rolls back on failure without corrupting preexisting entries.
   - `plugins:update` (`-h`, `-v`, `strict: true`) and `UPDATE_HOOK`: Updates installed
     `type: "user"` extensions (honoring `aliases` and `jitPlugins`) via exact-runtime Bun
-    in `dataDir`. Staged registry acceptance starts with only `1.0.0` served, installs
+    (`--omit=dev`, never `--production`) in `dataDir`. Staged registry acceptance starts with only `1.0.0` served, installs
     separate cases via a dist-tag (such as `latest`), a semver range (`^1.0.0`), and an
     exact pin (`1.0.0`), then serves `1.1.0` (moving the tag where applicable) before
     running update: dist-tag and `^1.0.0` advance to `1.1.0`, while pinned `1.0.0` stays at
@@ -311,9 +316,11 @@ The following choices are settled for this specification:
   directory inputs remain preserved, and rejected installer forms must fail with a precise
   `CLIError`, restore prior `dataDir` state/registrations, and never fall back to another
   package manager.
-- **Legacy `package-lock.json` first-write evidence in `dataDir`**: Observe and verify
-  exact Bun `1.3.14` behavior on first authorized write to a legacy npm-created `dataDir`
-  containing `package-lock.json` during implementation.
+- **Legacy `package-lock.json` first-write case in `dataDir`**: Include a focused native
+  end-to-end test on a preexisting npm-era `dataDir` containing `package-lock.json`
+  proving the first normal Bun mutation (`--omit=dev`) creates `bun.lock`, preserves
+  `package-lock.json` byte-for-byte, and retains `oclif` registrations, explicit
+  `trustedDependencies`, and unrelated manifest fields without expanding the public API.
 - **Bun lifecycle command execution**: Exact `bun add`, `bun update`, `bun remove`,
   `bun info`, `bun pm untrusted`, and `bun pm trust` behaviors for staged `1.0.0` →
   `1.1.0` registry dist-tags, semver ranges (`^1.0.0`), exact pins (`1.0.0`), built-in-list
