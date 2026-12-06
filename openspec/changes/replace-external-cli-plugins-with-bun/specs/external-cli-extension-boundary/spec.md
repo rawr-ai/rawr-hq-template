@@ -66,15 +66,26 @@ string records, the app-private writer MUST normalize legacy string records in
 writer operation so a subsequent native Oclif process discovers them.
 
 Registry updates (`plugins:update` and the native `update` hook) MUST resolve
-newer matching versions for dist-tag (such as `latest`) and semver-range (such as
-`^1.0.0`) `type: "user"` registrations when a newer release (such as `1.1.0`) is
-published after an initial `1.0.0`-only install, while preserving exact version
-pins (`1.0.0` stays pinned at `1.0.0`). Valid local `file:` / `file://` inputs
-and qualified `git+http` inputs MUST remain supported; rejected or
-unsupported installer forms (including forms observed to fail on pinned Bun
-`1.3.14`, such as `git+file://` and `git://`) MUST fail with a precise `CLIError`,
-restore the prior `dataDir` project state and registrations, and MUST NOT fall
-back to another package manager.
+newer matching versions for dist-tag (`latest`) and semver-range (`^1.0.0`)
+`type: "user"` registrations after `1.1.0` is served and `latest` moves to
+`1.1.0` following an initial `1.0.0`-only install, while preserving exact version
+pins (`1.0.0` stays pinned at `1.0.0`). Usable existing installer forms MUST
+remain supported without silent public narrowing: npm name/tag/range/pin,
+existing bare local paths, valid `file:` / `file://` packages, Bun-supported Git
+forms (`git+https`, `git+http`, and common GitHub `owner/repo` spellings), and
+HTTP(S) remote tarballs. Pinned Bun `1.3.14` failing forms (`git+file://` and
+`git://`) MUST be explicitly rejected with a precise `CLIError`, restore prior
+`dataDir` project state and registrations, and MUST NOT fall back to another
+package manager. Before registering any installed package in `oclif.plugins`, the
+writer MUST assert Oclif `Config.valid === true` (since Oclif can load a plain
+non-Oclif package without throwing while setting `valid: false`), refusing and
+rolling back `dataDir` state and `node_modules` if invalid. For an existing saved
+unsupported source (such as `git+file://` or `git://`), ordinary `plugins:update`
+and the native `update` hook MUST warn and preserve that registration and working
+installation while updating eligible entries; `plugins:reset --hard --reinstall`
+MUST refuse such a saved source with a `CLIError` before deleting any data files
+or invoking Bun, while normal `plugins:reset --hard` (without `--reinstall`) and
+`plugins:uninstall` remain available.
 
 The app-private writer MUST preserve Bun's native `trustedDependencies` tri-state
 semantics (`absent` vs empty `[]` vs populated array) for both fresh and legacy
@@ -122,10 +133,11 @@ Habitat's admission binding or start the Habitat SDK runtime.
 - **WHEN** the installed `@habitat-ai/cli` artifact is exercised with explicit
   disposable `HOME`, XDG data/config/cache, Bun cache, and a staged loopback
   registry that first serves only `1.0.0` (installing separate cases via dist-tag
-  such as `latest`, semver range `^1.0.0`, and exact pin `1.0.0`) and then serves
-  `1.1.0` (moving the tag where applicable) before invoking update, plus valid
-  local file inputs, a loopback `git+http` extension fixture, and preexisting
-  npm-created `dataDir/package.json` user and linked registrations
+  `latest`, semver range `^1.0.0`, and exact pin `1.0.0`) and then serves `1.1.0`
+  and moves `latest` to `1.1.0` before both tag and range updates, plus valid
+  local file and bare local path inputs, representative loopback `git+http` and
+  HTTP tarball fixtures, and preexisting npm-created `dataDir/package.json` user
+  and linked registrations
 - **THEN** root `habitat plugins` listing plus native `install`, `link`,
   `inspect`, `update`, `reset`, and `uninstall` routes operate through the
   app-private Bun lifecycle writer using the exact Bun runtime of `bin/run.js`
@@ -138,15 +150,29 @@ Habitat's admission binding or start the Habitat SDK runtime.
   `@oclif/plugin-plugins` is reachable or invoked, and Habitat SDK startup,
   lifecycle services, and provider adapters record zero calls
 
-#### Scenario: Rejected installer form fails cleanly without fallback
+#### Scenario: Rejected installer form or invalid non-Oclif package rolls back cleanly
 
-- **WHEN** `habitat plugins install` receives a rejected or unsupported installer
-  specifier (such as `git+file://` or `git://`, observed to fail on pinned Bun
-  `1.3.14`)
-- **THEN** installation fails with a precise `CLIError`
+- **WHEN** `habitat plugins install` receives a rejected installer specifier
+  (`git+file://` or `git://`, observed to fail on pinned Bun `1.3.14`) or a real
+  plain package without an `oclif` manifest that Bun installs but Oclif loads
+  with `Config.valid === false`
+- **THEN** installation fails with a precise `CLIError` before registration
 - **AND** the previous `dataDir` project state, `trustedDependencies` tri-state,
-  and preexisting extension registrations are restored unchanged with zero
-  fallback to `npm`, `yarn`, or another package manager
+  preexisting extension registrations, and `node_modules` are restored unchanged
+  with zero fallback to `npm`, `yarn`, or another package manager
+
+#### Scenario: Saved unsupported source is preserved on update and blocks hard reinstall preflight
+
+- **WHEN** an existing `dataDir/package.json` contains a saved `type: "user"`
+  registration with an unsupported source (`git+file://` or `git://`) alongside
+  an eligible extension
+- **THEN** `habitat plugins update` and the native `update` hook warn, preserve
+  that saved registration and working installation untouched, and update eligible
+  entries
+- **AND** `habitat plugins reset --hard --reinstall` refuses with a `CLIError`
+  before deleting any `dataDir` files or invoking Bun, while
+  `habitat plugins reset --hard` (without `--reinstall`) and
+  `habitat plugins uninstall` remain available
 
 #### Scenario: Native update hook updates user extensions through Bun
 

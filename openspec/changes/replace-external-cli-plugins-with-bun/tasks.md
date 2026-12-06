@@ -53,12 +53,11 @@
   - `plugins` (`--core`, `--json`)
   - `plugins:inspect` (`PLUGIN...`, default `.`, `-h`, `-v`, `--json`, `strict: false`)
   - `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
-    `--json`, `strict: false`; registry dist-tag/range/exact-pin specs, valid local
-    `file:`/`file://` inputs, and qualified `git+http` inputs; rejected or
-    unsupported forms—including `git+file://` and `git://` observed to fail on pinned
-    Bun `1.3.14`—fail with a precise `CLIError`, restore prior `dataDir` state and
-    registrations, and never fall back to another package manager; `plugins:preinstall`
-    and `plugins:postinstall` hooks; rollback on failure)
+    `--json`, `strict: false`; npm name/tag/range/pin, existing bare local paths, valid
+    `file:`/`file://` packages, Bun-supported Git forms including `git+https`/`git+http`/
+    GitHub `owner/repo`, and HTTP(S) remote tarballs; explicit `CLIError` rejection and
+    rollback for `git+file://`/`git://` and for real plain non-Oclif packages where
+    `Config.valid === false`; `plugins:preinstall` and `plugins:postinstall` hooks)
   - `plugins:link` (`PATH`, default `.`, `-h`, `--[no-]install`, `-v`, `strict: true`;
     when `--install` is active on an existing `bun.lock` or `bun.lockb`, run exact-runtime
     `bun install --frozen-lockfile --no-save` under the linked project's own policy,
@@ -68,15 +67,17 @@
     cleanly on `--no-install`)
   - `plugins:reset` (`--hard`, `--reinstall`, `strict: true`; `--hard` removes `bun.lock`
     and `bun.lockb` alongside legacy lockfiles, `node_modules`, and `package.json`;
-    `--hard --reinstall` restores `trustedDependencies` tri-state before replaying user
-    installs and relinks linked plugins with `install: false`, leaving linked roots
-    unchanged)
+    `--hard --reinstall` preflights saved sources and refuses before deleting any data
+    files or invoking Bun if any saved entry uses an unsupported source, restores
+    `trustedDependencies` tri-state before replaying user installs, and relinks linked
+    plugins with `install: false`, leaving linked roots unchanged)
   - `plugins:uninstall` (aliases `plugins:unlink`, `plugins:remove`; `PLUGIN...`, `-h`,
     `-v`, `strict: false`; zero Bun spawns for `link` entries; preserves
     `trustedDependencies` tri-state; emits `plugins:postuninstall`)
   - `plugins:update` (`-h`, `-v`, `strict: true`; resolves registry `latest`/dist-tag and
-    semver-range updates while keeping exact version pins unchanged; updates URL/Git
-    registrations; honors `aliases` and `jitPlugins`)
+    semver-range updates while keeping exact version pins unchanged; warns and preserves
+    saved unsupported sources while updating eligible entries; honors `aliases` and
+    `jitPlugins`)
   - `UPDATE_HOOK` wired to `oclif.hooks.update` in `apps/habitat/package.json`
 - [ ] 2.5 Wire all seven external-extension commands alongside `version:check` in
   `apps/habitat/src/oclif.ts` via `attachAppNativeCommand`, export `UPDATE_HOOK`, remove
@@ -106,15 +107,19 @@
     typed `user` and `link` extensions
   - Staged loopback registry `1.0.0` → `1.1.0` qualification: begin serving **only**
     `1.0.0`, install separate cases via dist-tag (`latest`), semver range (`^1.0.0`), and
-    exact pin (`1.0.0`), verify all invoke `1.0.0`, then serve `1.1.0` (and move the tag)
-    before running `plugins:update` and `UPDATE_HOOK`: dist-tag and `^1.0.0` advance to
-    and invoke `1.1.0`, while pinned `1.0.0` stays at `1.0.0`; plus `inspect`, soft
-    `reset`, `reset --hard`, `reset --hard --reinstall`, and `uninstall` (undiscoverable
-    in a fresh process)
-  - Rejected installer-form oracle: invoke `plugins:install` with unsupported/failing
-    forms (`git+file://` and `git://`, observed to fail on pinned Bun `1.3.14`) and prove
-    precise `CLIError`, full restoration of previous `dataDir` project state and
-    registrations, and zero fallback to `npm`/`yarn`
+    exact pin (`1.0.0`), verify all invoke `1.0.0`, then serve `1.1.0` and move `latest`
+    to `1.1.0` before both tag and range updates (`plugins:update` and `UPDATE_HOOK`):
+    dist-tag and `^1.0.0` advance to and invoke `1.1.0`, while pinned `1.0.0` stays at
+    `1.0.0`; plus `inspect`, soft `reset`, `reset --hard`, `reset --hard --reinstall`,
+    and `uninstall` (undiscoverable in a fresh process)
+  - Rejected installer-form, plain non-Oclif package, and saved-unsupported-source
+    oracles: prove `git+file://`/`git://` fail with precise `CLIError`, full `dataDir`
+    restoration, and zero fallback; prove a real plain package without `oclif` (which Bun
+    installs but Oclif loads with `Config.valid === false`) refuses before registration
+    and rolls back `dataDir` state and `node_modules`; prove saved unsupported sources
+    warn and remain preserved during `update`/`UPDATE_HOOK` while eligible entries update,
+    and block `reset --hard --reinstall` before deleting any files or invoking Bun (while
+    normal `reset --hard` and `uninstall` succeed)
   - Separate `plugins:link` normative oracles: (a) native `bun.lock` frozen install
     preserving manager-owned manifest/lockfile bytes and linked-root policy/remediation
     (including the creation/default-list replacement warning when the linked manifest
@@ -144,9 +149,11 @@
     `uninstall`, soft `reset`, and `reset --hard --reinstall` (trusted scripts run while
     an untrusted sibling stays blocked), and clearing on `reset --hard` without
     `--reinstall`
-  - File and Git input qualification: qualify `git+http` using a local loopback
-    `git+http` acceptance fixture for Git install/update and preserve valid local
-    `file:`/`file://` tarball and directory inputs on Bun `1.3.14`
+  - File, Git, and remote tarball input qualification: qualify argv mapping for external
+    secure forms (`git+https`, `https://...tgz`, GitHub `owner/repo`) and actual fetch
+    with representative loopback `git+http` and loopback HTTP tarball fixtures, plus
+    existing bare local paths and valid `file:`/`file://` tarball and directory inputs on
+    Bun `1.3.14`
   - Exact Bun runtime verification (`process.execPath` of `bin/run.js`) plus hard negative
     guards proving neither `PATH` `npm`, nor bundled `npm-cli.js`, nor
     `@oclif/plugin-plugins` is reachable or invoked, and zero Habitat SDK / provider calls
