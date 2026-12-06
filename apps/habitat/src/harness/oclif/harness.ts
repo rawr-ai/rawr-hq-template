@@ -296,6 +296,7 @@ async function discoveryPackage(root: string, target: string): Promise<Interface
   const pjson: Interfaces.PJSON = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   const commands = pjson.oclif?.commands;
   const finalizer = pjson.oclif?.hooks?.finally;
+  const updater = pjson.oclif?.hooks?.update;
   if (
     typeof commands !== "object" ||
     commands === null ||
@@ -310,12 +311,24 @@ async function discoveryPackage(root: string, target: string): Promise<Interface
       "Native Oclif source materialization requires its explicit discovery and finally exports."
     );
   }
+  const rewrittenHooks: Record<string, unknown> = {
+    ...pjson.oclif.hooks,
+    finally: { ...finalizer, target },
+  };
+  if (
+    typeof updater === "object" &&
+    updater !== null &&
+    !Array.isArray(updater) &&
+    updater.identifier === "UPDATE_HOOK"
+  ) {
+    rewrittenHooks.update = { ...updater, target };
+  }
   return {
     ...pjson,
     oclif: {
       ...pjson.oclif,
       commands: { ...commands, target },
-      hooks: { ...pjson.oclif.hooks, finally: { ...finalizer, target } },
+      hooks: rewrittenHooks as NonNullable<Interfaces.PJSON["oclif"]>["hooks"],
     },
   };
 }

@@ -15,8 +15,11 @@
   realizes the selected entrypoint without exposing its private runtime owners.
 - Oclif owns command discovery, argv parsing, dispatch, help, and the generated
   command manifest. Habitat commands and their Oclif binding live in this app.
-- Oclif's native `@oclif/plugin-plugins` owns external extension state and the
-  `habitat plugins ...` lifecycle; Habitat only composes the vendor plugin.
+- The app-private native Bun external-extension writer under `src/external-plugins/`
+  owns `habitat plugins ...` mutations over Oclif's existing `dataDir/package.json`
+  (`oclif.schema: 1`) while Oclif (`@oclif/core`) remains the native loader for discovery,
+  parsing, dispatch, and `user`/`link` extension loading. External-extension commands and
+  `UPDATE_HOOK` never start the Habitat SDK runtime.
 - Nx owns consumer initialization, project inference, target hashing, caching,
   and scheduling. The native Nx projection and generators live in this app.
 - The `@habitat-ai/cli` package is an ordinary Oclif distribution boundary, not a

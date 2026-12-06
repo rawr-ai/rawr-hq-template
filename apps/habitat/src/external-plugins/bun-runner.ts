@@ -1,0 +1,192 @@
+import { spawn } from "node:child_process";
+import type { Interfaces } from "@oclif/core";
+import { Errors, ux } from "@oclif/core";
+
+export type ExternalPluginLogLevel = "notice" | "silent" | "verbose";
+
+export interface BunCommandResult {
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export interface BunExecOptions {
+  readonly cwd: string;
+  readonly logLevel?: ExternalPluginLogLevel;
+  readonly registry?: string;
+}
+
+/** Verify we are running inside Bun and return the exact executing Bun binary path. */
+export function resolveExactBunExecutable(): string {
+  if (typeof process.versions.bun !== "string" || process.versions.bun.length === 0) {
+    throw new Errors.CLIError(
+      "External CLI extension mutations require the Bun runtime executing habitat."
+    );
+  }
+  return process.execPath;
+}
+
+export function determineLogLevel(
+  config: Interfaces.Config,
+  flags: Readonly<{ silent?: boolean; verbose?: boolean }>,
+  defaultLevel: ExternalPluginLogLevel = "notice"
+): ExternalPluginLogLevel {
+  if (flags.silent) return "silent";
+  if (flags.verbose) return "verbose";
+  const envLevel = config.scopedEnvVar("NPM_LOG_LEVEL")?.trim().toLowerCase();
+  if (envLevel === "silent") return "silent";
+  if (envLevel === "verbose" || envLevel === "silly" || envLevel === "info") return "verbose";
+  return defaultLevel;
+}
+
+/** Parse package names listed by `bun pm untrusted` output. */
+export function parseUntrustedPackages(output: string): string[] {
+  const names = new Set<string>();
+  const lines = output.split(/\r?\n/u);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    // Matches lines such as:
+    //   ./node_modules/@scope/pkg @1.0.0
+    //   ./node_modules/pkg @1.0.0
+    //   @scope/pkg@1.0.0
+    //   pkg@1.0.0
+    const nmMatch = /^\.?\/?node_modules\/((?:@[^/\s]+\/)?[^/\s@]+)(?:\s|@|$)/u.exec(line);
+    if (nmMatch?.[1]) {
+      names.add(nmMatch[1]);
+      continue;
+    }
+    const bareMatch = /^((?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*)@\S+/u.exec(line);
+    if (bareMatch?.[1]) {
+      names.add(bareMatch[1]);
+    }
+  }
+  return [...names].sort();
+}
+
+export class BunPackageManager {
+  private readonly config: Interfaces.Config;
+  private readonly logLevel: ExternalPluginLogLevel;
+
+  constructor(options: {
+    readonly config: Interfaces.Config;
+    readonly logLevel?: ExternalPluginLogLevel;
+  }) {
+    this.config = options.config;
+    this.logLevel = options.logLevel ?? "notice";
+  }
+
+  assertAvailable(): string {
+    return resolveExactBunExecutable();
+  }
+
+  async add(
+    specifiers: readonly string[],
+    options: {
+      readonly cwd: string;
+      readonly force?: boolean;
+      readonly noCache?: boolean;
+      readonly logLevel?: ExternalPluginLogLevel;
+    }
+  ): Promise<BunCommandResult> {
+    const args = ["add", "--omit=dev"];
+    if (options.force) args.push("--force");
+    if (options.noCache) args.push("--no-cache");
+    if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
+    this.appendLogFlag(args, options.logLevel ?? this.logLevel);
+    args.push(...specifiers);
+    return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
+  }
+
+  async remove(
+    names: readonly string[],
+    options: { readonly cwd: string; readonly logLevel?: ExternalPluginLogLevel }
+  ): Promise<BunCommandResult> {
+    const args = ["remove"];
+    this.appendLogFlag(args, options.logLevel ?? this.logLevel);
+    args.push(...names);
+    return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
+  }
+
+  async installFrozenNoSave(options: {
+    readonly cwd: string;
+    readonly logLevel?: ExternalPluginLogLevel;
+  }): Promise<BunCommandResult> {
+    const args = ["install", "--frozen-lockfile", "--no-save"];
+    this.appendLogFlag(args, options.logLevel ?? this.logLevel);
+    return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
+  }
+
+  async installOmitDev(options: {
+    readonly cwd: string;
+    readonly frozen?: boolean;
+    readonly logLevel?: ExternalPluginLogLevel;
+  }): Promise<BunCommandResult> {
+    const args = ["install", "--omit=dev"];
+    if (options.frozen) args.push("--frozen-lockfile");
+    if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
+    this.appendLogFlag(args, options.logLevel ?? this.logLevel);
+    return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
+  }
+
+  async info(specifier: string, options: { readonly cwd: string }): Promise<BunCommandResult> {
+    const args = ["info", specifier, "version", "--json", "--no-cache"];
+    if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
+    return this.exec(args, { cwd: options.cwd, logLevel: "silent" });
+  }
+
+  async listUntrusted(cwd: string): Promise<string[]> {
+    const result = await this.exec(["pm", "untrusted"], { cwd, logLevel: "silent" });
+    return parseUntrustedPackages(`${result.stdout}\n${result.stderr}`);
+  }
+
+  private appendLogFlag(args: string[], level: ExternalPluginLogLevel): void {
+    if (level === "silent") args.push("--silent");
+    else if (level === "verbose") args.push("--verbose");
+  }
+
+  private exec(args: readonly string[], options: BunExecOptions): Promise<BunCommandResult> {
+    const bin = resolveExactBunExecutable();
+    const level = options.logLevel ?? this.logLevel;
+    if (level === "verbose") {
+      ux.stderr(`${options.cwd}: ${bin} ${args.join(" ")}`);
+    }
+    return new Promise((resolve, reject) => {
+      const child = spawn(bin, [...args], {
+        cwd: options.cwd,
+        env: { ...process.env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        stdout.push(chunk);
+        if (level === "verbose") process.stderr.write(chunk);
+      });
+      child.stderr.on("data", (chunk: string) => {
+        stderr.push(chunk);
+        if (level === "verbose") process.stderr.write(chunk);
+      });
+      child.on("error", (error) => {
+        reject(new Errors.CLIError(error instanceof Error ? error.message : String(error)));
+      });
+      child.on("close", (code) => {
+        const out = stdout.join("");
+        const err = stderr.join("");
+        if (code === 0) {
+          resolve({ stdout: out, stderr: err });
+          return;
+        }
+        const detail = (err || out).trim();
+        reject(
+          new Errors.CLIError(
+            detail.length > 0
+              ? `Bun exited with code ${code ?? 1}: ${detail}`
+              : `Bun exited with code ${code ?? 1}.`
+          )
+        );
+      });
+    });
+  }
+}

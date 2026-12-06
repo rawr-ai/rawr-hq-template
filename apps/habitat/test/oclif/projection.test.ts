@@ -35,7 +35,7 @@ function loadProjection(binding?: OclifRuntimeBinding): Promise<Config> {
 }
 
 describe("Habitat native Oclif projection", () => {
-  it("retains the selected topic inventory and the app and vendor native commands", async () => {
+  it("retains the selected topic inventory and the closed app-native command set", async () => {
     const config = await loadProjection({
       presentation: false,
       onFinally() {},
@@ -56,10 +56,29 @@ describe("Habitat native Oclif projection", () => {
       "dev:stack:drain",
       "dev:worktree:cleanup",
       "hook",
+      "plugins",
+      "plugins:inspect",
+      "plugins:install",
+      "plugins:link",
+      "plugins:reset",
+      "plugins:uninstall",
+      "plugins:update",
       "resolve",
       "version:check",
     ]);
-    expect(sourceBundle.entries.map(({ ref }) => ref.commandId)).not.toContain("version:check");
+    const selectedIds = sourceBundle.entries.map(({ ref }) => ref.commandId);
+    for (const appNativeId of [
+      "version:check",
+      "plugins",
+      "plugins:inspect",
+      "plugins:install",
+      "plugins:link",
+      "plugins:reset",
+      "plugins:uninstall",
+      "plugins:update",
+    ]) {
+      expect(selectedIds).not.toContain(appNativeId);
+    }
     expect([...config.commandIDs].sort()).toEqual([
       "agent:plugins:check",
       "agent:plugins:package",
@@ -152,10 +171,11 @@ describe("Habitat native Oclif projection", () => {
     }
   });
 
-  it("refuses command execution without a selected admission binding", async () => {
+  it("refuses selected command execution without an admission binding while allowing app-native plugins", async () => {
     const config = await loadProjection();
     await expect(config.runCommand("resolve")).rejects.toThrow(
       "Native Oclif dispatch has no selected Habitat admission binding."
     );
+    await expect(config.runCommand("plugins", ["--json"])).resolves.toEqual(expect.any(Array));
   });
 });

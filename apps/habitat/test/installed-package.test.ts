@@ -2637,6 +2637,32 @@ describe("installed Habitat products", () => {
       expect(await sha256FileSet(installedBlueprintRoot, files), files.join(", ")).toBe(sha256);
     }
 
+    const installedCliPackage = JSON.parse(
+      await readFile(path.join(installedCliRoot, "package.json"), "utf8")
+    ) as {
+      readonly dependencies?: Readonly<Record<string, string>>;
+      readonly oclif?: {
+        readonly hooks?: Readonly<Record<string, unknown>>;
+        readonly plugins?: readonly string[];
+      };
+    };
+    const historicalVendorExternalPlugins =
+      publishedRegistryVersion !== undefined &&
+      installedCliPackage.dependencies?.["@oclif/plugin-plugins"] !== undefined;
+    if (!historicalVendorExternalPlugins) {
+      expect(installedCliPackage.dependencies?.["@oclif/plugin-plugins"]).toBeUndefined();
+      expect(installedCliPackage.oclif?.plugins).toEqual(["@oclif/plugin-help"]);
+      expect(installedCliPackage.oclif?.hooks?.update).toEqual({
+        target: "./dist/oclif.js",
+        identifier: "UPDATE_HOOK",
+      });
+      const consumerBins = await readdir(path.join(consumerRoot, "node_modules/.bin"));
+      expect(consumerBins).not.toContain("npm");
+      expect(consumerBins).not.toContain("npx");
+    } else {
+      expect(installedCliPackage.oclif?.plugins).toContain("@oclif/plugin-plugins");
+    }
+
     const oclifManifest = JSON.parse(
       await readFile(
         path.join(consumerRoot, "node_modules/@habitat-ai/cli/oclif.manifest.json"),
@@ -2698,6 +2724,37 @@ describe("installed Habitat products", () => {
         pluginName: "@habitat-ai/cli",
       }),
       hook: expect.objectContaining({ id: "hook", pluginName: "@habitat-ai/cli" }),
+      ...(historicalVendorExternalPlugins
+        ? {}
+        : {
+            plugins: expect.objectContaining({ id: "plugins", pluginName: "@habitat-ai/cli" }),
+            "plugins:inspect": expect.objectContaining({
+              id: "plugins:inspect",
+              pluginName: "@habitat-ai/cli",
+            }),
+            "plugins:install": expect.objectContaining({
+              id: "plugins:install",
+              aliases: ["plugins:add"],
+              pluginName: "@habitat-ai/cli",
+            }),
+            "plugins:link": expect.objectContaining({
+              id: "plugins:link",
+              pluginName: "@habitat-ai/cli",
+            }),
+            "plugins:reset": expect.objectContaining({
+              id: "plugins:reset",
+              pluginName: "@habitat-ai/cli",
+            }),
+            "plugins:uninstall": expect.objectContaining({
+              id: "plugins:uninstall",
+              aliases: ["plugins:unlink", "plugins:remove"],
+              pluginName: "@habitat-ai/cli",
+            }),
+            "plugins:update": expect.objectContaining({
+              id: "plugins:update",
+              pluginName: "@habitat-ai/cli",
+            }),
+          }),
       resolve: expect.objectContaining({ id: "resolve", pluginName: "@habitat-ai/cli" }),
       "version:check": expect.objectContaining({
         id: "version:check",

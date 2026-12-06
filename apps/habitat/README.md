@@ -78,15 +78,23 @@ root; this does not change the global installation.
 
 ## External Oclif Extensions
 
-The CLI composes Oclif's native extension lifecycle without wrapping or
-reimplementing it:
+The CLI provides external extension management through an app-private Bun-backed
+Oclif surface while retaining Oclif as the native extension loader:
 
 ```sh
 habitat plugins --help
 ```
 
-`@oclif/plugin-plugins` owns listing, installation, linking, inspection,
-updates, reset, uninstallation, aliases, and its native per-user state.
+`habitat plugins`, `plugins:inspect`, `plugins:install` (`plugins:add`),
+`plugins:link`, `plugins:reset`, `plugins:uninstall` (`plugins:remove`,
+`plugins:unlink`), `plugins:update`, and the native `update` hook run through
+the exact Bun executable running `habitat`, preserve Oclif's per-user
+`dataDir/package.json` (`oclif.schema: 1`), and honor Bun's native
+`trustedDependencies` rules without auto-trusting install scripts. When Bun
+blocks lifecycle scripts, run `bun pm trust <package>...` inside the reported
+directory. `plugins:link` auto-installs dependencies via frozen Bun install only
+when a native `bun.lock` or `bun.lockb` exists in the linked directory, and
+retains `--no-install`.
 
 ## Curated Agent Plugins
 
