@@ -38,8 +38,11 @@ For `plugins:link` (retaining `--[no-]install` with default `--install`):
   That install applies the linked project's own manifest, trust, and script policy,
   MAY execute project-owned lifecycle scripts, preserves package-manager-owned
   manifest and lockfile bytes, and MUST report any blocked dependency scripts with
-  remediation scoped to that linked root. Habitat MUST NOT write
-  `trustedDependencies` into the linked project's manifest.
+  remediation scoped to that linked root—and when the linked manifest lacks
+  `trustedDependencies`, MUST warn that `bun pm trust` creates
+  `trustedDependencies` in the linked manifest and replaces Bun's built-in
+  default-trusted list. Habitat MUST NOT write `trustedDependencies` into the
+  linked project's manifest.
 - When `--install` is active and the linked extension root contains only a foreign
   lockfile (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`) or no lockfile,
   the writer MUST warn, register the `type: "link"` entry in `dataDir/package.json`,
@@ -56,27 +59,40 @@ string records, the app-private writer MUST normalize legacy string records in
 writer operation so a subsequent native Oclif process discovers them.
 
 Registry updates (`plugins:update` and the native `update` hook) MUST resolve
-newer matching versions for `latest`/dist-tag and semver-range `type: "user"`
-registrations (for example `1.0.0` to `1.1.0`) while preserving exact version pins
-(for example `1.0.0` stays pinned at `1.0.0`).
+newer matching versions for dist-tag (such as `latest`) and semver-range (such as
+`^1.0.0`) `type: "user"` registrations when a newer release (such as `1.1.0`) is
+published after an initial `1.0.0`-only install, while preserving exact version
+pins (`1.0.0` stays pinned at `1.0.0`). Valid local `file:` / `file://` inputs
+and qualified `git+http` inputs MUST remain supported; rejected or
+unsupported installer forms (including forms observed to fail on pinned Bun
+`1.3.14`, such as `git+file://` and `git://`) MUST fail with a precise `CLIError`,
+restore the prior `dataDir` project state and registrations, and MUST NOT fall
+back to another package manager.
 
 The app-private writer MUST preserve Bun's native `trustedDependencies` tri-state
 semantics (`absent` vs empty `[]` vs populated array) for both fresh and legacy
 `dataDir/package.json` without adding an extra Habitat command, auto-approving
-scripts, or implicitly initializing or merging `trustedDependencies`:
+scripts, or implicitly initializing or merging `trustedDependencies`
+(matching `Lockfile.hasTrustedDependency` in Bun `v1.3.14`
+`src/install/lockfile.zig`):
 - When `trustedDependencies` is absent, Bun's built-in default-trusted list applies
-  only to npm-registry resolutions; non-registry resolutions and unlisted registry
-  packages with lifecycle scripts remain blocked.
+  only to Bun npm-tag resolutions (by package name from an npm registry, including
+  a configured registry); non-registry resolutions and unlisted registry packages
+  with lifecycle scripts remain blocked.
 - When `trustedDependencies` is present (including empty `[]` or populated), that
-  explicit array replaces Bun's built-in default-trusted list. Running the first
-  explicit `bun pm trust <package-name>...` inside `<dataDir>` creates
-  `trustedDependencies`, so previously default-trusted registry packages may later
-  require explicit approval.
+  explicit array replaces Bun's built-in default-trusted list.
 - Users explicitly trust scripts that Bun blocks directly in the owning project
   directory (`bun pm trust <package-name>...` in `<dataDir>` for installed
-  extensions, or in the linked extension root for linked dependencies). When Bun
-  blocks lifecycle scripts, the writer MUST report the blocked package(s) and
-  remediation in the owning directory.
+  extensions, or in the linked extension root for linked dependencies). Whenever
+  Bun blocks lifecycle scripts in either `<dataDir>` or a linked root, the writer
+  MUST report the blocked package(s), the owning directory, and the explicit
+  `bun pm trust <package-name>...` action; when that owning project's
+  `package.json` lacks `trustedDependencies`, the warning MUST also state that
+  `bun pm trust` creates `trustedDependencies` in that owning project's
+  `package.json` and replaces Bun's built-in default-trusted list (so previously
+  default-trusted npm-registry packages may later require explicit approval; an
+  existing empty `[]` or populated `trustedDependencies` field already overrides
+  the default list).
 - Existing `trustedDependencies` tri-state (`absent` vs `[]` vs exact populated
   array) MUST be preserved verbatim across `plugins:install`, `plugins:link`
   registration, `plugins:update`, the native `update` hook, `plugins:uninstall`,
@@ -97,21 +113,33 @@ Habitat's admission binding or start the Habitat SDK runtime.
 #### Scenario: Installed native extension lifecycle is complete
 
 - **WHEN** the installed `@habitat-ai/cli` artifact is exercised with explicit
-  disposable `HOME`, XDG data/config/cache, Bun cache, and loopback registry inputs
-  serving distinct `1.0.0` and `1.1.0` releases (both dist-tag/range and exact-pin
-  controls), qualified local file and loopback `git+http` extension fixtures, and
-  preexisting npm-created `dataDir/package.json` user and linked registrations
+  disposable `HOME`, XDG data/config/cache, Bun cache, and a staged loopback
+  registry that first serves only `1.0.0` (installing separate cases via dist-tag
+  such as `latest`, semver range `^1.0.0`, and exact pin `1.0.0`) and then serves
+  `1.1.0` (moving the tag where applicable) before invoking update, plus valid
+  local file inputs, a loopback `git+http` extension fixture, and preexisting
+  npm-created `dataDir/package.json` user and linked registrations
 - **THEN** root `habitat plugins` listing plus native `install`, `link`,
   `inspect`, `update`, `reset`, and `uninstall` routes operate through the
   app-private Bun lifecycle writer using the exact Bun runtime of `bin/run.js`
-- **AND** installing `1.0.0` by dist-tag/range, invoking its command, updating to
-  `1.1.0`, invoking `1.1.0`, keeping an exact `1.0.0` pin unchanged on update,
-  preserving preexisting legacy installed and linked registrations, resetting, and
-  uninstalling all succeed with commands invokable exactly while present and
+- **AND** the dist-tag and `^1.0.0` installations invoke `1.0.0`, advance to `1.1.0`
+  on update, and invoke `1.1.0`, while the exact `1.0.0` pin stays at `1.0.0` on
+  update; preexisting legacy installed and linked registrations are preserved; and
+  reset and uninstall leave commands invokable exactly while present and
   undiscoverable in a new process after uninstall
 - **AND** neither real `npm` via `PATH`, nor bundled `npm-cli.js`, nor
   `@oclif/plugin-plugins` is reachable or invoked, and Habitat SDK startup,
   lifecycle services, and provider adapters record zero calls
+
+#### Scenario: Rejected installer form fails cleanly without fallback
+
+- **WHEN** `habitat plugins install` receives a rejected or unsupported installer
+  specifier (such as `git+file://` or `git://`, observed to fail on pinned Bun
+  `1.3.14`)
+- **THEN** installation fails with a precise `CLIError`
+- **AND** the previous `dataDir` project state, `trustedDependencies` tri-state,
+  and preexisting extension registrations are restored unchanged with zero
+  fallback to `npm`, `yarn`, or another package manager
 
 #### Scenario: Native update hook updates user extensions through Bun
 
@@ -129,13 +157,18 @@ Habitat's admission binding or start the Habitat SDK runtime.
 
 - **WHEN** fresh and legacy `dataDir/package.json` states are exercised across
   `absent`, empty `[]`, and populated `trustedDependencies` using both a
-  built-in-list npm-registry control and unlisted script-bearing fixtures
+  built-in-list npm-registry control (including via configured registry) and
+  unlisted script-bearing fixtures
 - **THEN** when `trustedDependencies` is absent, only the built-in-list
   npm-registry control runs scripts while unlisted fixtures and non-registry
-  resolutions are blocked and reported with `<dataDir>` remediation
+  resolutions are blocked and reported with `<dataDir>` remediation and the
+  warning that `bun pm trust` creates `trustedDependencies` and replaces Bun's
+  built-in default-trusted list
 - **AND** when `trustedDependencies` is present (empty `[]` or populated after
   explicit `bun pm trust` in `<dataDir>`), the explicit array replaces Bun's
-  built-in list, never initializes or merges implicitly, and is preserved verbatim
+  built-in list, blocked-script warnings still report the blocked package(s) and
+  `<dataDir>` remediation without claiming `bun pm trust` will create a new list,
+  and the field never initializes or merges implicitly and is preserved verbatim
   across `install`, `link` registration, `update`, `update` hook, `uninstall`,
   soft `reset`, and `reset --hard --reinstall`
 - **AND** `reset --hard --reinstall` keeps previously trusted packages executing
@@ -152,8 +185,10 @@ Habitat's admission binding or start the Habitat SDK runtime.
 - **THEN** cases (a) and (b) execute exact-runtime
   `bun install --frozen-lockfile --no-save` under the linked project's own policy,
   preserve package-manager-owned manifest and lockfile bytes, report any blocked
-  scripts with linked-root remediation, and never write `trustedDependencies` into
-  the linked manifest
+  scripts with linked-root remediation (and, when the linked manifest lacks
+  `trustedDependencies`, the warning that `bun pm trust` creates
+  `trustedDependencies` and replaces Bun's built-in default-trusted list), and
+  never write `trustedDependencies` into the linked manifest
 - **AND** case (c) warns, registers the `type: "link"` entry, creates no `bun.lock`
   or `bun.lockb`, and performs zero package-manager spawns
 - **AND** case (d) registers the `type: "link"` entry with zero package-manager

@@ -20,9 +20,8 @@ explicitly admitted sources: (1) selected Habitat commands projected by
 `createOclifSourceBundle(...)` into `sourceBundle.entries` and
 `sourceBundle.COMMANDS`, and (2) the closed app-native command set attached
 through the existing app-private `attachAppNativeCommand(...)` seam in
-`apps/habitat/src/harness/oclif/source-bundle.ts` (reused after `#1061` is merged
-on `main`). That closed app-native set admits the `version:check` command shipped
-by `#1061` together with the seven canonical external-extension
+`apps/habitat/src/harness/oclif/source-bundle.ts`. That closed app-native set
+admits `version:check` together with the seven canonical external-extension
 commands (`plugins`, `plugins:inspect`, `plugins:install`, `plugins:link`,
 `plugins:reset`, `plugins:uninstall`, `plugins:update`, with native aliases
 `plugins:add`, `plugins:remove`, and `plugins:unlink`). Map-key collision with
@@ -116,8 +115,8 @@ command implementations or overlay interiors.
   command set without scanning or reconstructing membership
 - **AND** command bodies for selected topics remain owned by their topic packages
   while `@habitat-ai/cli` owns only the public host, loader, harness, closed
-  app-native CLI commands (`version:check` after `#1061` lands and `plugins*`),
-  and native Nx generator mechanics
+  app-native CLI commands (`version:check` and `plugins*`), and native Nx
+  generator mechanics
 
 #### Scenario: Stock Config discovers and dispatches app-native commands without SDK startup
 
@@ -136,10 +135,18 @@ command implementations or overlay interiors.
 - **THEN** it verifies exact root command-ID equality and strict `===` class
   identity for every loaded root command and dispatches admitted app-native
   commands with zero Habitat SDK startup
-- **AND** an extra or missing root command, a single swapped root command class
-  within the same package root, a map-key collision in `attachAppNativeCommand`,
-  or an attempt to import an arbitrary root-command bypass from
-  `@habitat-ai/cli/host` fails before Oclif dispatch with zero Habitat SDK startup
+- **AND** an extra or missing root command or a single swapped root command class
+  within the same package root fails before Oclif dispatch with zero Habitat SDK
+  startup
+
+#### Scenario: App-private attachment seam enforces key uniqueness and stays unexported
+
+- **WHEN** static module exports of `@habitat-ai/cli/host` and calls to
+  app-private `attachAppNativeCommand` are checked
+- **THEN** `@habitat-ai/cli/host` omits `attachAppNativeCommand` and exposes no
+  arbitrary root-command bypass
+- **AND** passing a map key that collides with a selected Habitat command or an
+  already-attached app-native key throws before a bundle is returned
 
 #### Scenario: Unselected or public topic authority is attempted
 

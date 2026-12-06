@@ -136,27 +136,36 @@ state helpers, and the Bun process runner live inside `apps/habitat/src/external
   normalizes legacy string entries in `oclif.plugins` to
   `{ name, tag: "latest", type: "user" }` and deduplicates entries under Oclif's
   `schema: 1` contract so subsequent native Oclif processes discover them normally.
+- Exact first-write interaction with a preexisting legacy `package-lock.json` inside
+  `dataDir` remains an implementation evidence point to qualify directly on Bun `1.3.14`
+  rather than pre-committing ungrounded migration mechanics.
 
 #### Bun Native `trustedDependencies` Tri-State Semantics
 
-Pinned Bun `1.3.14` (`Lockfile.hasTrustedDependency` in
-`https://github.com/oven-sh/bun/blob/bun-v1.3.14/src/install/lockfile.zig#L1941-L1948`)
-has three distinct manifest states in `package.json`:
+Pinned Bun `1.3.14` (`Lockfile.hasTrustedDependency` in Bun `v1.3.14`
+`src/install/lockfile.zig`,
+`https://github.com/oven-sh/bun/blob/bun-v1.3.14/src/install/lockfile.zig`) has three
+distinct manifest states in `package.json`:
 
 1. **`trustedDependencies` absent**: Bun's built-in default-trusted package list applies
-   **only** to npm-registry resolutions. Non-registry resolutions (file/tarball/Git) and
-   unlisted registry packages do not run lifecycle scripts.
+   only to Bun npm-tag resolutions (packages resolved by package name from an npm
+   registry, including a configured registry such as a custom `--registry` or
+   `HABITAT_NPM_REGISTRY` loopback registry). Non-registry resolutions (file/tarball/Git)
+   and unlisted npm-registry packages do not run lifecycle scripts.
 2. **`trustedDependencies` present and empty (`[]`)**: Replaces Bun's built-in
    default-trusted list with an empty allowlist; no dependency lifecycle scripts run,
    even for packages on Bun's built-in list.
 3. **`trustedDependencies` present and populated (`[...]`)**: Replaces Bun's built-in
    default-trusted list with the explicit array; only listed package names are trusted.
 
-Operator implication to surface clearly: running the first explicit `bun pm trust` inside
-`<dataDir>` creates `trustedDependencies` in `<dataDir>/package.json` with only the newly
-trusted name(s). Because an explicit array replaces Bun's built-in default-trusted list,
-previously default-trusted npm-registry packages may subsequently require explicit
-approval if installed or updated later.
+Operator implication to surface in blocked-script warnings for **both** `<dataDir>` and
+linked-root ownership when the owning manifest lacks `trustedDependencies`: running the
+first explicit `bun pm trust <package-name>...` in an owning project without
+`trustedDependencies` creates `trustedDependencies` in that project's `package.json` with
+only the newly trusted name(s). Because an explicit array replaces Bun's built-in
+default-trusted list, previously default-trusted npm-registry packages may subsequently
+require explicit approval if installed or updated later (an existing empty `[]` or
+populated `trustedDependencies` field already overrides the default list).
 
 Writer invariants across both fresh and legacy npm-created `dataDir/package.json`:
 
@@ -204,36 +213,48 @@ is an implementation gate for the post-`#1061` phase:
   projection; zero Bun subprocesses and zero SDK startup.
 - `plugins:inspect` (`PLUGIN...`, default `.`, `-h`, `-v`, `--json`, `strict: false`):
   Pure Oclif plugin and `node_modules` dependency inspection; zero SDK startup.
-- `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
-  `--json`, `strict: false`): Parses registry specifiers (`pkg`, `@scope/pkg`,
-  `pkg@latest`, `pkg@<tag>`, `pkg@<range>`, `pkg@<exact-version>`), local file paths /
-  `file:` / `file://` tarballs and directories, and Git URLs / shorthands (specific file
-  and Git input forms to be qualified in implementation, preferring loopback `git+http` for
-  Git acceptance); emits `plugins:preinstall`; runs exact-runtime Bun install (`bun add`
-  with `--production` and registry/force/log flags) in `dataDir`; validates the installed
-  plugin via `Config.load({ devPlugins: false, userPlugins: false, name, root })`; writes
-  the `type: "user"` registration; reports blocked scripts via `bun pm untrusted`; emits
-  `plugins:postinstall`; rolls back on failure without corrupting preexisting entries.
-- `plugins:update` (`-h`, `-v`, `strict: true`) and `UPDATE_HOOK`: Updates installed
-  `type: "user"` extensions (honoring `aliases` and `jitPlugins`) via exact-runtime Bun in
-  `dataDir`: resolves `latest`/dist-tag and semver range registrations to newer matching
-  releases (e.g. `1.0.0 -> 1.1.0`), preserves exact version pins (e.g. `1.0.0` remains at
-  `1.0.0`), handles URL/Git user registrations, preserves `trustedDependencies` tri-state,
-  and reports blocked scripts.
-- `plugins:uninstall` (aliases `plugins:unlink`, `plugins:remove`; `PLUGIN...`, `-h`,
-  `-v`, `strict: false`): Runs exact-runtime Bun removal (`bun remove`) in `dataDir` for
-  `type: "user"` entries (zero Bun spawns for `type: "link"`), removes the `oclif.plugins`
-  entry while preserving `trustedDependencies` tri-state, and emits `plugins:postuninstall`.
-- `plugins:link` (`PATH`, default `.`, `-h`, `--[no-]install`, `-v`, `strict: true`):
-  Validates the linked target with `Config.load(resolve(path))`.
-  - When `--install` is active (default `true`):
-    - If `bun.lock` or `bun.lockb` exists in the linked root, runs exact-runtime
-      `bun install --frozen-lockfile --no-save` in that linked root. This applies the
-      linked project's own manifest/trust/script policy, may execute project-owned
-      lifecycle scripts, preserves package-manager-owned manifest and lockfile bytes
-      (not claiming immutability against project-owned scripts), and reports any blocked
-      dependency scripts with remediation in that linked root. Habitat never writes
-      `trustedDependencies` into the linked manifest.
+  - `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
+    `--json`, `strict: false`): Parses registry specifiers (`pkg`, `@scope/pkg`,
+    `pkg@latest`, `pkg@<tag>`, `pkg@<range>`, `pkg@<exact-version>`), valid local file
+    paths / `file:` / `file://` tarballs and directories, and Git URLs / shorthands.
+    Observed pinned Bun `1.3.14` fails on `git+file://` and `git://` forms; `git+http` is
+    the qualified Git input form (exercised with a loopback `git+http` fixture in
+    acceptance), while rejected or unsupported installer forms must refuse with a precise
+    `CLIError`, restore prior `dataDir` project state and registrations, and never fall
+    back to another package manager. Emits `plugins:preinstall`; runs exact-runtime Bun
+    install (`bun add` with `--production` and registry/force/log flags) in `dataDir`;
+    validates the installed plugin via
+    `Config.load({ devPlugins: false, userPlugins: false, name, root })`; writes the
+    `type: "user"` registration; reports blocked scripts via `bun pm untrusted` (including
+    `<dataDir>`, explicit `bun pm trust`, and—when `<dataDir>/package.json` lacks
+    `trustedDependencies`—the creation/default-list replacement warning); emits
+    `plugins:postinstall`; rolls back on failure without corrupting preexisting entries.
+  - `plugins:update` (`-h`, `-v`, `strict: true`) and `UPDATE_HOOK`: Updates installed
+    `type: "user"` extensions (honoring `aliases` and `jitPlugins`) via exact-runtime Bun
+    in `dataDir`. Staged registry acceptance starts with only `1.0.0` served, installs
+    separate cases via a dist-tag (such as `latest`), a semver range (`^1.0.0`), and an
+    exact pin (`1.0.0`), then serves `1.1.0` (moving the tag where applicable) before
+    running update: dist-tag and `^1.0.0` advance to `1.1.0`, while pinned `1.0.0` stays at
+    `1.0.0`. Also handles URL/Git user registrations, preserves `trustedDependencies`
+    tri-state, and reports blocked scripts (including the creation/default-list
+    replacement warning when `<dataDir>/package.json` lacks `trustedDependencies`).
+  - `plugins:uninstall` (aliases `plugins:unlink`, `plugins:remove`; `PLUGIN...`, `-h`,
+    `-v`, `strict: false`): Runs exact-runtime Bun removal (`bun remove`) in `dataDir` for
+    `type: "user"` entries (zero Bun spawns for `type: "link"`), removes the `oclif.plugins`
+    entry while preserving `trustedDependencies` tri-state, and emits `plugins:postuninstall`.
+  - `plugins:link` (`PATH`, default `.`, `-h`, `--[no-]install`, `-v`, `strict: true`):
+    Validates the linked target with `Config.load(resolve(path))`.
+    - When `--install` is active (default `true`):
+      - If `bun.lock` or `bun.lockb` exists in the linked root, runs exact-runtime
+        `bun install --frozen-lockfile --no-save` in that linked root. This applies the
+        linked project's own manifest/trust/script policy, may execute project-owned
+        lifecycle scripts, preserves package-manager-owned manifest and lockfile bytes
+        (not claiming immutability against project-owned scripts), and reports any blocked
+        dependency scripts with remediation in that linked root—and when the linked
+        manifest lacks `trustedDependencies`, warning that `bun pm trust` creates
+        `trustedDependencies` in the linked manifest and replaces Bun's built-in
+        default-trusted list. Habitat never writes `trustedDependencies` into the linked
+        manifest.
     - If only a foreign lockfile (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`) or
       no lockfile exists, skips automatic dependency installation with a warning, performs
       zero package-manager spawns, and creates no `bun.lock`/`bun.lockb`.
@@ -284,14 +305,19 @@ The following choices are settled for this specification:
 
 ## Remaining Qualification Points (Implementation Phase)
 
-- **File and Git input forms**: Implementation acceptance prefers a local loopback
-  `git+http` repository fixture for Git extension install/update proof, and must qualify
-  the exact supported set of local `file:` / `file://` tarball/directory forms and Git URL
-  / shorthand forms on Bun `1.3.14` (documenting any form rejected or unsupported rather
-  than silently falling back).
+- **File and Git input forms**: Observed pinned Bun `1.3.14` fails on `git+file://` and
+  `git://` specifiers. `git+http` is the qualified Git input form (verified in acceptance
+  using a local loopback `git+http` fixture), valid local `file:` / `file://` tarball and
+  directory inputs remain preserved, and rejected installer forms must fail with a precise
+  `CLIError`, restore prior `dataDir` state/registrations, and never fall back to another
+  package manager.
+- **Legacy `package-lock.json` first-write evidence in `dataDir`**: Observe and verify
+  exact Bun `1.3.14` behavior on first authorized write to a legacy npm-created `dataDir`
+  containing `package-lock.json` during implementation.
 - **Bun lifecycle command execution**: Exact `bun add`, `bun update`, `bun remove`,
-  `bun info`, `bun pm untrusted`, and `bun pm trust` behaviors for registry dist-tags,
-  semver ranges, exact pins, built-in-list controls, and unlisted script fixtures are
+  `bun info`, `bun pm untrusted`, and `bun pm trust` behaviors for staged `1.0.0` →
+  `1.1.0` registry dist-tags, semver ranges (`^1.0.0`), exact pins (`1.0.0`), built-in-list
+  npm-resolution controls (including configured registry), and unlisted script fixtures are
   implementation gates to be verified against the real Bun `1.3.14` binary.
 
 ## Risks / Trade-offs

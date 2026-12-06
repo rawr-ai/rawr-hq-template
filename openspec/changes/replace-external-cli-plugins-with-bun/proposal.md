@@ -30,19 +30,23 @@ extensions to Habitat SDK runtime startup.
   `uninstall`, soft `reset`, and `reset --hard --reinstall` without adding an extra
   Habitat command, implicitly initializing or merging the list, or auto-approving scripts;
   report blocked lifecycle scripts with the explicit Bun trust action in the owning project
-  directory (`bun pm trust <package-name>...` in `<dataDir>` or the linked extension root).
+  directory (`bun pm trust <package-name>...` in `<dataDir>` or the linked extension root)
+  and, when the owning manifest lacks `trustedDependencies`, warn that `bun pm trust`
+  creates `trustedDependencies` and replaces Bun's built-in default-trusted list.
 - Narrow `plugins:link` default `--install` to run exact-runtime
   `bun install --frozen-lockfile --no-save` only when an existing native Bun lockfile
   (`bun.lock` or `bun.lockb`) is present, skipping with a warning on foreign or missing
   lockfiles and retaining `--no-install`.
 - Update the vendor supplier wording in `agent-plugin-command-lifecycle` only where needed
   to keep external and curated plugin channels cleanly separated.
-- Amend `app-runtime-realization` narrowly to record app-native `version:check` after
-  `#1061` lands alongside the seven external-extension IDs through the existing app-private
-  `attachAppNativeCommand` seam in `apps/habitat/src/harness/oclif/source-bundle.ts`,
-  keeping stock `Config` discovery/dispatch distinct from `createOclifHost` exact root-ID
-  and strict class-identity validation, with zero arbitrary root bypass, zero SDK startup
-  for app-native commands, and selected SDK ownership of the curated channel.
+- Amend `app-runtime-realization` narrowly to admit the closed app-native command set
+  (`version:check` alongside the seven external-extension IDs) through the existing
+  app-private `attachAppNativeCommand` seam in
+  `apps/habitat/src/harness/oclif/source-bundle.ts` (implementation sequenced after `#1061`
+  merges on `main`), keeping stock `Config` discovery/dispatch distinct from
+  `createOclifHost` exact root-ID and strict class-identity validation, static collision
+  and export-closure controls distinct from runtime tamper rejection, zero SDK startup for
+  app-native commands, and selected SDK ownership of the curated channel.
 - Keep HAB-17 independent of the `0.9.0` release cohort; production implementation stays
   parked until this proposal is approved and `#1061` is merged on `main`.
 

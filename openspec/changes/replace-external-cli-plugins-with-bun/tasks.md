@@ -38,19 +38,26 @@
     `--hard` deletes `dataDir/package.json` and restoring that exact tri-state before
     replaying reinstalls; `reset --hard` without `--reinstall` deletes
     `dataDir/package.json` and returns to `absent`).
-  - Inspect `bun pm untrusted` after mutating installs/updates/reinstalls and report
-    blocked lifecycle scripts with the owning project directory (`<dataDir>` or linked
-    root) and explicit `bun pm trust <package-name>...` action, noting that creating an
-    explicit `trustedDependencies` array replaces Bun's built-in default-trusted list.
+  - Inspect `bun pm untrusted` after mutating installs/updates/reinstalls and native
+    `plugins:link` frozen installs, reporting blocked lifecycle scripts with the owning
+    project directory (`<dataDir>` or linked root) and explicit
+    `bun pm trust <package-name>...` action, and—when that owning manifest lacks
+    `trustedDependencies`—emitting the warning that `bun pm trust` creates
+    `trustedDependencies` in that owning manifest and replaces Bun's built-in
+    default-trusted list (an existing empty or populated field already overrides the
+    default list).
 - [ ] 2.4 Implement all seven canonical native Oclif commands extending `@oclif/core`'s
   `Command` directly (zero Habitat admission binding or SDK startup) plus the native
   `UPDATE_HOOK` (each an implementation gate):
   - `plugins` (`--core`, `--json`)
   - `plugins:inspect` (`PLUGIN...`, default `.`, `-h`, `-v`, `--json`, `strict: false`)
   - `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
-    `--json`, `strict: false`; registry dist-tag/range/exact-pin specs plus qualified
-    local `file:`/`file://` and Git inputs; `plugins:preinstall` and `plugins:postinstall`
-    hooks; rollback on failure)
+    `--json`, `strict: false`; registry dist-tag/range/exact-pin specs, valid local
+    `file:`/`file://` inputs, and qualified `git+http` inputs; rejected or
+    unsupported forms—including `git+file://` and `git://` observed to fail on pinned
+    Bun `1.3.14`—fail with a precise `CLIError`, restore prior `dataDir` state and
+    registrations, and never fall back to another package manager; `plugins:preinstall`
+    and `plugins:postinstall` hooks; rollback on failure)
   - `plugins:link` (`PATH`, default `.`, `-h`, `--[no-]install`, `-v`, `strict: true`;
     when `--install` is active on an existing `bun.lock` or `bun.lockb`, run exact-runtime
     `bun install --frozen-lockfile --no-save` under the linked project's own policy,
@@ -96,35 +103,46 @@
   - Stock `Config.load({ root })` and absolute packed `bin/run.js` discovery/dispatch for
     all seven commands, three aliases, `version:check`, `UPDATE_HOOK`, and preexisting
     typed `user` and `link` extensions
-  - Distinct loopback registry `1.0.0` and `1.1.0` releases: install `1.0.0` via
-    `latest`/dist-tag and semver range -> load/invoke -> `plugins:update` and
-    `UPDATE_HOOK` resolution to `1.1.0` -> invoke `1.1.0`; plus exact-pin control
-    (`pkg@1.0.0` stays at `1.0.0` on update); plus `inspect`, soft `reset`,
-    `reset --hard`, `reset --hard --reinstall`, and `uninstall` (undiscoverable in a fresh
-    process)
+  - Staged loopback registry `1.0.0` → `1.1.0` qualification: begin serving **only**
+    `1.0.0`, install separate cases via dist-tag (`latest`), semver range (`^1.0.0`), and
+    exact pin (`1.0.0`), verify all invoke `1.0.0`, then serve `1.1.0` (and move the tag)
+    before running `plugins:update` and `UPDATE_HOOK`: dist-tag and `^1.0.0` advance to
+    and invoke `1.1.0`, while pinned `1.0.0` stays at `1.0.0`; plus `inspect`, soft
+    `reset`, `reset --hard`, `reset --hard --reinstall`, and `uninstall` (undiscoverable
+    in a fresh process)
+  - Rejected installer-form oracle: invoke `plugins:install` with unsupported/failing
+    forms (`git+file://` and `git://`, observed to fail on pinned Bun `1.3.14`) and prove
+    precise `CLIError`, full restoration of previous `dataDir` project state and
+    registrations, and zero fallback to `npm`/`yarn`
   - Separate `plugins:link` normative oracles: (a) native `bun.lock` frozen install
     preserving manager-owned manifest/lockfile bytes and linked-root policy/remediation
-    without writing trust into linked manifest, (b) native `bun.lockb` frozen install with
-    the same invariants, (c) foreign (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`)
-    and missing lockfile warn + register with zero lock creation and zero manager spawns,
-    (d) `--no-install` leaving linked root untouched with zero spawns, and (e)
-    `reset --hard --reinstall` relinking with `install: false` and proving linked root
-    unchanged
+    (including the creation/default-list replacement warning when the linked manifest
+    lacks `trustedDependencies`) without writing trust into linked manifest, (b) native
+    `bun.lockb` frozen install with the same invariants, (c) foreign (`package-lock.json`,
+    `yarn.lock`, `pnpm-lock.yaml`) and missing lockfile warn + register with zero lock
+    creation and zero manager spawns, (d) `--no-install` leaving linked root untouched
+    with zero spawns, and (e) `reset --hard --reinstall` relinking with `install: false`
+    and proving linked root unchanged
   - Non-Bun (Node) host refusal oracle across mutating commands and `UPDATE_HOOK` with
     zero package-manager spawns
-  - Legacy npm-created `dataDir/package.json` preservation and legacy bare-string
+  - Legacy npm-created `dataDir/package.json` preservation, legacy bare-string
     `oclif.plugins` normalization on an admitted write followed by discovery in a new
-    native Oclif process
+    native Oclif process, and implementation evidence for first-write interaction with a
+    preexisting legacy `package-lock.json` in `dataDir`
   - Bun native `trustedDependencies` tri-state qualification (`absent` vs `[]` vs
-    populated) on fresh and legacy data projects: built-in-list npm-registry control with
-    and without an explicit array, plus unlisted script-bearing fixtures proving default
-    blocked scripts, explicit `bun pm trust` in `<dataDir>`, preservation across
-    `install`, `link` registration, `update`, `UPDATE_HOOK`, `uninstall`, soft `reset`,
-    and `reset --hard --reinstall` (trusted scripts run while an untrusted sibling stays
-    blocked), and clearing on `reset --hard` without `--reinstall`
-  - File and Git input qualification: prefer a local loopback `git+http` fixture for Git
-    install/update, and explicitly qualify supported `file:`/`file://` tarball/directory
-    and Git URL/shorthand forms on Bun `1.3.14`
+    populated) on fresh and legacy data projects: built-in-list npm-registry control
+    (including via configured registry) with and without an explicit array, plus unlisted
+    script-bearing fixtures proving default blocked scripts (with owning-root remediation
+    in both `<dataDir>` and linked roots, and the creation/default-list replacement
+    warning emitted when the owning manifest lacks `trustedDependencies` rather than when
+    an empty or populated field already exists), explicit `bun pm trust` in `<dataDir>`,
+    preservation across `install`, `link` registration, `update`, `UPDATE_HOOK`,
+    `uninstall`, soft `reset`, and `reset --hard --reinstall` (trusted scripts run while
+    an untrusted sibling stays blocked), and clearing on `reset --hard` without
+    `--reinstall`
+  - File and Git input qualification: qualify `git+http` using a local loopback
+    `git+http` acceptance fixture for Git install/update and preserve valid local
+    `file:`/`file://` tarball and directory inputs on Bun `1.3.14`
   - Exact Bun runtime verification (`process.execPath` of `bin/run.js`) plus hard negative
     guards proving neither `PATH` `npm`, nor bundled `npm-cli.js`, nor
     `@oclif/plugin-plugins` is reachable or invoked, and zero Habitat SDK / provider calls
