@@ -469,6 +469,23 @@ if (
     "HABITAT_ACCEPTANCE_REGISTRY_VERSION must equal the SDK and CLI package versions."
   );
 }
+const acceptanceExportDir = process.env.HABITAT_ACCEPTANCE_EXPORT_DIR?.trim();
+const acceptanceExportCommit = process.env.HABITAT_ACCEPTANCE_EXPORT_COMMIT?.trim();
+if (acceptanceExportDir !== undefined) {
+  if (acceptanceExportDir.length === 0) {
+    throw new Error("HABITAT_ACCEPTANCE_EXPORT_DIR must be a non-empty path when set.");
+  }
+  if (publishedRegistryVersion !== undefined) {
+    throw new Error(
+      "HABITAT_ACCEPTANCE_EXPORT_DIR cannot be combined with HABITAT_ACCEPTANCE_REGISTRY_VERSION."
+    );
+  }
+  if (!acceptanceExportCommit || !/^[0-9a-f]{40}$/u.test(acceptanceExportCommit)) {
+    throw new Error(
+      "HABITAT_ACCEPTANCE_EXPORT_COMMIT must be a 40-character lowercase hex SHA when exporting a release handoff."
+    );
+  }
+}
 const products: readonly PublicProduct[] = [
   {
     filename: `habitat-ai-sdk-${sdkVersion}.tgz`,
@@ -529,6 +546,7 @@ beforeAll(async () => {
   if (publishedRegistryVersion === undefined) {
     const registryUrl = await startCandidateRegistry();
     await publishCandidateProducts(registryUrl, packedProducts);
+    await exportAcceptedCandidateHandoff(packedProducts);
   }
   await createConsumer();
   await installConsumer();
@@ -6389,6 +6407,55 @@ async function publishCandidateProducts(
       throw new Error(`Loopback registry tarball bytes diverged for ${product.name}.`);
     }
   }
+}
+
+async function exportAcceptedCandidateHandoff(
+  packedProducts: ReadonlyMap<PublicProduct["name"], PackedCandidateArtifact>
+): Promise<void> {
+  if (acceptanceExportDir === undefined || acceptanceExportCommit === undefined) {
+    return;
+  }
+  await mkdir(acceptanceExportDir, { recursive: true });
+  if ((await readdir(acceptanceExportDir)).length > 0) {
+    throw new Error(`HABITAT_ACCEPTANCE_EXPORT_DIR must be empty: ${acceptanceExportDir}`);
+  }
+  const manifestPackages: Array<{
+    filename: string;
+    integrity: string;
+    name: PublicProduct["name"];
+    sha512Hex: string;
+    size: number;
+    version: string;
+  }> = [];
+  for (const product of products) {
+    const artifact = packedProducts.get(product.name);
+    if (artifact === undefined) {
+      throw new Error(`Missing packed candidate tarball for ${product.name} during export.`);
+    }
+    const diskBytes = await readFile(artifact.path);
+    if (!diskBytes.equals(artifact.bytes)) {
+      throw new Error(`Packed candidate tarball changed on disk before export: ${artifact.path}`);
+    }
+    await writeFile(path.join(acceptanceExportDir, product.filename), artifact.bytes);
+    manifestPackages.push({
+      filename: product.filename,
+      integrity: artifact.integrity,
+      name: product.name,
+      sha512Hex: createHash("sha512").update(artifact.bytes).digest("hex"),
+      size: artifact.bytes.length,
+      version: product.version,
+    });
+  }
+  const manifest = {
+    commit: acceptanceExportCommit,
+    packages: manifestPackages,
+    schemaVersion: 1,
+    version: CANDIDATE_VERSION,
+  };
+  await writeFile(
+    path.join(acceptanceExportDir, "release-manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`
+  );
 }
 
 async function createConsumer(): Promise<void> {
