@@ -52,7 +52,8 @@ One `habitat agent plugins sync` run converges any mix of local and SSH
 provider homes. Name each home with `--target`. An SSH home uses
 `provider=ssh://[user@]host[:port]/absolute/home`. Give each SSH destination
 exactly one `--remote-workspace [user@]host[:port]=/absolute/workspace`, the
-Marketplace checkout on that host.
+Marketplace checkout on that host. Enclose an IPv6 address in brackets in
+the target and in each flag that names its destination.
 
 ```sh
 set -- --channel current-main \
@@ -71,11 +72,13 @@ The dry run reports `selection.selectionPin`. Pass it back with
 habitat agent plugins sync "$@" --selection-pin "${selection_pin:?}"
 ```
 
-- The local run selects `current-main` once. Every SSH location runs its own
-  `habitat agent plugins` command against that pin.
-- Every location completes both preflight rounds before any location is
-  written. Local homes are written first, then SSH locations in order. The
-  first failure stops the run; later locations report `NotAttempted`.
+- The local run pins the reviewed `current-main` selection and revalidates it
+  before writing. Every SSH location runs its own `habitat agent plugins`
+  command against that pin.
+- When any location needs changes, every location completes both preflight
+  rounds before writing begins. Local homes are written first, then SSH
+  locations in order. The first failure stops the run. Later locations report
+  `NotAttempted`.
 - `Uncertain` on an SSH location means its result was not observed. When the
   issue says the remote sync may still be running, confirm it has exited on
   that host, then run `habitat agent plugins status` with the same arguments
@@ -83,13 +86,20 @@ habitat agent plugins sync "$@" --selection-pin "${selection_pin:?}"
 
 Each SSH destination needs:
 
-- key-based SSH that succeeds without a prompt (`BatchMode=yes`; an unknown
-  host key fails, and agent forwarding is off);
+- SSH authentication and host-key trust that allow it to connect without a
+  prompt. OpenSSH applies your configured host-key policy, which can update
+  `known_hosts`. Agent forwarding is off.
 - a POSIX-compatible login shell and a `habitat` that supports
   `--selection-pin` on its non-interactive `PATH`, with the provider CLIs it
-  manages (or an explicit optional `--remote-path` prefix for that host);
+  manages (or an explicit optional `--remote-path` prefix for that host).
 - a Marketplace checkout at the remote workspace with the same repository
   identity and the reviewed `current-main` record.
+
+The dry run makes zero provider mutations. SSH uses a 15-second connection
+timeout, probes the connection after 15 seconds without data from the server,
+and disconnects after three unanswered probes. The remote lifecycle applies
+its own operation limits. If you interrupt the local invocation during apply,
+confirm the remote sync has exited and run status before retrying.
 
 When a host's non-interactive SSH `PATH` omits the released `habitat` bin
 directory, its runtime (for example Bun), or its native provider CLIs, prepend

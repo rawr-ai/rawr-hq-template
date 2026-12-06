@@ -7,7 +7,7 @@ port, the remote content workspace, and an optional bounded ordered list of
 canonical absolute executable search-path directories prepended to the remote
 command's `PATH` (leaving the default remote `PATH` unchanged when omitted).
 The same lifecycle operation on that host MUST serve each SSH location through
-one bounded, non-interactive SSH command constrained by the invocation's
+one non-interactive SSH command constrained by the invocation's
 selection pin. The service MUST accept a remote result only when it reports the
 requested targets, consistent classifications, and the pinned selection.
 Disposable test targets MUST remain local.
@@ -24,9 +24,10 @@ changed MUST stop the run, and every later target MUST report `NotAttempted`.
 
 When an SSH apply started but its exit was not observed, every target applied
 at that location MUST be `Uncertain`, and the issue MUST state that the remote
-sync may still be running. The SSH time limit MUST cover the remote
-invocation, its target reads, and every planned native command at the remote
-provider's own bounds.
+sync may still be running. SSH MUST bound connection setup, use server
+liveness probes, and bound captured output. SSH MUST honor the destination's
+configured OpenSSH host-key policy. The remote lifecycle MUST own operation
+limits for each batch.
 
 A client without the child-process resource MUST serve local targets and MUST
 report SSH targets unavailable without native mutation.

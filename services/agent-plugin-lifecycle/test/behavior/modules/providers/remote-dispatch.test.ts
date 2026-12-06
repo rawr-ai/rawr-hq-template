@@ -9,10 +9,8 @@ import {
   type RemoteSshTargetGroup,
   remoteApplyRequest,
   remoteApplyTargets,
-  remoteApplyTimeoutMs,
   remoteOutputCapture,
   remotePreviewRequest,
-  remoteReadTimeoutMs,
   remoteStatusRequest,
 } from "../../../../src/service/modules/providers/model/policy/remote-ssh";
 import { selectedContentObservation } from "../../../../src/service/modules/providers/model/policy/selected-content";
@@ -51,7 +49,6 @@ function startedFacts(overrides: Partial<RemoteProcessFacts>): RemoteProcessFact
   return {
     capability: true,
     started: true,
-    timedOut: false,
     failure: undefined,
     exitCode: undefined,
     stdout: remoteOutputCapture(1_024),
@@ -61,32 +58,40 @@ function startedFacts(overrides: Partial<RemoteProcessFacts>): RemoteProcessFact
 }
 
 describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
-  it("bounds an apply by its reads plus every planned native command", () => {
+  it("bounds SSH connection setup and liveness without a deadline for the remote operation", () => {
+    const selection = selectedContentObservation(selectedContent());
+    const pin = selection.selectionPin!;
     const preview = plannedPreview(remoteTarget, [
       { kind: "command", condition: "IfMissing", action: "marketplace-add", identity: "rawr" },
-      { kind: "command", condition: "Always", action: "plugin-install", selector: "a@rawr" },
-      { kind: "command", condition: "Always", action: "plugin-install", selector: "b@rawr" },
-      {
-        kind: "retire-omitted",
-        identity: "rawr",
-        observedPluginSelectors: ["old@rawr", "older@rawr"],
-        observedMcpNames: ["stale"],
-      },
-      { kind: "verify-member", selector: "a@rawr" },
     ] as ProviderSyncPreviewTarget["plannedSteps"]);
-    const commandOnly = plannedPreview(remoteTarget, [
-      { kind: "command", condition: "Always", action: "plugin-install", selector: "a@rawr" },
-    ] as ProviderSyncPreviewTarget["plannedSteps"]);
+    for (const request of [
+      remoteStatusRequest(group, selection, pin),
+      remotePreviewRequest(group, selection, pin),
+      remoteApplyRequest(group, [preview], selection, pin)!,
+    ]) {
+      expect(request.args).toEqual(
+        expect.arrayContaining([
+          "BatchMode=yes",
+          "ConnectTimeout=15",
+          "ServerAliveInterval=15",
+          "ServerAliveCountMax=3",
+        ])
+      );
+      expect(request.args.some((arg) => arg.startsWith("StrictHostKeyChecking="))).toBe(false);
+      expect(request).not.toHaveProperty("timeoutMs");
+    }
+  });
 
-    // Six native commands each keep the remote provider's full start and run bound.
-    expect(remoteApplyTimeoutMs([preview]) - remoteApplyTimeoutMs([commandOnly])).toBe(5 * 130_000);
-    expect(remoteApplyTimeoutMs([preview])).toBeGreaterThan(6 * 130_000);
-    expect(remoteReadTimeoutMs(2)).toBeGreaterThan(remoteReadTimeoutMs(1));
-
+  it.each([
+    ["[2001:db8::8]", "2001:db8::8"],
+    ["operator@[2001:db8::8]", "operator@2001:db8::8"],
+  ])("passes the IPv6 endpoint %s to OpenSSH as %s and keeps the binding", (endpoint, host) => {
     const selection = selectedContentObservation(selectedContent());
-    const request = remoteApplyRequest(group, [preview], selection, selection.selectionPin!);
-    expect(request?.timeoutMs).toBe(remoteApplyTimeoutMs([preview]));
-    expect(request?.args).toContain("ConnectTimeout=15");
+    const location = { ...group.location, destination: endpoint, port: 2222 };
+    const ipv6Group = { location, targets: [{ ...remoteTarget, location }] };
+    const request = remotePreviewRequest(ipv6Group, selection, selection.selectionPin!);
+    expect(request.location).toEqual(location);
+    expect(request.args.slice(-5, -1)).toEqual(["-p", "2222", "--", host]);
   });
 
   it("marks a started apply whose exit was not observed as possibly still running", () => {
@@ -100,7 +105,7 @@ describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
       remoteApplyTargets(facts, request, group, [preview], selection, pin)[0]!;
 
     for (const facts of [
-      startedFacts({ timedOut: true }),
+      startedFacts({}),
       startedFacts({ failure: "stream closed" }),
       startedFacts({ exitCode: 255 }),
     ]) {

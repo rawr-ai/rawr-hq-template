@@ -7,7 +7,8 @@
 ## 2. Transport
 
 - [x] Keep SSH dispatch in the status and sync handlers and classification in pure policy.
-- [x] Bound each remote apply by its reads and every planned native command.
+- [x] Bound SSH connection setup and output, and detect a lost connection
+  without setting a deadline for the remote batch.
 - [x] Prove POSIX argument delivery through a real shell and local-only client compatibility.
 
 ## 3. Delivery

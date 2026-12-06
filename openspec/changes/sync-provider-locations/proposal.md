@@ -13,8 +13,8 @@ operator program.
 - Each SSH location runs the same lifecycle operation on that host, pinned to
   the invocation's selection. Every location passes both preflight rounds
   before any location is written.
-- Lost or timed-out remote applies are reported as group-level uncertainty
-  that names a possibly still-running remote sync.
+- If the SSH connection drops during an apply, the result marks the affected
+  targets uncertain and reports that the remote sync may still be running.
 
 ## Capabilities
 

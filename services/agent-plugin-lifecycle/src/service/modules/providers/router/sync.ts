@@ -11,7 +11,7 @@ import {
   NativeProviderPluginFilesSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
-import { Cause, Effect, Result, Stream } from "effect";
+import { Effect, Result, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { Value } from "typebox/value";
 import type { ReleaseRelativePath } from "../../../model/dto/release-identity";
@@ -218,19 +218,17 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
               { concurrency: "unbounded" }
             );
           })
-        ).pipe(Effect.timeout(request.timeoutMs))
+        )
       );
       const failed = Result.isFailure(attempt);
       return Object.freeze({
         capability: true,
         started,
-        timedOut: failed && Cause.isTimeoutError(attempt.failure),
-        failure:
-          failed && !Cause.isTimeoutError(attempt.failure)
-            ? attempt.failure instanceof Error && attempt.failure.message.length > 0
-              ? attempt.failure.message
-              : String(attempt.failure)
-            : undefined,
+        failure: failed
+          ? attempt.failure instanceof Error && attempt.failure.message.length > 0
+            ? attempt.failure.message
+            : String(attempt.failure)
+          : undefined,
         exitCode: failed ? undefined : exitCode,
         stdout,
         stderr,

@@ -8,7 +8,6 @@ import type {
   ProviderSshLocation,
   ProviderStatusResult,
   ProviderStatusTargetResult,
-  ProviderSyncPlannedStep,
   ProviderSyncPreflightTarget,
   ProviderSyncPreviewResult,
   ProviderSyncPreviewTarget,
@@ -29,15 +28,6 @@ import {
 } from "./operation-result";
 import { providerIssue } from "./selected-content";
 
-/** Remote CLI start, current-main selection, and tag check before any target work. */
-const REMOTE_INVOCATION_MS = 60_000;
-/** One target's probe, inventory, and plugin-file reads in one preflight or verification pass. */
-const REMOTE_TARGET_READ_MS = 60_000;
-/**
- * One remote native command: the native provider's own 10-second start bound plus its 2-minute
- * run bound, so the SSH limit never ends a command the remote provider still admits.
- */
-const REMOTE_NATIVE_COMMAND_MS = 130_000;
 /** Byte bound for one remote Habitat CLI JSON result on stdout. */
 export const REMOTE_STDOUT_LIMIT_BYTES = 16 * 1_024 * 1_024;
 /** Byte bound for remote and SSH diagnostics on stderr. */
@@ -164,11 +154,17 @@ export function buildSshCommandArgs(
   location: ProviderSshLocation,
   remoteCommand: string
 ): readonly string[] {
+  // Brackets delimit IPv6 addresses in Habitat's URL-like input, not in an OpenSSH host argument.
+  const destination = location.destination.replace(/\[([0-9A-Fa-f:]+)\]$/u, "$1");
   return Object.freeze([
     "-o",
     "BatchMode=yes",
     "-o",
     "ConnectTimeout=15",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
     "-o",
     "ForwardAgent=no",
     "-o",
@@ -176,16 +172,15 @@ export function buildSshCommandArgs(
     "-T",
     ...(location.port === undefined ? [] : ["-p", String(location.port)]),
     "--",
-    location.destination,
+    destination,
     remoteCommand,
   ]);
 }
 
-/** One bounded SSH invocation a handler dispatches through its ready child-process resource. */
+/** One SSH invocation a handler dispatches through its ready child-process resource. */
 export interface RemoteSshRequest {
   readonly location: ProviderSshLocation;
   readonly args: readonly string[];
-  readonly timeoutMs: number;
 }
 
 /** Byte-bounded capture of one SSH output stream, filled by the dispatching handler. */
@@ -200,7 +195,6 @@ export interface RemoteOutputCapture {
 export interface RemoteProcessFacts {
   readonly capability: boolean;
   readonly started: boolean;
-  readonly timedOut: boolean;
   readonly failure: string | undefined;
   readonly exitCode: number | undefined;
   readonly stdout: RemoteOutputCapture;
@@ -231,45 +225,11 @@ export function unavailableRemoteProcessFacts(): RemoteProcessFacts {
   return Object.freeze({
     capability: false,
     started: false,
-    timedOut: false,
     failure: undefined,
     exitCode: undefined,
     stdout: remoteOutputCapture(0),
     stderr: remoteOutputCapture(0),
   });
-}
-
-/** Bounds one read-only remote CLI call by its fixed start cost and its target reads. */
-export function remoteReadTimeoutMs(targetCount: number): number {
-  return REMOTE_INVOCATION_MS + targetCount * REMOTE_TARGET_READ_MS;
-}
-
-/**
- * Bounds one remote apply by everything the remote sync legitimately runs: its two preflight
- * rounds and final verification per target, plus every native command its final preview planned.
- */
-export function remoteApplyTimeoutMs(plannedTargets: readonly ProviderSyncPreviewTarget[]): number {
-  const nativeCommands = plannedTargets.reduce(
-    (total, target) =>
-      total + target.plannedSteps.reduce((count, step) => count + nativeCommandCount(step), 0),
-    0
-  );
-  return (
-    REMOTE_INVOCATION_MS +
-    plannedTargets.length * 3 * REMOTE_TARGET_READ_MS +
-    nativeCommands * REMOTE_NATIVE_COMMAND_MS
-  );
-}
-
-function nativeCommandCount(step: ProviderSyncPlannedStep): number {
-  switch (step.kind) {
-    case "command":
-      return 1;
-    case "retire-omitted":
-      return step.observedPluginSelectors.length + step.observedMcpNames.length;
-    default:
-      return 0;
-  }
 }
 
 /** Builds the read-only remote status request for one SSH location. */
@@ -287,8 +247,7 @@ export function remoteStatusRequest(
       expectedSelectionPin,
       targets: group.targets,
       executableSearchPath: group.location.executableSearchPath,
-    }),
-    remoteReadTimeoutMs(group.targets.length)
+    })
   );
 }
 
@@ -333,8 +292,7 @@ export function remotePreviewRequest(
       targets: group.targets,
       dryRun: true,
       executableSearchPath: group.location.executableSearchPath,
-    }),
-    remoteReadTimeoutMs(group.targets.length)
+    })
   );
 }
 
@@ -384,8 +342,7 @@ export function remoteApplyRequest(
       expectedSelectionPin,
       targets: planned.map((preview) => preview.target),
       executableSearchPath: group.location.executableSearchPath,
-    }),
-    remoteApplyTimeoutMs(planned)
+    })
   );
 }
 
@@ -456,15 +413,10 @@ function stillRunningNotice(group: RemoteSshTargetGroup): string {
   return `The remote sync on ${group.location.destination} may still be running and was not stopped; confirm it has exited there and run status before retrying.`;
 }
 
-function remoteRequest(
-  location: ProviderSshLocation,
-  remoteCommand: string,
-  timeoutMs: number
-): RemoteSshRequest {
+function remoteRequest(location: ProviderSshLocation, remoteCommand: string): RemoteSshRequest {
   return Object.freeze({
     location,
     args: buildSshCommandArgs(location, remoteCommand),
-    timeoutMs,
   });
 }
 
@@ -541,7 +493,7 @@ type RemoteCliOutcome<T> =
 
 /**
  * Classifies handler-observed SSH facts. `mayStillRun` marks a started remote command whose
- * exit was not observed (time limit, lost stream, or SSH transport exit 255).
+ * exit was not observed (lost stream or SSH transport exit 255).
  */
 function classifyRemoteCli<TResult>(
   facts: RemoteProcessFacts,
@@ -559,11 +511,8 @@ function classifyRemoteCli<TResult>(
   }
   const stdout = decodeUtf8(facts.stdout.chunks);
   const stderr = decodeUtf8(facts.stderr.chunks).trim();
-  const unobservedExit = facts.timedOut || facts.failure !== undefined;
-  if (unobservedExit || facts.exitCode === undefined) {
-    const reason = facts.timedOut
-      ? `SSH command to ${destination} reached its ${Math.round(request.timeoutMs / 1_000)}s limit`
-      : `SSH command to ${destination} failed: ${facts.failure ?? "exit status was not observed"}`;
+  if (facts.failure !== undefined || facts.exitCode === undefined) {
+    const reason = `SSH command to ${destination} failed: ${facts.failure ?? "exit status was not observed"}`;
     return Object.freeze({
       ok: false as const,
       started: facts.started,

@@ -1,7 +1,7 @@
 import type { ChildProcessResource } from "@habitat-ai/resource-child-process";
 import { Effect, Stream } from "effect";
 import type { ChildProcess } from "effect/process";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Client } from "../../../../src/client";
 import type {
   ProviderStatusResult,
@@ -39,6 +39,7 @@ interface RecordedSshSpawn {
 
 type RemoteSpawnResponse = Readonly<{
   exitCode: number;
+  exitDelayMs?: number;
   stdout?: string;
   stderr?: string;
   spawnError?: Error;
@@ -151,7 +152,10 @@ function makeFakeSshChildProcess(
             stdout: stdoutBytes.byteLength === 0 ? Stream.empty : Stream.make(stdoutBytes),
             stderr: stderrBytes.byteLength === 0 ? Stream.empty : Stream.make(stderrBytes),
             all: Stream.empty,
-            exitCode: Effect.succeed(response.exitCode),
+            exitCode:
+              response.exitDelayMs === undefined
+                ? Effect.succeed(response.exitCode)
+                : Effect.succeed(response.exitCode).pipe(Effect.delay(response.exitDelayMs)),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             unref: () => {},
@@ -232,6 +236,43 @@ async function executeRemoteClientCli(
 }
 
 describe("multi-location SSH sync, selection pinning, and group admission (HAB-12)", () => {
+  it("waits for a live SSH preview beyond the former two-minute batch deadline", async () => {
+    const content = selectedContent();
+    const target = { provider: "codex", home: "/Users/remote/.codex" } as const;
+    const remoteSession = fakeNativeSession({ target, content, marketplace: "absent" });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
+    const { childProcess, calls } = makeFakeSshChildProcess(async (call) => ({
+      ...(await executeRemoteClientCli(remote.client, call.remoteArgv)),
+      exitDelayMs: 121_000,
+    }));
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([]), {
+      childProcess,
+    });
+
+    vi.useFakeTimers();
+    try {
+      const preview = client.providers.sync(
+        {
+          ...channelRequest,
+          dryRun: true,
+          targets: [
+            {
+              ...target,
+              location: { kind: "ssh", destination: "slow-host", contentWorkspace: "/srv/rawr-hq" },
+            },
+          ],
+        },
+        testInvocation
+      );
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect((await preview).classification).toBe("Planned");
+      expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+      expect(remoteSession.mutationCalls()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("previews and converges the same home path across local and multiple SSH hosts with one pinned selection", async () => {
     const content = selectedContent();
     const sharedHome = "/Users/dev/.codex";
@@ -978,6 +1019,10 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=15",
+      "-o",
+      "ServerAliveInterval=15",
+      "-o",
+      "ServerAliveCountMax=3",
       "-o",
       "ForwardAgent=no",
       "-o",
