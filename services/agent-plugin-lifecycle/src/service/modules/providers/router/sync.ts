@@ -1212,7 +1212,22 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
             Effect.gen(function* () {
               const request = remotePreviewRequest(group, selection, expectedPin);
               const facts = yield* dispatchRemote(request);
-              const previews = remotePreviewTargets(facts, request, group, selection, expectedPin);
+              const observed = remotePreviewTargets(facts, request, group, selection, expectedPin);
+              // SSH preflight always requests a dry run. The outer request owns fact visibility.
+              const previews = dryRun
+                ? observed
+                : Object.freeze(
+                    observed.map((preview) =>
+                      Object.freeze({
+                        ...preview,
+                        facts: Object.freeze(
+                          preview.facts.filter(
+                            (fact) => fact.kind !== "codex-local-catalog-sources-missing"
+                          )
+                        ),
+                      })
+                    )
+                  );
               return Object.freeze({ group, previews });
             }),
           { concurrency: 1 }

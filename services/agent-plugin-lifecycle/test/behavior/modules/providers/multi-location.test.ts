@@ -236,6 +236,59 @@ async function executeRemoteClientCli(
 }
 
 describe("multi-location SSH sync, selection pinning, and group admission (HAB-12)", () => {
+  it.each([
+    { marketplace: "exact", classification: "Converged" },
+    { marketplace: "unrelated", classification: "Blocked" },
+  ] as const)("keeps missing Codex catalog sources in dry runs only when the SSH group is $classification", async ({
+    marketplace,
+    classification,
+  }) => {
+    const content = selectedContent();
+    const target = { provider: "codex", home: "/Users/remote/.codex" } as const;
+    const remoteSession = fakeNativeSession({
+      target,
+      content,
+      marketplace,
+      installed: ["cognition"],
+    });
+    const sources = { selectors: ["missing@imported"], additionalCount: 0 };
+    remoteSession.setCodexRuntimeInventory({ codexMissingLocalCatalogSources: sources });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
+    const { childProcess, calls } = makeFakeSshChildProcess((call) =>
+      executeRemoteClientCli(remote.client, call.remoteArgv)
+    );
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([]), {
+      childProcess,
+    });
+    const request: ProviderSyncRequest = {
+      ...channelRequest,
+      targets: [
+        {
+          ...target,
+          location: { kind: "ssh", destination: "remote-a", contentWorkspace: "/srv/rawr-hq" },
+        },
+      ],
+    };
+
+    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+    const applied = await client.providers.sync(request, testInvocation);
+
+    expect(preview.classification).toBe(classification);
+    expect(applied.classification).toBe(classification);
+    const previewFacts = preview.targets[0]!.facts;
+    expect(previewFacts).toContainEqual(
+      expect.objectContaining({ kind: "codex-local-catalog-sources-missing", sources })
+    );
+    const sharedFacts = previewFacts.filter(
+      (fact) => fact.kind !== "codex-local-catalog-sources-missing"
+    );
+    expect(sharedFacts.length).toBeGreaterThan(0);
+    expect(applied.targets[0]?.facts).toEqual(sharedFacts);
+    expect(applied.targets[0]?.issues).toEqual(preview.targets[0]?.issues);
+    expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+    expect(remoteSession.mutationCalls()).toEqual([]);
+  });
+
   it("waits for a live SSH preview beyond the former two-minute batch deadline", async () => {
     const content = selectedContent();
     const target = { provider: "codex", home: "/Users/remote/.codex" } as const;
