@@ -512,8 +512,129 @@ describe("provider public schema boundary", () => {
       )
     ).rejects.toMatchObject({
       code: "BAD_REQUEST",
-      message: "Targets on the same SSH location must declare the same remote content workspace",
+      message:
+        "Targets on the same SSH location must declare the same remote content workspace and executable search path",
     });
+    expect(resourceCalls).toEqual([]);
+  });
+
+  it("validates bounded canonical executableSearchPath and rejects contradictory per-endpoint bindings", async () => {
+    const validPath = Array.from({ length: 16 }, (_, index) => `/opt/bin-${index}`);
+    expect(
+      Value.Check(ProviderTargetsSchema, [
+        {
+          provider: "codex",
+          home: "/Users/dev/.codex",
+          location: {
+            kind: "ssh",
+            destination: "host-a",
+            contentWorkspace: "/srv/rawr-hq",
+            executableSearchPath: validPath,
+          },
+        },
+      ])
+    ).toBe(true);
+
+    for (const invalidPath of [
+      [],
+      Array.from({ length: 17 }, (_, index) => `/opt/bin-${index}`),
+      [""],
+      ["/"],
+      ["relative/bin"],
+      ["/opt/bin/"],
+      ["/opt/a:b/bin"],
+      ["/opt/bin\n/bad"],
+    ]) {
+      expect(
+        Value.Check(ProviderTargetsSchema, [
+          {
+            provider: "codex",
+            home: "/Users/dev/.codex",
+            location: {
+              kind: "ssh",
+              destination: "host-a",
+              contentWorkspace: "/srv/rawr-hq",
+              executableSearchPath: invalidPath,
+            },
+          },
+        ])
+      ).toBe(false);
+    }
+
+    const content = selectedContent();
+    const { client, resourceCalls } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([])
+    );
+
+    await expect(
+      client.providers.status(
+        {
+          ...channelRequest,
+          targets: [
+            {
+              provider: "codex",
+              home: "/Users/dev/.codex",
+              location: {
+                kind: "ssh",
+                destination: "host-a",
+                contentWorkspace: "/srv/rawr-hq",
+                executableSearchPath: ["/opt/released/../bin"],
+              },
+            },
+          ],
+        },
+        testInvocation
+      )
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Expected a canonical non-root absolute path",
+    });
+
+    for (const mismatch of [
+      [
+        ["/abs/released/bin", "/abs/runtime/bin"],
+        ["/abs/runtime/bin", "/abs/released/bin"],
+      ],
+      [["/abs/released/bin"], undefined],
+    ] as const) {
+      const [firstPath, secondPath] = mismatch;
+      await expect(
+        client.providers.sync(
+          {
+            ...channelRequest,
+            targets: [
+              {
+                provider: "codex",
+                home: "/Users/dev/.codex",
+                location: {
+                  kind: "ssh",
+                  destination: "host-a",
+                  contentWorkspace: "/srv/rawr-hq",
+                  executableSearchPath: firstPath,
+                },
+              },
+              {
+                provider: "claude",
+                home: "/Users/dev/.claude",
+                location: {
+                  kind: "ssh",
+                  destination: "host-a",
+                  contentWorkspace: "/srv/rawr-hq",
+                  ...(secondPath === undefined ? {} : { executableSearchPath: secondPath }),
+                },
+              },
+            ],
+          },
+          testInvocation
+        )
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message:
+          "Targets on the same SSH location must declare the same remote content workspace and executable search path",
+      });
+    }
+
     expect(resourceCalls).toEqual([]);
   });
 });

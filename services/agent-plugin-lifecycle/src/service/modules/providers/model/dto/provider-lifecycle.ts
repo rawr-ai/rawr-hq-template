@@ -18,7 +18,11 @@ import {
   RepositoryIdentitySchema,
 } from "../../../../model/dto/release-identity";
 import { MAX_RELEASE_MEMBERS } from "../../../../model/dto/release-input";
-import { BoundedReadonlyArray, EmptyReadonlyArray } from "../../../../model/dto/structural";
+import {
+  BoundedReadonlyArray,
+  EmptyReadonlyArray,
+  NonEmptyReadonlyArray,
+} from "../../../../model/dto/structural";
 import {
   HostMcpServerNameSchema,
   HostMcpServerUrlSchema,
@@ -55,12 +59,29 @@ export const ProviderSshDestinationSchema = Type.String({
   description: "SSH destination hostname, config alias, or user@host without credentials.",
 });
 
+export const MAX_SSH_EXECUTABLE_SEARCH_PATH_ENTRIES = 16;
+
+/** Publishes the structural wire shape of one explicit remote executable search-path directory. */
+export const ProviderSshExecutableSearchPathEntrySchema = Type.String({
+  minLength: 2,
+  maxLength: 16_384,
+  pattern: "^/(?!.*[:\\\\])(?!.*[\\u0000-\\u001f\\u007f])[^/](?:.*[^/])?$",
+  description:
+    "Projectable non-root absolute POSIX executable search-path directory without colons; policy owns canonical admission.",
+});
+
+export const ProviderSshExecutableSearchPathSchema = NonEmptyReadonlyArray(
+  ProviderSshExecutableSearchPathEntrySchema,
+  { maxItems: MAX_SSH_EXECUTABLE_SEARCH_PATH_ENTRIES }
+);
+
 export const ProviderSshLocationSchema = ReadonlyObject(
   Type.Object({
     kind: Type.Literal("ssh"),
     destination: ProviderSshDestinationSchema,
     port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65_535 })),
     contentWorkspace: ProviderHomeSchema,
+    executableSearchPath: Type.Optional(ProviderSshExecutableSearchPathSchema),
   }),
   { additionalProperties: false }
 );

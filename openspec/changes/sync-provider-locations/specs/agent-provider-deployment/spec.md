@@ -3,12 +3,14 @@
 ### Requirement: Status and sync converge explicit SSH locations under one selection
 
 A status or sync target MAY name an SSH location: a destination, an optional
-port, and the remote content workspace. The same lifecycle operation on that
-host MUST serve each SSH location through one bounded, non-interactive SSH
-command constrained by the invocation's selection pin. The service MUST accept
-a remote result only when it reports the requested targets, consistent
-classifications, and the pinned selection. Disposable test targets MUST remain
-local.
+port, the remote content workspace, and an optional bounded ordered list of
+canonical absolute executable search-path directories prepended to the remote
+command's `PATH` (leaving the default remote `PATH` unchanged when omitted).
+The same lifecycle operation on that host MUST serve each SSH location through
+one bounded, non-interactive SSH command constrained by the invocation's
+selection pin. The service MUST accept a remote result only when it reports the
+requested targets, consistent classifications, and the pinned selection.
+Disposable test targets MUST remain local.
 
 The selection pin MUST bind the release-set digest, marketplace identity,
 repository URL, tag revision, and sparse paths. When a caller supplies a pin

@@ -132,6 +132,7 @@ export function buildRemoteCliCommand(input: {
   readonly expectedSelectionPin: ProviderSelectionPin;
   readonly targets: readonly ProviderTarget[];
   readonly dryRun?: boolean;
+  readonly executableSearchPath?: readonly string[];
 }): string {
   const argv: string[] = [
     "habitat",
@@ -150,7 +151,12 @@ export function buildRemoteCliCommand(input: {
     ...(input.dryRun === true ? ["--dry-run"] : []),
     ...input.targets.flatMap((target) => ["--target", `${target.provider}=${target.home}`]),
   ];
-  return argv.map(quotePosixShellArg).join(" ");
+  const command = argv.map(quotePosixShellArg).join(" ");
+  if (input.executableSearchPath === undefined || input.executableSearchPath.length === 0) {
+    return command;
+  }
+  const prefix = quotePosixShellArg(input.executableSearchPath.join(":"));
+  return `(PATH=${prefix}"\${PATH:+:\$PATH}"; export PATH; exec ${command})`;
 }
 
 /** Builds non-interactive, credential-isolation SSH arguments without local shell interpolation. */
@@ -280,6 +286,7 @@ export function remoteStatusRequest(
       repositoryIdentity: selection.repositoryIdentity,
       expectedSelectionPin,
       targets: group.targets,
+      executableSearchPath: group.location.executableSearchPath,
     }),
     remoteReadTimeoutMs(group.targets.length)
   );
@@ -325,6 +332,7 @@ export function remotePreviewRequest(
       expectedSelectionPin,
       targets: group.targets,
       dryRun: true,
+      executableSearchPath: group.location.executableSearchPath,
     }),
     remoteReadTimeoutMs(group.targets.length)
   );
@@ -375,6 +383,7 @@ export function remoteApplyRequest(
       repositoryIdentity: selection.repositoryIdentity,
       expectedSelectionPin,
       targets: planned.map((preview) => preview.target),
+      executableSearchPath: group.location.executableSearchPath,
     }),
     remoteApplyTimeoutMs(planned)
   );
@@ -767,7 +776,7 @@ function uncertainRemoteApplyTargets(
 }
 
 function sshLocationKey(location: ProviderSshLocation): string {
-  return `${location.destination}\u0000${location.port ?? ""}\u0000${location.contentWorkspace}`;
+  return `${location.destination}\u0000${location.port ?? ""}\u0000${location.contentWorkspace}\u0000${location.executableSearchPath?.join("\u0000") ?? ""}`;
 }
 
 function quotePosixShellArg(value: string): string {

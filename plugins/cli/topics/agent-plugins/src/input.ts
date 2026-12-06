@@ -1,5 +1,5 @@
 import type { Client } from "@habitat-ai/agent-plugin-lifecycle-service/client";
-import type { ParsedChannelTarget, ParsedRemoteWorkspace } from "./flags.js";
+import type { ParsedChannelTarget, ParsedRemotePath, ParsedRemoteWorkspace } from "./flags.js";
 
 type CleanWorkspace = Parameters<Client["releases"]["check"]>[0]["contentWorkspace"];
 type StagedWorkspace = Extract<
@@ -66,10 +66,11 @@ function sshEndpointKey(endpoint: Readonly<{ destination: string; port?: number 
     : `${endpoint.destination}:${endpoint.port}`;
 }
 
-/** Binds parsed local and SSH CLI targets to explicit remote content workspaces without I/O. */
+/** Binds parsed local and SSH CLI targets to explicit remote workspaces and optional PATH prefixes. */
 export function channelTargets(flags: {
   readonly target: readonly ParsedChannelTarget[];
   readonly "remote-workspace"?: readonly ParsedRemoteWorkspace[];
+  readonly "remote-path"?: readonly ParsedRemotePath[];
 }): Parameters<Client["providers"]["status"]>[0]["targets"] {
   const workspacesByEndpoint = new Map<string, string>();
   for (const entry of flags["remote-workspace"] ?? []) {
@@ -78,6 +79,14 @@ export function channelTargets(flags: {
       throw new Error(`Duplicate --remote-workspace binding for SSH destination ${key}.`);
     }
     workspacesByEndpoint.set(key, entry.contentWorkspace);
+  }
+  const pathsByEndpoint = new Map<string, readonly string[]>();
+  for (const entry of flags["remote-path"] ?? []) {
+    const key = sshEndpointKey(entry);
+    if (pathsByEndpoint.has(key)) {
+      throw new Error(`Duplicate --remote-path binding for SSH destination ${key}.`);
+    }
+    pathsByEndpoint.set(key, entry.executableSearchPath);
   }
   const usedEndpoints = new Set<string>();
   const resolved = flags.target.map((entry) => {
@@ -90,6 +99,7 @@ export function channelTargets(flags: {
       );
     }
     usedEndpoints.add(key);
+    const executableSearchPath = pathsByEndpoint.get(key);
     return {
       provider: entry.provider,
       home: entry.home,
@@ -98,12 +108,18 @@ export function channelTargets(flags: {
         destination: entry.ssh.destination,
         ...(entry.ssh.port === undefined ? {} : { port: entry.ssh.port }),
         contentWorkspace,
+        ...(executableSearchPath === undefined ? {} : { executableSearchPath }),
       },
     };
   });
   for (const key of workspacesByEndpoint.keys()) {
     if (!usedEndpoints.has(key)) {
       throw new Error(`Unused --remote-workspace binding for SSH destination ${key}.`);
+    }
+  }
+  for (const key of pathsByEndpoint.keys()) {
+    if (!usedEndpoints.has(key)) {
+      throw new Error(`Unused --remote-path binding for SSH destination ${key}.`);
     }
   }
   return resolved;

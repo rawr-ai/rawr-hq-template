@@ -251,6 +251,11 @@ export function canonicalProviderTargets<T extends ProviderTarget>(
               destination: target.location.destination,
               ...(target.location.port === undefined ? {} : { port: target.location.port }),
               contentWorkspace: target.location.contentWorkspace,
+              ...(target.location.executableSearchPath === undefined
+                ? {}
+                : {
+                    executableSearchPath: Object.freeze([...target.location.executableSearchPath]),
+                  }),
             });
       return Object.freeze({
         provider: target.provider,
@@ -278,7 +283,14 @@ function compareProviderLocations(
   if (right === undefined) return 1;
   const destination = compareText(left.destination, right.destination);
   if (destination !== 0) return destination;
-  if (left.port === right.port) return compareText(left.contentWorkspace, right.contentWorkspace);
+  if (left.port === right.port) {
+    const workspace = compareText(left.contentWorkspace, right.contentWorkspace);
+    if (workspace !== 0) return workspace;
+    return compareText(
+      left.executableSearchPath?.join("\u0000") ?? "",
+      right.executableSearchPath?.join("\u0000") ?? ""
+    );
+  }
   if (left.port === undefined) return -1;
   if (right.port === undefined) return 1;
   return left.port - right.port;

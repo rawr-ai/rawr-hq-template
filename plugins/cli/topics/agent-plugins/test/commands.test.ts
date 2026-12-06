@@ -276,6 +276,25 @@ for (const entry of cases) {
   });
 }
 
+test("status and sync expose --remote-path in native Oclif help metadata while other commands reject it", async () => {
+  for (const command of [statusCommand, syncCommand]) {
+    const { flags } = readOclifCommandSource(command.source);
+    expect(flags["remote-path"]).toMatchObject({
+      type: "option",
+      multiple: true,
+    });
+    expect(flags["remote-path"]?.hidden).not.toBe(true);
+  }
+  for (const command of commands) {
+    if (command === statusCommand || command === syncCommand) continue;
+    const entry = cases.find((candidate) => candidate.command === command);
+    if (entry === undefined) throw new Error("Missing valid command arguments");
+    await expect(
+      parse(command, [...entry.argv, "--remote-path", "host-a=/abs/released/bin"])
+    ).rejects.toThrow("--remote-path");
+  }
+});
+
 test("sync exposes the preview flag in native Oclif help metadata", () => {
   const { flags } = readOclifCommandSource(syncCommand.source);
   expect(flags["dry-run"]).toMatchObject({
@@ -569,6 +588,155 @@ const refusals = [
       "host-a=/srv/two",
     ],
   },
+  {
+    name: "empty remote path value",
+    command: statusCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-a=",
+    ],
+  },
+  {
+    name: "empty leading component in remote path",
+    command: statusCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-a=:/abs/runtime/bin",
+    ],
+  },
+  {
+    name: "empty trailing component in remote path",
+    command: statusCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-a=/abs/released/bin:",
+    ],
+  },
+  {
+    name: "empty middle component in remote path",
+    command: statusCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-a=/abs/released/bin::/abs/runtime/bin",
+    ],
+  },
+  {
+    name: "relative component in remote path",
+    command: statusCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-a=/abs/released/bin:relative/bin",
+    ],
+  },
+  {
+    name: "noncanonical component in remote path",
+    command: syncCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-a=/abs/released/../bin",
+    ],
+  },
+  {
+    name: "too many remote path entries",
+    command: syncCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      `host-a=${Array.from({ length: 17 }, (_, index) => `/opt/bin-${index}`).join(":")}`,
+    ],
+  },
+  {
+    name: "unused remote path binding with local-only targets",
+    command: statusCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      ...targetArgv,
+      "--remote-path",
+      "host-a=/abs/released/bin",
+    ],
+  },
+  {
+    name: "unused remote path binding for unmatched SSH host",
+    command: syncCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-b=/abs/released/bin",
+    ],
+  },
+  {
+    name: "contradictory duplicate remote path binding",
+    command: syncCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      "--target",
+      "codex=ssh://host-a/Users/dev/.codex",
+      "--remote-workspace",
+      "host-a=/srv/rawr-hq",
+      "--remote-path",
+      "host-a=/abs/one/bin",
+      "--remote-path",
+      "host-a=/abs/two/bin",
+    ],
+  },
   { name: "missing vendor sources", command: vendorsUpdateCommand, argv: [] },
 ];
 
@@ -653,6 +821,61 @@ test("status and sync project mixed local and SSH targets with explicit remote w
           targets: expectedTargets,
           expectedSelectionPin: pin,
           ...extraInput,
+        },
+      },
+    ]);
+  }
+});
+
+test("status and sync preserve optional --remote-path order per SSH endpoint while keeping omitted hosts unchanged", async () => {
+  const argv = [
+    "--channel",
+    "current-main",
+    ...locatorArgv,
+    "--target",
+    "codex=ssh://host-a/Users/dev/.codex",
+    "--target",
+    "claude=ssh://alice@host-b:2222/Users/dev/.claude",
+    "--remote-workspace",
+    "host-a=/srv/a/rawr-hq",
+    "--remote-workspace",
+    "alice@host-b:2222=/srv/b/rawr-hq",
+    "--remote-path",
+    "ssh://alice@host-b:2222=/abs/released/bin:/abs/runtime/bin",
+  ];
+  const expectedTargets = [
+    {
+      provider: "codex",
+      home: "/Users/dev/.codex",
+      location: { kind: "ssh", destination: "host-a", contentWorkspace: "/srv/a/rawr-hq" },
+    },
+    {
+      provider: "claude",
+      home: "/Users/dev/.claude",
+      location: {
+        kind: "ssh",
+        destination: "alice@host-b",
+        port: 2222,
+        contentWorkspace: "/srv/b/rawr-hq",
+        executableSearchPath: ["/abs/released/bin", "/abs/runtime/bin"],
+      },
+    },
+  ];
+
+  for (const [command, operation] of [
+    [statusCommand, "providers.status"],
+    [syncCommand, "providers.sync"],
+  ] as const) {
+    const recording = recordingBoundary();
+    const parsed = await parse(command, [...argv, "--json"]);
+    await Effect.runPromise(program(command, parsed, recording));
+    expect(recording.calls).toEqual([
+      {
+        operation,
+        input: {
+          channel: "current-main",
+          locator,
+          targets: expectedTargets,
         },
       },
     ]);

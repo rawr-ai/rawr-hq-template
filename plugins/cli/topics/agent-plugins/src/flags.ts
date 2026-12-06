@@ -102,10 +102,17 @@ export type ParsedChannelTarget =
       home: string;
       ssh: Readonly<{ destination: string; port?: number }>;
     }>;
+const MAX_REMOTE_PATH_ENTRIES = 16;
+
 export type ParsedRemoteWorkspace = Readonly<{
   destination: string;
   port?: number;
   contentWorkspace: string;
+}>;
+export type ParsedRemotePath = Readonly<{
+  destination: string;
+  port?: number;
+  executableSearchPath: readonly string[];
 }>;
 
 function parseSshEndpoint(
@@ -228,6 +235,47 @@ export const remoteWorkspaceFlag = Flags.custom<ParsedRemoteWorkspace>({
   },
 });
 
+/** Optional remote executable search-path prefix for SSH provider targets. */
+export const remotePathFlag = Flags.custom<ParsedRemotePath>({
+  allowStdin: false,
+  async parse(value) {
+    const separator = value.indexOf("=");
+    if (separator < 1) {
+      throw new Error("Expected [ssh://][user@]host[:port]=/abs/dir1[:/abs/dir2...].");
+    }
+    const rawEndpoint = value.slice(0, separator);
+    const endpoint = parseSshEndpoint(
+      rawEndpoint.startsWith("ssh://") ? rawEndpoint.slice("ssh://".length) : rawEndpoint
+    );
+    if (endpoint === undefined) {
+      throw new Error("Expected a valid SSH destination [user@]host[:port] for --remote-path.");
+    }
+    const rawPaths = value.slice(separator + 1);
+    if (rawPaths.length === 0) {
+      throw new Error(
+        "Expected one or more colon-separated canonical absolute directories for --remote-path."
+      );
+    }
+    const components = rawPaths.split(":");
+    if (components.length > MAX_REMOTE_PATH_ENTRIES) {
+      throw new Error(
+        `Too many --remote-path entries; at most ${MAX_REMOTE_PATH_ENTRIES} directories are allowed per SSH destination.`
+      );
+    }
+    const parsed: string[] = [];
+    for (const component of components) {
+      const directory = absolutePath(component);
+      if (directory === undefined) {
+        throw new Error(
+          "Expected colon-separated canonical non-root absolute directories without empty entries for --remote-path."
+        );
+      }
+      parsed.push(directory);
+    }
+    return { ...endpoint, executableSearchPath: Object.freeze(parsed) };
+  },
+});
+
 /** Optional selection pin binding preview and apply to one exact reviewed release set and tag ref. */
 export const selectionPinFlag = scalar(parseSelectionPin);
 
@@ -237,10 +285,11 @@ function sshEndpointKey(endpoint: Readonly<{ destination: string; port?: number 
     : `${endpoint.destination}:${endpoint.port}`;
 }
 
-/** Validates 1:1 pairing between SSH targets and explicit --remote-workspace flags during parse. */
+/** Validates SSH target pairings with --remote-workspace and optional --remote-path during parse. */
 export function validateChannelTargetWorkspaces(
   targets: readonly ParsedChannelTarget[] | undefined,
-  remoteWorkspaces: readonly ParsedRemoteWorkspace[] | undefined
+  remoteWorkspaces: readonly ParsedRemoteWorkspace[] | undefined,
+  remotePaths?: readonly ParsedRemotePath[]
 ): void {
   const workspacesByEndpoint = new Map<string, string>();
   for (const entry of remoteWorkspaces ?? []) {
@@ -249,6 +298,14 @@ export function validateChannelTargetWorkspaces(
       throw new Error(`Duplicate --remote-workspace binding for SSH destination ${key}.`);
     }
     workspacesByEndpoint.set(key, entry.contentWorkspace);
+  }
+  const pathsByEndpoint = new Map<string, readonly string[]>();
+  for (const entry of remotePaths ?? []) {
+    const key = sshEndpointKey(entry);
+    if (pathsByEndpoint.has(key)) {
+      throw new Error(`Duplicate --remote-path binding for SSH destination ${key}.`);
+    }
+    pathsByEndpoint.set(key, entry.executableSearchPath);
   }
   const usedEndpoints = new Set<string>();
   for (const entry of targets ?? []) {
@@ -264,6 +321,11 @@ export function validateChannelTargetWorkspaces(
   for (const key of workspacesByEndpoint.keys()) {
     if (!usedEndpoints.has(key)) {
       throw new Error(`Unused --remote-workspace binding for SSH destination ${key}.`);
+    }
+  }
+  for (const key of pathsByEndpoint.keys()) {
+    if (!usedEndpoints.has(key)) {
+      throw new Error(`Unused --remote-path binding for SSH destination ${key}.`);
     }
   }
 }
@@ -296,7 +358,8 @@ export const channelFlags = {
             when: async (flags) => {
               validateChannelTargetWorkspaces(
                 flags.target as readonly ParsedChannelTarget[] | undefined,
-                flags["remote-workspace"] as readonly ParsedRemoteWorkspace[] | undefined
+                flags["remote-workspace"] as readonly ParsedRemoteWorkspace[] | undefined,
+                flags["remote-path"] as readonly ParsedRemotePath[] | undefined
               );
               return false;
             },
@@ -309,6 +372,12 @@ export const channelFlags = {
     multiple: true,
     multipleNonGreedy: true,
     description: "Explicit remote content workspace as [ssh://][user@]host[:port]=/abs/workspace",
+  }),
+  "remote-path": remotePathFlag({
+    multiple: true,
+    multipleNonGreedy: true,
+    description:
+      "Optional remote PATH prefix as [ssh://][user@]host[:port]=/abs/dir1[:/abs/dir2...]",
   }),
 };
 

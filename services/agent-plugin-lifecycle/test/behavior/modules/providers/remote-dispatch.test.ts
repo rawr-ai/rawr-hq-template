@@ -11,7 +11,9 @@ import {
   remoteApplyTargets,
   remoteApplyTimeoutMs,
   remoteOutputCapture,
+  remotePreviewRequest,
   remoteReadTimeoutMs,
+  remoteStatusRequest,
 } from "../../../../src/service/modules/providers/model/policy/remote-ssh";
 import { selectedContentObservation } from "../../../../src/service/modules/providers/model/policy/selected-content";
 import {
@@ -150,5 +152,43 @@ describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
     );
     expect(sync.targets.every((target) => target.operations.length === 0)).toBe(true);
     expect(localSession.mutationCalls()).toEqual([]);
+  });
+
+  it("prepends location executableSearchPath to status, preview, and apply SSH commands only when set", () => {
+    const selection = selectedContentObservation(selectedContent());
+    const pin = selection.selectionPin!;
+    const defaultStatus = remoteStatusRequest(group, selection, pin);
+    expect(defaultStatus.args.at(-1)?.startsWith("habitat ")).toBe(true);
+
+    const prefixedTarget: ProviderTarget = {
+      provider: "codex",
+      home,
+      location: {
+        kind: "ssh",
+        destination: "host-a",
+        contentWorkspace: "/srv/a/rawr-hq",
+        executableSearchPath: ["/abs/released/bin", "/abs/runtime/bin"],
+      },
+    };
+    const prefixedGroup: RemoteSshTargetGroup = {
+      location: prefixedTarget.location!,
+      targets: [prefixedTarget],
+    };
+    const preview = plannedPreview(prefixedTarget, [
+      { kind: "command", condition: "Always", action: "plugin-install", selector: "a@rawr" },
+    ] as ProviderSyncPreviewTarget["plannedSteps"]);
+
+    for (const request of [
+      remoteStatusRequest(prefixedGroup, selection, pin),
+      remotePreviewRequest(prefixedGroup, selection, pin),
+      remoteApplyRequest(prefixedGroup, [preview], selection, pin)!,
+    ]) {
+      const remoteCommand = request.args.at(-1) ?? "";
+      expect(
+        remoteCommand.startsWith(
+          '(PATH=/abs/released/bin:/abs/runtime/bin"${PATH:+:$PATH}"; export PATH; exec habitat '
+        )
+      ).toBe(true);
+    }
   });
 });

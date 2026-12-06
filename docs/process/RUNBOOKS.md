@@ -87,9 +87,24 @@ Each SSH destination needs:
   host key fails, and agent forwarding is off);
 - a POSIX-compatible login shell and a `habitat` that supports
   `--selection-pin` on its non-interactive `PATH`, with the provider CLIs it
-  manages;
+  manages (or an explicit optional `--remote-path` prefix for that host);
 - a Marketplace checkout at the remote workspace with the same repository
   identity and the reviewed `current-main` record.
+
+When a host's non-interactive SSH `PATH` omits the released `habitat` bin
+directory, its runtime (for example Bun), or its native provider CLIs, prepend
+explicit canonical directories for that command with `--remote-path`. Order is
+preserved and the remote host's inherited `PATH` is appended; omitting the flag
+leaves the remote `PATH` unchanged:
+
+```sh
+habitat agent plugins status --channel current-main \
+  --content-workspace "${content_workspace:?}" \
+  --repository-identity "${repository_identity:?}" \
+  --target "codex=ssh://build-host/Users/dev/.codex" \
+  --remote-workspace "build-host=/Users/dev/marketplace" \
+  --remote-path "build-host=/abs/released/bin:/abs/runtime/bin" --json
+```
 
 Two names for one host, such as an alias and its address, count as two
 locations. Name each host once.

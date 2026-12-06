@@ -122,7 +122,8 @@ export const status = module.status.effect(function* ({ context, errors, input }
   if (!hasConsistentSshLocationWorkspaces(canonicalRequest.targets)) {
     return yield* Effect.fail(
       errors.BAD_REQUEST({
-        message: "Targets on the same SSH location must declare the same remote content workspace",
+        message:
+          "Targets on the same SSH location must declare the same remote content workspace and executable search path",
       })
     );
   }
