@@ -13,13 +13,16 @@ mirrors, or merges Habitat implementation.
 
 ## Global CLI
 
-Install the released CLI with Bun:
+Install or update the released global CLI with Bun (`--no-cache` refreshes
+package metadata instead of reusing an aged Bun manifest cache):
 
 ```bash
-bun add --global @habitat-ai/cli@latest
+bun add --global @habitat-ai/cli@latest --no-cache
 ```
 
-For `PATH` and SSH setup, update checks, and source development, see
+Starting in `0.9.0`, run `habitat version check` to check for a newer stable
+release; earlier global installs update first with the command above. For
+`PATH` and SSH setup, update checks, and source development, see
 [Install Globally](apps/habitat/README.md#install-globally).
 
 ## Quickstart

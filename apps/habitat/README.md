@@ -16,10 +16,11 @@ the CLI. Node belongs to the package's Nx toolchain: `node` must be on `PATH`
 when you install or update, because Bun runs the postinstall script of the
 `nx` dependency with Node.
 
-1. Install or update the latest stable release:
+1. Install or update the latest stable global CLI release (`--no-cache`
+   refreshes package metadata instead of reusing an aged Bun manifest cache):
 
    ```sh
-   bun add --global @habitat-ai/cli@latest
+   bun add --global @habitat-ai/cli@latest --no-cache
    ```
 
 2. Find Bun's global bin directory, which holds the `habitat` link:
@@ -39,11 +40,18 @@ when you install or update, because Bun runs the postinstall script of the
    export PATH="<bun pm bin -g output>:<directory of bun>:$PATH"
    ```
 
-4. From a new terminal and over SSH, confirm both executables resolve:
+4. From a new terminal, confirm both executables resolve:
 
    ```sh
    command -v bun habitat
    habitat --version
+   ```
+
+   If you run Habitat on a remote machine, verify a non-interactive SSH session
+   as well:
+
+   ```sh
+   ssh <host> 'command -v bun habitat && habitat --version'
    ```
 
 Starting in `0.9.0`, check whether a newer stable release is available with:
@@ -53,13 +61,15 @@ habitat version check
 ```
 
 Earlier global installs do not include `habitat version check`; update them
-first with `bun add --global @habitat-ai/cli@latest`. The check reads the
-`latest` dist-tag from the registry that Bun is configured to use, and changes
-nothing. When a newer stable release exists, it prints the installed and latest
-versions along with `bun add --global @habitat-ai/cli@latest`. It exits with
-status 1 only when it cannot read the registry. Add `--json` for
-machine-readable output. No other command looks up a newer Habitat CLI release:
-`--version`, `--help`, `agent plugins sync` and the rest never make that query.
+first with `bun add --global @habitat-ai/cli@latest --no-cache`. The check
+reads the `latest` dist-tag from the registry that Bun is configured to use,
+and changes nothing. When a newer stable release exists, it prints the
+installed and latest versions along with the global CLI update command
+`bun add --global @habitat-ai/cli@latest --no-cache`. It exits with status 1
+only when the registry cannot be read or when the installed or registry version
+data is unusable. Add `--json` for machine-readable output. No other command
+looks up a newer Habitat CLI release: `--version`, `--help`,
+`agent plugins sync` and the rest never make that query.
 
 Repositories that adopt Habitat pin the CLI with Bun and Nx, as described
 below, rather than through the global installation. To develop the CLI from a

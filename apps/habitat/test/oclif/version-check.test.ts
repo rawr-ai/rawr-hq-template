@@ -16,24 +16,35 @@ it("compares version projections with the CLI's Bun SemVer implementation", () =
   ];
   const moduleUrl = new URL("../../src/lib/version-check.ts", import.meta.url).href;
   const script = `
-    import { compareLatestVersion } from ${JSON.stringify(moduleUrl)};
+    import { compareLatestVersion, globalCliInstallArgs, versionMessage } from ${JSON.stringify(moduleUrl)};
     const reports = ${JSON.stringify(cases)}.map(([installed, latest]) =>
       compareLatestVersion({ packageName: ${JSON.stringify(packageName)}, installed }, latest)
     );
-    console.log(JSON.stringify(reports));
+    console.log(JSON.stringify({
+      installArgs: globalCliInstallArgs("${packageName}@latest"),
+      reports,
+      availableMessage: versionMessage(reports[0]),
+    }));
   `;
   const output = execFileSync("bun", ["--no-install", "-e", script], {
     encoding: "utf8",
     timeout: 10_000,
   });
 
-  const updateCommand = "bun add --global @habitat-ai/cli@latest";
+  const updateCommand = "bun add --global @habitat-ai/cli@latest --no-cache";
   const invalidLatest = {
     status: "unavailable",
     latest: null,
     reason: "The registry returned an invalid version.",
   };
-  expect(JSON.parse(output)).toEqual(
+  const parsed = JSON.parse(output) as {
+    readonly availableMessage: string;
+    readonly installArgs: readonly string[];
+    readonly reports: readonly unknown[];
+  };
+  expect(parsed.installArgs).toEqual(["add", "--global", "@habitat-ai/cli@latest", "--no-cache"]);
+  expect(["bun", ...parsed.installArgs].join(" ")).toBe(updateCommand);
+  expect(parsed.reports).toEqual(
     [
       { status: "available", latest: "0.10.0", updateCommand },
       { status: "available", latest: "0.9.0", updateCommand },
@@ -45,5 +56,12 @@ it("compares version projections with the CLI's Bun SemVer implementation", () =
       invalidLatest,
       { status: "unavailable", latest: null, reason: "The installed version is invalid." },
     ].map((report, index) => ({ packageName, installed: cases[index]?.[0], ...report }))
+  );
+  expect(parsed.availableMessage).toBe(
+    [
+      "Installed: @habitat-ai/cli@0.9.0",
+      "Latest stable: @habitat-ai/cli@0.10.0",
+      `Update available. Update the global CLI with: ${updateCommand}`,
+    ].join("\n")
   );
 });

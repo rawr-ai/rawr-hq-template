@@ -12,7 +12,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import type { Server } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,6 +21,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import * as ts from "typescript";
 import { runServer } from "verdaccio";
 import { afterAll, aroundEach, beforeAll, describe, expect, it } from "vitest";
+import { globalCliInstallArgs } from "../src/lib/version-check.js";
 import { verifyAgentPluginNativeLifecycle } from "./support/agent-plugin-native-matrix.js";
 import {
   assertAgentPluginTrace,
@@ -1803,21 +1804,64 @@ describe("installed Habitat products", () => {
           `/${name}/-/${path.posix.basename(name)}-${version}.tgz`,
         ])
       );
-      const observedRoutes = new Set<string>();
-      const recordInstallRequest = (request: {
-        readonly method?: string;
-        readonly url?: string;
-      }) => {
+      type CandidateRouteObservation = {
+        readonly route: string;
+        readonly validator: boolean;
+        readonly startedAt: number;
+        status: number | undefined;
+        finished: boolean;
+        closed: boolean;
+        settledMs: number | undefined;
+      };
+      const maxCandidateRouteObservations = 16;
+      const candidateRouteObservations: CandidateRouteObservation[] = [];
+      let totalCandidateRouteRequests = 0;
+      const recordInstallRequest = (request: IncomingMessage, response: ServerResponse) => {
         const route = request.url?.split("?", 1)[0]?.replace(/%2f/giu, "/");
-        if (request.method === "GET" && route !== undefined && candidateRoutes.has(route)) {
-          observedRoutes.add(route);
-        }
+        if (request.method !== "GET" || route === undefined || !candidateRoutes.has(route)) return;
+        totalCandidateRouteRequests += 1;
+        if (candidateRouteObservations.length >= maxCandidateRouteObservations) return;
+        const observation: CandidateRouteObservation = {
+          route,
+          validator:
+            request.headers["if-none-match"] !== undefined ||
+            request.headers["if-modified-since"] !== undefined,
+          startedAt: performance.now(),
+          status: undefined,
+          finished: false,
+          closed: false,
+          settledMs: undefined,
+        };
+        candidateRouteObservations.push(observation);
+        response.once("finish", () => {
+          observation.finished = true;
+          observation.status = response.statusCode;
+          observation.settledMs ??= Math.round(performance.now() - observation.startedAt);
+        });
+        response.once("close", () => {
+          observation.closed = true;
+          if (response.headersSent || observation.finished) {
+            observation.status ??= response.statusCode;
+          }
+          observation.settledMs ??= Math.round(performance.now() - observation.startedAt);
+        });
+      };
+      const formatCandidateRouteOutcomes = () => {
+        const formatted = candidateRouteObservations.map((entry) => {
+          const entryElapsedMs = entry.settledMs ?? Math.round(performance.now() - entry.startedAt);
+          return `${entry.route}[validator=${entry.validator ? "yes" : "no"}, status=${entry.status ?? "pending"}, finish=${entry.finished ? "yes" : "no"}, close=${entry.closed ? "yes" : "no"}, elapsedMs=${entryElapsedMs}]`;
+        });
+        const overflow =
+          totalCandidateRouteRequests > candidateRouteObservations.length
+            ? ` (+${totalCandidateRouteRequests - candidateRouteObservations.length} more)`
+            : "";
+        return `${formatted.join(", ") || "none"}${overflow}`;
       };
       let installOutput: CommandResult | undefined;
       const installStartedAt = performance.now();
       localRegistry?.on("request", recordInstallRequest);
       try {
-        const installed = await run(bun, ["add", "--global", installSpecifier], {
+        const installed = await run(bun, globalCliInstallArgs(installSpecifier), {
           cwd: emptyCwd,
           env,
           reportOutput: (result) => {
@@ -1828,7 +1872,7 @@ describe("installed Habitat products", () => {
         if (installed.exitCode !== 0)
           throw new Error(`Bun exited with code ${installed.exitCode}.`);
         console.info(
-          `Isolated Bun global install (${installSpecifier}) closed after ${Math.round(performance.now() - installStartedAt)}ms (exit ${installed.exitCode}).`
+          `Isolated Bun global install (${installSpecifier}) closed after ${Math.round(performance.now() - installStartedAt)}ms (exit ${installed.exitCode}). Candidate routes observed: ${formatCandidateRouteOutcomes()}.`
         );
       } catch (cause) {
         const elapsedMs = Math.round(performance.now() - installStartedAt);
@@ -1846,7 +1890,7 @@ describe("installed Habitat products", () => {
           "IntegrityCheckFailed",
         ].filter((marker) => stdout.includes(marker) || stderr.includes(marker));
         throw new Error(
-          `Isolated Bun global install (${installSpecifier}) failed after ${elapsedMs}ms. Candidate routes observed: ${[...observedRoutes].join(", ") || "none"}. Bun markers: ${markers.join(", ") || "none"}. Captured bytes: stdout=${Buffer.byteLength(stdout)}, stderr=${Buffer.byteLength(stderr)}.`,
+          `Isolated Bun global install (${installSpecifier}) failed after ${elapsedMs}ms. Candidate routes observed: ${formatCandidateRouteOutcomes()}. Bun markers: ${markers.join(", ") || "none"}. Captured bytes: stdout=${Buffer.byteLength(stdout)}, stderr=${Buffer.byteLength(stderr)}.`,
           { cause }
         );
       } finally {

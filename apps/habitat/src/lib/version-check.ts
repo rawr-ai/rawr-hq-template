@@ -33,6 +33,11 @@ function unavailable(pkg: InstalledPackage, reason: string): VersionReport {
   return { ...pkg, status: "unavailable", latest: null, reason };
 }
 
+/** Returns the canonical Bun argv that installs or updates the global CLI package. */
+export function globalCliInstallArgs(specifier: string): readonly string[] {
+  return ["add", "--global", specifier, "--no-cache"];
+}
+
 /** Interprets Bun's JSON version projection against the installed package. */
 export function compareLatestVersion(pkg: InstalledPackage, latest: unknown): VersionReport {
   const installed = precedence(pkg.installed);
@@ -51,7 +56,7 @@ export function compareLatestVersion(pkg: InstalledPackage, latest: unknown): Ve
     ...pkg,
     status: "available",
     latest,
-    updateCommand: `bun add --global ${pkg.packageName}@latest`,
+    updateCommand: ["bun", ...globalCliInstallArgs(`${pkg.packageName}@latest`)].join(" "),
   };
 }
 
@@ -75,7 +80,8 @@ async function checkVersion(pkg: InstalledPackage, appRoot: string): Promise<Ver
   }
 }
 
-function versionMessage(report: VersionReport): string {
+/** Formats a human-readable summary for `habitat version check`. */
+export function versionMessage(report: VersionReport): string {
   const installed = `Installed: ${report.packageName}@${report.installed}`;
   if (report.status === "unavailable") {
     return `${installed}\nLatest stable: unavailable. ${report.reason}`;
@@ -87,7 +93,7 @@ function versionMessage(report: VersionReport): string {
   const latest = `Latest stable: ${report.packageName}@${report.latest}`;
   const message =
     report.status === "available"
-      ? `Update available. To update, run: ${report.updateCommand}`
+      ? `Update available. Update the global CLI with: ${report.updateCommand}`
       : report.status === "ahead"
         ? "The installed Habitat CLI is newer than the latest stable release."
         : "Habitat CLI is up to date.";
