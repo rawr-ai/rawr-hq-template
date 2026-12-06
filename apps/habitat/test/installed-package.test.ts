@@ -1774,11 +1774,13 @@ describe("installed Habitat products", () => {
   it.skipIf(process.platform === "win32")(
     "runs the packaged bin from an isolated Bun global install without implicit update lookups",
     async () => {
-      // Paths with spaces cover the global bin link, its target and the caller's directory.
+      // Paths with spaces cover the global bin link, its target, its cache, and the caller's cwd.
       const bunGlobal = path.join(acceptanceRoot, "bun global");
       const globalProject = path.join(bunGlobal, "install", "global");
+      const globalCache = path.join(bunGlobal, "cache");
       const emptyCwd = path.join(acceptanceRoot, "empty cwd");
       await mkdir(globalProject, { recursive: true });
+      await mkdir(globalCache, { recursive: true });
       await mkdir(emptyCwd);
       const executablePath = (runtime: "bun" | "node") =>
         execFileSync(runtime, ["-e", "console.log(process.execPath)"], {
@@ -1787,8 +1789,11 @@ describe("installed Habitat products", () => {
         }).trim();
       const bun = executablePath("bun");
       // A fresh host PATH: Bun's global bin, Bun, and the Node that runs Nx's postinstall.
+      // Dedicated cache keeps candidate loopback metadata/tarball fetches observable even after
+      // earlier acceptance tests warm the shared fixture cache.
       const env = {
         BUN_INSTALL: bunGlobal,
+        BUN_INSTALL_CACHE_DIR: globalCache,
         BUN_INSTALL_GLOBAL_DIR: globalProject,
         BUN_INSTALL_BIN: path.join(bunGlobal, "bin"),
         PATH: [
@@ -1800,22 +1805,42 @@ describe("installed Habitat products", () => {
         ].join(path.delimiter),
       };
 
-      let installSpecifiers = [`@habitat-ai/cli@${installVersion}`];
-      if (publishedRegistryVersion === undefined) {
-        const tarball = (name: PublicProduct["name"]) =>
-          path.join(acceptanceRoot, "packages", publicProduct(name).filename);
-        // The override keeps the CLI's exact SDK dependency on the candidate tarball.
-        await writeFile(
-          path.join(globalProject, "package.json"),
-          `${JSON.stringify({ overrides: { "@habitat-ai/sdk": `file:${tarball("@habitat-ai/sdk")}` } })}\n`
+      const installSpecifier =
+        publishedRegistryVersion === undefined
+          ? "@habitat-ai/cli@latest"
+          : `@habitat-ai/cli@${installVersion}`;
+      const installRequests: string[] = [];
+      const recordInstallRequest = (request: {
+        readonly method?: string;
+        readonly url?: string;
+      }) => {
+        const decodedUrl = decodeURIComponent(request.url ?? "");
+        installRequests.push(`${request.method ?? "GET"} ${decodedUrl}`);
+      };
+      let installOutput: CommandResult | undefined;
+      const installStartedAt = performance.now();
+      localRegistry?.on("request", recordInstallRequest);
+      let installed: CommandResult;
+      try {
+        installed = await run(bun, ["add", "--global", installSpecifier], {
+          cwd: emptyCwd,
+          env,
+          reportOutput: (result) => {
+            installOutput = result;
+          },
+          timeoutMs: 180_000,
+        });
+      } catch (cause) {
+        const elapsedMs = Math.round(performance.now() - installStartedAt);
+        const stdoutTail = installOutput?.stdout.slice(-1_000) ?? "";
+        const stderrTail = installOutput?.stderr.slice(-1_000) ?? "";
+        throw new Error(
+          `Isolated Bun global install (${installSpecifier}) failed after ${elapsedMs}ms; loopback requests (${installRequests.length}): ${installRequests.join(", ") || "none"}; stderr=${JSON.stringify(stderrTail)}; stdout=${JSON.stringify(stdoutTail)}`,
+          { cause }
         );
-        installSpecifiers = [tarball("@habitat-ai/cli"), tarball("@habitat-ai/sdk")];
+      } finally {
+        localRegistry?.off("request", recordInstallRequest);
       }
-      const installed = await run(bun, ["add", "--global", ...installSpecifiers], {
-        cwd: emptyCwd,
-        env,
-        timeoutMs: 180_000,
-      });
       expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
 
       const globalBin = await run(bun, ["pm", "bin", "-g"], { cwd: emptyCwd, env });
@@ -1840,13 +1865,51 @@ describe("installed Habitat products", () => {
         version: installVersion,
       });
 
-      // Candidate commands use the loopback registry, which holds only the candidate pair.
       const registryAddress = localRegistry?.address();
-      const commandEnv =
+      const candidateRegistryUrl =
         registryAddress !== undefined &&
         registryAddress !== null &&
         typeof registryAddress !== "string"
-          ? { ...env, BUN_CONFIG_REGISTRY: `http://127.0.0.1:${registryAddress.port}/` }
+          ? `http://127.0.0.1:${registryAddress.port}`
+          : undefined;
+      if (publishedRegistryVersion === undefined) {
+        if (candidateRegistryUrl === undefined) {
+          throw new Error("Expected active loopback candidate registry for global Bun acceptance.");
+        }
+        expect(installRequests).toContain("GET /@habitat-ai/cli");
+        expect(installRequests).toContain("GET /@habitat-ai/sdk");
+        expect(installRequests).toContain(`GET /@habitat-ai/cli/-/cli-${installVersion}.tgz`);
+        expect(installRequests).toContain(`GET /@habitat-ai/sdk/-/sdk-${installVersion}.tgz`);
+
+        const lockLines = (await readFile(path.join(globalProject, "bun.lock"), "utf8")).split(
+          "\n"
+        );
+        const tarballSriSha512 = async (name: PublicProduct["name"]) => {
+          const bytes = await readFile(
+            path.join(acceptanceRoot, "packages", publicProduct(name).filename)
+          );
+          return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+        };
+        for (const [name, tarballStem] of [
+          ["@habitat-ai/cli", "cli"],
+          ["@habitat-ai/sdk", "sdk"],
+        ] as const) {
+          const lockLine = lockLines.find((line) => line.trimStart().startsWith(`"${name}": [`));
+          expect(lockLine, `Missing ${name} entry in global bun.lock`).toBeDefined();
+          expect(lockLine).toContain(
+            `"${candidateRegistryUrl}/${name}/-/${tarballStem}-${installVersion}.tgz"`
+          );
+          expect(lockLine).toContain(`"${await tarballSriSha512(name)}"`);
+        }
+        expect(await readFile(path.join(sdkRoot, "habitat-pack.json"))).toEqual(
+          await readFile(path.join(workspaceRoot, "packages/core/sdk/habitat-pack.json"))
+        );
+      }
+
+      // Candidate commands use the loopback registry, which holds only the candidate pair.
+      const commandEnv =
+        candidateRegistryUrl !== undefined
+          ? { ...env, BUN_CONFIG_REGISTRY: `${candidateRegistryUrl}/` }
           : env;
       let registryRequests = 0;
       const countRequest = () => {
