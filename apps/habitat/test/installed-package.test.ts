@@ -38,6 +38,10 @@ import {
   nativeRuntimeScenarios,
   verifyNativeRuntimeScenario,
 } from "./support/oclif-runtime-matrix.js";
+import {
+  HABITAT_ACCEPTANCE_NPM_GUARD_DIR_ENV,
+  preparePrepublicationMigrationGuardEnvironment,
+} from "./support/prepublication-migration-guard.js";
 import { assertInstalledQualifiedGenerators } from "./support/qualified-generator-matrix.js";
 import { spawnInstalledCommand } from "./support/spawn-installed-command.js";
 
@@ -1314,6 +1318,7 @@ describe("installed Habitat products", () => {
         installedPreviousPair.stderr || installedPreviousPair.stdout
       ).toMatchObject({ exitCode: 0 });
 
+      const guardEnvironment = await prepublicationMigrationGuardEnvironment();
       const migrated = await runMigrationStage(
         "plan migration",
         "bunx",
@@ -1321,6 +1326,7 @@ describe("installed Habitat products", () => {
         {
           cwd: root,
           env: {
+            ...guardEnvironment,
             NX_MIGRATE_CLI_VERSION: migrationCliVersion,
             NX_VERBOSE_LOGGING: "true",
             // Nx 23.1.0/23.1.1/23.3.0 switch Bun registry lookups to `npm view`; select
@@ -1366,6 +1372,7 @@ describe("installed Habitat products", () => {
         {
           cwd: root,
           env: {
+            ...guardEnvironment,
             NX_DAEMON: "false",
             NX_MIGRATE_CLI_VERSION: migrationCliVersion,
             ...(skipNxProvenance ? { NX_SKIP_PROVENANCE_CHECK: "true" } : {}),
@@ -1487,7 +1494,9 @@ describe("installed Habitat products", () => {
       "tsconfig.base.json",
     ];
     const foundation = await sha256FileSet(root, foundationFiles);
+    const guardEnvironment = await prepublicationMigrationGuardEnvironment();
     const migrationEnvironment = {
+      ...guardEnvironment,
       NX_MIGRATE_CLI_VERSION: ORDINARY_MIGRATION_CLI_VERSION,
       // Only the local unpublished Verdaccio cohort lacks npm provenance and runs without npm.
       NX_SKIP_PROVENANCE_CHECK: publishedRegistryVersion === undefined ? "true" : undefined,
@@ -6461,6 +6470,20 @@ async function withInstalledOperation<A>(
   }
 }
 
+function defaultAcceptancePath(): string {
+  return `${path.join(consumerRoot, "node_modules/.bin")}${path.delimiter}${process.env.PATH ?? ""}`;
+}
+
+async function prepublicationMigrationGuardEnvironment(): Promise<NodeJS.ProcessEnv> {
+  return preparePrepublicationMigrationGuardEnvironment({
+    guardDir: process.env[HABITAT_ACCEPTANCE_NPM_GUARD_DIR_ENV],
+    inheritedNodeOptions: process.env.NODE_OPTIONS,
+    inheritedPath: defaultAcceptancePath(),
+    publishedRegistryVersion,
+    runtimeDir: path.join(acceptanceRoot, "runtime"),
+  });
+}
+
 function reportMigrationPlanInstallFallbacks({ stdout, stderr }: CommandResult): void {
   const counts = { cli: 0, sdk: 0 };
   const indicator = /Failed to get migrations from registry for @habitat-ai\/(cli|sdk)@/gu;
@@ -6513,7 +6536,7 @@ async function run(
     NO_COLOR: "1",
     NX_DAEMON: "false",
     NX_ISOLATE_PLUGINS: "false",
-    PATH: `${path.join(consumerRoot, "node_modules/.bin")}${path.delimiter}${process.env.PATH ?? ""}`,
+    PATH: defaultAcceptancePath(),
     TMPDIR: path.join(runtimeRoot, "tmp"),
     XDG_CACHE_HOME: path.join(runtimeRoot, "cache"),
     XDG_CONFIG_HOME: path.join(runtimeRoot, "config"),

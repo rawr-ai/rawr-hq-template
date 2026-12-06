@@ -94,15 +94,21 @@ jobs:
           test "$(PATH="${shim_dir}:${PATH}" command -v npm)" = "${shim_dir}/npm"
           test "$(PATH="${shim_dir}:${PATH}" command -v npx)" = "${shim_dir}/npx"
           status=0
+          HABITAT_ACCEPTANCE_NPM_GUARD_DIR="${shim_dir}" \
           PATH="${shim_dir}:${PATH}" \
             bunx nx run @habitat-ai/cli:acceptance:oclif-installed-package \
             --skip-nx-cache \
             --outputStyle=stream \
             --reporter=verbose || status=$?
-          if [[ -f "${log_file}" ]]; then
+          if [[ -e "${log_file}" ]]; then
             cat "${log_file}"
-            if grep -qvE '^(npm:config-get-registry|npm:view-candidate-cli-version)$' "${log_file}"; then
+            grep_status=0
+            grep -qvE '^(npm:config-get-registry|npm:view-candidate-cli-version)$' "${log_file}" || grep_status=$?
+            if [[ "${grep_status}" -eq 0 ]]; then
               printf 'Unrecognized npm/npx invocation observed during prepublication acceptance.\n' >&2
+              exit 1
+            elif [[ "${grep_status}" -ne 1 ]]; then
+              printf 'Could not validate npm/npx guard log (grep exit %s).\n' "${grep_status}" >&2
               exit 1
             fi
           fi
