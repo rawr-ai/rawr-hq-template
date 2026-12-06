@@ -3,6 +3,19 @@
 Habitat, Rawr, and Marketplace update independently from their own canonical
 `main` branches. They share no Git synchronization workflow.
 
+## Global CLI
+
+Starting in `0.9.0`, run `habitat version check`. If it reports a newer stable
+release, run the global CLI update command it prints. Earlier global installs
+do not include `habitat version check`; update them first with:
+
+```bash
+bun add --global @habitat-ai/cli@latest --no-cache
+```
+
+`--no-cache` refreshes package metadata instead of reusing an aged Bun manifest
+cache. See [Install Globally](apps/habitat/README.md#install-globally).
+
 ## Habitat Repository
 
 Update this checkout from its own `origin`, then use the locked Bun/Nx

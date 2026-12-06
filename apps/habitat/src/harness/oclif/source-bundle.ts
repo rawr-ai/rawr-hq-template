@@ -59,6 +59,28 @@ export function createOclifSourceBundle(derivation: RuntimeDerivationResult): Oc
   });
 }
 
+/** App-private helper that attaches one cold app-native Oclif command without altering public host exports. */
+export function attachAppNativeCommand(
+  bundle: OclifSourceBundle,
+  id: string,
+  command: Command.Class
+): OclifSourceBundle {
+  const verified = readOclifSourceBundle(bundle);
+  if (Object.hasOwn(verified.COMMANDS, id)) {
+    throw new TypeError("Selected CLI command IDs collide.");
+  }
+  const commands: Record<string, Command.Class> = Object.assign(
+    Object.create(null),
+    verified.COMMANDS,
+    { [id]: command }
+  );
+  return Object.freeze({
+    [bundleIdentity]: true as const,
+    entries: verified.entries,
+    COMMANDS: Object.freeze(commands),
+  });
+}
+
 export function readOclifSourceBundle(value: OclifSourceBundle): OclifSourceBundle {
   if (typeof value !== "object" || value === null || value[bundleIdentity] !== true) {
     throw new TypeError("Native Oclif mounting requires its cold selected source bundle.");

@@ -11,6 +11,20 @@ repository that owns agent-plugin source, provenance, policy/evaluation inputs,
 and governed content lifecycle records. Neither downstream owner inherits,
 mirrors, or merges Habitat implementation.
 
+## Global CLI
+
+Install or update the released global CLI with Bun (`--no-cache` refreshes
+package metadata instead of reusing an aged Bun manifest cache):
+
+```bash
+bun add --global @habitat-ai/cli@latest --no-cache
+```
+
+Starting in `0.9.0`, run `habitat version check` to check for a newer stable
+release; earlier global installs update first with the command above. For
+`PATH` and SSH setup, update checks, and source development, see
+[Install Globally](apps/habitat/README.md#install-globally).
+
 ## Quickstart
 
 ```bash

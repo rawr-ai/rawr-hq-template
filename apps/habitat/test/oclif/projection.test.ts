@@ -35,7 +35,7 @@ function loadProjection(binding?: OclifRuntimeBinding): Promise<Config> {
 }
 
 describe("Habitat native Oclif projection", () => {
-  it("retains native vendor commands alongside only the selected topic inventory", async () => {
+  it("retains the selected topic inventory and the app and vendor native commands", async () => {
     const config = await loadProjection({
       presentation: false,
       onFinally() {},
@@ -57,7 +57,9 @@ describe("Habitat native Oclif projection", () => {
       "dev:worktree:cleanup",
       "hook",
       "resolve",
+      "version:check",
     ]);
+    expect(sourceBundle.entries.map(({ ref }) => ref.commandId)).not.toContain("version:check");
     expect([...config.commandIDs].sort()).toEqual([
       "agent:plugins:check",
       "agent:plugins:package",
@@ -85,6 +87,7 @@ describe("Habitat native Oclif projection", () => {
       "plugins:unlink",
       "plugins:update",
       "resolve",
+      "version:check",
     ]);
     await expect(config.runCommand("resolve")).resolves.toEqual(resolved);
   });

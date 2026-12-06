@@ -12,7 +12,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import type { Server } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,6 +21,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import * as ts from "typescript";
 import { runServer } from "verdaccio";
 import { afterAll, aroundEach, beforeAll, describe, expect, it } from "vitest";
+import { globalCliInstallArgs } from "../src/lib/version-check.js";
 import { verifyAgentPluginNativeLifecycle } from "./support/agent-plugin-native-matrix.js";
 import {
   assertAgentPluginTrace,
@@ -32,6 +33,7 @@ import {
   verifyDevStack,
   verifyDevWorktrees,
 } from "./support/dev-native-matrix.js";
+import { globalChildPath } from "./support/global-child-path.js";
 import { verifyInstalledAntigravity } from "./support/installed-antigravity.js";
 import {
   buildNativeRuntimeFixture,
@@ -1771,6 +1773,216 @@ describe("installed Habitat products", () => {
     }
   );
 
+  it.skipIf(process.platform === "win32")(
+    "runs the packaged bin from an isolated Bun global install without implicit update lookups",
+    async () => {
+      // Paths with spaces cover the global bin link, its target, and the caller's cwd.
+      const bunGlobal = path.join(acceptanceRoot, "bun global");
+      const globalProject = path.join(bunGlobal, "install", "global");
+      const emptyCwd = path.join(acceptanceRoot, "empty cwd");
+      await mkdir(globalProject, { recursive: true });
+      await mkdir(emptyCwd);
+      const bun = execFileSync("bun", ["-e", "console.log(process.execPath)"], {
+        cwd: workspaceRoot,
+        encoding: "utf8",
+      }).trim();
+      // The caller's PATH supplies Bun, the Node for Nx's postinstall, and any npm guard.
+      const env = {
+        BUN_INSTALL: bunGlobal,
+        BUN_INSTALL_GLOBAL_DIR: globalProject,
+        BUN_INSTALL_BIN: path.join(bunGlobal, "bin"),
+        PATH: globalChildPath(path.join(bunGlobal, "bin"), process.env.PATH),
+      };
+
+      const installSpecifier =
+        publishedRegistryVersion === undefined
+          ? "@habitat-ai/cli@latest"
+          : `@habitat-ai/cli@${installVersion}`;
+      const candidateRoutes = new Set(
+        products.flatMap(({ name, version }) => [
+          `/${name}`,
+          `/${name}/-/${path.posix.basename(name)}-${version}.tgz`,
+        ])
+      );
+      type CandidateRouteObservation = {
+        readonly route: string;
+        readonly validator: boolean;
+        readonly startedAt: number;
+        status: number | undefined;
+        finished: boolean;
+        closed: boolean;
+        settledMs: number | undefined;
+      };
+      const maxCandidateRouteObservations = 16;
+      const candidateRouteObservations: CandidateRouteObservation[] = [];
+      let totalCandidateRouteRequests = 0;
+      const recordInstallRequest = (request: IncomingMessage, response: ServerResponse) => {
+        const route = request.url?.split("?", 1)[0]?.replace(/%2f/giu, "/");
+        if (request.method !== "GET" || route === undefined || !candidateRoutes.has(route)) return;
+        totalCandidateRouteRequests += 1;
+        if (candidateRouteObservations.length >= maxCandidateRouteObservations) return;
+        const observation: CandidateRouteObservation = {
+          route,
+          validator:
+            request.headers["if-none-match"] !== undefined ||
+            request.headers["if-modified-since"] !== undefined,
+          startedAt: performance.now(),
+          status: undefined,
+          finished: false,
+          closed: false,
+          settledMs: undefined,
+        };
+        candidateRouteObservations.push(observation);
+        response.once("finish", () => {
+          observation.finished = true;
+          observation.status = response.statusCode;
+          observation.settledMs ??= Math.round(performance.now() - observation.startedAt);
+        });
+        response.once("close", () => {
+          observation.closed = true;
+          if (response.headersSent || observation.finished) {
+            observation.status ??= response.statusCode;
+          }
+          observation.settledMs ??= Math.round(performance.now() - observation.startedAt);
+        });
+      };
+      const formatCandidateRouteOutcomes = () => {
+        const formatted = candidateRouteObservations.map((entry) => {
+          const entryElapsedMs = entry.settledMs ?? Math.round(performance.now() - entry.startedAt);
+          return `${entry.route}[validator=${entry.validator ? "yes" : "no"}, status=${entry.status ?? "pending"}, finish=${entry.finished ? "yes" : "no"}, close=${entry.closed ? "yes" : "no"}, elapsedMs=${entryElapsedMs}]`;
+        });
+        const overflow =
+          totalCandidateRouteRequests > candidateRouteObservations.length
+            ? ` (+${totalCandidateRouteRequests - candidateRouteObservations.length} more)`
+            : "";
+        return `${formatted.join(", ") || "none"}${overflow}`;
+      };
+      let installOutput: CommandResult | undefined;
+      const installStartedAt = performance.now();
+      localRegistry?.on("request", recordInstallRequest);
+      try {
+        const installed = await run(bun, globalCliInstallArgs(installSpecifier), {
+          cwd: emptyCwd,
+          env,
+          reportOutput: (result) => {
+            installOutput = result;
+          },
+          timeoutMs: 180_000,
+        });
+        if (installed.exitCode !== 0)
+          throw new Error(`Bun exited with code ${installed.exitCode}.`);
+        console.info(
+          `Isolated Bun global install (${installSpecifier}) closed after ${Math.round(performance.now() - installStartedAt)}ms (exit ${installed.exitCode}). Candidate routes observed: ${formatCandidateRouteOutcomes()}.`
+        );
+      } catch (cause) {
+        const elapsedMs = Math.round(performance.now() - installStartedAt);
+        const stdout = installOutput?.stdout ?? "";
+        const stderr = installOutput?.stderr ?? "";
+        // Include fixed markers only. Registry or proxy errors can print private URLs.
+        const markers = [
+          "Resolving dependencies",
+          "Resolved, downloaded and extracted",
+          "Saved lockfile",
+          "postinstall",
+          "error: GET",
+          "ConnectionRefused",
+          "ETIMEDOUT",
+          "IntegrityCheckFailed",
+        ].filter((marker) => stdout.includes(marker) || stderr.includes(marker));
+        throw new Error(
+          `Isolated Bun global install (${installSpecifier}) failed after ${elapsedMs}ms. Candidate routes observed: ${formatCandidateRouteOutcomes()}. Bun markers: ${markers.join(", ") || "none"}. Captured bytes: stdout=${Buffer.byteLength(stdout)}, stderr=${Buffer.byteLength(stderr)}.`,
+          { cause }
+        );
+      } finally {
+        localRegistry?.off("request", recordInstallRequest);
+      }
+      const globalBin = await run(bun, ["pm", "bin", "-g"], { cwd: emptyCwd, env });
+      expect(globalBin).toMatchObject({ exitCode: 0, stdout: `${path.join(bunGlobal, "bin")}\n` });
+      const located = await run("/bin/sh", ["-c", "command -v habitat"], { cwd: emptyCwd, env });
+      expect(located).toMatchObject({
+        exitCode: 0,
+        stdout: `${path.join(bunGlobal, "bin", "habitat")}\n`,
+      });
+      const cliRoot = await realpath(path.join(globalProject, "node_modules/@habitat-ai/cli"));
+      expect(await realpath(path.join(bunGlobal, "bin", "habitat"))).toBe(
+        path.join(cliRoot, "bin", "run.js")
+      );
+      const sdkRoot = await realpath(
+        path.dirname(
+          createRequire(path.join(cliRoot, "package.json")).resolve("@habitat-ai/sdk/package.json")
+        )
+      );
+      expect(sdkRoot.startsWith(`${globalProject}${path.sep}`)).toBe(true);
+      expect(JSON.parse(await readFile(path.join(sdkRoot, "package.json"), "utf8"))).toMatchObject({
+        name: "@habitat-ai/sdk",
+        version: installVersion,
+      });
+
+      await assertCandidateLockfile(globalProject);
+      if (publishedRegistryVersion === undefined) {
+        expect(await readFile(path.join(sdkRoot, "habitat-pack.json"))).toEqual(
+          await readFile(path.join(workspaceRoot, "packages/core/sdk/habitat-pack.json"))
+        );
+      }
+
+      const registryAddress = localRegistry?.address();
+      const candidateRegistryUrl =
+        registryAddress !== undefined &&
+        registryAddress !== null &&
+        typeof registryAddress !== "string"
+          ? `http://127.0.0.1:${registryAddress.port}`
+          : undefined;
+
+      // Candidate commands use the loopback registry, which holds only the candidate pair.
+      const commandEnv =
+        candidateRegistryUrl !== undefined
+          ? { ...env, BUN_CONFIG_REGISTRY: `${candidateRegistryUrl}/` }
+          : env;
+      let registryRequests = 0;
+      const countRequest = () => {
+        registryRequests += 1;
+      };
+      localRegistry?.on("request", countRequest);
+      try {
+        const version = await run("habitat", ["--version"], { cwd: emptyCwd, env: commandEnv });
+        expect(version, version.stderr || version.stdout).toMatchObject({ exitCode: 0 });
+        expect(version.stdout).toContain(`@habitat-ai/cli/${installVersion}`);
+        const help = await run("habitat", ["--help"], { cwd: emptyCwd, env: commandEnv });
+        expect(help, help.stderr || help.stdout).toMatchObject({ exitCode: 0 });
+        expect(help.stdout).toMatch(/^ {2}version {2,}/mu);
+        expect(registryRequests).toBe(0);
+
+        const checked = await run("habitat", ["version", "check"], {
+          cwd: emptyCwd,
+          env: commandEnv,
+          timeoutMs: 60_000,
+        });
+        expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
+        expect(checked.stdout).toContain(`Installed: @habitat-ai/cli@${installVersion}\n`);
+        expect(checked.stdout).toContain("Latest stable: @habitat-ai/cli@");
+        if (publishedRegistryVersion === undefined) {
+          // A positive control: the same environment does reach the counted registry.
+          expect(registryRequests).toBeGreaterThan(0);
+          const json = await run("habitat", ["version", "check", "--json"], {
+            cwd: emptyCwd,
+            env: commandEnv,
+            timeoutMs: 60_000,
+          });
+          expect(json, json.stderr || json.stdout).toMatchObject({ exitCode: 0 });
+          expect(JSON.parse(json.stdout)).toEqual({
+            status: "current",
+            packageName: "@habitat-ai/cli",
+            installed: installVersion,
+            latest: installVersion,
+          });
+        }
+      } finally {
+        localRegistry?.off("request", countRequest);
+      }
+    },
+    300_000
+  );
+
   describe("native admission through the installed CLI host", () => {
     let nativeRuntimeRoot = "";
     beforeAll(async () => {
@@ -2469,6 +2681,10 @@ describe("installed Habitat products", () => {
       }),
       hook: expect.objectContaining({ id: "hook", pluginName: "@habitat-ai/cli" }),
       resolve: expect.objectContaining({ id: "resolve", pluginName: "@habitat-ai/cli" }),
+      "version:check": expect.objectContaining({
+        id: "version:check",
+        pluginName: "@habitat-ai/cli",
+      }),
     });
     for (const command of Object.values(oclifManifest.commands ?? {})) {
       expect(command).not.toHaveProperty("relativePath");
