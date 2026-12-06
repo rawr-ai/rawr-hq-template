@@ -31,6 +31,7 @@
     "@orpc/server": "2.0.0-beta.51",
     "@habitat-ai/sdk": "workspace:*",
     "@habitat-ai/resource-agent-plugin-package-output": "workspace:*",
+    "@habitat-ai/resource-child-process": "workspace:*",
     "@habitat-ai/resource-content-workspace": "workspace:*",
     "@habitat-ai/resource-native-agent-provider": "workspace:*",
     "@habitat-ai/resource-versioned-content": "workspace:*",

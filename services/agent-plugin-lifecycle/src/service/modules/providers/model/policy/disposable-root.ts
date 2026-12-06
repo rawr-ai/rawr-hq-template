@@ -4,9 +4,42 @@ import { Value } from "typebox/value";
 /** Reserved direct child that keeps one native marketplace reachable for a disposable root. */
 export const DISPOSABLE_MARKETPLACE_DIRECTORY = ".rawr-agent-plugin-marketplace";
 
-/** Confirms every provider target carries the native resource's canonical home shape. */
-export function hasCanonicalProviderHomes(targets: readonly Readonly<{ home: string }>[]): boolean {
-  return targets.every((target) => isCanonicalProviderHome(target.home));
+/** Confirms every provider target carries canonical home and optional SSH workspace paths. */
+export function hasCanonicalProviderHomes(
+  targets: readonly Readonly<{
+    home: string;
+    location?: Readonly<{ contentWorkspace: string }>;
+  }>[]
+): boolean {
+  return targets.every(
+    (target) =>
+      isCanonicalProviderHome(target.home) &&
+      (target.location === undefined || isCanonicalProviderHome(target.location.contentWorkspace))
+  );
+}
+
+/** Confirms every target addressing one SSH endpoint declares the same remote content workspace. */
+export function hasConsistentSshLocationWorkspaces(
+  targets: readonly Readonly<{
+    location?: Readonly<{
+      kind: "ssh";
+      destination: string;
+      port?: number;
+      contentWorkspace: string;
+    }>;
+  }>[]
+): boolean {
+  const byEndpoint = new Map<string, string>();
+  for (const target of targets) {
+    if (target.location === undefined) continue;
+    const key = `${target.location.destination}\u0000${target.location.port ?? ""}`;
+    const existing = byEndpoint.get(key);
+    if (existing !== undefined && existing !== target.location.contentWorkspace) {
+      return false;
+    }
+    byEndpoint.set(key, target.location.contentWorkspace);
+  }
+  return true;
 }
 
 /** Admits one canonical non-root native-provider home. */

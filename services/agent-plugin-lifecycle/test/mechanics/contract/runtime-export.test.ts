@@ -8,6 +8,7 @@ import { contract, definition, serviceRuntimeExport } from "../../../src/client"
 import { testRequest } from "../../support/modules/providers/fixture";
 import {
   clockInvocation,
+  unavailableChildProcess,
   unavailableContentWorkspace,
   unavailablePackageOutput,
   unavailableProviderResources,
@@ -74,6 +75,7 @@ it("retains supplied native assembly and distinct per-invocation Effect contexts
   const bound = serviceRuntimeExport.construct({
     clients,
     deps: {
+      childProcess: unavailableChildProcess(),
       contentWorkspace,
       versionedContent: unavailableVersionedContent(),
       packageOutput: unavailablePackageOutput(),
@@ -86,6 +88,7 @@ it("retains supplied native assembly and distinct per-invocation Effect contexts
   expect(serviceRuntimeExport.contract).toBe(contract);
   expect(Object.keys(definition.deps).sort()).toEqual([
     "antigravity",
+    "childProcess",
     "claude",
     "codex",
     "contentWorkspace",

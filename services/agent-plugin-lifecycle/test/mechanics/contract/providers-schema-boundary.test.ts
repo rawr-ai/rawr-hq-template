@@ -438,4 +438,82 @@ describe("provider public schema boundary", () => {
       })
     ).toBe(true);
   });
+
+  it("distinguishes same home path across hosts while rejecting invalid SSH destinations and disposable SSH targets", async () => {
+    const sshHostA = {
+      kind: "ssh" as const,
+      destination: "host-a",
+      contentWorkspace: "/srv/a/rawr-hq",
+    };
+    const sshHostB = {
+      kind: "ssh" as const,
+      destination: "alice@host-b",
+      port: 2222,
+      contentWorkspace: "/srv/b/rawr-hq",
+    };
+    expect(
+      Value.Check(ProviderTargetsSchema, [
+        { provider: "codex", home: "/Users/dev/.codex" },
+        { provider: "codex", home: "/Users/dev/.codex", location: sshHostA },
+        { provider: "codex", home: "/Users/dev/.codex", location: sshHostB },
+      ])
+    ).toBe(true);
+    expect(
+      Value.Check(ProviderTestRequestSchema, {
+        ...testRequest,
+        targets: [{ provider: "codex", home: "/tmp/rawr-provider-test/codex", location: sshHostA }],
+      })
+    ).toBe(false);
+    for (const badDestination of [
+      "-oProxyCommand=evil",
+      "user@-oProxyCommand=evil",
+      "user:secret@host",
+      "host;rm -rf /",
+      "host/path",
+    ]) {
+      expect(
+        Value.Check(ProviderTargetsSchema, [
+          {
+            provider: "codex",
+            home: "/Users/dev/.codex",
+            location: {
+              kind: "ssh",
+              destination: badDestination,
+              contentWorkspace: "/srv/rawr-hq",
+            },
+          },
+        ])
+      ).toBe(false);
+    }
+
+    const content = selectedContent();
+    const { client, resourceCalls } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([])
+    );
+    await expect(
+      client.providers.sync(
+        {
+          ...channelRequest,
+          targets: [
+            {
+              provider: "codex",
+              home: "/Users/dev/.codex",
+              location: { kind: "ssh", destination: "host-a", contentWorkspace: "/srv/one" },
+            },
+            {
+              provider: "claude",
+              home: "/Users/dev/.claude",
+              location: { kind: "ssh", destination: "host-a", contentWorkspace: "/srv/two" },
+            },
+          ],
+        },
+        testInvocation
+      )
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Targets on the same SSH location must declare the same remote content workspace",
+    });
+    expect(resourceCalls).toEqual([]);
+  });
 });

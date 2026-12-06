@@ -693,4 +693,46 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
     'note [antigravity="/private/tmp/home\\u202e\\u2028\\"spoof\\ufeff"]: omitted MCP server "\\u001b[31mred\\ninjected\\"quote\\u009b[2J\\u202e\\u2066\\u2028\\u2029\\u200b\\ufeff" in plugin "agent-bus" (invalid-config)\n' +
       'note [antigravity="/private/tmp/home\\u202e\\u2028\\"spoof\\ufeff"]: omitted MCP server "" in plugin "agent-bus" (invalid-config)\n'
   );
+
+  const remoteNotice = formatOmittedMcpNotices({
+    operation: "providers.sync",
+    json: false,
+    result: {
+      operation: "sync",
+      classification: "Changed",
+      selection,
+      targets: [
+        {
+          target: {
+            provider: "antigravity",
+            home: "/Users/dev/.gemini/antigravity",
+            location: {
+              kind: "ssh",
+              destination: "alice@mac-pro",
+              port: 2222,
+              contentWorkspace: "/Users/dev/rawr-hq",
+            },
+          },
+          classification: "Changed",
+          operations: [{ kind: "plugin-installed", selector: "agent-bus@rawr-hq" }],
+          facts: [
+            {
+              kind: "mcp-omitted",
+              pluginId: "agent-bus",
+              name: "local-bus",
+              reason: "unsupported-transport",
+              subject: "agent-bus@rawr-hq:local-bus",
+              detail:
+                "Omitted MCP server local-bus from Antigravity projection (unsupported-transport).",
+            },
+          ],
+          issues: [],
+        },
+      ],
+      issues: [],
+    },
+  });
+  expect(remoteNotice).toBe(
+    'note [antigravity="ssh://alice@mac-pro:2222/Users/dev/.gemini/antigravity"]: omitted MCP server "local-bus" in plugin "agent-bus" (unsupported-transport)\n'
+  );
 });

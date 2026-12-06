@@ -137,7 +137,9 @@ export function mutationClassification(
     (target) => target.classification === "Failed" || target.classification === "NotAttempted"
   );
   if (failed) return changed ? "Partial" : "Failed";
-  if (targets.some((target) => target.classification === "Blocked")) return "Blocked";
+  if (targets.some((target) => target.classification === "Blocked")) {
+    return changed ? "Partial" : "Blocked";
+  }
   return changed ? "Changed" : "Converged";
 }
 
@@ -215,20 +217,50 @@ export function blockedProviderTestResult(
 }
 
 /** Canonicalizes Provider targets before any resource acquisition occurs. */
-export function canonicalProviderTargets(
-  targets: readonly ProviderTarget[]
-): readonly [ProviderTarget, ...ProviderTarget[]] {
+export function canonicalProviderTargets<T extends ProviderTarget>(
+  targets: readonly T[]
+): readonly [T, ...T[]] {
   const sorted = targets
-    .map(
-      (target): ProviderTarget => Object.freeze({ provider: target.provider, home: target.home })
-    )
+    .map((target): T => {
+      const location =
+        target.location === undefined
+          ? undefined
+          : Object.freeze({
+              kind: target.location.kind,
+              destination: target.location.destination,
+              ...(target.location.port === undefined ? {} : { port: target.location.port }),
+              contentWorkspace: target.location.contentWorkspace,
+            });
+      return Object.freeze({
+        provider: target.provider,
+        home: target.home,
+        ...(location === undefined ? {} : { location }),
+      }) as T;
+    })
     .sort((left, right) => {
+      const location = compareProviderLocations(left.location, right.location);
+      if (location !== 0) return location;
       const provider = compareText(left.provider, right.provider);
       return provider === 0 ? compareText(left.home, right.home) : provider;
     });
   const first = sorted[0];
   if (first === undefined) throw new Error("Provider targets must be nonempty");
   return Object.freeze([first, ...sorted.slice(1)]);
+}
+
+function compareProviderLocations(
+  left: ProviderTarget["location"],
+  right: ProviderTarget["location"]
+): number {
+  if (left === undefined && right === undefined) return 0;
+  if (left === undefined) return -1;
+  if (right === undefined) return 1;
+  const destination = compareText(left.destination, right.destination);
+  if (destination !== 0) return destination;
+  if (left.port === right.port) return compareText(left.contentWorkspace, right.contentWorkspace);
+  if (left.port === undefined) return -1;
+  if (right.port === undefined) return 1;
+  return left.port - right.port;
 }
 
 function compareText(left: string, right: string): number {

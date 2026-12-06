@@ -28,9 +28,16 @@ import {
 } from "../../../model/policy/current-main-selection";
 import { deriveReleaseSelection } from "../../../model/policy/release-derivation";
 import { MAX_RELEASE_SET_PAYLOAD_BYTES } from "../../../model/policy/release-payload-accounting";
-import type { ProviderStatusResult, ProviderTarget } from "../model/dto/provider-lifecycle";
+import type {
+  ProviderStatusResult,
+  ProviderStatusTargetResult,
+  ProviderTarget,
+} from "../model/dto/provider-lifecycle";
 import type { SelectedContent } from "../model/dto/selected-content";
-import { hasCanonicalProviderHomes } from "../model/policy/disposable-root";
+import {
+  hasCanonicalProviderHomes,
+  hasConsistentSshLocationWorkspaces,
+} from "../model/policy/disposable-root";
 import {
   assessNativePluginFiles,
   assessNativeTarget,
@@ -47,6 +54,7 @@ import {
   collectTargetIssues,
   rejectedStatusTargets,
 } from "../model/policy/operation-result";
+import { partitionProviderTargetsByLocation, runRemoteStatus } from "../model/policy/remote-ssh";
 import {
   observesCodexRuntimeMcp,
   runtimeInventoryOptions,
@@ -57,6 +65,7 @@ import {
   providerSelectionResolution,
   selectedContentFromReleaseDerivationFailure,
   selectedContentObservation,
+  selectedContentPin,
 } from "../model/policy/selected-content";
 import {
   CHANNEL_NATIVE_MARKETPLACE_SPARSE_PATHS,
@@ -94,6 +103,13 @@ export const status = module.status.effect(function* ({ context, errors, input }
     return yield* Effect.fail(
       errors.BAD_REQUEST({
         message: "Expected a canonical non-root absolute path",
+      })
+    );
+  }
+  if (!hasConsistentSshLocationWorkspaces(canonicalRequest.targets)) {
+    return yield* Effect.fail(
+      errors.BAD_REQUEST({
+        message: "Targets on the same SSH location must declare the same remote content workspace",
       })
     );
   }
@@ -480,8 +496,59 @@ export const status = module.status.effect(function* ({ context, errors, input }
       issues: selected.issues,
     } satisfies ProviderStatusResult;
   }
-  const assessments = yield* observeTargets(selected.content, canonicalRequest.targets);
-  const targets = Object.freeze(assessments.map(statusTargetResult));
+  const selectionPin = selectedContentPin(selected.content);
+  if (
+    canonicalRequest.expectedSelectionPin !== undefined &&
+    selectionPin !== canonicalRequest.expectedSelectionPin
+  ) {
+    const issue = providerIssue(
+      "SourceChanged",
+      `Reviewed current-main selection pin ${selectionPin ?? "none"} does not match expected ${canonicalRequest.expectedSelectionPin}.`
+    );
+    const targets = rejectedStatusTargets(canonicalRequest.targets, [issue]);
+    return {
+      operation: "status",
+      classification: "Blocked",
+      selection: selectedContentObservation(selected.content),
+      targets,
+      issues: collectTargetIssues(targets),
+    } satisfies ProviderStatusResult;
+  }
+  const { localTargets, remoteGroups } = partitionProviderTargetsByLocation(
+    canonicalRequest.targets
+  );
+  const localAssessments =
+    localTargets.length === 0
+      ? Object.freeze([])
+      : yield* observeTargets(selected.content, localTargets);
+  const targetResults: ProviderStatusTargetResult[] = localAssessments.map(statusTargetResult);
+  if (remoteGroups.length > 0) {
+    if (selectionPin === undefined) {
+      const issue = providerIssue(
+        "SelectionRejected",
+        "Current-main selection did not produce a selection pin for remote locations."
+      );
+      const targets = rejectedStatusTargets(canonicalRequest.targets, [issue]);
+      return {
+        operation: "status",
+        classification: "Blocked",
+        selection: selectedContentObservation(selected.content),
+        targets,
+        issues: collectTargetIssues(targets),
+      } satisfies ProviderStatusResult;
+    }
+    for (const group of remoteGroups) {
+      targetResults.push(
+        ...(yield* runRemoteStatus({
+          childProcess: context.childProcess,
+          group,
+          repositoryIdentity: selected.content.repositoryIdentity,
+          expectedSelectionPin: selectionPin,
+        }))
+      );
+    }
+  }
+  const targets = Object.freeze(targetResults);
   const classification = targets.some((target) => target.classification === "Blocked")
     ? "Blocked"
     : targets.some((target) => target.classification === "Failed")

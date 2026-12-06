@@ -1,4 +1,5 @@
 import type { Client } from "@habitat-ai/agent-plugin-lifecycle-service/client";
+import type { ParsedChannelTarget, ParsedRemoteWorkspace } from "./flags.js";
 
 type CleanWorkspace = Parameters<Client["releases"]["check"]>[0]["contentWorkspace"];
 type StagedWorkspace = Extract<
@@ -57,6 +58,55 @@ export function locator(
     workspacePath: required(flags["content-workspace"]),
     expectedRepositoryIdentity: required(flags["repository-identity"]),
   };
+}
+
+function sshEndpointKey(endpoint: Readonly<{ destination: string; port?: number }>): string {
+  return endpoint.port === undefined
+    ? endpoint.destination
+    : `${endpoint.destination}:${endpoint.port}`;
+}
+
+/** Binds parsed local and SSH CLI targets to explicit remote content workspaces without I/O. */
+export function channelTargets(flags: {
+  readonly target: readonly ParsedChannelTarget[];
+  readonly "remote-workspace"?: readonly ParsedRemoteWorkspace[];
+}): Parameters<Client["providers"]["status"]>[0]["targets"] {
+  const workspacesByEndpoint = new Map<string, string>();
+  for (const entry of flags["remote-workspace"] ?? []) {
+    const key = sshEndpointKey(entry);
+    if (workspacesByEndpoint.has(key)) {
+      throw new Error(`Duplicate --remote-workspace binding for SSH destination ${key}.`);
+    }
+    workspacesByEndpoint.set(key, entry.contentWorkspace);
+  }
+  const usedEndpoints = new Set<string>();
+  const resolved = flags.target.map((entry) => {
+    if (!("ssh" in entry)) return entry;
+    const key = sshEndpointKey(entry.ssh);
+    const contentWorkspace = workspacesByEndpoint.get(key);
+    if (contentWorkspace === undefined) {
+      throw new Error(
+        `SSH target ${entry.provider}=ssh://${key}${entry.home} requires an explicit --remote-workspace ${key}=/abs/workspace.`
+      );
+    }
+    usedEndpoints.add(key);
+    return {
+      provider: entry.provider,
+      home: entry.home,
+      location: {
+        kind: "ssh" as const,
+        destination: entry.ssh.destination,
+        ...(entry.ssh.port === undefined ? {} : { port: entry.ssh.port }),
+        contentWorkspace,
+      },
+    };
+  });
+  for (const key of workspacesByEndpoint.keys()) {
+    if (!usedEndpoints.has(key)) {
+      throw new Error(`Unused --remote-workspace binding for SSH destination ${key}.`);
+    }
+  }
+  return resolved;
 }
 
 /** Projects only the caller-selected release mode. */

@@ -1,4 +1,5 @@
 import type { AgentPluginPackageOutputResource } from "@habitat-ai/resource-agent-plugin-package-output";
+import type { ChildProcessResource } from "@habitat-ai/resource-child-process";
 import type { ContentWorkspaceResource } from "@habitat-ai/resource-content-workspace";
 import type { NativeAgentProviderResources } from "@habitat-ai/resource-native-agent-provider";
 import type { VersionedContentResource } from "@habitat-ai/resource-versioned-content";
@@ -28,6 +29,7 @@ export function clockInvocation(now: () => Date) {
 
 export function createLifecycleTestClient(overrides: Partial<LifecycleTestDeps> = {}): Client {
   const deps: LifecycleTestDeps = {
+    childProcess: unavailableChildProcess(),
     contentWorkspace: unavailableContentWorkspace(),
     packageOutput: unavailablePackageOutput(),
     versionedContent: unavailableVersionedContent(),
@@ -64,6 +66,13 @@ export function unavailableContentWorkspace(): ContentWorkspaceResource<never> {
     settle: () => unavailableEffect("vendor settlement"),
     release: () => unavailableEffect("vendor capture release"),
   });
+}
+
+/** Supplies a fail-fast child-process resource to tests that do not exercise SSH targets. */
+export function unavailableChildProcess(): ChildProcessResource {
+  return Object.freeze({
+    spawn: () => unavailableEffect("child-process spawn"),
+  }) as unknown as ChildProcessResource;
 }
 
 /** Supplies a fail-fast package-output resource to tests outside Packaging. */

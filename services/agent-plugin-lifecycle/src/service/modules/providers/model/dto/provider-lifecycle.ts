@@ -25,7 +25,7 @@ import {
   MAX_HOST_MCP_SERVERS,
 } from "./selected-content";
 
-const MAX_TARGETS = 16;
+const MAX_TARGETS = 64;
 export const MAX_CONFIRMED_NATIVE_OPERATIONS =
   MAX_NATIVE_PROVIDER_PLUGINS +
   MAX_NATIVE_PROVIDER_MCP_SERVERS +
@@ -48,10 +48,36 @@ export const ProviderHomeSchema = Type.String({
   description:
     "Projectable non-root absolute path structure; native-provider policy owns canonical admission.",
 });
+export const ProviderSshDestinationSchema = Type.String({
+  minLength: 1,
+  maxLength: 512,
+  pattern: "^(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?(?:[A-Za-z0-9][A-Za-z0-9._-]*|\\[[0-9A-Fa-f:]+\\])$",
+  description: "SSH destination hostname, config alias, or user@host without credentials.",
+});
+
+export const ProviderSshLocationSchema = ReadonlyObject(
+  Type.Object({
+    kind: Type.Literal("ssh"),
+    destination: ProviderSshDestinationSchema,
+    port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65_535 })),
+    contentWorkspace: ProviderHomeSchema,
+  }),
+  { additionalProperties: false }
+);
+
+export const LocalProviderTargetSchema = ReadonlyObject(
+  Type.Object({
+    provider: ProviderIdSchema,
+    home: ProviderHomeSchema,
+  }),
+  { additionalProperties: false }
+);
+
 export const ProviderTargetSchema = ReadonlyObject(
   Type.Object({
     provider: ProviderIdSchema,
     home: ProviderHomeSchema,
+    location: Type.Optional(ProviderSshLocationSchema),
   }),
   { additionalProperties: false }
 );
@@ -66,6 +92,12 @@ export const ProviderTestDisposableRootSchema = Type.String({
   pattern: "^/(?!.*\\\\)(?!.*[\\u0000-\\u001f\\u007f])[^/](?:.*[^/])?$",
   description:
     "Projectable non-root absolute path exclusively owned by one live provider-test call; sequential calls may reuse it.",
+});
+
+export const LocalProviderTargetsSchema = ReadonlyObject(Type.Array(LocalProviderTargetSchema), {
+  minItems: 1,
+  maxItems: MAX_TARGETS,
+  uniqueItems: true,
 });
 
 export const ProviderTargetsSchema = ReadonlyObject(Type.Array(ProviderTargetSchema), {
@@ -96,15 +128,29 @@ export const ProviderTestRequestSchema = ReadonlyObject(
     contentWorkspace: ContentWorkspacePolicySchema,
     disposableRoot: ProviderTestDisposableRootSchema,
     mode: ProviderTestModeSchema,
-    targets: ProviderTargetsSchema,
+    targets: LocalProviderTargetsSchema,
   }),
   { additionalProperties: false }
 );
+
+export const ProviderSelectionPinSchema = Type.String({
+  pattern: "^sp1_[0-9a-f]{64}$",
+  description:
+    "Canonical SHA-256 pin binding releaseSetDigest, sourceRef revision, repository URL, marketplace identity, and sparse paths.",
+});
+
+export const ProviderSourceTagRefSchema = Type.String({
+  pattern: "^refs/tags/[^\\s#]+$",
+  minLength: 11,
+  maxLength: 267,
+  description: "Qualified immutable Git tag ref driving the native marketplace revision.",
+});
 
 const channelRequestProperties = {
   channel: Type.Literal("current-main"),
   locator: CurrentMainSelectionLocatorSchema,
   targets: ProviderTargetsSchema,
+  expectedSelectionPin: Type.Optional(ProviderSelectionPinSchema),
 } as const;
 
 export const ProviderStatusRequestSchema = ReadonlyObject(Type.Object(channelRequestProperties), {
@@ -442,6 +488,8 @@ export const SelectedContentObservationSchema = ReadonlyObject(
     sourceTree: GitTreeIdSchema,
     releaseInputDigest: ReleaseInputDigestSchema,
     releaseSetDigest: Type.Union([ReleaseSetDigestSchema, Type.Null()]),
+    sourceRef: Type.Optional(ProviderSourceTagRefSchema),
+    selectionPin: Type.Optional(ProviderSelectionPinSchema),
     pluginIds: ReadonlyObject(Type.Array(PluginIdSchema), {
       minItems: 1,
       maxItems: MAX_RELEASE_MEMBERS,
@@ -480,7 +528,7 @@ const mutationResultClassification = Type.Union([
   Type.Literal("Uncertain"),
 ]);
 
-const ProviderAppliedSyncResultSchema = ReadonlyObject(
+export const ProviderAppliedSyncResultSchema = ReadonlyObject(
   Type.Object({
     ...resultProperties,
     targets: BoundedReadonlyArray(ProviderMutationTargetResultSchema, { maxItems: MAX_TARGETS }),
@@ -610,7 +658,7 @@ const providerSyncPreviewTargetSchema = Type.Union([
   ),
 ]);
 
-const ProviderSyncPreviewResultSchema = ReadonlyObject(
+export const ProviderSyncPreviewResultSchema = ReadonlyObject(
   Type.Object({
     ...resultProperties,
     targets: BoundedReadonlyArray(providerSyncPreviewTargetSchema, { maxItems: MAX_TARGETS }),
@@ -642,6 +690,9 @@ export const ProviderTestResultSchema = ReadonlyObject(
 );
 
 export type ProviderId = Static<typeof ProviderIdSchema>;
+export type ProviderSelectionPin = Static<typeof ProviderSelectionPinSchema>;
+export type ProviderSshLocation = Static<typeof ProviderSshLocationSchema>;
+export type LocalProviderTarget = Static<typeof LocalProviderTargetSchema>;
 export type ProviderTarget = Static<typeof ProviderTargetSchema>;
 export type ProviderTestMode = Static<typeof ProviderTestModeSchema>;
 export type ProviderTestRequest = Static<typeof ProviderTestRequestSchema>;
