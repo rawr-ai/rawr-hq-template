@@ -84,6 +84,7 @@ export async function receiveAgentPluginTelemetry() {
 
 /** Starts only one owned child/group and always joins termination, including timeout failure. */
 export async function runAgentPluginCommand(input: {
+  readonly executable?: string;
   readonly cliRoot: string;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
@@ -94,12 +95,16 @@ export async function runAgentPluginCommand(input: {
 }) {
   input.signal?.throwIfAborted();
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, [join(input.cliRoot, "bin/run.js"), ...input.args], {
-      cwd: input.cwd,
-      env: input.env,
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = spawn(
+      input.executable ?? process.execPath,
+      [join(input.cliRoot, "bin/run.js"), ...input.args],
+      {
+        cwd: input.cwd,
+        env: input.env,
+        detached: process.platform !== "win32",
+        stdio: ["pipe", "pipe", "pipe"],
+      }
+    );
     let failure: Error | undefined;
     let stopping = false;
     let forcedStop: ReturnType<typeof setTimeout> | undefined;

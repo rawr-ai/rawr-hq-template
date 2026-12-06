@@ -4,6 +4,7 @@ import { ContentDigestSchema } from "../../../../model/dto/release-digest";
 import {
   ContentAuthoritySchema,
   GitCommitIdSchema,
+  GitObjectIdSchema,
   GitTreeIdSchema,
   RepositoryIdentitySchema,
 } from "../../../../model/dto/release-identity";
@@ -242,6 +243,21 @@ export function localVendorSourceIssue(
       declaredSourceId
     );
   }
+  const file = declaration.file;
+  if (
+    file === undefined
+      ? admitted.sourceBlob !== undefined || provenance.observedLatest.sourceBlob !== undefined
+      : admitted.sourceBlob === undefined ||
+        provenance.observedLatest.sourceBlob === undefined ||
+        file.commit.length !== admitted.sourceCommit.length ||
+        file.blob.length !== file.commit.length
+  ) {
+    return vendorIssue(
+      "PayloadMismatch",
+      "Vendor identity does not match the declared tree or file layout.",
+      declaredSourceId
+    );
+  }
   if (
     (declaration.policy === "held" && provenance.disposition !== "held") ||
     (declaration.policy === "tracked" && provenance.disposition === "held")
@@ -252,6 +268,22 @@ export function localVendorSourceIssue(
       declaredSourceId
     );
   }
+  if (provenance.disposition === "pending-import") {
+    if (
+      file === undefined ||
+      file.commit !== admitted.sourceCommit ||
+      file.blob !== admitted.sourceBlob
+    ) {
+      return vendorIssue(
+        "PayloadMismatch",
+        "First import must bind the exact reviewed Git file.",
+        declaredSourceId
+      );
+    }
+    return destination.kind === "Missing"
+      ? undefined
+      : vendorIssue("LocalDrift", "First import requires an absent destination.", declaredSourceId);
+  }
   if (destination.kind === "Missing") {
     return vendorIssue(
       "LocalDrift",
@@ -261,7 +293,10 @@ export function localVendorSourceIssue(
   }
   if (destination.kind === "Invalid")
     return vendorIssue("LocalDrift", destination.detail, declaredSourceId);
-  if (destination.payloadDigest !== admitted.payloadDigest) {
+  if (
+    destination.payloadDigest !== admitted.payloadDigest ||
+    (file !== undefined && destination.entries[0]?.blob !== admitted.sourceBlob)
+  ) {
     return vendorIssue(
       "LocalDrift",
       "Vendor destination bytes differ from the admitted payload.",
@@ -317,6 +352,7 @@ export function sameVendorIdentity(
     left.refName === right.refName &&
     left.sourceCommit === right.sourceCommit &&
     left.sourceTree === right.sourceTree &&
+    left.sourceBlob === right.sourceBlob &&
     left.payloadDigest === right.payloadDigest
   );
 }
@@ -327,6 +363,10 @@ export function validVendorIdentity(identity: VendorSourceIdentity): boolean {
     qualifiedHeadRef.test(identity.refName) &&
     Value.Check(GitCommitIdSchema, identity.sourceCommit) &&
     Value.Check(GitTreeIdSchema, identity.sourceTree) &&
+    (identity.sourceBlob === undefined ||
+      (Value.Check(GitObjectIdSchema, identity.sourceBlob) &&
+        identity.sourceBlob.length === identity.sourceCommit.length &&
+        identity.sourceTree.length === identity.sourceCommit.length)) &&
     Value.Check(ContentDigestSchema, identity.payloadDigest)
   );
 }
@@ -378,6 +418,8 @@ function sameDeclaration(
     left.repositoryIdentity === right.repositoryIdentity &&
     left.refName === right.refName &&
     left.sourcePath === right.sourcePath &&
+    left.file?.commit === right.file?.commit &&
+    left.file?.blob === right.file?.blob &&
     left.destinationPath === right.destinationPath &&
     left.provenancePath === right.provenancePath &&
     left.lockPath === right.lockPath &&

@@ -19,12 +19,17 @@ import {
 import { vendorPayloadDigest } from "./vendor-record-codec";
 
 /**
- * Reports the Vendor-specific layout violation that prevents a tree from
- * representing one skill payload.
+ * Checks the regular-file selection or the required skill tree layout.
  */
 export function vendorPayloadLayoutIssue(
-  entries: readonly VersionedContentTreeEntry[]
+  entries: readonly VersionedContentTreeEntry[],
+  filePath?: string
 ): string | undefined {
+  if (filePath !== undefined) {
+    return entries.length === 1 && entries[0]?.path === filePath
+      ? undefined
+      : "The vendor payload must contain exactly the selected regular file.";
+  }
   if (entries.length === 0) return "The vendor payload is empty.";
   return entries.some((entry) => entry.path === "SKILL.md")
     ? undefined
@@ -117,6 +122,7 @@ export function createVendorPreparedPayload(
   return policySuccess(
     Object.freeze({
       identity: observed.identity,
+      ...(observed.observedLatest === undefined ? {} : { observedLatest: observed.observedLatest }),
       entries: toContentWorkspaceEntries(materialized.entries),
       observedAt: observedAt.toISOString(),
     })

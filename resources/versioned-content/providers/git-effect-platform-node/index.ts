@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { NodeServices } from "@effect/platform-node";
 import type {
   AncestryInput,
@@ -74,7 +76,10 @@ export function makeVersionedContentResource(
   const observeRemote = Effect.fn("versionedContent.observeRemote")(function* (
     input: ObserveRemoteInput
   ) {
-    if (!observeRemoteInputValidator.Check(input)) {
+    if (
+      !observeRemoteInputValidator.Check(input) ||
+      (input.fileCommit !== undefined && input.sourcePath === "")
+    ) {
       return yield* fail(
         "observe-remote",
         "InvalidInput",
@@ -95,7 +100,10 @@ export function makeVersionedContentResource(
   const materializeRemote = Effect.fn("versionedContent.materializeRemote")(function* (
     input: MaterializeRemoteInput
   ) {
-    if (!materializeRemoteInputValidator.Check(input)) {
+    if (
+      !materializeRemoteInputValidator.Check(input) ||
+      (input.fileCommit !== undefined && input.sourcePath === "")
+    ) {
       return yield* fail(
         "materialize-remote",
         "InvalidInput",
@@ -137,6 +145,20 @@ export function makeVersionedContentResource(
                     entry.path,
                     "Materialized tree exceeds the aggregate maxBytes bound"
                   );
+                }
+                if (input.fileCommit !== undefined) {
+                  const actual = createHash(observed.objectFormat)
+                    .update(`blob ${bytes.byteLength}\0`)
+                    .update(bytes)
+                    .digest("hex");
+                  if (actual !== entry.blob) {
+                    return yield* fail(
+                      "materialize-remote",
+                      "CommandFailed",
+                      entry.path,
+                      "Materialized file bytes do not match the selected Git blob"
+                    );
+                  }
                 }
                 return Object.freeze({ ...entry, bytes });
               }),
@@ -244,23 +266,33 @@ function inspectFetchedTree(
   ChildProcessSpawner.ChildProcessSpawner
 > {
   return Effect.gen(function* () {
-    const commit = yield* gitText(
+    const objectFormat = yield* gitObjectFormat(gitExecutable, root, operation);
+    const tipCommit = yield* gitText(
       gitExecutable,
       root,
       ["rev-parse", "--verify", "refs/rawr/content^{commit}"],
       operation
     );
+    const commit =
+      input.fileCommit === undefined
+        ? tipCommit
+        : yield* requireReachableFileCommit(
+            gitExecutable,
+            root,
+            input.fileCommit,
+            objectFormat,
+            operation
+          );
     const treeSpec =
-      input.sourcePath === ""
-        ? "refs/rawr/content^{tree}"
-        : `refs/rawr/content:${input.sourcePath}`;
+      input.fileCommit !== undefined || input.sourcePath === ""
+        ? `${commit}^{tree}`
+        : `${commit}:${input.sourcePath}`;
     const tree = yield* gitText(
       gitExecutable,
       root,
       ["rev-parse", "--verify", treeSpec],
       operation
     );
-    const objectFormat = yield* gitObjectFormat(gitExecutable, root, operation);
     if (!objectMatchesFormat(commit, objectFormat) || !objectMatchesFormat(tree, objectFormat)) {
       return yield* fail(
         operation,
@@ -268,6 +300,57 @@ function inspectFetchedTree(
         root,
         "Git returned commit or tree identifiers inconsistent with its object format"
       );
+    }
+    if (input.fileCommit !== undefined) {
+      const file = yield* readGitFile(
+        gitExecutable,
+        root,
+        tree,
+        input.sourcePath,
+        objectFormat,
+        operation
+      );
+      const tipTree =
+        tipCommit === commit
+          ? tree
+          : yield* gitText(
+              gitExecutable,
+              root,
+              ["rev-parse", "--verify", `${tipCommit}^{tree}`],
+              operation
+            );
+      if (
+        !objectMatchesFormat(tipCommit, objectFormat) ||
+        !objectMatchesFormat(tipTree, objectFormat)
+      ) {
+        return yield* fail(
+          operation,
+          "CommandFailed",
+          root,
+          "Git returned invalid ref-tip identifiers"
+        );
+      }
+      const tipFile =
+        tipTree === tree
+          ? file
+          : yield* readGitFile(
+              gitExecutable,
+              root,
+              tipTree,
+              input.sourcePath,
+              objectFormat,
+              operation
+            );
+      return Object.freeze({
+        repositoryIdentity: input.repositoryIdentity,
+        refName: input.refName,
+        sourcePath: input.sourcePath,
+        commit,
+        tree,
+        objectFormat,
+        entries: Object.freeze([file]),
+        refTip: Object.freeze({ commit: tipCommit, tree: tipTree, file: tipFile }),
+      });
     }
     const entries = yield* parseGitTree(
       yield* gitBytes(
@@ -292,6 +375,74 @@ function inspectFetchedTree(
       entries,
     });
     return observed;
+  });
+}
+
+function readGitFile(
+  executable: string,
+  root: string,
+  tree: string,
+  sourcePath: string,
+  objectFormat: VersionedContentObjectFormat,
+  operation: "observe-remote" | "materialize-remote"
+) {
+  return Effect.gen(function* () {
+    const bytes = yield* gitBytes(
+      executable,
+      root,
+      ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", tree, "--", sourcePath],
+      operation,
+      4_200
+    );
+    const [file] = yield* parseGitTree(bytes, 1, objectFormat, operation, root);
+    if (file?.path !== sourcePath) {
+      return yield* fail(operation, "Missing", sourcePath, "Selected Git file is missing");
+    }
+    return file;
+  });
+}
+
+function requireReachableFileCommit(
+  executable: string,
+  root: string,
+  commit: string,
+  objectFormat: VersionedContentObjectFormat,
+  operation: "observe-remote" | "materialize-remote"
+) {
+  return Effect.gen(function* () {
+    if (!objectMatchesFormat(commit, objectFormat)) {
+      return yield* fail(
+        operation,
+        "InvalidInput",
+        root,
+        "Pinned Git commit has the wrong object format"
+      );
+    }
+    const resolved = yield* gitText(
+      executable,
+      root,
+      ["rev-parse", "--verify", `${commit}^{commit}`],
+      operation
+    );
+    if (resolved !== commit) {
+      return yield* fail(operation, "InvalidInput", root, "Pinned Git object is not a commit");
+    }
+    const result = yield* runGitCommand(
+      executable,
+      root,
+      ["merge-base", "--is-ancestor", commit, "refs/rawr/content"],
+      operation,
+      STDERR_LIMIT
+    );
+    if (result.exitCode !== 0) {
+      return yield* fail(
+        operation,
+        "Missing",
+        root,
+        "Pinned Git commit is not reachable from the selected ref"
+      );
+    }
+    return commit;
   });
 }
 

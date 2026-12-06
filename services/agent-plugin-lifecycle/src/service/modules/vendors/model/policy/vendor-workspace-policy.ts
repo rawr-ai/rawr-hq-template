@@ -96,15 +96,20 @@ export function vendorRecordBinding(
   return Object.freeze({ id: input.id, protocol, contentDigest: input.contentDigest });
 }
 
-/** Interprets exact destination-tree facts as Vendor destination state. */
+/** Interprets exact local facts using the declared Vendor layout. */
 export function createVendorDestinationObservation(
-  entries: readonly ContentTreeEntry[]
+  entries: readonly ContentTreeEntry[],
+  declaration: VendorSourceDeclaration
 ): VendorDestinationObservation {
-  const layoutIssue = vendorPayloadLayoutIssue(entries);
+  const file = declaration.file !== undefined;
+  const layoutIssue = vendorPayloadLayoutIssue(
+    entries,
+    file ? declaration.destinationPath : undefined
+  );
   if (layoutIssue !== undefined) {
     return Object.freeze({ kind: "Invalid", detail: layoutIssue });
   }
-  const cloned = cloneTreeEntries(entries);
+  const cloned = cloneTreeEntries(entries, file ? declaration.sourcePath : undefined);
   return Object.freeze({
     kind: "Present",
     entries: cloned,
@@ -180,11 +185,14 @@ function freezeIdentity(identity: ContentWorkspaceIdentity): ContentWorkspaceIde
   });
 }
 
-function cloneTreeEntries(entries: readonly ContentTreeEntry[]): readonly ContentTreeEntry[] {
+function cloneTreeEntries(
+  entries: readonly ContentTreeEntry[],
+  sourcePath?: string
+): readonly ContentTreeEntry[] {
   return Object.freeze(
     entries.map((entry) =>
       Object.freeze({
-        path: entry.path,
+        path: sourcePath ?? entry.path,
         mode: entry.mode,
         blob: entry.blob,
       })

@@ -511,10 +511,12 @@ export interface ContentWorkspaceResource<R = never> {
     }>
   ) => Effect.Effect<Uint8Array, ContentWorkspaceFailure, R>;
 
+  /** Reads a directory tree or one exact regular file at a workspace path. */
   readonly readTree: (
     input: Readonly<{
       root: string;
       path: string;
+      pathKind?: "file";
       objectFormat: GitObjectFormat;
       maxEntries: number;
       maxBytes: number;

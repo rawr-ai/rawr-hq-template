@@ -82,6 +82,8 @@ export function classifyVendorSource(
   candidate?: VendorUpstreamObservation;
 }> {
   const admitted = admittedVendorIdentity(source);
+  const observed = upstream.observedLatest ?? upstream.identity;
+  const target = upstream.observedLatest === undefined ? {} : { target: upstream.identity };
   if (upstream.ancestry === "diverged") {
     const failure = vendorIssue(
       "NonFastForward",
@@ -89,17 +91,31 @@ export function classifyVendorSource(
       source.declaration.sourceId
     );
     return Object.freeze({
-      status: vendorStatusFromIssue(source, failure, "Diverged", upstream.identity),
+      status: { ...vendorStatusFromIssue(source, failure, "Diverged", observed), ...target },
       issue: failure,
     });
   }
   if (sameVendorIdentity(admitted, upstream.identity) && upstream.ancestry === "same") {
+    if (source.provenance?.disposition === "pending-import") {
+      return Object.freeze({
+        status: Object.freeze({
+          sourceId: source.declaration.sourceId,
+          classification: "UpdateAvailable",
+          admitted,
+          observed,
+          ...target,
+          detail: "The reviewed first import is ready to create the vendor file.",
+        }),
+        candidate: upstream,
+      });
+    }
     return Object.freeze({
       status: Object.freeze({
         sourceId: source.declaration.sourceId,
         classification: "Current",
         admitted,
-        observed: upstream.identity,
+        observed,
+        ...target,
       }),
     });
   }
@@ -113,7 +129,7 @@ export function classifyVendorSource(
       source.declaration.sourceId
     );
     return Object.freeze({
-      status: vendorStatusFromIssue(source, failure, "Diverged", upstream.identity),
+      status: { ...vendorStatusFromIssue(source, failure, "Diverged", observed), ...target },
       issue: failure,
     });
   }
@@ -122,7 +138,8 @@ export function classifyVendorSource(
       sourceId: source.declaration.sourceId,
       classification: "UpdateAvailable",
       admitted,
-      observed: upstream.identity,
+      observed,
+      ...target,
     }),
     candidate: upstream,
   });

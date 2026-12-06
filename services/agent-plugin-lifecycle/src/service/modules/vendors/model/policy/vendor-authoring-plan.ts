@@ -1,4 +1,5 @@
 import type {
+  ContentFileMode,
   ContentWorkspaceWrite,
   MaterializedContentTreeEntry,
 } from "@habitat-ai/resource-content-workspace";
@@ -74,7 +75,7 @@ export function createVendorSourceChange(
     importedPayloadDigest: payload.identity.payloadDigest,
     curationRevision: nextDeclaration.curationRevision,
     supportedBaseline: nextDeclaration.supportedBaseline,
-    observedLatest: payload.identity,
+    observedLatest: payload.observedLatest ?? payload.identity,
     observedAt: payload.observedAt,
     disposition: "review-required",
   });
@@ -116,7 +117,7 @@ export function createVendorAuthoringPlan(
   );
   const bindingDigests = new Map<string, string>();
   const transitions: VendorExpectedTransition[] = [];
-  const treeWrites: ContentWorkspaceWrite[] = [];
+  const payloadWrites: ContentWorkspaceWrite[] = [];
   const recordWrites: ContentWorkspaceWrite[] = [];
 
   for (const change of changes) {
@@ -141,13 +142,23 @@ export function createVendorAuthoringPlan(
       provenanceContentDigest
     );
     bindingDigests.set(bindingKey("@locks", lockBinding), lockContentDigest);
-    treeWrites.push(
-      Object.freeze({
-        kind: "ReplaceTree",
-        path: change.destinationPath,
-        entries: cloneEntries(change.payload.entries),
-      })
-    );
+    if (change.nextRecords.declaration.file === undefined) {
+      payloadWrites.push(
+        Object.freeze({
+          kind: "ReplaceTree",
+          path: change.destinationPath,
+          entries: cloneEntries(change.payload.entries),
+        })
+      );
+    } else {
+      const [file] = change.payload.entries;
+      if (file === undefined || change.payload.entries.length !== 1) {
+        return policyFailure(
+          vendorIssue("UnsupportedLayout", "Expected one admitted regular file.", change.sourceId)
+        );
+      }
+      payloadWrites.push(fileWrite(change.destinationPath, file.bytes, file.mode));
+    }
     recordWrites.push(
       fileWrite(change.declarationPath, declarationBytes),
       fileWrite(change.provenancePath, provenanceBytes),
@@ -175,7 +186,7 @@ export function createVendorAuthoringPlan(
   if (!rewritten.ok) return rewritten;
   const releaseInputBytes = canonicalSerializeAgentPluginReleaseInput(rewritten.value);
   const writes = Object.freeze([
-    ...treeWrites.sort(compareWritePath),
+    ...payloadWrites.sort(compareWritePath),
     ...recordWrites.sort(compareWritePath),
     fileWrite(observation.contentWorkspace.releaseInputPath, releaseInputBytes),
   ]);
@@ -288,11 +299,15 @@ function expectedSourceObservations(
   );
 }
 
-function fileWrite(path: string, bytes: Uint8Array): ContentWorkspaceWrite {
+function fileWrite(
+  path: string,
+  bytes: Uint8Array,
+  mode: ContentFileMode = "100644"
+): ContentWorkspaceWrite {
   return Object.freeze({
     kind: "ReplaceFile",
     path,
-    mode: "100644",
+    mode,
     bytes: new Uint8Array(bytes),
   });
 }

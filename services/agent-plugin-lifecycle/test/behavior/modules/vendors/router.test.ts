@@ -747,10 +747,79 @@ describe("vendor lifecycle applications", () => {
     expect(harness.counters.capture).toBe(0);
     expect(harness.counters.apply).toBe(0);
   });
+
+  it.each([
+    { disposition: "admitted", classification: "Current" },
+    { disposition: "pending-import", classification: "UpdateAvailable" },
+  ] as const)("observes a $disposition file pin and the live tip without authoring", async ({
+    disposition,
+    classification,
+  }) => {
+    const harness = new VendorHarness({ file: disposition });
+    const status = createVendorStatus(harness);
+    const sameBlob = await status({ contentWorkspace });
+    expect(sameBlob).toMatchObject({
+      kind: "VendorStatus",
+      sources: [
+        {
+          classification,
+          target: { sourceCommit: "1".repeat(40) },
+          observed: {
+            sourceCommit: "2".repeat(40),
+            sourceBlob: gitBlobId(encoder.encode("current payload\n")),
+          },
+        },
+      ],
+    });
+    harness.moveFileTip("different upstream bytes\n", "4");
+    const moved = await status({ contentWorkspace });
+    expect(moved).toMatchObject({
+      kind: "VendorStatus",
+      sources: [
+        {
+          classification,
+          target: { sourceCommit: "1".repeat(40) },
+          observed: {
+            sourceCommit: "4".repeat(40),
+            sourceBlob: gitBlobId(encoder.encode("different upstream bytes\n")),
+          },
+        },
+      ],
+    });
+    expect(Value.Check(VendorStatusResultSchema, sameBlob)).toBe(true);
+    expect(Value.Check(VendorStatusResultSchema, moved)).toBe(true);
+    expect(harness.counters).toMatchObject({
+      observeRemote: 2,
+      materializeRemote: 0,
+      capture: 0,
+      apply: 0,
+      restore: 0,
+      settle: 0,
+    });
+  });
+
+  it.each([
+    "file",
+    "tree",
+  ] as const)("rejects a vendor file overlapping another %s declaration", async (overlap) => {
+    const harness = new VendorHarness({ file: "admitted", overlap });
+    const status = await createVendorStatus(harness)({ contentWorkspace });
+    const update = await createVendorUpdate(harness)({ contentWorkspace, sourceIds: [sourceId] });
+    expect(status).toMatchObject({ kind: "Rejected", issues: [{ code: "UnsupportedLayout" }] });
+    expect(update).toMatchObject({ kind: "Rejected", issues: [{ code: "UnsupportedLayout" }] });
+    expect(harness.counters).toMatchObject({
+      observeRemote: 0,
+      materializeRemote: 0,
+      capture: 0,
+      apply: 0,
+    });
+  });
 });
 
 interface HarnessOptions {
   readonly policy?: "tracked" | "held";
+  readonly file?: "admitted" | "pending-import";
+  readonly overlap?: "file" | "tree";
   readonly observedAt?: string;
   readonly sourceIds?: readonly string[];
 }
@@ -821,17 +890,31 @@ class VendorHarness {
 
   constructor(options: HarnessOptions = {}) {
     this.clock = Object.freeze({ now: () => new Date(options.observedAt ?? observedAt) });
-    const admittedEntries = materializedEntries("current payload\n");
-    const admitted = sourceIdentity("1", admittedEntries);
-    const sources = (options.sourceIds ?? [sourceId]).map((id) => {
+    const skillEntries = materializedEntries("current payload\n");
+    const primaryFile = options.file === undefined ? undefined : fileEntry("current payload\n");
+    const sourceIds =
+      options.sourceIds ?? (options.overlap ? [sourceId, "overlapping"] : [sourceId]);
+    const sources = sourceIds.map((id) => {
+      const file = id === "overlapping" && options.overlap === "tree" ? undefined : primaryFile;
+      const admitted = {
+        ...sourceIdentity("1", file === undefined ? skillEntries : [file]),
+        ...(file === undefined ? {} : { sourceBlob: file.blob }),
+      };
+      const destination =
+        id === "overlapping"
+          ? options.overlap === "tree"
+            ? "plugins/cognition/skills"
+            : destinationPath
+          : `plugins/cognition/skills/${id}`;
       const declaration: VendorSourceDeclaration = Object.freeze({
         schemaVersion: 1,
         sourceId: id,
         policy: options.policy ?? "tracked",
         repositoryIdentity: admitted.repositoryIdentity,
         refName: admitted.refName,
-        sourcePath: `skills/${sourceId}`,
-        destinationPath: `plugins/cognition/skills/${id}`,
+        sourcePath: file?.path ?? `skills/${sourceId}`,
+        ...(file === undefined ? {} : { file: { commit: admitted.sourceCommit, blob: file.blob } }),
+        destinationPath: destination,
         provenancePath: `vendor/provenance/${id}.json`,
         lockPath: `vendor/locks/${id}.json`,
         curationRevision: 1,
@@ -846,7 +929,7 @@ class VendorHarness {
         supportedBaseline: declaration.supportedBaseline,
         observedLatest: admitted,
         observedAt,
-        disposition: declaration.policy === "held" ? "held" : "admitted",
+        disposition: declaration.policy === "held" ? "held" : (options.file ?? "admitted"),
       });
       const lock: VendorLockRecord = Object.freeze({ schemaVersion: 1, sourceId: id, admitted });
       const declarationBytes = encodeVendorSourceDeclaration(declaration);
@@ -855,11 +938,21 @@ class VendorHarness {
       this.files.set(`vendor/sources/${id}.json`, fileImage(declarationBytes));
       this.files.set(declaration.provenancePath, fileImage(provenanceBytes));
       this.files.set(declaration.lockPath, fileImage(lockBytes));
-      this.trees.set(declaration.destinationPath, admittedEntries);
+      if (options.file !== "pending-import") {
+        this.trees.set(
+          declaration.destinationPath,
+          file === undefined ? skillEntries : [{ ...file, path: declaration.destinationPath }]
+        );
+      }
       return { id, declarationBytes, provenanceBytes, lockBytes };
     });
     this.files.set(releaseInputPath, fileImage(releaseInputBytes(sources)));
-    this.remote = remoteTree(admitted.sourceCommit, admitted.sourceTree, admittedEntries);
+    const remoteEntries = primaryFile === undefined ? skillEntries : [primaryFile];
+    this.remote = remoteTree("1".repeat(40), "1".repeat(40), remoteEntries);
+    if (primaryFile !== undefined) {
+      this.remote = { ...this.remote, sourcePath: primaryFile.path };
+      this.moveFileTip("current payload\n");
+    }
 
     const harness = this;
     const contentWorkspaceResource: ContentWorkspaceResource<never> = {
@@ -1031,6 +1124,14 @@ class VendorHarness {
   setRemote(text: string, seed: string): void {
     const entries = materializedEntries(text);
     this.remote = remoteTree(seed.repeat(40), seed.repeat(40), entries);
+  }
+
+  moveFileTip(text: string, seed = "2"): void {
+    const { path, mode, blob } = fileEntry(text);
+    this.remote = {
+      ...this.remote,
+      refTip: { commit: seed.repeat(40), tree: seed.repeat(40), file: { path, mode, blob } },
+    };
   }
 
   setRemoteWithoutSkill(): void {
@@ -1245,6 +1346,11 @@ function materializedEntries(text: string): readonly MaterializedContentTreeEntr
   ]);
 }
 
+function fileEntry(text: string): MaterializedContentTreeEntry {
+  const bytes = encoder.encode(text);
+  return { path: "docs/guide.md", mode: "100644", blob: gitBlobId(bytes), bytes };
+}
+
 function remoteTree(
   commit: string,
   tree: string,
@@ -1269,6 +1375,7 @@ function remoteMetadata(remote: MaterializedRemoteContentTree): RemoteContentTre
     commit: remote.commit,
     tree: remote.tree,
     objectFormat: remote.objectFormat,
+    ...(remote.refTip === undefined ? {} : { refTip: remote.refTip }),
     entries: remote.entries.map(({ path, mode, blob }) => Object.freeze({ path, mode, blob })),
   });
 }

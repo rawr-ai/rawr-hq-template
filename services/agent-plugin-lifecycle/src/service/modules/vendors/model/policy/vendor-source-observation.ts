@@ -30,7 +30,9 @@ export function vendorRemoteQuery(source: VendorDeclaredSourceObservation): Obse
     repositoryIdentity: source.declaration.repositoryIdentity,
     refName: source.declaration.refName,
     sourcePath: source.declaration.sourcePath,
-    maxEntries: MAX_PAYLOAD_ENTRIES_PER_MEMBER,
+    ...(source.declaration.file === undefined
+      ? { maxEntries: MAX_PAYLOAD_ENTRIES_PER_MEMBER }
+      : { maxEntries: 1, fileCommit: source.declaration.file.commit }),
   });
 }
 
@@ -51,12 +53,7 @@ export function vendorMaterializationQuery(
 export function validateVendorRemote(
   source: VendorDeclaredSourceObservation,
   remote: RemoteContentTree
-): VendorPolicyResult<
-  Readonly<{
-    remote: RemoteContentTree;
-    identity: VendorUpstreamObservation["identity"];
-  }>
-> {
+): VendorPolicyResult<Omit<VendorUpstreamObservation, "ancestry">> {
   if (source.lock === null) {
     return policyFailure(
       vendorIssue("PayloadMismatch", "Vendor lock is unavailable.", source.declaration.sourceId)
@@ -75,6 +72,17 @@ export function validateVendorRemote(
       )
     );
   }
+  const file = source.declaration.file;
+  const observedLatest = file === undefined ? undefined : fileTipIdentity(remote);
+  if (file !== undefined && observedLatest === undefined) {
+    return policyFailure(
+      vendorIssue(
+        "UnsupportedLayout",
+        "Observed branch tip did not identify the selected regular file.",
+        source.declaration.sourceId
+      )
+    );
+  }
   return policySuccess(
     Object.freeze({
       remote: freezeRemote(remote),
@@ -83,8 +91,10 @@ export function validateVendorRemote(
         refName: remote.refName,
         sourceCommit: sourceCommit.value,
         sourceTree: sourceTree.value,
+        ...(file === undefined ? {} : { sourceBlob: file.blob }),
         payloadDigest: vendorPayloadDigest(remote.entries),
       }),
+      ...(observedLatest === undefined ? {} : { observedLatest }),
     })
   );
 }
@@ -106,14 +116,28 @@ export function vendorAncestryQuery(
 
 /** Classifies validated remote facts after the resource reports ancestry. */
 export function createVendorUpstreamObservation(
-  remote: RemoteContentTree,
-  identity: VendorUpstreamObservation["identity"],
+  observed: Omit<VendorUpstreamObservation, "ancestry">,
   isAncestor: boolean | null
 ): VendorUpstreamObservation {
   return Object.freeze({
-    remote,
-    identity,
+    ...observed,
     ancestry: isAncestor === null ? "same" : isAncestor ? "fast-forward" : "diverged",
+  });
+}
+
+function fileTipIdentity(remote: RemoteContentTree): VendorUpstreamObservation["observedLatest"] {
+  const tip = remote.refTip;
+  if (tip === undefined || tip.file.path !== remote.sourcePath) return undefined;
+  const sourceCommit = parseGitCommitId(tip.commit);
+  const sourceTree = parseGitTreeId(tip.tree);
+  if (!sourceCommit.ok || !sourceTree.ok) return undefined;
+  return Object.freeze({
+    repositoryIdentity: remote.repositoryIdentity,
+    refName: remote.refName,
+    sourceCommit: sourceCommit.value,
+    sourceTree: sourceTree.value,
+    sourceBlob: tip.file.blob,
+    payloadDigest: vendorPayloadDigest([tip.file]),
   });
 }
 
@@ -139,10 +163,23 @@ function remoteIssue(
       sourceId
     );
   }
-  const layoutIssue = vendorPayloadLayoutIssue(remote.entries);
-  return layoutIssue === undefined
-    ? undefined
-    : vendorIssue("UnsupportedLayout", layoutIssue, sourceId);
+  const file = source.declaration.file;
+  const layoutIssue = vendorPayloadLayoutIssue(
+    remote.entries,
+    file === undefined ? undefined : source.declaration.sourcePath
+  );
+  if (layoutIssue !== undefined) return vendorIssue("UnsupportedLayout", layoutIssue, sourceId);
+  if (
+    file !== undefined &&
+    (remote.commit !== file.commit || remote.entries[0]?.blob !== file.blob)
+  ) {
+    return vendorIssue(
+      "PayloadMismatch",
+      "Observed upstream file differs from its reviewed commit or blob.",
+      sourceId
+    );
+  }
+  return undefined;
 }
 
 function freezeRemote(remote: RemoteContentTree): RemoteContentTree {
