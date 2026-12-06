@@ -3,6 +3,77 @@
 Habitat's Oclif CLI and native Nx integration. The package owns the portable
 repository preset, Habitat policy projection, and the public `habitat` command.
 
+## Install Globally
+
+Bun is the only supported package manager for Habitat. The public npm registry
+serves package metadata and tarballs only; do not install or update Habitat
+with other package managers.
+
+### Prerequisites
+
+- macOS or Linux (Windows is not supported in 0.8.1).
+- Bun `>=1.3.14` (package manager and `#!/usr/bin/env bun` CLI runtime).
+- Node `^24.18.1` (required by underlying tooling).
+
+### Install
+
+```sh
+bun add --global @habitat-ai/cli@latest
+```
+
+### Configure `PATH` (including ordinary SSH)
+
+Ensure Bun's bin directory (`${BUN_INSTALL:-$HOME/.bun}/bin`) is on `PATH` so
+both `bun` and the globally installed `habitat` executable resolve in fresh
+terminals and ordinary SSH sessions:
+
+```sh
+export PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"
+```
+
+Place this export in startup files loaded by non-interactive and login SSH
+shells (for zsh on macOS, `~/.zshenv` or `~/.zprofile`; for bash,
+`~/.bash_profile` and above any interactive-only guard in `~/.bashrc`).
+
+### Verify from a fresh shell
+
+Open a new terminal (or run a fresh login shell / SSH command) and confirm:
+
+```sh
+command -v bun habitat
+habitat --version
+habitat --help
+```
+
+### Check for Updates
+
+Run an explicit, read-only release check against the configured package
+registry:
+
+```sh
+habitat version check
+```
+
+Add `--json` for machine-readable output. When a newer stable release exists on
+the `latest` dist-tag, `habitat version check` prints the installed and latest
+stable versions along with `bun add --global @habitat-ai/cli@latest`. It never
+installs or modifies packages automatically. Ordinary commands (`--version`,
+`--help`, `resolve`, `check`, `agent plugins ...`, `dev ...`) stay offline and
+do not query the registry.
+
+### Update
+
+Update the global installation with the same command:
+
+```sh
+bun add --global @habitat-ai/cli@latest
+```
+
+For repository-local adoption and upgrades, use the Bun/Nx commands below rather
+than the global installer. For platform development in a source checkout, run
+the explicit source entrypoint (`bun apps/habitat/src/index.ts ...`) instead of
+replacing the globally installed release.
+
 ## External Oclif Extensions
 
 The CLI composes Oclif's native extension lifecycle without wrapping or

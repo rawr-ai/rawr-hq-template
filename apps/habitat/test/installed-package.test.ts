@@ -2469,6 +2469,10 @@ describe("installed Habitat products", () => {
       }),
       hook: expect.objectContaining({ id: "hook", pluginName: "@habitat-ai/cli" }),
       resolve: expect.objectContaining({ id: "resolve", pluginName: "@habitat-ai/cli" }),
+      "version:check": expect.objectContaining({
+        id: "version:check",
+        pluginName: "@habitat-ai/cli",
+      }),
     });
     for (const command of Object.values(oclifManifest.commands ?? {})) {
       expect(command).not.toHaveProperty("relativePath");

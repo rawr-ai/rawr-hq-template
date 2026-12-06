@@ -57,6 +57,7 @@ describe("Habitat native Oclif projection", () => {
       "dev:worktree:cleanup",
       "hook",
       "resolve",
+      "version:check",
     ]);
     expect([...config.commandIDs].sort()).toEqual([
       "agent:plugins:check",
@@ -85,6 +86,7 @@ describe("Habitat native Oclif projection", () => {
       "plugins:unlink",
       "plugins:update",
       "resolve",
+      "version:check",
     ]);
     await expect(config.runCommand("resolve")).resolves.toEqual(resolved);
   });

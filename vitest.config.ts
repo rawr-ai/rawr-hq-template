@@ -29,6 +29,7 @@ export default defineConfig({
           exclude: [
             "test/installed-package.test.ts",
             "test/native-oclif-extension-roundtrip.test.ts",
+            "test/oclif/global-bun-install.test.ts",
           ],
           include: [...includes],
         },
@@ -67,6 +68,7 @@ export default defineConfig({
           hookTimeout: 180_000,
           include: [
             "test/installed-package.test.ts",
+            "test/oclif/global-bun-install.test.ts",
             "test/oclif/installed-command-argv.test.ts",
             "test/oclif/installed-command-lifetime.test.ts",
           ],
