@@ -116,6 +116,12 @@ export function classifyVendorSource(
         admitted,
         observed,
         ...target,
+        ...(observed.payloadDigest === upstream.identity.payloadDigest
+          ? {}
+          : {
+              detail:
+                "The upstream branch tip differs from the reviewed file pin. The destination matches the pin.",
+            }),
       }),
     });
   }

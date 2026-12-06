@@ -771,6 +771,8 @@ describe("vendor lifecycle applications", () => {
         },
       ],
     });
+    if (sameBlob.kind !== "VendorStatus") throw new Error("Expected a file status result");
+    if (classification === "Current") expect(sameBlob.sources[0]).not.toHaveProperty("detail");
     harness.moveFileTip("different upstream bytes\n", "4");
     const moved = await status({ contentWorkspace });
     expect(moved).toMatchObject({
@@ -786,6 +788,12 @@ describe("vendor lifecycle applications", () => {
         },
       ],
     });
+    if (moved.kind !== "VendorStatus") throw new Error("Expected a file status result");
+    if (classification === "Current") {
+      expect(moved.sources[0]?.detail).toBe(
+        "The upstream branch tip differs from the reviewed file pin. The destination matches the pin."
+      );
+    }
     expect(Value.Check(VendorStatusResultSchema, sameBlob)).toBe(true);
     expect(Value.Check(VendorStatusResultSchema, moved)).toBe(true);
     expect(harness.counters).toMatchObject({

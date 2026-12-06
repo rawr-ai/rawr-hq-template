@@ -34,8 +34,10 @@ File status MUST report the exact reviewed pin as `target` and the actual
 qualified branch tip as `observed`. A successful authoring transaction MUST
 record that observed tip as provenance `observedLatest`. Only an exact
 reviewed pin can select materialized bytes. Branch movement alone does not
-change the admitted payload. To refresh an admitted file, a reviewer updates
-the pin and its declaration binding while preserving the admitted state. The
+change the admitted payload. If the destination is current and the branch tip
+has different file bytes or mode, status MUST report that difference while
+keeping the `Current` classification. To refresh an admitted file, a reviewer
+updates the pin and its declaration binding while preserving the admitted state. The
 operation MUST verify that the new target is a fast-forward of the admitted
 commit and that the destination still matches the admitted bytes and mode.
 
