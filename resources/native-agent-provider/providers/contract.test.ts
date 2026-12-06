@@ -955,6 +955,128 @@ describe("native agent provider contract", () => {
     expect(loopbackOnly.entries.map((entry) => entry.path)).toEqual(["plugin.json"]);
   });
 
+  it("preserves one guide byte-for-byte at the destination of six unchanged skill links", () => {
+    const encoder = new TextEncoder();
+    const skillNames = [
+      "accessibility-review",
+      "design-critique",
+      "design-handoff",
+      "design-system",
+      "research-synthesis",
+      "ux-copy",
+    ];
+    const guide = encoder.encode("# Connector guide\r\n\r\nUse the configured workspace.\r\n");
+    const nestedGuide = encoder.encode("# Nested guide\n");
+    const skillEntries = skillNames.map((name) => ({
+      path: `skills/${name}/SKILL.md`,
+      mode: 0o644 as const,
+      bytes: encoder.encode(
+        `---\nname: ${name}\ndescription: Example design skill.\n---\n\n` +
+          "> See [the connector guide](../../CONNECTORS.md#setup).\n" +
+          "See [the nested guide](../../docs/guide.md).\n" +
+          "Ignore [external](https://example.com/remote.md) and [outer](../../../OUTSIDE.md).\n" +
+          "Ignore \`[inline example](../../INLINE.md)\`.\n" +
+          "Ignore ``a ` quotation and [example](../../CODE.md)``.\n" +
+          "[Reference-style example][ref] and [angle destination](<../../ANGLE.md>).\n" +
+          "[ref]: ../../REFERENCE.md\n" +
+          "\n> \`\`\`md\n> ```~~~\n> [fenced example](../../FENCED.md)\n> \`\`\`\n" +
+          "\n    [indented example](../../INDENTED.md)\n"
+      ),
+    }));
+    const projected = projectAntigravityPluginBundle({
+      repositoryUrl: null,
+      entries: [
+        {
+          path: ".claude-plugin/plugin.json",
+          mode: 0o644,
+          bytes: encoder.encode('{"name":"design","version":"1.0.0"}'),
+        },
+        { path: "CONNECTORS.md", mode: 0o644, bytes: guide },
+        { path: "docs/guide.md", mode: 0o644, bytes: nestedGuide },
+        { path: "docs/unrelated.md", mode: 0o644, bytes: encoder.encode("# Other docs\n") },
+        { path: "AGENTS.md", mode: 0o644, bytes: encoder.encode("# Contributor notes\n") },
+        ...skillEntries,
+      ],
+    });
+
+    expect(projected.ok).toBe(true);
+    if (!projected.ok) throw new Error(projected.detail);
+    expect(projected.entries.map((entry) => entry.path)).toEqual([
+      "CONNECTORS.md",
+      "docs/guide.md",
+      "plugin.json",
+      ...skillEntries.map((entry) => entry.path),
+    ]);
+    expect(projected.entries[0]?.bytes).toEqual(guide);
+    expect(projected.entries[1]?.bytes).toEqual(nestedGuide);
+    expect(projected.entries.filter((entry) => entry.path.startsWith("skills/"))).toEqual(
+      skillEntries
+    );
+  });
+
+  it.each([
+    ["a multiline inline code span", "Show ``an example\n[guide](../../ABSENT.md)\n``."],
+    ["an inline HTML comment", "See <!-- [guide](../../ABSENT.md) --> this example."],
+    ["a block HTML comment", "<!--\n[guide](../../ABSENT.md)\n\n```\n-->"],
+  ])("preserves skill bytes containing %s and retains its rendered guide", (_example, spelling) => {
+    const encoder = new TextEncoder();
+    const skill = {
+      path: "skills/critique/SKILL.md",
+      mode: 0o644 as const,
+      bytes: encoder.encode(spelling + "\n\nSee [the guide](../../GUIDE.md).\n"),
+    };
+    const guide = { path: "GUIDE.md", mode: 0o644 as const, bytes: encoder.encode("# Guide\n") };
+    const result = projectAntigravityPluginBundle({
+      repositoryUrl: null,
+      entries: [
+        {
+          path: ".claude-plugin/plugin.json",
+          mode: 0o644,
+          bytes: encoder.encode('{"name":"design","version":"1.0.0"}'),
+        },
+        skill,
+        guide,
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.detail);
+    expect(result.entries.map((entry) => entry.path)).toEqual([
+      guide.path,
+      "plugin.json",
+      skill.path,
+    ]);
+    expect(result.entries[0]).toEqual(guide);
+    expect(result.entries[2]).toEqual(skill);
+  });
+
+  it("refuses a missing linked guide and a link whose workflow was relocated", () => {
+    const encoder = new TextEncoder();
+    const manifest = {
+      path: ".codex-plugin/plugin.json",
+      mode: 0o644 as const,
+      bytes: encoder.encode('{"name":"design","version":"1.0.0"}'),
+    };
+    const skillPath = "skills/critique/SKILL.md";
+    const projectSkillLink = (destination: string) =>
+      projectAntigravityPluginBundle({
+        repositoryUrl: null,
+        entries: [
+          manifest,
+          { path: skillPath, mode: 0o644, bytes: encoder.encode(`[Related](${destination})\n`) },
+          { path: "workflows/example.md", mode: 0o644, bytes: encoder.encode("# Workflow\n") },
+        ],
+      });
+    expect(projectSkillLink("../../ABSENT.md")).toEqual({
+      ok: false,
+      detail: `Antigravity cannot preserve Markdown link from ${skillPath}: ABSENT.md is absent from the projected bundle`,
+    });
+    expect(projectSkillLink("../../workflows/example.md")).toEqual({
+      ok: false,
+      detail: `Antigravity cannot preserve Markdown link from ${skillPath}: workflows/example.md is absent from the projected bundle`,
+    });
+    expect(projectSkillLink("../../workflow-sources/example.md").ok).toBe(true);
+  });
+
   it("projects only the closed disabled Claude hook form and retains its support files", () => {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();

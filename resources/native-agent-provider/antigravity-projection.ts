@@ -10,6 +10,27 @@ const ANTIGRAVITY_HOOK_EVENTS = new Set([
   "PostInvocation",
   "Stop",
 ]);
+const SKILL_DEFINITION_PATH = /^skills\/[^/]+\/SKILL\.md$/u;
+const PROJECTION_MANAGED_ROOTS = new Set([
+  "agents",
+  "assets",
+  "commands",
+  "hooks",
+  "output-styles",
+  "rules",
+  "scripts",
+  "skills",
+  "themes",
+  "workflow-sources",
+  "workflows",
+]);
+const AUTHORING_MARKDOWN = /^(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$/iu;
+const PLUGIN_PATH_SEGMENT = /^(?:\.{1,2}|[A-Za-z0-9][A-Za-z0-9._-]*)$/u;
+const FENCED_CODE = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
+const INLINE_MARKDOWN_LINK = /(?<![!\\])\[[^\[\]\r\n]+\]\(([^()\s]+)\)/gu;
+const INLINE_CODE_MARKER = /`+/gu;
+const INLINE_MARKDOWN_MARKER = /`+|<!--|-->/gu;
+const PROSE_BLOCK_START = /^ {0,3}(?:#{1,6}(?:[ 	]|$)|(?:[-+*]|\d{1,9}[.)])[ 	]|<!--)/u;
 const CLAUDE_HOOKS_PATH = "hooks/hooks.json";
 const HOOK_PROJECTION_METADATA = new Set([
   ".claude-plugin/plugin.json",
@@ -184,6 +205,9 @@ type JsonRecord = Readonly<Record<string, unknown>>;
  * Both the Antigravity native provider's `addMarketplace` staging and the lifecycle service's
  * desired-content construction invoke this pure function with identical inputs so staged,
  * installed, and verified bytes agree bit-for-bit without sidecars inside installed plugins.
+ * Direct inline Markdown links in `skills/<name>/SKILL.md` retain literal package-relative
+ * Markdown destinations at their original paths. Resolve these links from the skill directory,
+ * outside code examples and HTML comments. An absent destination causes a projection failure.
  */
 export function projectAntigravityPluginBundle(
   input: Readonly<{
@@ -308,6 +332,9 @@ export function projectAntigravityPluginBundle(
     );
   }
 
+  const linkedDocumentation = collectLinkedSkillDocumentation(byPath);
+  if (!linkedDocumentation.ok) return linkedDocumentation;
+
   for (const [path, entry] of byPath.entries()) {
     const isWorkflowSource = path.startsWith("workflows/");
     if (keepDisabledHook && isWorkflowSource && !path.endsWith(".md")) {
@@ -364,8 +391,21 @@ export function projectAntigravityPluginBundle(
       continue;
     }
 
+    if (linkedDocumentation.sources.has(path) && mayAddLinkedDocumentation(path)) {
+      output.set(path, Object.freeze({ path, mode: 0o644, bytes: new Uint8Array(entry.bytes) }));
+      continue;
+    }
+
     if (keepDisabledHook && !HOOK_PROJECTION_METADATA.has(path) && path !== "hooks.json") {
       return invalid(`Antigravity cannot retain a possible disabled-hook support file: ${path}`);
+    }
+  }
+
+  for (const [path, skill] of linkedDocumentation.sources) {
+    if (!output.has(path)) {
+      return invalid(
+        `Antigravity cannot preserve Markdown link from ${skill}: ${path} is absent from the projected bundle`
+      );
     }
   }
 
@@ -378,6 +418,128 @@ export function projectAntigravityPluginBundle(
     entries,
     omittedMcpServers,
   });
+}
+
+function collectLinkedSkillDocumentation(
+  byPath: ReadonlyMap<string, AntigravityBundleInputEntry>
+):
+  | Readonly<{ ok: true; sources: ReadonlyMap<string, string> }>
+  | Extract<AntigravityBundleProjectionResult, { ok: false }> {
+  const sources = new Map<string, string>();
+  for (const [path, entry] of byPath) {
+    if (!SKILL_DEFINITION_PATH.test(path)) continue;
+    const decoded = decodeUtf8(entry.bytes, path);
+    if (!decoded.ok) return decoded;
+    for (const destination of relativeMarkdownLinks(decoded.text)) {
+      const target = resolveDocumentationPath(path, destination);
+      if (target !== null && !sources.has(target)) sources.set(target, path);
+    }
+  }
+  return { ok: true, sources };
+}
+
+// A literal link occupies one line. Inline code and comments may span lines.
+function* relativeMarkdownLinks(markdown: string): Generator<string> {
+  const lines = markdown.split(/\r?\n/u);
+  const frontmatterEnd = lines[0] === "---" ? lines.indexOf("---", 1) : -1;
+  const comment = { open: false };
+  const prose: string[] = [];
+  let fence: string | undefined;
+  for (const line of lines.slice(frontmatterEnd + 1)) {
+    const content = line.replace(/^(?: {0,3}>[ \t]?)+/u, "");
+    const marker = FENCED_CODE.exec(content);
+    if (fence !== undefined) {
+      if (marker?.[1]?.startsWith(fence) && /^[ \t]*$/u.test(marker[2] ?? "")) {
+        fence = undefined;
+      }
+      continue;
+    }
+
+    const opener = marker?.[1];
+    const opensFence =
+      opener !== undefined && (!opener.startsWith("`") || !marker?.[2]?.includes("`"));
+    const nonProse = opensFence || /^(?:[ \t]*$| {4}|\t)/u.test(content);
+    if (nonProse || PROSE_BLOCK_START.test(content)) {
+      yield* inlineLinksOutsideExamples(prose.join("\n"), comment);
+      prose.length = 0;
+    }
+    if (nonProse) {
+      if (comment.open) {
+        if (content.includes("-->")) comment.open = false;
+      } else if (opensFence) {
+        fence = opener;
+      }
+    } else {
+      prose.push(content);
+    }
+  }
+  yield* inlineLinksOutsideExamples(prose.join("\n"), comment);
+}
+
+function* inlineLinksOutsideExamples(text: string, comment: { open: boolean }): Generator<string> {
+  // Only a later run of the same length in this block can close an inline code span.
+  const lastCodeMarkerByLength = new Map<number, number>();
+  for (const marker of text.matchAll(INLINE_CODE_MARKER)) {
+    lastCodeMarkerByLength.set(marker[0].length, marker.index);
+  }
+
+  let start = 0;
+  let codeLength = 0;
+  for (const marker of text.matchAll(INLINE_MARKDOWN_MARKER)) {
+    const value = marker[0];
+    if (comment.open) {
+      if (value === "-->") {
+        comment.open = false;
+        start = marker.index + value.length;
+      }
+    } else if (codeLength > 0) {
+      if (value.startsWith("`") && codeLength === value.length) {
+        codeLength = 0;
+        start = marker.index + value.length;
+      }
+    } else if (value === "<!--") {
+      yield* directLinkDestinations(text.slice(start, marker.index));
+      comment.open = true;
+    } else if (value.startsWith("`") && marker.index < lastCodeMarkerByLength.get(value.length)!) {
+      yield* directLinkDestinations(text.slice(start, marker.index));
+      codeLength = value.length;
+    }
+  }
+  if (!comment.open) yield* directLinkDestinations(text.slice(start));
+}
+
+function* directLinkDestinations(text: string): Generator<string> {
+  for (const match of text.matchAll(INLINE_MARKDOWN_LINK)) {
+    if (match[1] !== undefined) yield match[1];
+  }
+}
+
+function resolveDocumentationPath(skillPath: string, destination: string): string | null {
+  const [relativePath] = destination.split("#", 1);
+  if (relativePath === undefined || !/\.md$/iu.test(relativePath) || relativePath.length > 1_024) {
+    return null;
+  }
+  const parts = relativePath.split("/");
+  if (parts.some((part) => !PLUGIN_PATH_SEGMENT.test(part))) return null;
+
+  const target = skillPath.split("/").slice(0, -1);
+  for (const part of parts) {
+    if (part === "..") {
+      if (target.pop() === undefined) return null;
+    } else if (part !== ".") {
+      target.push(part);
+    }
+  }
+  const resolved = target.join("/");
+  return isCanonicalRelativePath(resolved) ? resolved : null;
+}
+
+function mayAddLinkedDocumentation(path: string): boolean {
+  const parts = path.split("/");
+  return (
+    !PROJECTION_MANAGED_ROOTS.has(parts[0]!.toLowerCase()) &&
+    !AUTHORING_MARKDOWN.test(parts.at(-1)!)
+  );
 }
 
 function buildPluginManifestJson(
