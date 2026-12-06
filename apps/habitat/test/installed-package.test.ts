@@ -56,6 +56,12 @@ type PublicProduct = Readonly<{
 
 type PackedProductManifest = Readonly<Record<string, unknown>>;
 
+type PackedCandidateArtifact = Readonly<{
+  bytes: Buffer;
+  integrity: string;
+  path: string;
+}>;
+
 const FIXTURE_PREFIX = "habitat-installed-package-";
 const PUBLIC_NPM_REGISTRY = "https://registry.npmjs.org";
 const ABSENT_VENDOR_PACKAGES = ["elysia", "inngest"] as const;
@@ -487,8 +493,10 @@ const originalRegistryEnvironment = new Map(
     "BUN_CONFIG_REGISTRY",
     "BUN_CONFIG_TOKEN",
     "NPM_CONFIG_REGISTRY",
+    "NPM_CONFIG_TOKEN",
     "NPM_CONFIG_USERCONFIG",
     "npm_config_registry",
+    "npm_config_token",
   ].map((name) => [name, process.env[name]])
 );
 const installVersion = publishedRegistryVersion ?? CANDIDATE_VERSION;
@@ -511,10 +519,10 @@ beforeAll(async () => {
     `registry=${PUBLIC_NPM_REGISTRY}/\n`
   );
   await mkdir(consumerRoot, { recursive: true });
-  await packPublicProducts();
+  const packedProducts = await packPublicProducts();
   if (publishedRegistryVersion === undefined) {
     const registryUrl = await startCandidateRegistry();
-    await publishCandidateProducts(registryUrl);
+    await publishCandidateProducts(registryUrl, packedProducts);
   }
   await createConsumer();
   await installConsumer();
@@ -667,6 +675,7 @@ describe("installed Habitat products", () => {
       version: installVersion,
       run,
     });
+    await assertCandidateLockfile(consumerRoot);
   }, 360_000);
 
   it("distinguishes directory and file subjects for the packed service client-lineage law", async () => {
@@ -1216,6 +1225,7 @@ describe("installed Habitat products", () => {
     expect(generatedAuthority).not.toContain("rawr");
     expect(generatedAuthority).not.toContain("pnpm");
     expect(generatedAuthority).not.toContain(workspaceRoot);
+    await assertCandidateLockfile(root);
   }
 
   it.each([
@@ -1313,6 +1323,11 @@ describe("installed Habitat products", () => {
           env: {
             NX_MIGRATE_CLI_VERSION: migrationCliVersion,
             NX_VERBOSE_LOGGING: "true",
+            // Nx 23.1.0/23.1.1/23.3.0 switch Bun registry lookups to `npm view`; select
+            // Nx's supported install-backed path for the local npm-free loopback fixture.
+            ...(publishedRegistryVersion === undefined
+              ? { NX_MIGRATE_USE_REGISTRY_RESOLUTION: "false" }
+              : {}),
             ...(skipNxProvenance ? { NX_SKIP_PROVENANCE_CHECK: "true" } : {}),
           },
           reportOutput: reportMigrationPlanInstallFallbacks,
@@ -1400,6 +1415,7 @@ describe("installed Habitat products", () => {
           )
         ).toMatchObject({ name: product.name, version: installVersion });
       }
+      await assertCandidateLockfile(root);
     },
     360_000
   );
@@ -1473,8 +1489,11 @@ describe("installed Habitat products", () => {
     const foundation = await sha256FileSet(root, foundationFiles);
     const migrationEnvironment = {
       NX_MIGRATE_CLI_VERSION: ORDINARY_MIGRATION_CLI_VERSION,
-      // Only the local unpublished Verdaccio cohort lacks npm provenance.
+      // Only the local unpublished Verdaccio cohort lacks npm provenance and runs without npm.
       NX_SKIP_PROVENANCE_CHECK: publishedRegistryVersion === undefined ? "true" : undefined,
+      ...(publishedRegistryVersion === undefined
+        ? { NX_MIGRATE_USE_REGISTRY_RESOLUTION: "false" }
+        : {}),
     };
     let migratedState:
       | { package: string; lock: string; migrations: string | undefined }
@@ -1534,6 +1553,7 @@ describe("installed Habitat products", () => {
       if (repeated) expect(state).toEqual(migratedState);
       else migratedState = state;
     }
+    await assertCandidateLockfile(root);
     const projects = await run(nx, ["show", "projects", "--json"], {
       cwd: root,
       timeoutMs: 120_000,
@@ -5828,37 +5848,60 @@ async function sha256FileSet(root: string, relativePaths: readonly string[]): Pr
   return hash.digest("hex");
 }
 
-async function packPublicProducts(): Promise<void> {
-  if (publishedRegistryVersion !== undefined) return;
+async function packPublicProducts(): Promise<
+  ReadonlyMap<PublicProduct["name"], PackedCandidateArtifact>
+> {
+  const packedProducts = new Map<PublicProduct["name"], PackedCandidateArtifact>();
+  if (publishedRegistryVersion !== undefined) return packedProducts;
 
+  const destination = path.join(acceptanceRoot, "packages");
   for (const product of products) {
+    const productRoot = path.join(workspaceRoot, product.root);
+    const expectedPath = path.join(destination, product.filename);
     const packed = await run(
-      "npm",
-      [
-        "pack",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        path.join(acceptanceRoot, "packages"),
-      ],
-      { cwd: path.join(workspaceRoot, product.root) }
+      "bun",
+      ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", destination],
+      { cwd: productRoot }
     );
     if (packed.exitCode !== 0) {
       throw new Error(`Could not pack ${product.name}: ${packed.stderr || packed.stdout}`);
     }
-    const output: unknown = JSON.parse(packed.stdout);
-    const entries = typeof output === "object" && output !== null ? Object.entries(output) : [];
-    const entry =
-      entries.length === 1 && entries[0]?.[0] === product.name ? entries[0][1] : undefined;
-    if (
-      typeof entry !== "object" ||
-      entry === null ||
-      !("filename" in entry) ||
-      entry.filename !== product.filename
-    ) {
-      throw new Error(`npm packed an unexpected ${product.name} artifact: ${packed.stdout}`);
+    const outputLines = packed.stdout
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (outputLines.length !== 1) {
+      throw new Error(`bun pm pack returned unexpected ${product.name} output: ${packed.stdout}`);
     }
+    const reportedPath = await realpath(path.resolve(productRoot, outputLines[0] ?? ""));
+    if (reportedPath !== expectedPath || path.basename(reportedPath) !== product.filename) {
+      throw new Error(
+        `bun pm pack wrote ${reportedPath} instead of expected ${expectedPath} for ${product.name}.`
+      );
+    }
+    const bytes = await readFile(expectedPath);
+    if (bytes.length === 0) {
+      throw new Error(`bun pm pack wrote an empty archive for ${product.name}: ${expectedPath}`);
+    }
+    const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+    packedProducts.set(product.name, {
+      bytes,
+      integrity,
+      path: expectedPath,
+    });
   }
+
+  const packedFilenames = (await readdir(destination)).sort();
+  const expectedFilenames = products.map((product) => product.filename).sort();
+  if (
+    packedFilenames.length !== expectedFilenames.length ||
+    packedFilenames.some((name, index) => name !== expectedFilenames[index])
+  ) {
+    throw new Error(
+      `Expected packed archives ${expectedFilenames.join(", ")}; found ${packedFilenames.join(", ")}.`
+    );
+  }
+  return packedProducts;
 }
 
 async function startCandidateRegistry(): Promise<string> {
@@ -5906,7 +5949,9 @@ async function startCandidateRegistry(): Promise<string> {
   );
   process.env.NPM_CONFIG_USERCONFIG = npmConfig;
   delete process.env.NPM_CONFIG_REGISTRY;
+  delete process.env.NPM_CONFIG_TOKEN;
   delete process.env.npm_config_registry;
+  delete process.env.npm_config_token;
   delete process.env.BUN_CONFIG_REGISTRY;
   delete process.env.BUN_CONFIG_TOKEN;
   return registryUrl;
@@ -5925,27 +5970,198 @@ async function stopCandidateRegistry(): Promise<void> {
   });
 }
 
-async function publishCandidateProducts(registryUrl: string): Promise<void> {
+function boundLoopbackRegistryOrigin(): string {
+  const address = localRegistry?.listening ? localRegistry.address() : null;
+  if (
+    address === null ||
+    typeof address === "string" ||
+    address.address !== "127.0.0.1" ||
+    !Number.isInteger(address.port) ||
+    address.port <= 0
+  ) {
+    throw new Error("Local Verdaccio registry is not listening on a loopback 127.0.0.1 port.");
+  }
+  return `http://127.0.0.1:${address.port}`;
+}
+
+function assertLoopbackPublishRegistry(registryUrl: string): string {
+  const expectedEndpoint = boundLoopbackRegistryOrigin();
+  if (registryUrl.length === 0 || registryUrl !== expectedEndpoint) {
+    throw new Error(
+      `Refusing to publish candidate tarballs to unexpected registry ${registryUrl}; expected ${expectedEndpoint}.`
+    );
+  }
+  return expectedEndpoint;
+}
+
+async function assertCandidateLockfile(root: string): Promise<void> {
+  if (publishedRegistryVersion !== undefined) return;
+
+  const expectedOrigin = boundLoopbackRegistryOrigin();
+  const lockPath = path.join(root, "bun.lock");
+  const parsed = ts.parseConfigFileTextToJson(lockPath, await readFile(lockPath, "utf8"));
+  expect(parsed.error, `${lockPath} must contain valid JSONC.`).toBeUndefined();
+  const lockfile = parsed.config as unknown;
+  expect(
+    typeof lockfile === "object" && lockfile !== null && !Array.isArray(lockfile),
+    `${lockPath} must parse to an object.`
+  ).toBe(true);
+  const packages = (lockfile as Readonly<Record<string, unknown>>).packages;
+  expect(
+    typeof packages === "object" && packages !== null && !Array.isArray(packages),
+    `${lockPath} must contain a packages map.`
+  ).toBe(true);
+  const packageEntries = Object.entries(packages as Readonly<Record<string, unknown>>);
+
   for (const product of products) {
+    const tarballBytes = await readFile(path.join(acceptanceRoot, "packages", product.filename));
+    const expectedIntegrity = `sha512-${createHash("sha512").update(tarballBytes).digest("base64")}`;
+    const expectedResolved = `${product.name}@${product.version}`;
+    const matches = packageEntries.filter(
+      ([key, value]) =>
+        key === product.name ||
+        key.endsWith(`/${product.name}`) ||
+        (Array.isArray(value) &&
+          typeof value[0] === "string" &&
+          value[0].startsWith(`${product.name}@`))
+    );
+    expect(matches.length, `${lockPath} must lock ${product.name}.`).toBeGreaterThanOrEqual(1);
+    for (const [key, entry] of matches) {
+      expect(Array.isArray(entry), `${lockPath}:${key} must be a tuple.`).toBe(true);
+      const tuple = entry as readonly unknown[];
+      expect(
+        tuple.length,
+        `${lockPath}:${key} must include resolved metadata and integrity.`
+      ).toBeGreaterThanOrEqual(4);
+      expect(tuple[0], `${lockPath}:${key} resolved identity`).toBe(expectedResolved);
+      expect(typeof tuple[1], `${lockPath}:${key} tarball URL`).toBe("string");
+      expect(tuple[1], `${lockPath}:${key} tarball URL`).not.toBe("");
+      expect(new URL(tuple[1] as string).origin, `${lockPath}:${key} registry origin`).toBe(
+        expectedOrigin
+      );
+      expect(tuple[3], `${lockPath}:${key} SHA-512 integrity`).toBe(expectedIntegrity);
+    }
+  }
+}
+
+async function publishCandidateProducts(
+  registryUrl: string,
+  packedProducts: ReadonlyMap<PublicProduct["name"], PackedCandidateArtifact>
+): Promise<void> {
+  const loopbackRegistryUrl = assertLoopbackPublishRegistry(registryUrl);
+  const loopbackHost = new URL(loopbackRegistryUrl).host;
+  const publishRoot = path.join(acceptanceRoot, "runtime", "publish");
+  const publishNpmrc = path.join(publishRoot, ".npmrc");
+  await mkdir(path.join(publishRoot, "bin"), { recursive: true });
+  await writeFile(
+    path.join(publishRoot, "package.json"),
+    `${JSON.stringify({ name: "habitat-local-acceptance-publisher", private: true }, null, 2)}\n`
+  );
+  await writeFile(
+    publishNpmrc,
+    [
+      `registry=${loopbackRegistryUrl}/`,
+      `@habitat-ai:registry=${loopbackRegistryUrl}/`,
+      `//${loopbackHost}/:_authToken=habitat-acceptance`,
+      "",
+    ].join("\n")
+  );
+  // Copy only the reviewed CLI bin entrypoint so Bun's cwd bin check stays silent; upload uses artifact.path.
+  await cp(
+    path.join(workspaceRoot, "apps/habitat/bin/run.js"),
+    path.join(publishRoot, "bin/run.js")
+  );
+  for (const product of products) {
+    const artifact = packedProducts.get(product.name);
+    if (artifact === undefined) {
+      throw new Error(`Missing packed candidate tarball for ${product.name}.`);
+    }
+    const diskBytes = await readFile(artifact.path);
+    if (!diskBytes.equals(artifact.bytes)) {
+      throw new Error(`Packed candidate tarball changed on disk before publish: ${artifact.path}`);
+    }
     const published = await run(
-      "npm",
+      "bun",
       [
         "publish",
-        path.join(acceptanceRoot, "packages", product.filename),
+        artifact.path,
         "--access",
         "public",
-        // npm requires an explicit tag for prereleases; this registry is loopback-only.
+        // Prereleases need an explicit tag; this registry is strictly loopback-only.
         "--tag",
         "latest",
         "--ignore-scripts",
-        `--registry=${registryUrl}`,
+        `--registry=${loopbackRegistryUrl}`,
       ],
-      { cwd: acceptanceRoot, timeoutMs: 120_000 }
+      {
+        cwd: publishRoot,
+        env: {
+          NPM_CONFIG_USERCONFIG: publishNpmrc,
+          XDG_CONFIG_HOME: publishRoot,
+        },
+        timeoutMs: 120_000,
+      }
     );
     if (published.exitCode !== 0) {
       throw new Error(
         `Could not publish candidate ${product.name}: ${published.stderr || published.stdout}`
       );
+    }
+    if (`${published.stdout}\n${published.stderr}`.includes("does not exist")) {
+      throw new Error(
+        `bun publish emitted an unexpected missing-file warning for ${product.name}: ${published.stderr || published.stdout}`
+      );
+    }
+    const metadataResponse = await fetch(
+      `${loopbackRegistryUrl}/${encodeURIComponent(product.name)}`,
+      { redirect: "error" }
+    );
+    if (!metadataResponse.ok) {
+      throw new Error(
+        `Loopback registry did not serve metadata for ${product.name} (HTTP ${metadataResponse.status}).`
+      );
+    }
+    const metadata = (await metadataResponse.json()) as {
+      readonly versions?: Readonly<
+        Record<
+          string,
+          {
+            readonly dist?: {
+              readonly integrity?: unknown;
+              readonly tarball?: unknown;
+            };
+            readonly name?: unknown;
+            readonly version?: unknown;
+          }
+        >
+      >;
+    };
+    const versionMetadata = metadata.versions?.[product.version];
+    if (
+      versionMetadata?.name !== product.name ||
+      versionMetadata.version !== product.version ||
+      versionMetadata.dist?.integrity !== artifact.integrity ||
+      typeof versionMetadata.dist.tarball !== "string"
+    ) {
+      throw new Error(
+        `Loopback registry metadata mismatch for ${product.name}@${product.version}.`
+      );
+    }
+    const servedTarballUrl = new URL(versionMetadata.dist.tarball);
+    if (servedTarballUrl.origin !== loopbackRegistryUrl) {
+      throw new Error(
+        `Loopback registry returned non-loopback tarball URL for ${product.name}: ${versionMetadata.dist.tarball}`
+      );
+    }
+    const tarballResponse = await fetch(servedTarballUrl, { redirect: "error" });
+    if (!tarballResponse.ok) {
+      throw new Error(
+        `Loopback registry did not serve tarball for ${product.name} (HTTP ${tarballResponse.status}).`
+      );
+    }
+    const servedBytes = Buffer.from(await tarballResponse.arrayBuffer());
+    if (!servedBytes.equals(artifact.bytes)) {
+      throw new Error(`Loopback registry tarball bytes diverged for ${product.name}.`);
     }
   }
 }
