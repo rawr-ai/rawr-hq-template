@@ -773,6 +773,39 @@ describe("vendor lifecycle applications", () => {
     });
     if (sameBlob.kind !== "VendorStatus") throw new Error("Expected a file status result");
     if (classification === "Current") expect(sameBlob.sources[0]).not.toHaveProperty("detail");
+    const tipBlob = gitBlobId(encoder.encode("current payload\n"));
+    harness.moveFileTip("current payload\n", "3", "100755");
+    const modeOnly = await status({ contentWorkspace });
+    expect(modeOnly).toMatchObject({
+      kind: "VendorStatus",
+      sources: [
+        {
+          classification,
+          target: {
+            sourceCommit: "1".repeat(40),
+            sourceTree: "1".repeat(40),
+            sourceBlob: tipBlob,
+            payloadDigest: vendorPayloadDigest([
+              { path: "docs/guide.md", mode: "100644", blob: tipBlob },
+            ]),
+          },
+          observed: {
+            sourceCommit: "3".repeat(40),
+            sourceTree: "3".repeat(40),
+            sourceBlob: tipBlob,
+            payloadDigest: vendorPayloadDigest([
+              { path: "docs/guide.md", mode: "100755", blob: tipBlob },
+            ]),
+          },
+        },
+      ],
+    });
+    if (modeOnly.kind !== "VendorStatus") throw new Error("Expected a file status result");
+    if (classification === "Current") {
+      expect(modeOnly.sources[0]?.detail).toBe(
+        "The upstream branch tip differs from the reviewed file pin. The destination matches the pin."
+      );
+    }
     harness.moveFileTip("different upstream bytes\n", "4");
     const moved = await status({ contentWorkspace });
     expect(moved).toMatchObject({
@@ -795,9 +828,10 @@ describe("vendor lifecycle applications", () => {
       );
     }
     expect(Value.Check(VendorStatusResultSchema, sameBlob)).toBe(true);
+    expect(Value.Check(VendorStatusResultSchema, modeOnly)).toBe(true);
     expect(Value.Check(VendorStatusResultSchema, moved)).toBe(true);
     expect(harness.counters).toMatchObject({
-      observeRemote: 2,
+      observeRemote: 3,
       materializeRemote: 0,
       capture: 0,
       apply: 0,
@@ -1134,8 +1168,8 @@ class VendorHarness {
     this.remote = remoteTree(seed.repeat(40), seed.repeat(40), entries);
   }
 
-  moveFileTip(text: string, seed = "2"): void {
-    const { path, mode, blob } = fileEntry(text);
+  moveFileTip(text: string, seed = "2", mode: VersionedContentTreeEntry["mode"] = "100644"): void {
+    const { path, blob } = fileEntry(text);
     this.remote = {
       ...this.remote,
       refTip: { commit: seed.repeat(40), tree: seed.repeat(40), file: { path, mode, blob } },

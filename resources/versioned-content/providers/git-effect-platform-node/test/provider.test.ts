@@ -55,6 +55,10 @@ describe("Git Effect Platform Node versioned-content provider", () => {
     await git(root, "commit", "-m", "original guide");
     const fileCommit = gitOutput(root, "rev-parse", "HEAD");
     await git(root, "branch", "earlier", "HEAD~1");
+    await git(root, "update-index", "--chmod=+x", sourcePath);
+    await git(root, "commit", "-m", "guide mode only");
+    const modeOnlyCommit = gitOutput(root, "rev-parse", "HEAD");
+    await git(root, "branch", "mode-only", modeOnlyCommit);
     await writeFile(path.join(root, sourcePath), "latest guide\n");
     await git(root, "add", sourcePath);
     await git(root, "update-index", "--chmod=+x", sourcePath);
@@ -72,6 +76,22 @@ describe("Git Effect Platform Node versioned-content provider", () => {
         maxEntries: 1,
       };
       const observed = unwrap(await runVersionedContent(resource.observeRemote(input)));
+      const modeOnly = unwrap(
+        await runVersionedContent(
+          resource.observeRemote({ ...input, refName: "refs/heads/mode-only" })
+        )
+      );
+      const pinnedBlob = gitOutput(root, "rev-parse", `${fileCommit}:${sourcePath}`);
+      expect(gitOutput(root, "rev-parse", `${modeOnlyCommit}^`)).toBe(fileCommit);
+      expect(modeOnly).toMatchObject({
+        commit: fileCommit,
+        entries: [{ path: sourcePath, blob: pinnedBlob, mode: "100644" }],
+        refTip: {
+          commit: modeOnlyCommit,
+          tree: gitOutput(root, "rev-parse", `${modeOnlyCommit}^{tree}`),
+          file: { path: sourcePath, blob: pinnedBlob, mode: "100755" },
+        },
+      });
       expect(observed).toMatchObject({
         commit: fileCommit,
         tree: gitOutput(root, "rev-parse", `${fileCommit}^{tree}`),
@@ -79,7 +99,7 @@ describe("Git Effect Platform Node versioned-content provider", () => {
           {
             path: sourcePath,
             mode: "100644",
-            blob: gitOutput(root, "rev-parse", `${fileCommit}:${sourcePath}`),
+            blob: pinnedBlob,
           },
         ],
         refTip: {

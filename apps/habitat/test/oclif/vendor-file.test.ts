@@ -29,6 +29,7 @@ const declarationPath = "vendor/sources/guide.json";
 const lockPath = "vendor/locks/guide.json";
 const provenancePath = "vendor/provenance/guide.json";
 const releaseInputPath = ".habitat/release-input.json";
+const recordPaths = [declarationPath, provenancePath, lockPath, releaseInputPath];
 
 it.skipIf(process.platform === "win32")(
   "authors the exact reviewed file and refreshes only after the pin advances",
@@ -144,6 +145,16 @@ it.skipIf(process.platform === "win32")(
       expect(record.code, record.stderr || record.stdout).toBe(0);
       await write(workspace, releaseInputPath, record.stdout);
     };
+    const snapshot = (paths = [...recordPaths, destinationPath, skillPath]) =>
+      Promise.all(
+        paths.map(async (path) => {
+          const file = join(workspace, path);
+          return {
+            bytes: await readFile(file),
+            mtime: (await stat(file, { bigint: true })).mtimeNs,
+          };
+        })
+      );
     try {
       for (const directory of [upstream, workspace]) {
         await mkdir(directory);
@@ -197,10 +208,12 @@ it.skipIf(process.platform === "win32")(
       const latest = upstreamIdentity("100755");
 
       await write(workspace, destinationPath, original);
+      const occupiedRecords = await snapshot(recordPaths);
       const occupied = await update(1);
       expect(occupied, JSON.stringify(occupied)).toMatchObject({
         result: { kind: "Rejected", issues: [{ code: "LocalDrift" }] },
       });
+      expect(await snapshot(recordPaths)).toEqual(occupiedRecords);
       expect(await readFile(join(workspace, destinationPath))).toEqual(original);
       await rm(join(workspace, destinationPath));
       await symlink("absent.md", join(workspace, destinationPath));
@@ -227,21 +240,6 @@ it.skipIf(process.platform === "win32")(
         observedLatest: latest,
         disposition: "review-required",
       });
-      const paths = [
-        releaseInputPath,
-        declarationPath,
-        destinationPath,
-        lockPath,
-        provenancePath,
-        skillPath,
-      ];
-      const snapshot = () =>
-        Promise.all(
-          paths.map(async (path) => {
-            const file = join(workspace, path);
-            return { bytes: await readFile(file), mtime: (await stat(file)).mtimeMs };
-          })
-        );
       const first = await snapshot();
       expect(await update(0)).toMatchObject({ result: { kind: "ReadOnlyConverged" } });
       expect(await snapshot()).toEqual(first);
@@ -267,13 +265,19 @@ it.skipIf(process.platform === "win32")(
       expect(await snapshot()).toEqual(mismatched);
       await reviewRefresh(latest.sourceBlob);
       await write(workspace, destinationPath, "Local edit\n");
+      const driftedRecords = await snapshot(recordPaths);
       expect(await update(1)).toMatchObject({
         result: { kind: "Rejected", issues: [{ code: "LocalDrift" }] },
       });
+      expect(await snapshot(recordPaths)).toEqual(driftedRecords);
       expect(await readFile(join(workspace, destinationPath), "utf8")).toBe("Local edit\n");
       await rm(join(workspace, destinationPath));
       expect(await update(1)).toMatchObject({
         result: { kind: "Rejected", issues: [{ code: "LocalDrift" }] },
+      });
+      expect(await snapshot(recordPaths)).toEqual(driftedRecords);
+      await expect(stat(join(workspace, destinationPath))).rejects.toMatchObject({
+        code: "ENOENT",
       });
       await write(workspace, destinationPath, original);
       expect(await update(0)).toMatchObject({ result: { kind: "AuthoredReviewableChanges" } });
