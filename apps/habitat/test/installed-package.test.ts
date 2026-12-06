@@ -1789,6 +1789,8 @@ describe("installed Habitat products", () => {
       // A fresh host PATH: Bun's global bin, Bun, and the Node that runs Nx's postinstall.
       const env = {
         BUN_INSTALL: bunGlobal,
+        BUN_INSTALL_GLOBAL_DIR: globalProject,
+        BUN_INSTALL_BIN: path.join(bunGlobal, "bin"),
         PATH: [
           path.join(bunGlobal, "bin"),
           path.dirname(bun),
