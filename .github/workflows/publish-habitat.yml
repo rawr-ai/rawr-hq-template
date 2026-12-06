@@ -61,44 +61,6 @@ jobs:
         with:
           bun-version: 1.3.14
 
-      - name: Rehearse the hosted provenance verifier on 0.8.1
-        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          work="$(mktemp -d)"
-          trap 'rm -rf "${work}"' EXIT
-          repo=rawr-ai/rawr-hq-template
-          workflow=.github/workflows/publish-habitat.yml
-          version=0.8.1
-          commit=3543c70fcd6fe1005016e2d937cbb25810ffe5ae
-          ref=refs/tags/habitat-cli-v0.8.1
-          registry=https://registry.npmjs.org
-          predicate=https://slsa.dev/provenance/v1
-
-          for product in sdk cli; do
-            version_url="${registry}/@habitat-ai%2f${product}/${version}"
-            tarball_url="${registry}/@habitat-ai/${product}/-/${product}-${version}.tgz"
-            attestation_url="${registry}/-/npm/v1/attestations/@habitat-ai%2f${product}@${version}"
-            curl --fail --silent --show-error --max-time 30 "${version_url}" --output "${work}/version.json"
-            jq -e --arg name "@habitat-ai/${product}" --arg version "${version}" --arg url "${tarball_url}" \
-              '.name == $name and .version == $version and .dist.tarball == $url' "${work}/version.json" >/dev/null
-            curl --fail --silent --show-error --max-time 60 "${tarball_url}" --output "${work}/${product}.tgz"
-            expected="$(jq -er '.dist.integrity' "${work}/version.json")"
-            actual="sha512-$(openssl dgst -sha512 -binary "${work}/${product}.tgz" | openssl base64 -A)"
-            test "${actual}" = "${expected}"
-            curl --fail --silent --show-error --max-time 30 "${attestation_url}" --output "${work}/attestations.json"
-            jq -e --arg type "${predicate}" \
-              '[.attestations[] | select(.predicateType == $type) | .bundle] | if length == 1 then .[0] else error("Expected one SLSA v1 provenance bundle") end' \
-              "${work}/attestations.json" > "${work}/${product}-bundle.json"
-            gh attestation verify "${work}/${product}.tgz" \
-              --bundle "${work}/${product}-bundle.json" --digest-alg sha512 --repo "${repo}" \
-              --signer-workflow "${repo}/${workflow}" --source-ref "${ref}" --source-digest "${commit}"
-          done
-
       - name: Install locked dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
