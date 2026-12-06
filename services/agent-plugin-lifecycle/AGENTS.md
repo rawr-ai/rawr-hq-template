@@ -100,6 +100,9 @@
   repository-enforced release tag to the selected commit and tree immediately
   before native mutation.
   sessions stay operation-local and pure policy sees only admitted facts.
+  Status and sync dispatch one SSH command per remote location in each phase
+  through the ready child-process resource. SSH bounds connection setup and
+  checks transport liveness. The remote lifecycle governs operation limits.
 - The Releases module owns clean and staged eligibility operations and directly
   consumes one ready content-workspace resource. Its handlers own observation
   order and final revalidation; pure shared policy classifies the resulting Git

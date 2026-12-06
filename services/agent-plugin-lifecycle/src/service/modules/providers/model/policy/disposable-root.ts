@@ -4,14 +4,70 @@ import { Value } from "typebox/value";
 /** Reserved direct child that keeps one native marketplace reachable for a disposable root. */
 export const DISPOSABLE_MARKETPLACE_DIRECTORY = ".rawr-agent-plugin-marketplace";
 
-/** Confirms every provider target carries the native resource's canonical home shape. */
-export function hasCanonicalProviderHomes(targets: readonly Readonly<{ home: string }>[]): boolean {
-  return targets.every((target) => isCanonicalProviderHome(target.home));
+/** Confirms every provider target carries canonical home and optional SSH workspace/search paths. */
+export function hasCanonicalProviderHomes(
+  targets: readonly Readonly<{
+    home: string;
+    location?: Readonly<{
+      contentWorkspace: string;
+      executableSearchPath?: readonly string[];
+    }>;
+  }>[]
+): boolean {
+  return targets.every(
+    (target) =>
+      isCanonicalProviderHome(target.home) &&
+      (target.location === undefined ||
+        (isCanonicalProviderHome(target.location.contentWorkspace) &&
+          (target.location.executableSearchPath === undefined ||
+            target.location.executableSearchPath.every(isCanonicalSshExecutableSearchPathEntry))))
+  );
+}
+
+/** Confirms every target addressing one SSH endpoint declares the same workspace and search path. */
+export function hasConsistentSshLocationWorkspaces(
+  targets: readonly Readonly<{
+    location?: Readonly<{
+      kind: "ssh";
+      destination: string;
+      port?: number;
+      contentWorkspace: string;
+      executableSearchPath?: readonly string[];
+    }>;
+  }>[]
+): boolean {
+  const byEndpoint = new Map<
+    string,
+    Readonly<{ contentWorkspace: string; executableSearchPath: string | undefined }>
+  >();
+  for (const target of targets) {
+    if (target.location === undefined) continue;
+    const key = `${target.location.destination}\u0000${target.location.port ?? ""}`;
+    const binding = {
+      contentWorkspace: target.location.contentWorkspace,
+      executableSearchPath: target.location.executableSearchPath?.join("\u0000"),
+    };
+    const existing = byEndpoint.get(key);
+    if (
+      existing !== undefined &&
+      (existing.contentWorkspace !== binding.contentWorkspace ||
+        existing.executableSearchPath !== binding.executableSearchPath)
+    ) {
+      return false;
+    }
+    byEndpoint.set(key, binding);
+  }
+  return true;
 }
 
 /** Admits one canonical non-root native-provider home. */
 export function isCanonicalProviderHome(value: string): boolean {
   return Value.Check(NativeProviderHomeSchema, value);
+}
+
+/** Admits one canonical non-root POSIX executable search-path directory without colons. */
+export function isCanonicalSshExecutableSearchPathEntry(value: string): boolean {
+  return isCanonicalProviderHome(value) && !value.includes(":");
 }
 
 /** Confirms every provider home is owned by the explicit disposable parent. */

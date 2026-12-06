@@ -1,4 +1,5 @@
 import { AgentPluginPackageOutputRuntimeResource } from "@habitat-ai/resource-agent-plugin-package-output/runtime";
+import { ChildProcessRuntimeResource } from "@habitat-ai/resource-child-process/runtime";
 import { ContentWorkspaceRuntimeResource } from "@habitat-ai/resource-content-workspace/runtime";
 import {
   AntigravityNativeAgentProviderRuntimeResource,
@@ -31,6 +32,10 @@ import {
   type CurrentMainRecordPolicyInput,
   type CurrentMainRecordPolicyResult,
 } from "./service/modules/governance/model/policy/current-main-record";
+import {
+  ProviderSelectionPinSchema,
+  ProviderSshDestinationSchema,
+} from "./service/modules/providers/model/dto/provider-lifecycle";
 import type {
   ReleaseInputRecordPolicyInput,
   ReleaseInputRecordPolicyResult,
@@ -117,6 +122,7 @@ export function createClient({ deps, scope, config }: CreateClientOptions): Clie
 export const definition = defineService({
   id: "habitat.agent-plugin-lifecycle",
   deps: {
+    childProcess: resourceDep(ChildProcessRuntimeResource),
     contentWorkspace: resourceDep(ContentWorkspaceRuntimeResource),
     packageOutput: resourceDep(AgentPluginPackageOutputRuntimeResource),
     codex: resourceDep(CodexNativeAgentProviderRuntimeResource),
@@ -134,23 +140,23 @@ export const serviceRuntimeExport = sealService(definition, {
     serviceId: definition.id,
     withInvocation: () =>
       clients.bind({
-        context: () =>
-          ({
-            deps: {
-              contentWorkspace: deps.contentWorkspace,
-              packageOutput: deps.packageOutput,
-              nativeProviders: {
-                codex: deps.codex,
-                claude: deps.claude,
-                antigravity: deps.antigravity,
-              },
-              versionedContent: deps.versionedContent,
+        context: (): Context => ({
+          deps: {
+            childProcess: deps.childProcess,
+            contentWorkspace: deps.contentWorkspace,
+            packageOutput: deps.packageOutput,
+            nativeProviders: {
+              codex: deps.codex,
+              claude: deps.claude,
+              antigravity: deps.antigravity,
             },
-            scope: {},
-            config: {},
-            invocation: {},
-            provided: {},
-          }) satisfies Context,
+            versionedContent: deps.versionedContent,
+          },
+          scope: {},
+          config: {},
+          invocation: {},
+          provided: {},
+        }),
         createNativeClient: (options) => createRouterClient(router, options),
       }),
   }),
@@ -179,6 +185,12 @@ export const parseReleaseRelativePath = (value: unknown) => {
 
 /** Admits one caller-supplied logical repository identity. */
 export const parseRepositoryIdentity = inputParser(RepositoryIdentitySchema);
+
+/** Admits one caller-supplied selection pin binding release set, tag ref, and repository source. */
+export const parseSelectionPin = inputParser(ProviderSelectionPinSchema);
+
+/** Admits one caller-supplied SSH destination without credentials or shell metacharacters. */
+export const parseSshDestination = inputParser(ProviderSshDestinationSchema);
 
 function inputParser<T extends TSchema>(schema: T): (value: unknown) => Static<T> | undefined {
   return (value) => (Value.Check(schema, value) ? value : undefined);

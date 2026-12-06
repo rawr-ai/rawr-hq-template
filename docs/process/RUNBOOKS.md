@@ -19,6 +19,7 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 | Contain migration-doc drift with quarantine-first topology | [[docs/process/runbooks/QUARANTINE_FIRST_MIGRATION_DOCS_WORKFLOW]] |
 | Drain Graphite stacks safely (publish/merge/prune loop) | [[docs/process/runbooks/STACK_DRAIN_LOOP]] |
 | Validate Habitat/Rawr/Marketplace separation and released interfaces | [[docs/process/CROSS_REPO_WORKFLOWS]] |
+| Sync curated agent plugins to several local or SSH locations | [Sync several locations](#sync-agent-plugins-to-several-locations) |
 
 ## Command Surface Invariant
 
@@ -44,6 +45,79 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 
 Do not mix command families. App, web, and runtime composition are not lifecycle
 fallbacks.
+
+## Sync agent plugins to several locations
+
+One `habitat agent plugins sync` run converges any mix of local and SSH
+provider homes. Name each home with `--target`. An SSH home uses
+`provider=ssh://[user@]host[:port]/absolute/home`. Give each SSH destination
+exactly one `--remote-workspace [user@]host[:port]=/absolute/workspace`, the
+Marketplace checkout on that host. Enclose an IPv6 address in brackets in
+the target and in each flag that names its destination.
+
+```sh
+set -- --channel current-main \
+  --content-workspace "${content_workspace:?}" \
+  --repository-identity "${repository_identity:?}" \
+  --target "codex=$HOME/.codex" \
+  --target "codex=ssh://build-host/Users/dev/.codex" \
+  --remote-workspace "build-host=/Users/dev/marketplace" --json
+habitat agent plugins sync "$@" --dry-run
+```
+
+The dry run reports `selection.selectionPin`. Pass it back with
+`--selection-pin` so the apply refuses any other reviewed selection:
+
+```sh
+habitat agent plugins sync "$@" --selection-pin "${selection_pin:?}"
+```
+
+- The local run pins the reviewed `current-main` selection and revalidates it
+  before writing. Every SSH location runs its own `habitat agent plugins`
+  command against that pin.
+- When any location needs changes, every location completes both preflight
+  rounds before writing begins. Local homes are written first, then SSH
+  locations in order. The first failure stops the run. Later locations report
+  `NotAttempted`.
+- `Uncertain` on an SSH location means its result was not observed. When the
+  issue says the remote sync may still be running, confirm it has exited on
+  that host, then run `habitat agent plugins status` with the same arguments
+  before you sync again.
+
+Each SSH destination needs:
+
+- SSH authentication and host-key trust that allow it to connect without a
+  prompt. OpenSSH applies your configured host-key policy, which can update
+  `known_hosts`. Agent forwarding is off.
+- a POSIX-compatible login shell and a `habitat` that supports
+  `--selection-pin` on its non-interactive `PATH`, with the provider CLIs it
+  manages (or an explicit optional `--remote-path` prefix for that host).
+- a Marketplace checkout at the remote workspace with the same repository
+  identity and the reviewed `current-main` record.
+
+The dry run makes zero provider mutations. SSH uses a 15-second connection
+timeout, probes the connection after 15 seconds without data from the server,
+and disconnects after three unanswered probes. The remote lifecycle applies
+its own operation limits. If you interrupt the local invocation during apply,
+confirm the remote sync has exited and run status before retrying.
+
+When a host's non-interactive SSH `PATH` omits the released `habitat` bin
+directory, its runtime (for example Bun), or its native provider CLIs, prepend
+explicit canonical directories for that command with `--remote-path`. Order is
+preserved and the remote host's inherited `PATH` is appended; omitting the flag
+leaves the remote `PATH` unchanged:
+
+```sh
+habitat agent plugins status --channel current-main \
+  --content-workspace "${content_workspace:?}" \
+  --repository-identity "${repository_identity:?}" \
+  --target "codex=ssh://build-host/Users/dev/.codex" \
+  --remote-workspace "build-host=/Users/dev/marketplace" \
+  --remote-path "build-host=/abs/released/bin:/abs/runtime/bin" --json
+```
+
+Two names for one host, such as an alias and its address, count as two
+locations. Name each host once.
 
 ## Recover a blocked Codex plugin retirement
 

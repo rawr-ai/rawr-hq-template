@@ -7,6 +7,7 @@ import { service } from "../../impl";
 export const module = service.providers.use(async ({ context, next }) =>
   next({
     context: {
+      childProcess: context.deps.childProcess,
       contentWorkspace: context.deps.contentWorkspace,
       nativeProviders: context.deps.nativeProviders,
       versionedContent: context.deps.versionedContent,

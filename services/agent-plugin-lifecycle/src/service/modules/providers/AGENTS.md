@@ -26,6 +26,14 @@
 - Sync also consumes the ready versioned-content resource to reobserve the
   selected immutable release tag immediately before mutation and refuses a
   remote commit or root-tree mismatch.
+- A target with an SSH location is served by the same `habitat agent plugins`
+  operation on that host, pinned to this invocation's selection. Status and
+  sync handlers dispatch one SSH command per location in each phase through
+  the ready child-process resource. Module policy builds the arguments for
+  SSH connection and liveness checks and classifies the observed exit and
+  bounded output. The remote lifecycle governs operation limits.
+  A client without the child-process resource still serves local targets and
+  reports SSH targets unavailable.
 - A native-provider session remains local to the operation that acquired it.
   Pure module policy receives TypeBox-admitted capabilities, inventory, file
   observations, and command outcomes; it returns assessments, bounded plans,
@@ -79,7 +87,8 @@
 
 ## Concepts
 
-- A **provider target** binds a native provider and home. A reviewed record
+- A **provider target** binds a native provider and home, optionally on an
+  explicit SSH location with its remote content workspace. A reviewed record
   declares desired membership, while **selected content** supplies its exact
   Git bytes. **Convergence** means native inventory matches that selection;
   **drift** and **blockers** explain why it does not.

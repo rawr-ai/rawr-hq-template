@@ -10,6 +10,8 @@ import {
   parsePluginId,
   parseReleaseRelativePath,
   parseRepositoryIdentity,
+  parseSelectionPin,
+  parseSshDestination,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { Flags } from "@oclif/core";
 
@@ -92,18 +94,79 @@ export const releaseFlags = {
   "complete-set": Flags.boolean({ exactlyOne: ["plugin", "complete-set"] }),
 };
 
-type Target = Parameters<Client["providers"]["status"]>[0]["targets"][number];
-/** One tuple parser; aggregate target uniqueness and home policy remain service-owned. */
-export const targetFlag = Flags.custom<Target>({
+type LocalTarget = Parameters<Client["providers"]["test"]>[0]["targets"][number];
+export type ParsedChannelTarget =
+  | LocalTarget
+  | Readonly<{
+      provider: LocalTarget["provider"];
+      home: string;
+      ssh: Readonly<{ destination: string; port?: number }>;
+    }>;
+const MAX_REMOTE_PATH_ENTRIES = 16;
+
+export type ParsedRemoteWorkspace = Readonly<{
+  destination: string;
+  port?: number;
+  contentWorkspace: string;
+}>;
+export type ParsedRemotePath = Readonly<{
+  destination: string;
+  port?: number;
+  executableSearchPath: readonly string[];
+}>;
+
+function parseSshEndpoint(
+  raw: string
+): Readonly<{ destination: string; port?: number }> | undefined {
+  const at = raw.indexOf("@");
+  if (at !== -1 && raw.indexOf("@", at + 1) !== -1) return undefined;
+  const userPart = at === -1 ? "" : raw.slice(0, at + 1);
+  const hostAndPort = at === -1 ? raw : raw.slice(at + 1);
+  let host: string;
+  let portText: string | undefined;
+  if (hostAndPort.startsWith("[")) {
+    const close = hostAndPort.indexOf("]");
+    if (close < 2) return undefined;
+    host = hostAndPort.slice(0, close + 1);
+    const rest = hostAndPort.slice(close + 1);
+    if (rest === "") {
+      portText = undefined;
+    } else if (rest.startsWith(":")) {
+      portText = rest.slice(1);
+    } else {
+      return undefined;
+    }
+  } else {
+    const colon = hostAndPort.indexOf(":");
+    if (colon === -1) {
+      host = hostAndPort;
+    } else {
+      if (hostAndPort.indexOf(":", colon + 1) !== -1) return undefined;
+      host = hostAndPort.slice(0, colon);
+      portText = hostAndPort.slice(colon + 1);
+    }
+  }
+  const destination = parseSshDestination(`${userPart}${host}`);
+  if (destination === undefined) return undefined;
+  if (portText === undefined) return { destination };
+  if (!/^[1-9][0-9]{0,4}$/u.test(portText)) return undefined;
+  const port = Number(portText);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) return undefined;
+  return { destination, port };
+}
+
+function parseProviderName(value: string): LocalTarget["provider"] | undefined {
+  return value === "codex" || value === "claude" || value === "antigravity" ? value : undefined;
+}
+
+/** Local-only tuple parser used by disposable provider tests. */
+export const targetFlag = Flags.custom<LocalTarget>({
   allowStdin: false,
   async parse(value) {
     const separator = value.indexOf("=");
-    const provider = value.slice(0, separator);
+    const provider = parseProviderName(value.slice(0, separator));
     const home = value.slice(separator + 1);
-    if (
-      separator < 1 ||
-      (provider !== "codex" && provider !== "claude" && provider !== "antigravity")
-    )
+    if (separator < 1 || provider === undefined)
       throw new Error("Expected provider=absolute-home with codex, claude, or antigravity.");
     const parsedHome = absolutePath(home);
     if (parsedHome === undefined) throw new Error("Expected an absolute provider home.");
@@ -111,7 +174,163 @@ export const targetFlag = Flags.custom<Target>({
   },
 });
 
-/** Status and sync accept only an explicit fixed channel, locator and provider homes. */
+/** Local or SSH target tuple parser for canonical status and sync operations. */
+export const channelTargetFlag = Flags.custom<ParsedChannelTarget>({
+  allowStdin: false,
+  async parse(value) {
+    const separator = value.indexOf("=");
+    const provider = parseProviderName(value.slice(0, separator));
+    const locationValue = value.slice(separator + 1);
+    if (separator < 1 || provider === undefined) {
+      throw new Error(
+        "Expected provider=absolute-home or provider=ssh://[user@]host[:port]/absolute-home with codex, claude, or antigravity."
+      );
+    }
+    if (locationValue.startsWith("ssh://")) {
+      const rest = locationValue.slice("ssh://".length);
+      const slash = rest.indexOf("/");
+      if (slash < 1) {
+        throw new Error(
+          "Expected provider=ssh://[user@]host[:port]/absolute-home with a canonical remote provider home."
+        );
+      }
+      const endpoint = parseSshEndpoint(rest.slice(0, slash));
+      if (endpoint === undefined) {
+        throw new Error(
+          "Expected a valid SSH destination [user@]host[:port] without credentials or option prefixes."
+        );
+      }
+      const parsedHome = absolutePath(rest.slice(slash));
+      if (parsedHome === undefined) throw new Error("Expected an absolute remote provider home.");
+      return { provider, home: parsedHome, ssh: endpoint };
+    }
+    const parsedHome = absolutePath(locationValue);
+    if (parsedHome === undefined) throw new Error("Expected an absolute provider home.");
+    return { provider, home: parsedHome };
+  },
+});
+
+/** Explicit remote content workspace binding for SSH provider targets. */
+export const remoteWorkspaceFlag = Flags.custom<ParsedRemoteWorkspace>({
+  allowStdin: false,
+  async parse(value) {
+    const separator = value.indexOf("=");
+    if (separator < 1) {
+      throw new Error("Expected [ssh://][user@]host[:port]=/absolute/remote-workspace.");
+    }
+    const rawEndpoint = value.slice(0, separator);
+    const endpoint = parseSshEndpoint(
+      rawEndpoint.startsWith("ssh://") ? rawEndpoint.slice("ssh://".length) : rawEndpoint
+    );
+    if (endpoint === undefined) {
+      throw new Error(
+        "Expected a valid SSH destination [user@]host[:port] for --remote-workspace."
+      );
+    }
+    const parsedWorkspace = absolutePath(value.slice(separator + 1));
+    if (parsedWorkspace === undefined) {
+      throw new Error("Expected an absolute path for --remote-workspace.");
+    }
+    return { ...endpoint, contentWorkspace: parsedWorkspace };
+  },
+});
+
+/** Optional remote executable search-path prefix for SSH provider targets. */
+export const remotePathFlag = Flags.custom<ParsedRemotePath>({
+  allowStdin: false,
+  async parse(value) {
+    const separator = value.indexOf("=");
+    if (separator < 1) {
+      throw new Error("Expected [ssh://][user@]host[:port]=/abs/dir1[:/abs/dir2...].");
+    }
+    const rawEndpoint = value.slice(0, separator);
+    const endpoint = parseSshEndpoint(
+      rawEndpoint.startsWith("ssh://") ? rawEndpoint.slice("ssh://".length) : rawEndpoint
+    );
+    if (endpoint === undefined) {
+      throw new Error("Expected a valid SSH destination [user@]host[:port] for --remote-path.");
+    }
+    const rawPaths = value.slice(separator + 1);
+    if (rawPaths.length === 0) {
+      throw new Error(
+        "Expected one or more colon-separated canonical absolute directories for --remote-path."
+      );
+    }
+    const components = rawPaths.split(":");
+    if (components.length > MAX_REMOTE_PATH_ENTRIES) {
+      throw new Error(
+        `Too many --remote-path entries; at most ${MAX_REMOTE_PATH_ENTRIES} directories are allowed per SSH destination.`
+      );
+    }
+    const parsed: string[] = [];
+    for (const component of components) {
+      const directory = absolutePath(component);
+      if (directory === undefined) {
+        throw new Error(
+          "Expected colon-separated canonical non-root absolute directories without empty entries for --remote-path."
+        );
+      }
+      parsed.push(directory);
+    }
+    return { ...endpoint, executableSearchPath: Object.freeze(parsed) };
+  },
+});
+
+/** Optional selection pin binding preview and apply to one exact reviewed release set and tag ref. */
+export const selectionPinFlag = scalar(parseSelectionPin);
+
+function sshEndpointKey(endpoint: Readonly<{ destination: string; port?: number }>): string {
+  return endpoint.port === undefined
+    ? endpoint.destination
+    : `${endpoint.destination}:${endpoint.port}`;
+}
+
+/** Validates SSH target pairings with --remote-workspace and optional --remote-path during parse. */
+export function validateChannelTargetWorkspaces(
+  targets: readonly ParsedChannelTarget[] | undefined,
+  remoteWorkspaces: readonly ParsedRemoteWorkspace[] | undefined,
+  remotePaths?: readonly ParsedRemotePath[]
+): void {
+  const workspacesByEndpoint = new Map<string, string>();
+  for (const entry of remoteWorkspaces ?? []) {
+    const key = sshEndpointKey(entry);
+    if (workspacesByEndpoint.has(key)) {
+      throw new Error(`Duplicate --remote-workspace binding for SSH destination ${key}.`);
+    }
+    workspacesByEndpoint.set(key, entry.contentWorkspace);
+  }
+  const pathsByEndpoint = new Map<string, readonly string[]>();
+  for (const entry of remotePaths ?? []) {
+    const key = sshEndpointKey(entry);
+    if (pathsByEndpoint.has(key)) {
+      throw new Error(`Duplicate --remote-path binding for SSH destination ${key}.`);
+    }
+    pathsByEndpoint.set(key, entry.executableSearchPath);
+  }
+  const usedEndpoints = new Set<string>();
+  for (const entry of targets ?? []) {
+    if (!("ssh" in entry)) continue;
+    const key = sshEndpointKey(entry.ssh);
+    if (!workspacesByEndpoint.has(key)) {
+      throw new Error(
+        `SSH target ${entry.provider}=ssh://${key}${entry.home} requires an explicit --remote-workspace ${key}=/abs/workspace.`
+      );
+    }
+    usedEndpoints.add(key);
+  }
+  for (const key of workspacesByEndpoint.keys()) {
+    if (!usedEndpoints.has(key)) {
+      throw new Error(`Unused --remote-workspace binding for SSH destination ${key}.`);
+    }
+  }
+  for (const key of pathsByEndpoint.keys()) {
+    if (!usedEndpoints.has(key)) {
+      throw new Error(`Unused --remote-path binding for SSH destination ${key}.`);
+    }
+  }
+}
+
+/** Status and sync accept only an explicit fixed channel, locator, optional pin, and provider homes. */
 export const channelFlags = {
   json: Flags.boolean(),
   channel: Flags.option({
@@ -121,7 +340,45 @@ export const channelFlags = {
   })(),
   "content-workspace": cleanFlags["content-workspace"],
   "repository-identity": cleanFlags["repository-identity"],
-  target: targetFlag({ required: true, multiple: true, multipleNonGreedy: true }),
+  "selection-pin": selectionPinFlag({
+    description:
+      "Require the reviewed current-main selection (release set, tag ref, and source URL) to match this pin",
+  }),
+  target: channelTargetFlag({
+    required: true,
+    multiple: true,
+    multipleNonGreedy: true,
+    description: "Target as provider=/abs/home or provider=ssh://[user@]host[:port]/abs/home",
+    relationships: [
+      {
+        type: "all",
+        flags: [
+          {
+            name: "target",
+            when: async (flags) => {
+              validateChannelTargetWorkspaces(
+                flags.target as readonly ParsedChannelTarget[] | undefined,
+                flags["remote-workspace"] as readonly ParsedRemoteWorkspace[] | undefined,
+                flags["remote-path"] as readonly ParsedRemotePath[] | undefined
+              );
+              return false;
+            },
+          },
+        ],
+      },
+    ],
+  }),
+  "remote-workspace": remoteWorkspaceFlag({
+    multiple: true,
+    multipleNonGreedy: true,
+    description: "Explicit remote content workspace as [ssh://][user@]host[:port]=/abs/workspace",
+  }),
+  "remote-path": remotePathFlag({
+    multiple: true,
+    multipleNonGreedy: true,
+    description:
+      "Optional remote PATH prefix as [ssh://][user@]host[:port]=/abs/dir1[:/abs/dir2...]",
+  }),
 };
 
 /** Closed native check selector; release-input bytes are admitted during that same parse. */

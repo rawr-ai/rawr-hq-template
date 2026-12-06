@@ -11,7 +11,8 @@ import {
   NativeProviderPluginFilesSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
-import { Effect, Result } from "effect";
+import { Effect, Result, Stream } from "effect";
+import { ChildProcess } from "effect/process";
 import { Value } from "typebox/value";
 import type { ReleaseRelativePath } from "../../../model/dto/release-identity";
 import { decodeGitLocator } from "../../../model/policy/current-main-locator";
@@ -41,7 +42,10 @@ import {
   type VerificationFact,
 } from "../model/dto/provider-lifecycle";
 import type { SelectedContent } from "../model/dto/selected-content";
-import { hasCanonicalProviderHomes } from "../model/policy/disposable-root";
+import {
+  hasCanonicalProviderHomes,
+  hasConsistentSshLocationWorkspaces,
+} from "../model/policy/disposable-root";
 import {
   classifyNativeMutationStep,
   codexMarketplaceRefreshCandidates,
@@ -91,6 +95,24 @@ import {
   syncPreviewResult,
 } from "../model/policy/operation-result";
 import {
+  appendRemoteOutput,
+  blockedGroupPreflightTargets,
+  notAttemptedRemoteTargets,
+  partitionProviderTargetsByLocation,
+  REMOTE_STDERR_LIMIT_BYTES,
+  REMOTE_STDOUT_LIMIT_BYTES,
+  type RemoteProcessFacts,
+  type RemoteSshRequest,
+  type RemoteSshTargetGroup,
+  remoteApplyRequest,
+  remoteApplyTargets,
+  remoteOutputCapture,
+  remotePreviewRequest,
+  remotePreviewTargets,
+  SSH_FORCE_KILL_AFTER,
+  unavailableRemoteProcessFacts,
+} from "../model/policy/remote-ssh";
+import {
   observesCodexRuntimeMcp,
   runtimeInventoryOptions,
 } from "../model/policy/runtime-capabilities";
@@ -101,6 +123,7 @@ import {
   sameSelectedContent,
   selectedContentFromReleaseDerivationFailure,
   selectedContentObservation,
+  selectedContentPin,
 } from "../model/policy/selected-content";
 import {
   CHANNEL_NATIVE_MARKETPLACE_SPARSE_PATHS,
@@ -141,7 +164,78 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       })
     );
   }
+  if (!hasConsistentSshLocationWorkspaces(canonicalRequest.targets)) {
+    return yield* Effect.fail(
+      errors.BAD_REQUEST({
+        message:
+          "Targets on the same SSH location must declare the same remote content workspace and executable search path",
+      })
+    );
+  }
   const locator = decodeGitLocator(canonicalRequest.locator);
+
+  /**
+   * Dispatches one policy-built SSH request through the ready child-process resource and
+   * returns only bounded observed facts; policy classifies them.
+   */
+  const dispatchRemote = (request: RemoteSshRequest): Effect.Effect<RemoteProcessFacts> => {
+    const childProcess = context.childProcess;
+    if (childProcess === undefined) return Effect.succeed(unavailableRemoteProcessFacts());
+    return Effect.gen(function* () {
+      const stdout = remoteOutputCapture(REMOTE_STDOUT_LIMIT_BYTES);
+      const stderr = remoteOutputCapture(REMOTE_STDERR_LIMIT_BYTES);
+      const capture = (stream: Stream.Stream<Uint8Array, unknown>, into: typeof stdout) =>
+        Stream.runForEach(stream, (chunk) =>
+          appendRemoteOutput(into, chunk)
+            ? Effect.void
+            : Effect.fail(new Error(`SSH output exceeded ${into.limit} bytes.`))
+        );
+      let started = false;
+      let exitCode: number | undefined;
+      const attempt = yield* Effect.result(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const child = yield* childProcess.spawn(
+              ChildProcess.make("ssh", request.args, {
+                extendEnv: true,
+                stdin: Stream.empty,
+                forceKillAfter: SSH_FORCE_KILL_AFTER,
+              })
+            );
+            started = true;
+            yield* Effect.all(
+              [
+                capture(child.stdout, stdout),
+                capture(child.stderr, stderr),
+                child.exitCode.pipe(
+                  Effect.tap((code) =>
+                    Effect.sync(() => {
+                      exitCode = Number(code);
+                    })
+                  )
+                ),
+              ],
+              { concurrency: "unbounded" }
+            );
+          })
+        )
+      );
+      const failed = Result.isFailure(attempt);
+      return Object.freeze({
+        capability: true,
+        started,
+        failure: failed
+          ? attempt.failure instanceof Error && attempt.failure.message.length > 0
+            ? attempt.failure.message
+            : String(attempt.failure)
+          : undefined,
+        exitCode: failed ? undefined : exitCode,
+        stdout,
+        stderr,
+      });
+    });
+  };
+
   const dryRun = canonicalRequest.dryRun === true;
   const nativePolicy: NativeReconciliationPolicy = Object.freeze({ retireOmitted: true });
 
@@ -1069,26 +1163,168 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       rejectedTargets(canonicalRequest.targets, selected.issues)
     );
   }
-  const initialObservations = yield* observeTargets(
-    selected.content,
-    canonicalRequest.targets,
-    true
+  const pinnedSelectionPin = selectedContentPin(selected.content);
+  if (
+    canonicalRequest.expectedSelectionPin !== undefined &&
+    pinnedSelectionPin !== canonicalRequest.expectedSelectionPin
+  ) {
+    return syncPreflightResult(
+      dryRun,
+      selectedContentObservation(selected.content),
+      sourceChangedTargets(
+        canonicalRequest.targets,
+        `Reviewed current-main selection pin ${pinnedSelectionPin ?? "none"} does not match expected ${canonicalRequest.expectedSelectionPin}.`
+      )
+    );
+  }
+
+  const { localTargets, remoteGroups } = partitionProviderTargetsByLocation(
+    canonicalRequest.targets
   );
+  if (remoteGroups.length > 0 && pinnedSelectionPin === undefined) {
+    return syncPreflightResult(
+      dryRun,
+      selectedContentObservation(selected.content),
+      rejectedTargets(canonicalRequest.targets, [
+        providerIssue(
+          "SelectionRejected",
+          "Current-main selection did not produce a selection pin for remote locations."
+        ),
+      ])
+    );
+  }
+
+  type RemoteGroupPreview = Readonly<{
+    group: RemoteSshTargetGroup;
+    previews: readonly ProviderSyncPreviewTarget[];
+  }>;
+
+  const observeRemoteGroups = (
+    content: SelectedContent
+  ): Effect.Effect<readonly RemoteGroupPreview[]> => {
+    const selection = selectedContentObservation(content);
+    const expectedPin = selection.selectionPin;
+    return remoteGroups.length === 0 || expectedPin === undefined
+      ? Effect.succeed(Object.freeze([]))
+      : Effect.forEach(
+          remoteGroups,
+          (group) =>
+            Effect.gen(function* () {
+              const request = remotePreviewRequest(group, selection, expectedPin);
+              const facts = yield* dispatchRemote(request);
+              const observed = remotePreviewTargets(facts, request, group, selection, expectedPin);
+              // SSH preflight always requests a dry run. The outer request owns fact visibility.
+              const previews = dryRun
+                ? observed
+                : Object.freeze(
+                    observed.map((preview) =>
+                      Object.freeze({
+                        ...preview,
+                        facts: Object.freeze(
+                          preview.facts.filter(
+                            (fact) => fact.kind !== "codex-local-catalog-sources-missing"
+                          )
+                        ),
+                      })
+                    )
+                  );
+              return Object.freeze({ group, previews });
+            }),
+          { concurrency: 1 }
+        ).pipe(Effect.map((groups) => Object.freeze(groups)));
+  };
+
+  const groupPreflightEntries = (
+    localAssessments: readonly (
+      | NativeAvailableTargetAssessment
+      | NativeUnavailableTargetAssessment
+    )[],
+    remotePreviews: readonly RemoteGroupPreview[]
+  ) =>
+    Object.freeze([
+      ...localAssessments.map((assessment) =>
+        Object.freeze({
+          target: assessment.target,
+          classification: assessment.failed
+            ? ("Failed" as const)
+            : assessment.collision
+              ? ("Blocked" as const)
+              : assessment.needsMutation
+                ? ("Planned" as const)
+                : ("Converged" as const),
+          facts: assessment.facts,
+          issues: assessment.issues,
+        })
+      ),
+      ...remotePreviews.flatMap((group) =>
+        group.previews.map((preview) =>
+          Object.freeze({
+            target: preview.target,
+            classification: preview.classification,
+            facts: preview.facts,
+            issues: preview.issues,
+          })
+        )
+      ),
+    ]);
+
+  const groupConvergedTargets = (
+    localAssessments: readonly NativeAvailableTargetAssessment[],
+    remotePreviews: readonly RemoteGroupPreview[]
+  ) =>
+    Object.freeze([
+      ...localAssessments.map(convergedMutationTargetResult),
+      ...remotePreviews.flatMap((group) =>
+        group.previews.map((preview) =>
+          Object.freeze({
+            target: preview.target,
+            classification: "Converged" as const,
+            operations: Object.freeze([]),
+            facts: preview.facts,
+            issues: preview.issues,
+          })
+        )
+      ),
+    ]);
+
+  const initialObservations =
+    localTargets.length === 0
+      ? Object.freeze([])
+      : yield* observeTargets(selected.content, localTargets, true);
   const initialAssessments = Object.freeze(
     initialObservations.map((observation) => observation.assessment)
   );
-  if (hasBlockingAssessment(initialAssessments)) {
+  const initialRemotePreviews = yield* observeRemoteGroups(selected.content);
+  const initialGroupEntries = groupPreflightEntries(initialAssessments, initialRemotePreviews);
+  if (
+    hasBlockingAssessment(initialAssessments) ||
+    initialRemotePreviews.some((group) =>
+      group.previews.some(
+        (preview) =>
+          preview.classification === "Blocked" ||
+          preview.classification === "Failed" ||
+          preview.classification === "NotAttempted"
+      )
+    )
+  ) {
     return syncPreflightResult(
       dryRun,
       selectedContentObservation(selected.content),
-      blockedTargetResults(initialAssessments)
+      remoteGroups.length === 0
+        ? blockedTargetResults(initialAssessments)
+        : blockedGroupPreflightTargets(initialGroupEntries)
     );
   }
-  if (allTargetsConverged(initialAssessments)) {
+  if (
+    allTargetsConverged(initialAssessments) &&
+    initialRemotePreviews.every((group) =>
+      group.previews.every((preview) => preview.classification === "Converged")
+    )
+  ) {
     return syncPreflightResult(
       dryRun,
       selectedContentObservation(selected.content),
-      Object.freeze(initialAssessments.map(convergedMutationTargetResult))
+      groupConvergedTargets(initialAssessments, initialRemotePreviews)
     );
   }
 
@@ -1104,23 +1340,45 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     );
   }
 
-  const finalObservations = yield* observeTargets(
-    revalidated.content,
-    canonicalRequest.targets,
-    true
-  );
+  const finalObservations =
+    localTargets.length === 0
+      ? Object.freeze([])
+      : yield* observeTargets(revalidated.content, localTargets, true);
   const finalAssessments = Object.freeze(
     finalObservations.map((observation) => observation.assessment)
   );
+  const finalRemotePreviews = yield* observeRemoteGroups(revalidated.content);
+  const finalGroupEntries = groupPreflightEntries(finalAssessments, finalRemotePreviews);
   const selection = selectedContentObservation(revalidated.content);
-  if (hasBlockingAssessment(finalAssessments)) {
-    return syncPreflightResult(dryRun, selection, blockedTargetResults(finalAssessments));
-  }
-  if (allTargetsConverged(finalAssessments)) {
+  if (
+    hasBlockingAssessment(finalAssessments) ||
+    finalRemotePreviews.some((group) =>
+      group.previews.some(
+        (preview) =>
+          preview.classification === "Blocked" ||
+          preview.classification === "Failed" ||
+          preview.classification === "NotAttempted"
+      )
+    )
+  ) {
     return syncPreflightResult(
       dryRun,
       selection,
-      Object.freeze(finalAssessments.map(convergedMutationTargetResult))
+      remoteGroups.length === 0
+        ? blockedTargetResults(finalAssessments)
+        : blockedGroupPreflightTargets(finalGroupEntries)
+    );
+  }
+  if (
+    allTargetsConverged(finalAssessments) &&
+    finalRemotePreviews.every((group) =>
+      group.previews.every((preview) => preview.classification === "Converged")
+    )
+  ) {
+    return syncPreflightResult(
+      dryRun,
+      selection,
+      groupConvergedTargets(finalAssessments, finalRemotePreviews)
     );
   }
   const remoteAttempt = yield* Effect.result(
@@ -1154,8 +1412,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   if (dryRun) {
     return syncPreviewResult(
       selection,
-      Object.freeze(
-        plannedTargets.map(
+      Object.freeze([
+        ...plannedTargets.map(
           ({ observation, plan }): ProviderSyncPreviewTarget =>
             observation.kind === "Available"
               ? previewNativeTargetPlan(revalidated.content, observation.assessment, plan)
@@ -1167,12 +1425,14 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
                   facts: observation.assessment.facts,
                   issues: observation.assessment.issues,
                 }
-        )
-      )
+        ),
+        ...finalRemotePreviews.flatMap((group) => group.previews),
+      ])
     );
   }
   const targets = yield* Effect.gen(function* () {
     const results: ProviderMutationTargetResult[] = [];
+    let halted = false;
     for (const [index, { observation, plan }] of plannedTargets.entries()) {
       if (observation.kind === "Unavailable") {
         results.push(
@@ -1188,6 +1448,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
             finalObservations.slice(index + 1).map((remaining) => remaining.assessment)
           )
         );
+        halted = true;
         break;
       }
       if (!observation.assessment.needsMutation) {
@@ -1202,6 +1463,41 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
             finalObservations.slice(index + 1).map((remaining) => remaining.assessment)
           )
         );
+        halted = true;
+        break;
+      }
+    }
+    // Remote previews exist only for a pinned selection; an absent pin leaves nothing to apply.
+    const selectionPin = selection.selectionPin;
+    for (const [groupIndex, { group, previews }] of finalRemotePreviews.entries()) {
+      if (halted || selectionPin === undefined) {
+        results.push(...notAttemptedRemoteTargets(group.targets));
+        continue;
+      }
+      const applyRequest = remoteApplyRequest(group, previews, selection, selectionPin);
+      const applyFacts =
+        applyRequest === undefined ? undefined : yield* dispatchRemote(applyRequest);
+      const applied = remoteApplyTargets(
+        applyFacts,
+        applyRequest,
+        group,
+        previews,
+        selection,
+        selectionPin
+      );
+      results.push(...applied);
+      if (
+        applied.some(
+          (entry) =>
+            entry.classification === "Failed" ||
+            entry.classification === "Uncertain" ||
+            entry.classification === "Blocked" ||
+            entry.classification === "NotAttempted"
+        )
+      ) {
+        for (const remaining of finalRemotePreviews.slice(groupIndex + 1)) {
+          results.push(...notAttemptedRemoteTargets(remaining.group.targets));
+        }
         break;
       }
     }

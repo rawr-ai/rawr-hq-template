@@ -8,6 +8,8 @@ import {
   pluginRuntimeDeclaredHookPaths,
   pluginRuntimeFileNeedsBytes,
 } from "@habitat-ai/resource-native-agent-provider/plugin-runtime";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { Value } from "typebox/value";
 import {
   MAX_PAYLOAD_ENTRIES_PER_MEMBER,
@@ -25,6 +27,7 @@ import { parseReleaseRelativePath } from "../../../../model/policy/release-ident
 import type {
   ProviderIssue,
   ProviderIssueCode,
+  ProviderSelectionPin,
   SelectedContentObservation,
 } from "../dto/provider-lifecycle";
 import type {
@@ -43,6 +46,7 @@ import {
 } from "../dto/selected-content";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Encoder = new TextEncoder();
 
 /** Raw manifest bytes inspected to derive host-scoped HTTP MCP servers for one plugin. */
 export interface PluginHostMcpFileInputs {
@@ -449,6 +453,25 @@ export function validateSelectedContent(content: SelectedContent): readonly Prov
   return Object.freeze(issues);
 }
 
+/**
+ * Computes one reusable SHA-256 selection pin matching `sameSelectedContent` semantics for a
+ * governed Git-sourced complete-set selection (binding release-set digest, marketplace identity,
+ * repository URL, native tag revision, and sparse paths).
+ */
+export function selectedContentPin(content: SelectedContent): ProviderSelectionPin | undefined {
+  if (content.releaseSetDigest === null || content.marketplace.source.kind !== "git") {
+    return undefined;
+  }
+  const canonical = JSON.stringify({
+    marketplaceIdentity: content.marketplace.identity,
+    releaseSetDigest: content.releaseSetDigest,
+    repositoryUrl: content.marketplace.source.repositoryUrl,
+    revision: content.marketplace.source.revision,
+    sparsePaths: content.marketplace.source.sparsePaths,
+  });
+  return `sp1_${bytesToHex(sha256(utf8Encoder.encode(canonical)))}`;
+}
+
 export function selectedContentObservation(content: SelectedContent): SelectedContentObservation {
   const [firstPluginId, ...remainingPluginIds] = content.members.map((member) => member.pluginId);
   if (firstPluginId === undefined) {
@@ -458,12 +481,19 @@ export function selectedContentObservation(content: SelectedContent): SelectedCo
     firstPluginId,
     ...remainingPluginIds,
   ]);
+  const selectionPin = selectedContentPin(content);
+  const sourceRef =
+    content.marketplace.source.kind === "git"
+      ? `refs/tags/${content.marketplace.source.revision}`
+      : undefined;
   return Object.freeze({
     repositoryIdentity: content.repositoryIdentity,
     sourceCommit: content.sourceCommit,
     sourceTree: content.sourceTree,
     releaseInputDigest: content.releaseInputDigest,
     releaseSetDigest: content.releaseSetDigest,
+    ...(sourceRef === undefined ? {} : { sourceRef }),
+    ...(selectionPin === undefined ? {} : { selectionPin }),
     pluginIds,
   });
 }

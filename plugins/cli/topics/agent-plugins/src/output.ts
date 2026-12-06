@@ -125,6 +125,20 @@ function escapeTerminalText(value: string): string {
   );
 }
 
+function formatTargetDisplay(
+  target: Readonly<{
+    provider: string;
+    home: string;
+    location?: Readonly<{ kind: "ssh"; destination: string; port?: number }>;
+  }>
+): string {
+  const location =
+    target.location === undefined
+      ? target.home
+      : `ssh://${target.location.destination}${target.location.port === undefined ? "" : `:${target.location.port}`}${target.home}`;
+  return `${target.provider}=${escapeTerminalText(location)}`;
+}
+
 /** Formats non-blocking Antigravity MCP omission notices for human CLI operators. */
 export function formatOmittedMcpNotices(outcome: LifecycleOutcome): string {
   if (
@@ -139,7 +153,7 @@ export function formatOmittedMcpNotices(outcome: LifecycleOutcome): string {
     for (const fact of target.facts) {
       if (fact.kind === "mcp-omitted") {
         lines.push(
-          `note [${target.target.provider}=${escapeTerminalText(target.target.home)}]: omitted MCP server ${escapeTerminalText(fact.name)} in plugin ${escapeTerminalText(fact.pluginId)} (${fact.reason})`
+          `note [${formatTargetDisplay(target.target)}]: omitted MCP server ${escapeTerminalText(fact.name)} in plugin ${escapeTerminalText(fact.pluginId)} (${fact.reason})`
         );
       }
     }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { ChildProcessResource } from "@habitat-ai/resource-child-process";
 import type {
   ContentTreeEntry,
   ContentWorkspaceFailure,
@@ -592,6 +593,7 @@ interface ProviderLifecycleFixtureOptions {
   ) => ContentWorkspaceResource<never>;
   readonly onContentTreeEvent?: (event: "materialized", root: string) => void;
   readonly remoteCommit?: string;
+  readonly childProcess?: ChildProcessResource;
   readonly remoteFailure?: VersionedContentFailure;
   readonly remoteTree?: string;
 }
@@ -628,7 +630,12 @@ export function createProviderLifecycleClient(
     options.transformContentWorkspace?.(baseContentWorkspace) ?? baseContentWorkspace;
   const versionedContent = providerVersionedContent(content, remoteObservationCalls, options);
   return {
-    client: createLifecycleTestClient({ contentWorkspace, nativeProviders, versionedContent }),
+    client: createLifecycleTestClient({
+      ...(options.childProcess === undefined ? {} : { childProcess: options.childProcess }),
+      contentWorkspace,
+      nativeProviders,
+      versionedContent,
+    }),
     resourceCalls,
     gitMarketplaceEntries: fixture.marketplaceEntries,
     materializationCalls,

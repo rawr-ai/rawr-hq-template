@@ -319,6 +319,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@habitat-ai/resource-agent-plugin-package-output": "workspace:*",
+        "@habitat-ai/resource-child-process": "workspace:*",
         "@habitat-ai/resource-content-workspace": "workspace:*",
         "@habitat-ai/resource-native-agent-provider": "workspace:*",
         "@habitat-ai/resource-versioned-content": "workspace:*",
