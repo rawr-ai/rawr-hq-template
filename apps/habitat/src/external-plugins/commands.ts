@@ -9,6 +9,7 @@ import {
   preflightBlockingManifestDependencies,
 } from "./manager.js";
 import {
+  invalidSavedPackageNameReason,
   parsePluginInput,
   stripTrailingTag,
   unsupportedSavedTagReason,
@@ -514,9 +515,10 @@ export class PluginsResetCommand extends Command {
         }
 
         for (const plugin of userEntries) {
-          if (plugin.name.trim().startsWith("-")) {
+          const badName = invalidSavedPackageNameReason(plugin.name);
+          if (badName !== undefined) {
             throw new Errors.CLIError(
-              `Cannot run ${modeLabel} because saved plugin "${plugin.name}" has an invalid name starting with "-".`
+              `Cannot run ${modeLabel} because saved plugin "${plugin.name}" has an invalid name. ${badName}`
             );
           }
           if (hasNonEmptyUrl(plugin)) {

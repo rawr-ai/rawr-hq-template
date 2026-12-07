@@ -29,8 +29,10 @@ const EXACT_SEMVER_RE =
 const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#[^\s]+)?$/u;
 const GITLAB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?:#[^\s]+)?$/u;
 const SCP_GIT_RE =
-  /^([A-Za-z0-9_.-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*):([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?:\.git)?(?:#[^\s]+)?)$/u;
-const NUMERIC_HOST_RE = /^\d+(?:\.\d+)*$/u;
+  /^[A-Za-z0-9_.-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?:#[^\s]+)?$/u;
+const SCP_LIKE_RE = /^[A-Za-z0-9_.-]+@([A-Za-z0-9_.-]+):(?!\/\/)\S/u;
+const SCP_ALIAS_REASON =
+  'Unsupported plugin specifier: package-name aliases of SCP-like SSH specifiers are not supported. Install the direct SCP-like specifier without a leading "<pkg>@" alias, or use an explicit ssh:// URL.';
 
 function isGitTransportScheme(value: string): boolean {
   return (
@@ -113,6 +115,12 @@ export function isValidNpmPackageName(name: string): boolean {
   return UNSCOPED_PACKAGE_RE.test(name);
 }
 
+export function invalidSavedPackageNameReason(name: string): string | undefined {
+  if (name.trim().startsWith("-")) return 'package name must not start with "-".';
+  if (!isValidNpmPackageName(name)) return "Invalid npm package name.";
+  return undefined;
+}
+
 export function isExactSemver(value: string): boolean {
   return EXACT_SEMVER_RE.test(value);
 }
@@ -135,11 +143,13 @@ function isExplicitLocalPathOrFile(value: string): boolean {
 }
 
 /**
- * Peel package-name aliases (`pkg@...`) and `npm:` alias wrappers (including nested `@version`
- * targets) on strictly shrinking steps without splitting `user@host` inside `scheme://` URLs or
- * `@` inside `#ref` fragments.
+ * Peel package aliases and nested npm alias wrappers for inspection. Inspect unsupported
+ * Git schemes even after malformed alias prefixes. Keep local paths, URLs, and refs intact.
  */
-function peelSpecifiersForInspection(rawInput: string): string[] {
+function peelSpecifiersForInspection(
+  rawInput: string,
+  options: { readonly inspectMalformedAliases?: boolean } = {}
+): string[] {
   const candidates: string[] = [];
   let current = rawInput.trim();
   while (current.length > 0) {
@@ -147,12 +157,18 @@ function peelSpecifiersForInspection(rawInput: string): string[] {
     let next = "";
     if (current.startsWith("npm:")) {
       next = current.slice("npm:".length).trim();
-    } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//u.test(current)) {
-      const hashIndex = current.indexOf("#");
-      const head = hashIndex === -1 ? current : current.slice(0, hashIndex);
+    } else if (
+      !isExplicitLocalPathOrFile(current) &&
+      !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//u.test(current)
+    ) {
+      const head = stripFragment(current);
       const atIdx = head.indexOf("@", head.startsWith("@") ? 1 : 0);
-      if (atIdx !== -1 && isValidNpmPackageName(head.slice(0, atIdx))) {
-        next = current.slice(atIdx + 1).trim();
+      if (atIdx !== -1) {
+        const suffix = current.slice(atIdx + 1).trim();
+        if (SCP_GIT_RE.test(current) && !suffix.startsWith("file:")) break;
+        if (isValidNpmPackageName(head.slice(0, atIdx)) || options.inspectMalformedAliases) {
+          next = suffix;
+        }
       }
     }
     if (next.length === 0 || next.length >= current.length) {
@@ -169,7 +185,9 @@ function peelSpecifiersForInspection(rawInput: string): string[] {
  * without echoing full URLs or embedded credentials.
  */
 export function unsupportedGitScheme(rawInput: string): "git+file://" | "git://" | undefined {
-  for (const candidate of peelSpecifiersForInspection(rawInput)) {
+  for (const candidate of peelSpecifiersForInspection(rawInput, {
+    inspectMalformedAliases: true,
+  })) {
     const scheme = detectUnsupportedGitScheme(candidate);
     if (scheme !== undefined) return scheme;
   }
@@ -177,7 +195,7 @@ export function unsupportedGitScheme(rawInput: string): "git+file://" | "git://"
 }
 
 /**
- * Reject leading-`-` Git ref fragments (`#-...`) across standalone inputs, saved URLs/tags/manifest
+ * Reject any leading-`-` Git ref fragment segment across standalone inputs, saved URLs/tags/manifest
  * dependencies, and nested `npm:` alias targets while preserving literal explicit local filenames
  * (such as `./fixture#-suffix.tgz` or `pkg@file:./fixture#-suffix.tgz`).
  */
@@ -187,10 +205,8 @@ export function invalidGitRefReason(rawInput: string): string | undefined {
   if (leaf === undefined || isExplicitLocalPathOrFile(leaf)) {
     return undefined;
   }
-  const hashIndex = leaf.indexOf("#");
-  if (hashIndex === -1) return undefined;
-  const ref = leaf.slice(hashIndex + 1).trim();
-  if (ref.startsWith("-")) {
+  const [, ...fragments] = leaf.split("#");
+  if (fragments.some((fragment) => fragment.trimStart().startsWith("-"))) {
     return 'Invalid plugin ref: Git ref fragments must not start with "-".';
   }
   return undefined;
@@ -202,6 +218,7 @@ export function invalidGitRefReason(rawInput: string): string | undefined {
  * without echoing raw URLs or credentials.
  */
 function unsupportedAliasTargetReason(suffix: string): string | undefined {
+  if (SCP_LIKE_RE.test(suffix.trim())) return SCP_ALIAS_REASON;
   if (
     isGitTransportScheme(suffix) ||
     (isHttpUrlScheme(suffix) && stripFragment(suffix).endsWith(".git"))
@@ -232,6 +249,7 @@ function invalidNpmAliasTargetReason(npmSuffix: string): string | undefined {
     if (nestedVersion.trim().startsWith("-")) {
       return 'Invalid plugin tag: tags must not start with "-".';
     }
+    if (SCP_LIKE_RE.test(nestedVersion.trim())) return SCP_ALIAS_REASON;
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(nestedVersion)) {
       return "Unsupported plugin URL scheme in npm alias target.";
     }
@@ -294,8 +312,8 @@ export function unsupportedSavedTagReason(rawTag: string): string | undefined {
  * Parse and validate an external plugin specifier before mutating state.
  *
  * Local inputs require an explicit local path prefix (`./`, `../`, `.`, an absolute path) or
- * `file:`/`file://` URL. Bare names (`foo`, `@scope/foo`, `owner/repo`, `*.git`) always keep
- * their registry, GitHub shorthand, or Git meaning regardless of files present in CWD.
+ * `file:`/`file://` URL. Registry names and GitHub `owner/repo` shorthand keep their meaning
+ * regardless of files present in CWD.
  */
 export async function parsePluginInput(
   rawInput: string,
@@ -410,7 +428,8 @@ export async function parsePluginInput(
   // tags diagnose the tag specifically (e.g. `ext@--registry=http://evil`) and legacy
   // `name@<npm:|file:|remote-url|host-shorthand>` forms are preserved cleanly without colliding
   // with SCP-like `git@host:owner/repo` syntax or GitHub `#ref` fragments containing `@`.
-  const atIndex = input.indexOf("@", input.startsWith("@") ? 1 : 0);
+  const inputHead = stripFragment(input);
+  const atIndex = inputHead.indexOf("@", inputHead.startsWith("@") ? 1 : 0);
   if (atIndex !== -1) {
     const pkgPart = input.slice(0, atIndex);
     const suffix = input.slice(atIndex + 1);
@@ -482,16 +501,15 @@ export async function parsePluginInput(
         };
       }
     }
-    // SCP-like Git SSH form: git@host:owner/repo[.git][#ref] (single-label or dotted hostname;
-    // reject ambiguous numeric IPv4 hosts that Bun 1.3.14 can misroute to npm).
-    const scpMatch = SCP_GIT_RE.exec(input);
-    if (scpMatch !== null) {
-      const scpHost = scpMatch[2]!;
-      if (NUMERIC_HOST_RE.test(scpHost)) {
-        throw new Errors.CLIError(
-          "Unsupported plugin specifier: SCP-like SSH specifiers with numeric IPv4 hosts are ambiguous in Bun 1.3.14. Use an explicit ssh:// URL instead (for example, ssh://git@<host>/<owner>/<repo>.git)."
-        );
-      }
+    // SCP-like Git SSH form: git@host:owner/repo[.git][#ref]. Bun 1.3.14 can
+    // misroute digit-leading hosts to npm.
+    const scpHost = SCP_LIKE_RE.exec(input)?.[1];
+    if (scpHost !== undefined && /^\d/u.test(scpHost)) {
+      throw new Errors.CLIError(
+        "Unsupported plugin specifier: SCP-like SSH specifiers with hosts starting with a digit are ambiguous in Bun 1.3.14. Use an explicit ssh:// URL (for example, ssh://git@<host>/<owner>/<repo>.git)."
+      );
+    }
+    if (SCP_GIT_RE.test(input)) {
       return {
         type: "repo",
         url: input,
@@ -516,25 +534,25 @@ export async function parsePluginInput(
     return { type: "npm", name, tag, explicitTag };
   }
 
-  // Bare *.git repository specifier (decisive regardless of CWD files)
-  if (input.endsWith(".git")) {
+  if (GITHUB_SHORTHAND_RE.test(input)) {
+    const repoUrl = `https://github.com/${input}`;
     return {
       type: "repo",
-      url: input,
-      bunSpecifier: input,
+      url: repoUrl,
+      bunSpecifier: repoUrl,
     };
   }
 
-  // Common GitHub owner/repo[#ref] shorthand vs path-like local paths (e.g. dir/sub/x.tgz)
+  if (
+    inputHead.endsWith(".git") &&
+    (inputHead.includes("/") || atIndex === -1 || !isValidNpmPackageName(input.slice(0, atIndex)))
+  ) {
+    throw new Errors.CLIError(
+      "Invalid plugin specifier: ambiguous bare .git specifier. Use an explicit local path (./, ../, an absolute path, or file:) or a qualified Git URL (such as git+https:// or ssh://)."
+    );
+  }
+
   if (input.includes("/")) {
-    if (GITHUB_SHORTHAND_RE.test(input)) {
-      const repoUrl = `https://github.com/${input}`;
-      return {
-        type: "repo",
-        url: repoUrl,
-        bunSpecifier: repoUrl,
-      };
-    }
     throw new Errors.CLIError(
       `Invalid plugin specifier "${input}": local paths require an explicit prefix (./, ../, an absolute path, or file:). For example, use "./${input}".`
     );

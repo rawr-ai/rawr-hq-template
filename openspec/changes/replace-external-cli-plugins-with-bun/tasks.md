@@ -55,8 +55,9 @@
   - `plugins:inspect` (`PLUGIN...`, default `.`, `-h`, `-v`, `--json`, `strict: false`)
   - `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
     `--json`, `strict: false`; npm name/tag/range/pin, explicit local paths `./`, `../`,
-    `.`, absolute, `file:`, `file://` while bare `foo`/`@scope/foo`/`owner/repo`/`*.git`
-    retain registry/GitHub/`.git` meaning regardless of CWD, Bun-supported Git forms
+    `.`, absolute, `file:`, `file://` while bare `foo`/`@scope/foo`/`owner/repo`
+    retain registry or GitHub meaning regardless of CWD. Ambiguous bare `.git`
+    spellings require a qualified Git URL or explicit local path. Support Git forms
     including `git+https://`/`git+http://`/`git+ssh://`/`github:owner/repo`/`owner/repo`,
     and HTTP(S) remote tarballs; explicit `CLIError` rejection and unchanged rollback for
     every rejected/unsupported installer form including `git+file://`/`git://` standalone
@@ -82,9 +83,10 @@
     `trustedDependencies` tri-state; emits `plugins:postuninstall`)
   - `plugins:update` (`-h`, `-v`, `strict: true`; resolves registry `latest`/dist-tag and
     semver-range updates while keeping exact version pins unchanged; refuses nonzero with
-    precise `CLIError` and untouched state when an unsupported `git+file://` or `git://`
-    entry remains in manifest `dependencies`; warns and preserves registration-only
-    unsupported sources while advancing eligible entries; honors `aliases` and
+    precise `CLIError` and untouched state for blocking manifest entries,
+    including raw npm-era `gitlab:` and `bitbucket:` dependency values. Warns
+    and preserves unsupported active sources and invalid registration names
+    while advancing eligible entries. Honors `aliases` and
     `jitPlugins`)
   - `UPDATE_HOOK` wired to `oclif.hooks.update` in `apps/habitat/package.json` (warns with
     the same blocking dependency/remediation and returns exit 0 when an unsupported entry
@@ -162,20 +164,19 @@
     populated) on fresh and legacy data projects, including a nested `node_modules`
     hoisted-collision fixture proving leaf scoped package reporting and explicit
     `bun pm trust` remediation
-  - File, Git, SSH/SCP, GitHub/GitLab/Bitbucket, and alias input qualification: verify
-    real packaged Bun `1.3.14` install, invocation, unchanged `--force` reinstall, and
-    cold-cache `reset --hard --reinstall` across loopback `git+http`, per-child Git
-    `url.insteadOf` (`git+https://`, canonicalized `gitlab:` -> `git+https://gitlab.com/...git`,
-    canonicalized `bitbucket:` -> `git+https://bitbucket.org/...git`), synthetic
-    `GIT_SSH_COMMAND` (`git+ssh://`, `ssh://`, single-label and dotted SCP
-    `git@host:owner/repo[.git]` with unrelated `git` dependency non-collision), loopback
-    `GITHUB_API_URL` (`https://github.com/o/r`, `github:o/r`, `o/r`, `alias@github:o/r`,
-    `alias@https://github.com/o/r`), loopback HTTP tarballs and HTTP/file/npm aliases,
-    and explicit local relative (`./`, `../`), absolute, and `file:`/`file://` inputs;
-    verify preflight rejection without mutation for nested `npm:` `git+file://`/`git://`
-    forms, non-realizable Git/GitLab/Bitbucket package-name aliases, numeric IPv4 SCP,
-    and leading-`-` Git `#ref` fragments, plus warn-preserve legacy update behavior for
-    uninstallable saved URL/tag records
+  - Packaged install, invocation, and cold-cache `plugins update` with the
+    previous lockfile for direct Git HTTP(S) and SSH, single-label and dotted
+    SCP, direct GitHub URLs and shorthands, GitHub aliases, canonicalized
+    GitLab and Bitbucket shorthands, and HTTP and local file tarball aliases.
+    Forced reinstall checks the SSH URL and the two SCP identity cases.
+    Hard reinstall covers representative sources, including a saved GitHub
+    ref containing `@` and the saved npm alias URL with its inactive tag.
+  - Preflight and replay cases for unsupported nested aliases, unqualified
+    `.git` sources, SCP hosts starting with a digit, invalid saved names and
+    tags, and an option-like segment after a repeated Git fragment delimiter.
+    Verify the npm-era host-shorthand blockers refuse before a Bun mutation,
+    the native hook reports the same remediation, and eligible entries
+    advance after the advertised removal sequence.
   - Exact Bun runtime verification (`process.execPath` of `bin/run.js`) plus hard negative
     guards proving neither `PATH` `npm`, nor bundled `npm-cli.js`, nor
     `@oclif/plugin-plugins` is reachable or invoked, and zero Habitat SDK / provider calls
@@ -189,12 +190,11 @@
   `@habitat-ai/cli:acceptance:oclif-native-runtime`,
   `@habitat-ai/cli:acceptance:oclif-installed-package`), strict pinned OpenSpec
   validation, and full `bun run check` on the frozen candidate commit (verified Bun
-  `1.3.14`). Completed by the exact committed-HEAD gate receipt outside this commit.
+  `1.3.14`). Record the results against the exact verified commit.
 
 ## Deferred
 
-The following bounded follow-ups remain out of scope for this change and are tracked for
-future hardening:
+The following cases are deferred from this change:
 
 - Interruption and crash-recovery cleanup (stale backup/lock artifacts left after abrupt
   process termination)

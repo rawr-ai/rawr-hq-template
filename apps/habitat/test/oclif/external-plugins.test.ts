@@ -3,10 +3,11 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Command, type Config } from "@oclif/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { Command, type Config, ux } from "@oclif/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BunPackageManager, parseUntrustedPackages } from "../../src/external-plugins/bun-runner";
+import { PluginsInstallCommand, PluginsResetCommand } from "../../src/external-plugins/commands";
 import {
   ExternalPluginsManager,
   formatBlockedScriptsWarning,
@@ -135,7 +136,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
     });
   });
 
-  it("keeps bare foo, @scope/foo, owner/repo, and *.git classified as registry/GitHub/Git even when CWD contains matching paths", async () => {
+  it("keeps bare package and GitHub inputs independent of CWD and rejects ambiguous bare .git", async () => {
     const callerDir = await makeTempDir("habitat-cwd-collisions-");
     const bareFooDir = path.join(callerDir, "foo");
     const scopedDir = path.join(callerDir, "@scope/foo");
@@ -164,11 +165,9 @@ describe("external CLI plugins specifier and argv mapping", () => {
       url: "https://github.com/owner/repo",
       bunSpecifier: "https://github.com/owner/repo",
     });
-    await expect(parsePluginInput("extension.git", { baseDir: callerDir })).resolves.toEqual({
-      type: "repo",
-      url: "extension.git",
-      bunSpecifier: "extension.git",
-    });
+    await expect(parsePluginInput("extension.git", { baseDir: callerDir })).rejects.toThrow(
+      "ambiguous bare .git"
+    );
 
     // Explicit ./, ../, absolute, and file: prefixes resolve locally
     await expect(parsePluginInput("./foo", { baseDir: callerDir })).resolves.toEqual({
@@ -292,12 +291,12 @@ describe("external CLI plugins specifier and argv mapping", () => {
       "package-name aliases of GitLab or Bitbucket shorthands"
     );
 
-    // R-g: reject ambiguous numeric IPv4 SCP hosts with explicit ssh:// remediation
-    for (const numericScp of ["git@127.0.0.1:team/repo", "git@127.0.0.1:team/repo.git"]) {
-      await expect(parsePluginInput(numericScp), numericScp).rejects.toThrow(
-        "numeric IPv4 hosts are ambiguous"
+    for (const digitHost of ["127.0.0.1", "1", "1fixture", "1fixture.invalid"]) {
+      const scp = `git@${digitHost}:team/repo`;
+      await expect(parsePluginInput(scp)).rejects.toThrow(
+        "SCP-like SSH specifiers with hosts starting with a digit are ambiguous"
       );
-      await expect(parsePluginInput(numericScp), numericScp).rejects.toThrow("ssh://");
+      await expect(parsePluginInput(scp)).rejects.toThrow("ssh://");
     }
 
     // R-j: reject leading-dash Git ref fragments across new, saved tag, nested alias, and manifest
@@ -373,6 +372,108 @@ describe("external CLI plugins specifier and argv mapping", () => {
       'must not start with "-"'
     );
     await expect(bunPm.info("--evil", { cwd: cliRoot })).rejects.toThrow('must not start with "-"');
+  });
+
+  it("refuses invalid references and ambiguous inputs before any package-manager operation", async () => {
+    const dataDir = await makeTempDir("habitat-plugin-preflight-");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const config = {
+      bin: "habitat",
+      dataDir,
+      name: "@habitat-ai/cli",
+      pjson: { oclif: {} },
+      runHook: async () => ({ successes: [], failures: [] }),
+      scopedEnvVar: () => undefined,
+    } as unknown as Config;
+    const denied = vi.fn(() => {
+      throw new Error("Package manager is disabled for preflight fixtures");
+    });
+    vi.spyOn(BunPackageManager.prototype, "assertAvailable").mockReturnValue("/mock/bun");
+    for (const method of [
+      "add",
+      "update",
+      "remove",
+      "info",
+      "installFrozenNoSave",
+      "listUntrusted",
+    ] as const) {
+      vi.spyOn(BunPackageManager.prototype, method).mockImplementation(denied);
+    }
+    const warn = vi.spyOn(ux, "warn").mockImplementation(() => {});
+
+    try {
+      const refReason = 'Git ref fragments must not start with "-".';
+      const badUrl = "git+https://fixture.invalid/team/repo.git#main#-fixture";
+      for (const [input, diagnostic] of [
+        [badUrl, refReason],
+        ["git+https://fixture.invalid/team/repo.git#main#-fixture#tail", refReason],
+        ["extension@git@fixture.invalid:team/repo", "package-name aliases of SCP-like SSH"],
+        [
+          "@fixture/extension@git@fixture.invalid:team/repo",
+          "package-name aliases of SCP-like SSH",
+        ],
+        ["extension.git", "ambiguous bare .git"],
+        ["Invalid!@git://fixture.invalid/team/repo.git", "Unsupported plugin specifier (git://)"],
+        ["@fixture/Invalid!@git+file:///tmp/repo", "Unsupported plugin specifier (git+file://)"],
+      ] as const) {
+        await expect(new PluginsInstallCommand([input, "--silent"], config).run()).rejects.toThrow(
+          diagnostic
+        );
+      }
+
+      const manager = new ExternalPluginsManager({ config });
+      const name = "@fixture/saved";
+      for (const source of [{ url: badUrl, tag: "latest" }, { tag: "main#next#-fixture" }]) {
+        const saved = JSON.stringify({
+          oclif: { schema: 1, plugins: [{ name, type: "user", ...source }] },
+        });
+        await writeFile(pjsonPath, saved);
+        await expect(manager.update()).resolves.toBeUndefined();
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining(refReason));
+        await expect(
+          new PluginsResetCommand(["--hard", "--reinstall"], config).run()
+        ).rejects.toThrow(refReason);
+        expect(await readFile(pjsonPath, "utf8")).toBe(saved);
+      }
+      for (const [registration, diagnostic] of [
+        [{ name: "composite@next", tag: "latest" }, "Invalid npm package name."],
+        [
+          { name: "@fixture/invalid!", url: "https://github.com/team/repo" },
+          "Invalid npm package name.",
+        ],
+        [{ name: "-invalid-name", tag: "latest" }, 'package name must not start with "-"'],
+        [{ name, tag: "git@fixture.invalid:team/repo" }, "package-name aliases of SCP-like SSH"],
+        [{ name, tag: "-next" }, 'tags must not start with "-"'],
+        [{ name, tag: "" }, "Plugin tag must not be empty."],
+      ] as const) {
+        const saved = JSON.stringify({
+          oclif: { schema: 1, plugins: [{ type: "user", ...registration }] },
+        });
+        await writeFile(pjsonPath, saved);
+        await expect(
+          new PluginsResetCommand(["--hard", "--reinstall"], config).run()
+        ).rejects.toThrow(diagnostic);
+        expect(await readFile(pjsonPath, "utf8")).toBe(saved);
+      }
+
+      const saved = JSON.stringify({
+        dependencies: { [name]: badUrl },
+        oclif: { schema: 1, plugins: [] },
+      });
+      await writeFile(pjsonPath, saved);
+      await expect(manager.update()).rejects.toThrow("leading-dash Git ref");
+      await expect(
+        manager.update({ onBlockedManifestDependency: "warn" })
+      ).resolves.toBeUndefined();
+      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("leading-dash Git ref"));
+      await expect(
+        new PluginsResetCommand(["--hard", "--reinstall"], config).run()
+      ).rejects.toThrow("leading-dash Git ref");
+      expect(await readFile(pjsonPath, "utf8")).toBe(saved);
+      expect(denied).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("preserves legacy Bun-accepted forms (npm: aliases, name@file:, name@remote, gitlab/bitbucket/ssh, SCP-like, owner/foo.tgz) and raw-nonempty url precedence", async () => {

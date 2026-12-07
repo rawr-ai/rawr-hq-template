@@ -217,41 +217,25 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
 - `plugins:inspect` (`PLUGIN...`, default `.`, `-h`, `-v`, `--json`, `strict: false`):
   Pure Oclif plugin and `node_modules` dependency inspection; zero SDK startup.
   - `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
-    `--json`, `strict: false`): Preserves usable existing Bun-accepted forms backed by
-    real packaged Bun `1.3.14` install and cold-cache replay proofs: npm
-    `name`/`@scope/name` with `tag`/`range`/`exact pin`, npm alias tags
-    (`alias@npm:other`, `@scope/alias@npm:other`), explicit local paths (`./`, `../`, `.`,
-    absolute paths, `file:`, `file://`, and explicit `name@file:...`/`@scope/name@file:...`,
-    including literal filenames containing `#-`; bare package-like names such as `foo`,
-    `@scope/foo`, `owner/repo` regardless of suffix and including `#ref` fragments with
-    `@`, and `*.git` retain registry/GitHub/`.git` meaning regardless of CWD), direct
-    Bun-supported remote URL and Git forms (`git+https://`, `git+http://`, `git+ssh://`,
-    `ssh://`, `http://`, `https://`, SCP-like `git@host:owner/repo` with or without `.git`
-    for single-label and dotted hostnames, `github:owner/repo`, `owner/repo`,
-    canonicalized `gitlab:group/repo` -> `git+https://gitlab.com/group/repo.git`,
-    canonicalized `bitbucket:owner/repo` -> `git+https://bitbucket.org/owner/repo.git`,
-    and `*.git`), HTTP(S) remote tarballs, and Bun-realizable package-name aliases
-    (`name@http(s)://...` tarballs, `name@https://github.com/owner/repo`, and
-    `name@github:owner/repo`). Plain SCP and `ssh://` unchanged reinstalls resolve by
-    exact dependency source matching (never guessing the SSH username before `@` as an
-    alias and never matching a textual prefix across distinct repository paths). Every
-    rejected or unsupported installer form—specifically `git+file://` and `git://`
-    (standalone, in `@tag`/`@version` suffixes, or inside `npm:` alias targets including
-    nested `@version`), package-name aliases of Git transport URLs (`name@git+https://`,
-    `name@git+http://`, `name@git+ssh://`, `name@ssh://`, `name@http(s)://.../*.git`) and
-    of GitLab/Bitbucket shorthands (`name@gitlab:...`, `name@bitbucket:...`), numeric IPv4
-    SCP hosts (`git@127.0.0.1:owner/repo`, guiding to `ssh://`), leading-`-` specifiers,
-    leading-`-` tags (diagnosed specifically before slash/Git heuristics, including inside
-    `npm:` alias targets), leading-`-` Git `#ref` fragments (`#-...` across new inputs,
-    saved sources, and nested alias targets while preserving explicit local filenames),
-    home-relative `~/...` paths, non-shorthand multi-segment paths such as
-    `dir/sub/x.tgz` (guiding to explicit `./`), unknown URL schemes, malformed specifiers,
-    or a real plain package without an `oclif` manifest that Bun installs and Oclif loads
-    without throwing while setting `Config.valid === false`—fails with a precise
-    `CLIError`, restores prior `dataDir` state, `trustedDependencies`, registrations, and
-    `node_modules` unchanged, and never falls back to another package manager. Positional
-    Bun arguments and Git ref fragments are protected by leading-`-` rejection and `--`
-    terminators (with `bun info` flags placed before `--`).
+    `--json`, `strict: false`): Accepts the registry, explicit local, remote
+    tarball, and Git source forms listed in the external-extension specification.
+    A matching local file or directory does not change the interpretation of
+    a bare registry name or a GitHub shorthand. An ambiguous bare `.git`
+    spelling requires a qualified Git URL or explicit local prefix. The
+    parser normalizes direct GitLab and Bitbucket shorthands to canonical
+    `git+https://` URLs. For an unchanged SCP or SSH reinstall, the exact
+    dependency source identifies the package. Only a parsed named alias can
+    supply a package key.
+
+    Preflight screens the whole source and nested alias targets for unsupported
+    schemes, including when the prefix before `@` is invalid. It refuses
+    option-like specifiers and tags, mismatched Git alias forms, SCP hosts
+    beginning with a digit, and Git refs with any trimmed `#`-delimited
+    segment beginning with `-`. The ref check preserves literal filenames in
+    an explicit local path. Bun receives `--` before positional arguments.
+    Unsupported sources and invalid Oclif packages preserve the prior data
+    project, installed tree, registrations, and trust. The writer uses Bun
+    for every lifecycle mutation.
     Emits `plugins:preinstall`; runs exact-runtime Bun install (`bun add --omit=dev` with
     registry/force/log flags; never `--production`, which freezes the lockfile on Bun
     `1.3.14`) in `dataDir`; loads the installed package via
@@ -274,11 +258,12 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     exact pin (`1.0.0`), then serves `1.1.0` and moves `latest` to `1.1.0` before both
     tag and range checks (since Bun favors `latest` when it satisfies `^1.0.0`): dist-tag
     and `^1.0.0` advance to `1.1.0`, while pinned `1.0.0` stays at `1.0.0`. For existing
-    saved unsupported sources (`git+file://` or `git://`): shared manifest-dependency
-    preflight checks all blocking `dataDir/package.json` `dependencies` together before
+    saved unsupported sources, shared manifest-dependency preflight checks all blocking `dataDir/package.json` `dependencies` together before
     snapshotting, alias migration, or Bun launch, preserving `dataDir` and `node_modules`
-    byte-identical with zero network attempts—naming all blocking dependencies and
-    schemes (never raw URLs) and advising an actionable remediation without advising soft
+    byte-identical with zero network attempts. It identifies each blocked
+    dependency and its source class without exposing the URL, including rejected
+    Git schemes, option-like Git refs, and raw npm-era GitLab/Bitbucket dependency
+    values. It gives an actionable remediation without advising soft
     `plugins:reset` without `--reinstall` (`habitat plugins uninstall <name>` for a single
     `type: "user"` registered blocker, one `bun remove -- <all blocking names>` inside
     `dataDir` for unregistered-only blockers, or an explicit required sequence of one
@@ -289,7 +274,10 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     dependencies/remediation and returns cleanly (exit 0) so the surrounding command
     continues. When an unsupported active source is registration-only and not in
     `dependencies`, both `plugins:update` and `UPDATE_HOOK` warn, preserve that
-    registration/working installation, and advance eligible entries. Also preserves
+    registration and working installation, and advance eligible entries. This
+    includes invalid registration names and unsupported active tags such as a
+    source in SCP notation. Both reinstall modes refuse these entries before
+    deletion or launch. The writer also preserves
     `trustedDependencies` tri-state and reports blocked scripts (including nested
     `node_modules` leaf packages and the creation/default-list replacement warning when
     `<dataDir>/package.json` lacks `trustedDependencies`).
@@ -370,19 +358,24 @@ The following choices are settled for this specification:
 
 ## Verified Qualification Summary
 
-- **File and Git input forms**: Usable existing forms stay preserved without silent
-  narrowing: npm name/tag/range/pin, explicit local paths (`./`, `../`, `.`, absolute
-  paths, `file:`, `file://` packages), Bun-supported Git (`git+https://`, `git+http://`,
-  `git+ssh://`, `https://...`, common GitHub `owner/repo` and `github:owner/repo`
-  spellings, `*.git`), and HTTP(S) remote tarballs. Bare `foo`, `@scope/foo`,
-  `owner/repo`, and `*.git` keep registry/GitHub/`.git` meaning regardless of CWD. Argv
-  mapping is qualified for external secure forms, and actual fetch is verified with
-  representative loopback `git+http` and loopback HTTP tarball fixtures; every rejected
-  or unsupported installer form (including `git+file://` and `git://` standalone or in a
-  `@tag` suffix, unknown schemes, leading-`-` inputs, and real plain non-Oclif packages
-  that Oclif loads without throwing while setting `Config.valid === false`) fails with a
-  precise `CLIError`, restores prior `dataDir` state and `node_modules` unchanged, and
-  never falls back to another package manager.
+- **Packaged install and cold-cache update on Bun `1.3.14`**: The transport
+  tests install and invoke direct `git+https://`, `git+http://`,
+  `git+ssh://`, and `ssh://` sources, SCP with single-label and dotted hosts,
+  GitLab and Bitbucket shorthands, direct and shorthand GitHub sources,
+  GitHub URL and shorthand aliases, and HTTP and local file tarball aliases.
+  Each update retains the prior lockfile at entry and checks fresh command
+  invocation. The GitHub fixture observes its local archive requests and
+  exercises a saved GitHub ref containing `@` through update and hard
+  reinstall.
+- **Other replay and argument checks**: Forced reinstall checks the identity
+  of the SSH URL and both SCP cases alongside an unrelated package named
+  `git`. Representative hard reinstalls cover a single-label SCP source,
+  a canonicalized GitLab source, a GitHub alias, a GitHub URL with an `@` ref,
+  and an HTTP tarball alias. Separate packaged cases
+  cover registry version advancement, local files, and preservation of the
+  saved URL and inactive tag when an npm alias drives reinstall. The parser
+  tests check source spellings directly, including scoped aliases and explicit
+  local forms.
 - **Legacy `package-lock.json` first-write case in `dataDir`**: Verified end-to-end on a
   preexisting npm-era `dataDir` containing `package-lock.json`, proving the first normal
   Bun mutation (`--omit=dev`) creates `bun.lock`, preserves `package-lock.json`

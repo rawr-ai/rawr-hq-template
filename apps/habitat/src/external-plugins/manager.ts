@@ -6,12 +6,12 @@ import { Config, Errors, ux } from "@oclif/core";
 import { BunPackageManager, type ExternalPluginLogLevel } from "./bun-runner.js";
 import {
   invalidGitRefReason,
+  invalidSavedPackageNameReason,
   isExactSemver,
   type ParsedPluginSpecifier,
   parsePluginInput,
   unsupportedGitScheme,
   unsupportedSavedTagReason,
-  unsupportedSpecifierReason,
 } from "./specifier.js";
 import {
   applyTrustedDependenciesState,
@@ -71,8 +71,8 @@ export function hasNonEmptyUrl(
 
 /**
  * Shared manifest-dependency preflight for `plugins:update`, `UPDATE_HOOK`, and
- * `plugins:reset [--hard] --reinstall`. Names all blocking `git+file://`/`git://` dependencies
- * without echoing raw URLs and selects a working remediation command.
+ * `plugins:reset [--hard] --reinstall`. Names the blocking dependency classes without echoing
+ * raw Git sources and selects a remediation command.
  */
 export function preflightBlockingManifestDependencies(options: {
   readonly bin: string;
@@ -84,7 +84,7 @@ export function preflightBlockingManifestDependencies(options: {
   const blockingDeps = findUnsupportedManifestDependencies(options.dependencies);
   if (blockingDeps.length === 0) return undefined;
   const registeredUserNames = new Set(options.userPlugins.map((entry) => entry.name));
-  const summary = blockingDeps.map(({ name, scheme }) => `${name} (${scheme})`).join(", ");
+  const summary = blockingDeps.map(({ name, source }) => `${name} (${source})`).join(", ");
   const allNames = blockingDeps.map(({ name }) => name).join(" ");
   const registeredBlockers = blockingDeps
     .map(({ name }) => name)
@@ -492,9 +492,8 @@ export class ExternalPluginsManager {
         (plugin): plugin is Extract<PluginRegistration, { type: "user" }> => plugin.type === "user"
       );
 
-      // Preflight real manifest dependencies before early return, snapshotting, alias migration,
-      // or Bun launch: Bun 1.3.14 resolves the entire dataDir/package.json dependencies table on
-      // mutation, so any blocking git+file:// or git:// entry (even unregistered) triggers refusal.
+      // Bun resolves the entire dependencies table on mutation. Check registered and unregistered
+      // entries before early return, snapshotting, alias migration, or Bun launch.
       const manifestBlocker = preflightBlockingManifestDependencies({
         bin: this.config.bin,
         dataDir: this.config.dataDir,
@@ -524,20 +523,14 @@ export class ExternalPluginsManager {
       const eligibleUserPlugins: Extract<PluginRegistration, { type: "user" }>[] = [];
       const parsedUrlSpecs = new Map<string, string>();
       for (const plugin of userPlugins) {
-        if (plugin.name.trim().startsWith("-")) {
+        const badName = invalidSavedPackageNameReason(plugin.name);
+        if (badName !== undefined) {
           ux.warn(
-            `Skipping update for ${plugin.name}: package name must not start with "-". Existing installation and registration were preserved.`
+            `Skipping update for ${plugin.name}: ${badName} Existing installation and registration were preserved.`
           );
           continue;
         }
         if (hasNonEmptyUrl(plugin)) {
-          const unsupported = unsupportedSpecifierReason(plugin.url);
-          if (unsupported !== undefined) {
-            ux.warn(
-              `Skipping update for ${plugin.name}: ${unsupported} Existing installation and registration were preserved.`
-            );
-            continue;
-          }
           try {
             // Replay saved relative file: URLs against dataDir, not caller CWD.
             const parsed = await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
@@ -843,26 +836,28 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
+type BlockingManifestDependency = {
+  readonly name: string;
+  readonly source: "git+file://" | "git://" | "gitlab:" | "bitbucket:" | "leading-dash Git ref";
+};
+
 function findUnsupportedManifestDependencies(
   dependencies: Readonly<Record<string, string>> | undefined
-): readonly {
-  readonly name: string;
-  readonly scheme: "git+file://" | "git://" | "leading-dash Git ref";
-}[] {
+): readonly BlockingManifestDependency[] {
   if (!dependencies) return [];
-  const blocking: {
-    readonly name: string;
-    readonly scheme: "git+file://" | "git://" | "leading-dash Git ref";
-  }[] = [];
+  const blocking: BlockingManifestDependency[] = [];
   for (const [name, spec] of Object.entries(dependencies)) {
     if (typeof spec !== "string") continue;
     const scheme = unsupportedGitScheme(spec);
+    const source = spec.trimStart();
     if (scheme !== undefined) {
-      blocking.push({ name, scheme });
-      continue;
-    }
-    if (invalidGitRefReason(spec) !== undefined) {
-      blocking.push({ name, scheme: "leading-dash Git ref" });
+      blocking.push({ name, source: scheme });
+    } else if (source.startsWith("gitlab:")) {
+      blocking.push({ name, source: "gitlab:" });
+    } else if (source.startsWith("bitbucket:")) {
+      blocking.push({ name, source: "bitbucket:" });
+    } else if (invalidGitRefReason(spec) !== undefined) {
+      blocking.push({ name, source: "leading-dash Git ref" });
     }
   }
   return blocking;
