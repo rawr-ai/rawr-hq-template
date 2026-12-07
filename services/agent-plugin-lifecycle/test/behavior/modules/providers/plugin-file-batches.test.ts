@@ -86,6 +86,31 @@ describe("selected plugin file reads", () => {
     expect(readBatches(session.calls)).toHaveLength(1);
   });
 
+  it("fails only the member the provider could not read and still verifies the others", async () => {
+    const pluginIds = ["cognition", "dev", "docs"];
+    const content = selectedContent(pluginIds);
+    const session = fakeNativeSession({ target, content, installed: pluginIds });
+    session.unavailablePluginFiles.add(`dev@${content.marketplace.identity}`);
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.status(channelRequest, testInvocation);
+
+    expect(result.classification).toBe("Failed");
+    const issues = result.targets[0]?.issues ?? [];
+    expect(issues.filter((issue) => issue.code === "NativeObservationFailed")).toEqual([
+      expect.objectContaining({
+        pluginId: "dev",
+        detail: expect.stringContaining("fixture plugin files unavailable"),
+      }),
+    ]);
+    expect(issues.some((issue) => issue.code === "PluginFileMismatch")).toBe(false);
+    expect(session.fileReadRequests.map((request) => request.selector)).toEqual([
+      `cognition@${content.marketplace.identity}`,
+      `docs@${content.marketplace.identity}`,
+    ]);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
   it("keeps every plan in one request within the provider bounds and splits beyond them", async () => {
     const { plans } = await installedPlans(["cognition", "dev", "docs"]);
     expect(plans).toHaveLength(3);
