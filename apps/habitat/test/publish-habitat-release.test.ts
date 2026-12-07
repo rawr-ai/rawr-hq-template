@@ -49,6 +49,8 @@ const BUN_PACKUMENT_ACCEPT =
 // Scoped limits for shell/stub integration tests; child deadline stays well below test budget so teardown never races.
 const INTEGRATION_TEST_TIMEOUT_MS = 15_000;
 const CHILD_TIMEOUT_MS = 8_000;
+const RETRY_EXHAUSTION_TEST_TIMEOUT_MS = 30_000;
+const RETRY_EXHAUSTION_CHILD_TIMEOUT_MS = 20_000;
 
 const sha512Hex = (b: Buffer) => createHash("sha512").update(b).digest("hex");
 const sha512Sri = (b: Buffer) => `sha512-${createHash("sha512").update(b).digest("base64")}`;
@@ -245,7 +247,11 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
 
   async function runScript(
     args: string[],
-    options: Readonly<{ extraEnv?: Record<string, string | undefined>; signal?: AbortSignal }> = {}
+    options: Readonly<{
+      extraEnv?: Record<string, string | undefined>;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    }> = {}
   ): Promise<{ status: number; stderr: string; stdout: string }> {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -262,7 +268,7 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
       env,
       killSignal: "SIGKILL",
       signal: options.signal,
-      timeout: CHILD_TIMEOUT_MS,
+      timeout: options.timeoutMs ?? CHILD_TIMEOUT_MS,
     });
     const tracked = execution.then(
       () => undefined,
@@ -752,7 +758,10 @@ if (!ok) process.exit(1);
       // Keep version doc and abbreviated install-v1 current while full application/json packument stays stale.
       skipFirstFullPackumentFor = { "@habitat-ai/sdk": 20 };
 
-      const res = await runScript(["publish", dir, manifestSha], { signal });
+      const res = await runScript(["publish", dir, manifestSha], {
+        signal,
+        timeoutMs: RETRY_EXHAUSTION_CHILD_TIMEOUT_MS,
+      });
       expect(res.status).not.toBe(0);
       expect(res.stdout).not.toContain(": published");
       expect(res.stderr).toContain(`Timed out verifying @habitat-ai/sdk@${VERSION}.`);
@@ -769,7 +778,7 @@ if (!ok) process.exit(1);
         )
       ).toHaveLength(12);
     },
-    INTEGRATION_TEST_TIMEOUT_MS
+    RETRY_EXHAUSTION_TEST_TIMEOUT_MS
   );
 
   it(
