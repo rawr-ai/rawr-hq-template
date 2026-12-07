@@ -23,6 +23,7 @@ import {
   type PluginRegistration,
   readManifestObject,
   readTrustedDependenciesState,
+  replaceManifestObjectAtomically,
   restoreDataDirSnapshot,
   restoreNodeModulesBackup,
   type TrustedDependenciesState,
@@ -195,6 +196,13 @@ export class ExternalPluginsManager {
     await writeManifestObject(this.pjsonPath, initial);
   }
 
+  /** Atomically replace dataDir/package.json with a clean seed retaining exact trustedDependencies tri-state. */
+  async resetManifestAtomically(trustState: TrustedDependenciesState): Promise<void> {
+    const seed = buildNormalizedPjson(this.config.name, undefined);
+    applyTrustedDependenciesState(seed, trustState);
+    await replaceManifestObjectAtomically(this.pjsonPath, seed);
+  }
+
   async install(
     spec: ParsedPluginSpecifier,
     options: { readonly force?: boolean; readonly lockHeld?: boolean } = {}
@@ -206,6 +214,8 @@ export class ExternalPluginsManager {
       const beforeTrust = readTrustedDependenciesState(beforePjson);
       const beforeDeps = { ...(beforePjson?.dependencies ?? {}) };
 
+      let loaded: Config;
+      let pluginRoot: string;
       try {
         await this.ensurePjson(beforeTrust);
 
@@ -252,13 +262,13 @@ export class ExternalPluginsManager {
           };
         }
 
-        const pluginRoot = join(this.config.dataDir, "node_modules", installedName);
+        pluginRoot = join(this.config.dataDir, "node_modules", installedName);
         const freshPjson = JSON.parse(
           await readFile(join(pluginRoot, "package.json"), "utf8")
         ) as Interfaces.PJSON;
         // Pass freshly read package.json so @oclif/core's production JSON cache cannot return a
         // stale prior version's valid=true manifest during same-name forced replacement.
-        const loaded = await Config.load({
+        loaded = await Config.load({
           devPlugins: false,
           name: installedName,
           pjson: freshPjson,
@@ -278,23 +288,10 @@ export class ExternalPluginsManager {
           plugins: dedupePluginRegistrations([...currentPlugins, registration]),
         };
         await writeManifestObject(this.pjsonPath, next);
-        await cleanupDataDirSnapshot(snapshot);
-
-        await this.warnIfBlockedScripts(this.config.dataDir, beforeTrust);
-        if (spec.type !== "npm") {
-          await this.warnIfMissingDeclaredFiles(loaded, pluginRoot);
-        }
-
-        return loaded;
       } catch (error) {
         const restoreError = await this.restoreAfterMutationFailure(snapshot);
         if (restoreError !== undefined) {
-          const primaryMsg = error instanceof Error ? error.message : String(error);
-          const restoreMsg =
-            restoreError instanceof Error ? restoreError.message : String(restoreError);
-          throw new Errors.CLIError(
-            `${primaryMsg}\nAdditionally, restoring prior plugin state failed: ${restoreMsg}`
-          );
+          throw new Errors.CLIError(formatRestoreFailureMessage(error, restoreError, snapshot));
         }
         if (String(error).includes("EACCES")) {
           throw new Errors.CLIError(error instanceof Error ? error.message : String(error), {
@@ -305,6 +302,16 @@ export class ExternalPluginsManager {
         }
         throw error;
       }
+
+      // Post-commit disposal and operator warnings run strictly outside rollback scope so a
+      // cleanup failure never promotes a damaged backup over the committed install.
+      await this.disposeSnapshotAfterCommit(snapshot);
+      await this.warnIfBlockedScripts(this.config.dataDir, beforeTrust);
+      if (spec.type !== "npm") {
+        await this.warnIfMissingDeclaredFiles(loaded, pluginRoot);
+      }
+
+      return loaded;
     };
     return options.lockHeld ? runInstall() : withDataDirLock(this.config.dataDir, runInstall);
   }
@@ -506,21 +513,30 @@ export class ExternalPluginsManager {
           };
         }
         await writeManifestObject(this.pjsonPath, next);
-        await cleanupDataDirSnapshot(snapshot);
-        await this.warnIfBlockedScripts(this.config.dataDir, beforeTrust);
       } catch (error) {
         const restoreError = await this.restoreAfterMutationFailure(snapshot);
         if (restoreError !== undefined) {
-          const primaryMsg = error instanceof Error ? error.message : String(error);
-          const restoreMsg =
-            restoreError instanceof Error ? restoreError.message : String(restoreError);
-          throw new Errors.CLIError(
-            `${primaryMsg}\nAdditionally, restoring prior plugin state failed: ${restoreMsg}`
-          );
+          throw new Errors.CLIError(formatRestoreFailureMessage(error, restoreError, snapshot));
         }
         throw error;
       }
+
+      // Post-commit disposal and operator warnings run strictly outside rollback scope.
+      await this.disposeSnapshotAfterCommit(snapshot);
+      await this.warnIfBlockedScripts(this.config.dataDir, beforeTrust);
     });
+  }
+
+  private async disposeSnapshotAfterCommit(snapshot: DataDirSnapshot): Promise<void> {
+    if (snapshot.nodeModulesBackup === null) return;
+    try {
+      await cleanupDataDirSnapshot(snapshot);
+    } catch (cleanupError) {
+      const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+      ux.warn(
+        `Plugin operation succeeded, but removing temporary backup ${snapshot.nodeModulesBackup} failed: ${detail}. The backup path was retained.`
+      );
+    }
   }
 
   private async restoreAfterMutationFailure(snapshot: DataDirSnapshot): Promise<unknown> {
@@ -541,7 +557,7 @@ export class ExternalPluginsManager {
       await cleanupDataDirSnapshot(snapshot);
       return undefined;
     } catch (restoreError) {
-      await cleanupDataDirSnapshot(snapshot).catch(() => {});
+      // Never delete the only prior node_modules backup when rollback itself fails.
       return restoreError;
     }
   }
@@ -651,6 +667,20 @@ export class ExternalPluginsManager {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function formatRestoreFailureMessage(
+  primaryError: unknown,
+  restoreError: unknown,
+  snapshot: DataDirSnapshot
+): string {
+  const primaryMsg = primaryError instanceof Error ? primaryError.message : String(primaryError);
+  const restoreMsg = restoreError instanceof Error ? restoreError.message : String(restoreError);
+  const backupNote =
+    snapshot.nodeModulesBackup !== null
+      ? `\nPrior node_modules backup was retained at ${snapshot.nodeModulesBackup}.`
+      : "";
+  return `${primaryMsg}\nAdditionally, restoring prior plugin state failed: ${restoreMsg}${backupNote}`;
 }
 
 async function readLocalPackageName(localPath: string): Promise<string | undefined> {

@@ -19,6 +19,7 @@ import {
   captureDataDirSnapshot,
   normalizePluginRegistrations,
   readTrustedDependenciesState,
+  replaceManifestObjectAtomically,
   restoreDataDirSnapshot,
   withDataDirLock,
 } from "../../src/external-plugins/state";
@@ -496,6 +497,57 @@ describe("external CLI plugins state, trust tri-state, and warning conditionalit
     );
     // Lock file must still exist (never auto-unlinked by contending readers)
     expect(await readFile(lockPath, "utf8")).toContain("999999");
+  });
+
+  it("preserves prior package.json intact when atomic seed replacement fails during reset --hard --reinstall", async () => {
+    const dataDir = await makeTempDir("habitat-atomic-seed-");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const originalManifest = `${JSON.stringify(
+      {
+        name: "@habitat-ai/cli",
+        private: true,
+        trustedDependencies: ["@fixture/ext"],
+        oclif: {
+          schema: 1,
+          plugins: [{ name: "@fixture/ext", tag: "latest", type: "user" }],
+        },
+      },
+      null,
+      2
+    )}\n`;
+    await writeFile(pjsonPath, originalManifest);
+
+    // Make dataDir read-only so writing the temp seed file fails; original manifest must survive intact
+    await chmod(dataDir, 0o555);
+    try {
+      await expect(
+        replaceManifestObjectAtomically(pjsonPath, {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: {},
+          trustedDependencies: ["@fixture/ext"],
+          oclif: { schema: 1, plugins: [] },
+        })
+      ).rejects.toThrow();
+      expect(await readFile(pjsonPath, "utf8")).toBe(originalManifest);
+    } finally {
+      await chmod(dataDir, 0o755);
+    }
+
+    // Once writable, atomic replacement updates cleanly with preserved trust
+    await replaceManifestObjectAtomically(pjsonPath, {
+      name: "@habitat-ai/cli",
+      private: true,
+      dependencies: {},
+      trustedDependencies: ["@fixture/ext"],
+      oclif: { schema: 1, plugins: [] },
+    });
+    const replaced = JSON.parse(await readFile(pjsonPath, "utf8")) as {
+      trustedDependencies: string[];
+      oclif: { plugins: unknown[] };
+    };
+    expect(replaced.trustedDependencies).toEqual(["@fixture/ext"]);
+    expect(replaced.oclif.plugins).toEqual([]);
   });
 });
 

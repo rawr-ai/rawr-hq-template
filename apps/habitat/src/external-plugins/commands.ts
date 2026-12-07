@@ -11,8 +11,9 @@ async function pathEntryExists(filePath: string): Promise<boolean> {
   try {
     await lstat(filePath);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -499,15 +500,17 @@ export class PluginsResetCommand extends Command {
       }
 
       if (flags.hard) {
-        // Delete node_modules and lockfiles sequentially before removing package.json so a
+        // Delete node_modules and lockfiles sequentially before touching package.json so a
         // mid-cleanup failure preserves prior registrations and trustedDependencies for retry.
+        // For --reinstall, keep the old manifest until an atomic seed replacement succeeds;
+        // plain --hard unlinks package.json last.
         const cleanupTargets = [
           join(this.config.dataDir, "node_modules"),
           join(this.config.dataDir, "bun.lock"),
           join(this.config.dataDir, "bun.lockb"),
           join(this.config.dataDir, "yarn.lock"),
           join(this.config.dataDir, "package-lock.json"),
-          join(this.config.dataDir, "package.json"),
+          ...(flags.reinstall ? [] : [join(this.config.dataDir, "package.json")]),
         ];
         const removedFiles: string[] = [];
         try {
@@ -515,6 +518,11 @@ export class PluginsResetCommand extends Command {
             if (!(await pathEntryExists(file))) continue;
             await rm(file, { force: true, recursive: true });
             removedFiles.push(file);
+          }
+          if (flags.reinstall) {
+            // Atomically replace package.json with the clean seed retaining exact trust tri-state
+            // so a write failure never leaves retry without prior registrations or trust.
+            await manager.resetManifestAtomically(preservedTrust);
           }
         } finally {
           if (removedFiles.length > 0) {
@@ -526,10 +534,6 @@ export class PluginsResetCommand extends Command {
         }
         for (const plugin of userPlugins) {
           this.log(`${plugin.type === "link" ? "Unlinked" : "Uninstalled"} ${plugin.name}`);
-        }
-        if (flags.reinstall) {
-          // Restore exact tri-state of trustedDependencies before replaying reinstalls.
-          await manager.ensurePjson(preservedTrust);
         }
       } else {
         for (const plugin of userPlugins) {

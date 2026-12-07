@@ -232,6 +232,22 @@ export async function writeManifestObject(
   await writeFile(manifestPath, `${JSON.stringify(pjson, null, 2)}\n`, "utf8");
 }
 
+/** Atomically replace a manifest file via sibling temp file + rename so write failure keeps the prior file intact. */
+export async function replaceManifestObjectAtomically(
+  manifestPath: string,
+  pjson: DataDirPackageJson
+): Promise<void> {
+  await mkdir(dirname(manifestPath), { recursive: true });
+  const tempPath = join(dirname(manifestPath), `.package.json.tmp-${process.pid}-${Date.now()}`);
+  try {
+    await writeFile(tempPath, `${JSON.stringify(pjson, null, 2)}\n`, "utf8");
+    await rename(tempPath, manifestPath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 async function readBytesOrNull(filePath: string): Promise<Buffer | null> {
   try {
     return await readFile(filePath);
