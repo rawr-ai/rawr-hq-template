@@ -61,11 +61,13 @@ export function unsupportedSpecifierReason(rawInput: string): string | undefined
 export async function parsePluginInput(
   rawInput: string,
   options: {
+    readonly baseDir?: string;
     readonly expandUnfriendly?: (name: string) => Promise<string>;
     readonly checkLocalPathExists?: (resolvedPath: string) => Promise<boolean>;
   } = {}
 ): Promise<ParsedPluginSpecifier> {
   const input = rawInput.trim();
+  const baseDir = options.baseDir ?? process.cwd();
   const existsCheck = options.checkLocalPathExists ?? pathExists;
 
   if (input.length === 0) {
@@ -93,13 +95,13 @@ export async function parsePluginInput(
     };
   }
 
-  // file: path
+  // file: path (resolves relative paths against baseDir: caller CWD for new CLI input, dataDir for saved legacy URLs)
   if (input.startsWith("file:")) {
     const rawPath = input.slice("file:".length);
     if (rawPath.length === 0) {
       throw new Errors.CLIError(`Invalid file plugin specifier: ${input}`);
     }
-    const localPath = resolve(rawPath);
+    const localPath = resolve(baseDir, rawPath);
     return {
       type: "file",
       url: pathToFileURL(localPath).href,
@@ -110,7 +112,7 @@ export async function parsePluginInput(
 
   // Explicit relative/absolute local path (tarball or directory)
   if (input.startsWith("./") || input.startsWith("../") || input.startsWith("/") || input === ".") {
-    const localPath = resolve(input);
+    const localPath = resolve(baseDir, input);
     return {
       type: "file",
       url: pathToFileURL(localPath).href,
@@ -133,14 +135,13 @@ export async function parsePluginInput(
     };
   }
 
-  // Qualified git+http / git+https / git+ssh / http(s) (tarballs or repos) / *.git
+  // Qualified remote URL schemes (tarballs or Git repos)
   if (
     input.startsWith("git+http://") ||
     input.startsWith("git+https://") ||
     input.startsWith("git+ssh://") ||
     input.startsWith("http://") ||
-    input.startsWith("https://") ||
-    input.endsWith(".git")
+    input.startsWith("https://")
   ) {
     return {
       type: "repo",
@@ -154,8 +155,11 @@ export async function parsePluginInput(
     throw new Errors.CLIError(`Unsupported plugin URL scheme: ${input}`);
   }
 
-  // Scoped npm package: @scope/name[@tag]
-  if (input.startsWith("@") && input.includes("/")) {
+  // Explicit versioned registry syntax (@scope/name@tag or name@tag) remains decisive before
+  // bare local path lookup.
+  const isExplicitVersionedScoped =
+    input.startsWith("@") && input.includes("/") && input.indexOf("@", 1) !== -1;
+  if (isExplicitVersionedScoped) {
     const { name, tag, explicitTag } = splitPackageAndTag(input);
     if (!isValidNpmPackageName(name)) {
       throw new Errors.CLIError(`Invalid npm package name: ${name}`);
@@ -163,8 +167,21 @@ export async function parsePluginInput(
     return { type: "npm", name, tag, explicitTag };
   }
 
-  // Existing bare local path (e.g. "my-plugin.tgz" or "plugins/my-ext") takes precedence over GitHub shorthand
-  const candidateLocalPath = resolve(input);
+  const isExplicitVersionedUnscoped =
+    !input.startsWith("@") && !input.includes("/") && input.includes("@");
+  if (isExplicitVersionedUnscoped) {
+    const { name: rawName, tag, explicitTag } = splitPackageAndTag(input);
+    const name = options.expandUnfriendly ? await options.expandUnfriendly(rawName) : rawName;
+    if (!isValidNpmPackageName(name)) {
+      throw new Errors.CLIError(`Invalid npm package name: ${name}`);
+    }
+    return { type: "npm", name, tag, explicitTag };
+  }
+
+  // Existing bare local path (e.g. "extension.git", "@scope/ext", "my-plugin.tgz",
+  // "plugins/my-ext") takes precedence over heuristic .git, GitHub shorthand, and unversioned
+  // package names.
+  const candidateLocalPath = resolve(baseDir, input);
   if (await existsCheck(candidateLocalPath)) {
     return {
       type: "file",
@@ -172,6 +189,23 @@ export async function parsePluginInput(
       localPath: candidateLocalPath,
       bunSpecifier: candidateLocalPath,
     };
+  }
+
+  // Heuristic *.git repository specifier when no matching local path exists
+  if (input.endsWith(".git")) {
+    return {
+      type: "repo",
+      url: input,
+      bunSpecifier: input,
+    };
+  }
+
+  // Unversioned scoped npm package: @scope/name
+  if (input.startsWith("@") && input.includes("/")) {
+    if (!isValidNpmPackageName(input)) {
+      throw new Errors.CLIError(`Invalid npm package name: ${input}`);
+    }
+    return { type: "npm", name: input, tag: "latest", explicitTag: false };
   }
 
   // Common GitHub owner/repo[#ref] shorthand
@@ -187,13 +221,12 @@ export async function parsePluginInput(
     };
   }
 
-  // Unscoped npm package or friendly name
-  const { name: rawName, tag, explicitTag } = splitPackageAndTag(input);
-  const name = options.expandUnfriendly ? await options.expandUnfriendly(rawName) : rawName;
+  // Unversioned unscoped npm package or friendly name
+  const name = options.expandUnfriendly ? await options.expandUnfriendly(input) : input;
   if (!isValidNpmPackageName(name)) {
     throw new Errors.CLIError(`Invalid npm package name: ${name}`);
   }
-  return { type: "npm", name, tag, explicitTag };
+  return { type: "npm", name, tag: "latest", explicitTag: false };
 }
 
 export function splitPackageAndTag(input: string): {

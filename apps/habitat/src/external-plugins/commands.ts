@@ -1,10 +1,20 @@
-import { readFile, rm } from "node:fs/promises";
+import { lstat, readFile, rm } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { Args, Command, Errors, Flags, type Hook, type Interfaces, Plugin, ux } from "@oclif/core";
 
 import { determineLogLevel } from "./bun-runner.js";
 import { ExternalPluginsManager } from "./manager.js";
 import { parsePluginInput, stripTrailingTag, unsupportedSpecifierReason } from "./specifier.js";
+import { withDataDirLock } from "./state.js";
+
+async function pathEntryExists(filePath: string): Promise<boolean> {
+  try {
+    await lstat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function sortBy<T>(items: readonly T[], selector: (item: T) => string): T[] {
   return [...items].sort((left, right) => selector(left).localeCompare(selector(right)));
@@ -22,6 +32,21 @@ function trimUntil(fsPath: string, segment: string): string {
 type PluginWithChildren = Interfaces.Plugin & {
   readonly children?: readonly PluginWithChildren[];
 };
+
+function summarizePluginJson(plugin: Interfaces.Plugin): Record<string, unknown> {
+  return {
+    alias: plugin.alias,
+    commandIDs: plugin.commandIDs,
+    hooks: plugin.hooks,
+    name: plugin.name,
+    root: plugin.root,
+    ...(plugin.tag !== undefined ? { tag: plugin.tag } : {}),
+    topics: plugin.topics,
+    type: plugin.type,
+    valid: plugin.valid,
+    version: plugin.version,
+  };
+}
 
 export class PluginsCommand extends Command {
   static override id = "plugins";
@@ -76,12 +101,7 @@ export class PluginsCommand extends Command {
     }
 
     return [
-      ...allPlugins
-        .filter((plugin) => !plugin.parent)
-        .map((plugin) => {
-          const { config: _config, ...rest } = plugin as Interfaces.Plugin & { config?: unknown };
-          return rest as Record<string, unknown>;
-        }),
+      ...plugins.filter((plugin) => !plugin.parent).map((plugin) => summarizePluginJson(plugin)),
       ...jitPlugins,
     ];
   }
@@ -229,8 +249,7 @@ export class PluginsInspectCommand extends Command {
       }
     }
 
-    const { config: _config, ...rest } = plugin as Interfaces.Plugin & { config?: unknown };
-    return { ...rest, deps: depsJson };
+    return { ...summarizePluginJson(plugin), pjson: plugin.pjson, deps: depsJson };
   }
 }
 
@@ -455,91 +474,106 @@ export class PluginsResetCommand extends Command {
     const manager = new ExternalPluginsManager({ config: this.config });
     manager.assertBunRuntime();
 
-    const userPlugins = await manager.list();
-    const preservedTrust = await manager.readTrustedState();
+    await withDataDirLock(this.config.dataDir, async () => {
+      const userPlugins = await manager.list();
+      const preservedTrust = await manager.readTrustedState();
 
-    // Preflight saved sources before deleting any dataDir files or invoking Bun on --hard --reinstall.
-    if (flags.hard && flags.reinstall) {
-      for (const plugin of userPlugins) {
-        if (plugin.type !== "user" || plugin.url === undefined) continue;
-        const unsupported = unsupportedSpecifierReason(plugin.url);
-        if (unsupported !== undefined) {
-          throw new Errors.CLIError(
-            `Cannot run plugins:reset --hard --reinstall because saved plugin "${plugin.name}" uses an unsupported source: ${unsupported} Remove it with "plugins:uninstall ${plugin.name}" or run "plugins:reset --hard" without "--reinstall".`
-          );
+      // Preflight saved sources before deleting any dataDir files or invoking Bun on --hard --reinstall.
+      if (flags.hard && flags.reinstall) {
+        for (const plugin of userPlugins) {
+          if (plugin.type !== "user" || plugin.url === undefined) continue;
+          const unsupported = unsupportedSpecifierReason(plugin.url);
+          if (unsupported !== undefined) {
+            throw new Errors.CLIError(
+              `Cannot run plugins:reset --hard --reinstall because saved plugin "${plugin.name}" uses an unsupported source: ${unsupported} Remove it with "plugins:uninstall ${plugin.name}" or run "plugins:reset --hard" without "--reinstall".`
+            );
+          }
+          await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
         }
-        await parsePluginInput(plugin.url);
       }
-    }
 
-    this.log(`Found ${userPlugins.length} plugin${userPlugins.length === 1 ? "" : "s"}:`);
-    for (const plugin of userPlugins) {
-      const version = this.config.plugins.get(plugin.name)?.version ?? "";
-      this.log(`- ${plugin.name} ${version} (${plugin.type})`.replace(/\s+/gu, " "));
-    }
+      this.log(`Found ${userPlugins.length} plugin${userPlugins.length === 1 ? "" : "s"}:`);
+      for (const plugin of userPlugins) {
+        const version = this.config.plugins.get(plugin.name)?.version ?? "";
+        this.log(`- ${plugin.name} ${version} (${plugin.type})`.replace(/\s+/gu, " "));
+      }
 
-    if (flags.hard) {
-      const filesToDelete = [
-        join(this.config.dataDir, "node_modules"),
-        join(this.config.dataDir, "package.json"),
-        join(this.config.dataDir, "bun.lock"),
-        join(this.config.dataDir, "bun.lockb"),
-        join(this.config.dataDir, "yarn.lock"),
-        join(this.config.dataDir, "package-lock.json"),
-      ];
-      this.log("Removed the following files:");
-      for (const file of filesToDelete) {
-        this.log(`- ${file}`);
-      }
-      await Promise.all(filesToDelete.map((file) => rm(file, { force: true, recursive: true })));
-      for (const plugin of userPlugins) {
-        this.log(`${plugin.type === "link" ? "Unlinked" : "Uninstalled"} ${plugin.name}`);
-      }
-      if (flags.reinstall) {
-        // Restore exact tri-state of trustedDependencies before replaying reinstalls.
-        await manager.ensurePjson(preservedTrust);
-      }
-    } else {
-      for (const plugin of userPlugins) {
+      if (flags.hard) {
+        // Delete node_modules and lockfiles sequentially before removing package.json so a
+        // mid-cleanup failure preserves prior registrations and trustedDependencies for retry.
+        const cleanupTargets = [
+          join(this.config.dataDir, "node_modules"),
+          join(this.config.dataDir, "bun.lock"),
+          join(this.config.dataDir, "bun.lockb"),
+          join(this.config.dataDir, "yarn.lock"),
+          join(this.config.dataDir, "package-lock.json"),
+          join(this.config.dataDir, "package.json"),
+        ];
+        const removedFiles: string[] = [];
         try {
-          await manager.uninstall(plugin.name);
+          for (const file of cleanupTargets) {
+            if (!(await pathEntryExists(file))) continue;
+            await rm(file, { force: true, recursive: true });
+            removedFiles.push(file);
+          }
+        } finally {
+          if (removedFiles.length > 0) {
+            this.log("Removed the following files:");
+            for (const file of removedFiles) {
+              this.log(`- ${file}`);
+            }
+          }
+        }
+        for (const plugin of userPlugins) {
           this.log(`${plugin.type === "link" ? "Unlinked" : "Uninstalled"} ${plugin.name}`);
-        } catch {
-          this.warn(`Failed to uninstall ${plugin.name}`);
+        }
+        if (flags.reinstall) {
+          // Restore exact tri-state of trustedDependencies before replaying reinstalls.
+          await manager.ensurePjson(preservedTrust);
+        }
+      } else {
+        for (const plugin of userPlugins) {
+          try {
+            await manager.uninstall(plugin.name, { lockHeld: true });
+            this.log(`${plugin.type === "link" ? "Unlinked" : "Uninstalled"} ${plugin.name}`);
+          } catch {
+            this.warn(`Failed to uninstall ${plugin.name}`);
+          }
         }
       }
-    }
 
-    if (flags.reinstall) {
-      this.log("Reinstall flag passed:");
-      for (const plugin of userPlugins) {
-        if (plugin.type === "link") {
-          try {
-            // Relink with dependency installation disabled so linked roots stay unchanged.
-            const relinked = await manager.link(plugin.root, { install: false });
-            this.log(`Relinked ${plugin.name} -> ${relinked.version}`);
-          } catch {
-            this.warn(`Failed to relink ${plugin.name}`);
-          }
-        } else {
-          try {
-            const spec = plugin.url
-              ? await parsePluginInput(plugin.url)
-              : {
-                  type: "npm" as const,
-                  name: plugin.name,
-                  tag: plugin.tag ?? "latest",
-                  explicitTag: plugin.tag !== undefined,
-                };
-            const reinstalled = await manager.install(spec);
-            const suffix = plugin.tag ? `@${plugin.tag}` : plugin.url ? ` (${plugin.url})` : "";
-            this.log(`Reinstalled ${plugin.name}${suffix} -> ${reinstalled.version}`);
-          } catch {
-            this.warn(`Failed to reinstall ${plugin.name}`);
+      if (flags.reinstall) {
+        this.log("Reinstall flag passed:");
+        for (const plugin of userPlugins) {
+          if (plugin.type === "link") {
+            try {
+              // Relink with dependency installation disabled so linked roots stay unchanged.
+              const relinked = await manager.link(plugin.root, { install: false, lockHeld: true });
+              this.log(`Relinked ${plugin.name} -> ${relinked.version}`);
+            } catch {
+              this.warn(`Failed to relink ${plugin.name}`);
+            }
+          } else {
+            try {
+              // Replay saved relative file: URLs against dataDir, not caller CWD.
+              const spec = plugin.url
+                ? await parsePluginInput(plugin.url, { baseDir: this.config.dataDir })
+                : {
+                    type: "npm" as const,
+                    name: plugin.name,
+                    tag: plugin.tag ?? "latest",
+                    explicitTag: plugin.tag !== undefined,
+                  };
+              const reinstalled = await manager.install(spec, { force: true, lockHeld: true });
+              const suffix = plugin.tag ? `@${plugin.tag}` : plugin.url ? ` (${plugin.url})` : "";
+              this.log(`Reinstalled ${plugin.name}${suffix} -> ${reinstalled.version}`);
+            } catch {
+              this.warn(`Failed to reinstall ${plugin.name}`);
+            }
           }
         }
       }
-    }
+    });
   }
 }
 

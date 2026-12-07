@@ -107,23 +107,27 @@ export class BunPackageManager {
     return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
   }
 
+  async update(
+    names: readonly string[],
+    options: {
+      readonly cwd: string;
+      readonly noCache?: boolean;
+      readonly logLevel?: ExternalPluginLogLevel;
+    }
+  ): Promise<BunCommandResult> {
+    const args = ["update", "--omit=dev"];
+    if (options.noCache) args.push("--no-cache");
+    if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
+    this.appendLogFlag(args, options.logLevel ?? this.logLevel);
+    args.push(...names);
+    return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
+  }
+
   async installFrozenNoSave(options: {
     readonly cwd: string;
     readonly logLevel?: ExternalPluginLogLevel;
   }): Promise<BunCommandResult> {
     const args = ["install", "--frozen-lockfile", "--no-save"];
-    this.appendLogFlag(args, options.logLevel ?? this.logLevel);
-    return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
-  }
-
-  async installOmitDev(options: {
-    readonly cwd: string;
-    readonly frozen?: boolean;
-    readonly logLevel?: ExternalPluginLogLevel;
-  }): Promise<BunCommandResult> {
-    const args = ["install", "--omit=dev"];
-    if (options.frozen) args.push("--frozen-lockfile");
-    if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
     this.appendLogFlag(args, options.logLevel ?? this.logLevel);
     return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
   }

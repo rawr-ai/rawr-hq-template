@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Command } from "@oclif/core";
+import { Command, type Config } from "@oclif/core";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseUntrustedPackages } from "../../src/external-plugins/bun-runner";
 import {
+  ExternalPluginsManager,
   formatBlockedScriptsWarning,
   normaliseUpdateTag,
 } from "../../src/external-plugins/manager";
@@ -19,6 +20,7 @@ import {
   normalizePluginRegistrations,
   readTrustedDependenciesState,
   restoreDataDirSnapshot,
+  withDataDirLock,
 } from "../../src/external-plugins/state";
 import { attachAppNativeCommand } from "../../src/harness/oclif/source-bundle";
 import * as hostExports from "../../src/host";
@@ -115,6 +117,84 @@ describe("external CLI plugins specifier and argv mapping", () => {
       url: fileUrl,
       localPath: existingBare,
       bunSpecifier: existingBare,
+    });
+  });
+
+  it("recognizes existing bare local paths named extension.git or @scope/ext before heuristic classification while keeping explicit URLs and versioned specs decisive", async () => {
+    const callerDir = await makeTempDir("habitat-bare-paths-");
+    const extGitDir = path.join(callerDir, "extension.git");
+    const scopedDir = path.join(callerDir, "@scope/ext");
+    const shorthandDir = path.join(callerDir, "org/local-ext");
+    await mkdir(extGitDir, { recursive: true });
+    await mkdir(scopedDir, { recursive: true });
+    await mkdir(shorthandDir, { recursive: true });
+
+    // Existing bare local paths take precedence over heuristic .git, scoped-name, and shorthand
+    await expect(parsePluginInput("extension.git", { baseDir: callerDir })).resolves.toEqual({
+      type: "file",
+      url: pathToFileURL(extGitDir).href,
+      localPath: extGitDir,
+      bunSpecifier: extGitDir,
+    });
+    await expect(parsePluginInput("@scope/ext", { baseDir: callerDir })).resolves.toEqual({
+      type: "file",
+      url: pathToFileURL(scopedDir).href,
+      localPath: scopedDir,
+      bunSpecifier: scopedDir,
+    });
+    await expect(parsePluginInput("org/local-ext", { baseDir: callerDir })).resolves.toEqual({
+      type: "file",
+      url: pathToFileURL(shorthandDir).href,
+      localPath: shorthandDir,
+      bunSpecifier: shorthandDir,
+    });
+
+    // Explicit versioned registry syntax remains decisive even when matching bare paths exist
+    await expect(parsePluginInput("@scope/ext@1.0.0", { baseDir: callerDir })).resolves.toEqual({
+      type: "npm",
+      name: "@scope/ext",
+      tag: "1.0.0",
+      explicitTag: true,
+    });
+    await expect(parsePluginInput("extension.git@1.0.0", { baseDir: callerDir })).resolves.toEqual({
+      type: "npm",
+      name: "extension.git",
+      tag: "1.0.0",
+      explicitTag: true,
+    });
+
+    // Explicit ./ paths resolve locally even before existence checks
+    const explicitDot = path.join(callerDir, "nonexistent-local");
+    await expect(parsePluginInput("./nonexistent-local", { baseDir: callerDir })).resolves.toEqual({
+      type: "file",
+      url: pathToFileURL(explicitDot).href,
+      localPath: explicitDot,
+      bunSpecifier: explicitDot,
+    });
+
+    // Non-existent bare paths still fall back to heuristic .git / scoped npm / GitHub shorthand
+    await expect(parsePluginInput("missing.git", { baseDir: callerDir })).resolves.toEqual({
+      type: "repo",
+      url: "missing.git",
+      bunSpecifier: "missing.git",
+    });
+    await expect(parsePluginInput("@scope/missing", { baseDir: callerDir })).resolves.toEqual({
+      type: "npm",
+      name: "@scope/missing",
+      tag: "latest",
+      explicitTag: false,
+    });
+
+    // Saved relative file: URL resolves against explicit baseDir (dataDir), not caller CWD
+    const dataDir = path.join(callerDir, "nested/data");
+    const expectedFromDataDir = path.resolve(dataDir, "../sibling-ext.tgz");
+    await expect(
+      parsePluginInput("file:../sibling-ext.tgz", { baseDir: dataDir })
+    ).resolves.toEqual({
+      type: "file",
+      url: pathToFileURL(expectedFromDataDir).href,
+      localPath: expectedFromDataDir,
+      bunSpecifier: expectedFromDataDir,
     });
   });
 
@@ -240,6 +320,182 @@ describe("external CLI plugins state, trust tri-state, and warning conditionalit
     expect(normaliseUpdateTag({}, modified, { name: "ext", tag: "1.0.0", type: "user" })).toBe(
       "ext@1.0.0"
     );
+  });
+
+  it("enforces strict Config.valid === true without any @oclif/plugin-legacy bypass", () => {
+    const mockConfig = {
+      dataDir: "/tmp/unused",
+      name: "@habitat-ai/cli",
+      pjson: { oclif: {} },
+      plugins: new Map([["@oclif/plugin-legacy", { name: "@oclif/plugin-legacy" }]]),
+    } as unknown as Config;
+    const manager = new ExternalPluginsManager({ config: mockConfig });
+
+    expect(manager.assertValidPlugin({ valid: true } as unknown as Config)).toBe(true);
+    expect(() =>
+      manager.assertValidPlugin({
+        valid: false,
+        _base: "@oclif/plugin-legacy",
+      } as unknown as Config)
+    ).toThrow("plugin is invalid");
+  });
+
+  it("preserves registration for retry when bun remove fails on a present package, while clearing genuinely stale missing entries", async () => {
+    const dataDir = await makeTempDir("habitat-uninstall-retry-");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const mockConfig = {
+      dataDir,
+      name: "@habitat-ai/cli",
+      pjson: { oclif: {} },
+      plugins: new Map(),
+      scopedEnvVar: () => undefined,
+    } as unknown as Config;
+
+    // 1. Present package where bun remove fails: must throw and keep registration + dependency for retry
+    await mkdir(path.join(dataDir, "node_modules/@fixture/present"), { recursive: true });
+    await writeFile(
+      pjsonPath,
+      `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: { "@fixture/present": "1.0.0" },
+          trustedDependencies: ["@fixture/present"],
+          oclif: {
+            schema: 1,
+            plugins: [{ name: "@fixture/present", tag: "latest", type: "user" }],
+          },
+        },
+        null,
+        2
+      )}\n`
+    );
+    const manager = new ExternalPluginsManager({ config: mockConfig });
+    manager.bun.assertAvailable = () => "/mock/bun";
+    manager.bun.remove = async () => {
+      throw new Error("simulated bun remove failure");
+    };
+    await expect(manager.uninstall("@fixture/present")).rejects.toThrow(
+      "simulated bun remove failure"
+    );
+    const afterFailed = JSON.parse(await readFile(pjsonPath, "utf8")) as {
+      dependencies: Record<string, string>;
+      trustedDependencies: string[];
+      oclif: { plugins: { name: string }[] };
+    };
+    expect(afterFailed.dependencies["@fixture/present"]).toBe("1.0.0");
+    expect(afterFailed.trustedDependencies).toEqual(["@fixture/present"]);
+    expect(afterFailed.oclif.plugins).toEqual([
+      { name: "@fixture/present", tag: "latest", type: "user" },
+    ]);
+
+    // 2. Stale registration absent from both dependencies and node_modules: clears cleanly without invoking bun remove
+    await writeFile(
+      pjsonPath,
+      `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: {},
+          trustedDependencies: ["keep-me"],
+          oclif: {
+            schema: 1,
+            plugins: [{ name: "@fixture/stale-missing", tag: "latest", type: "user" }],
+          },
+        },
+        null,
+        2
+      )}\n`
+    );
+    await expect(manager.uninstall("@fixture/stale-missing")).resolves.toBeUndefined();
+    const afterStale = JSON.parse(await readFile(pjsonPath, "utf8")) as {
+      trustedDependencies: string[];
+      oclif: { plugins: { name: string }[] };
+    };
+    expect(afterStale.oclif.plugins).toEqual([]);
+    expect(afterStale.trustedDependencies).toEqual(["keep-me"]);
+  });
+
+  it("retains dataDir package.json and trustedDependencies when hard reset fails removing node_modules and only logs completed removals", async () => {
+    const dataDir = await makeTempDir("habitat-hard-reset-order-");
+    const lockedParent = path.join(dataDir, "node_modules/locked-dir");
+    const lockedChild = path.join(lockedParent, "entry.txt");
+    await mkdir(lockedParent, { recursive: true });
+    await writeFile(lockedChild, "locked\n");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const originalManifest = `${JSON.stringify(
+      {
+        name: "@habitat-ai/cli",
+        private: true,
+        dependencies: { "@fixture/ext": "1.0.0" },
+        trustedDependencies: ["@fixture/ext"],
+        oclif: {
+          schema: 1,
+          plugins: [{ name: "@fixture/ext", tag: "latest", type: "user" }],
+        },
+      },
+      null,
+      2
+    )}\n`;
+    await writeFile(pjsonPath, originalManifest);
+    await writeFile(path.join(dataDir, "bun.lock"), "{}\n");
+
+    const runResetHard = async () =>
+      runChild(
+        "bun",
+        [
+          "-e",
+          `import { Config } from "@oclif/core";
+           const config = await Config.load({ root: ${JSON.stringify(cliRoot)} });
+           await config.runCommand("plugins:reset", ["--hard"]);`,
+        ],
+        {
+          cwd: cliRoot,
+          env: {
+            ...process.env,
+            HABITAT_DATA_DIR: dataDir,
+            NO_COLOR: "1",
+          },
+        }
+      );
+
+    // Make lockedParent read-only so removing node_modules fails with EACCES
+    await chmod(lockedParent, 0o555);
+    try {
+      const failed = await runResetHard();
+      expect(failed.exitCode).not.toBe(0);
+      // package.json and bun.lock must still be intact for retry!
+      expect(await readFile(pjsonPath, "utf8")).toBe(originalManifest);
+      expect(await readFile(path.join(dataDir, "bun.lock"), "utf8")).toBe("{}\n");
+      // Must NOT falsely report removing package.json or node_modules
+      expect(failed.stdout).not.toContain("Removed the following files:");
+      expect(failed.stdout).not.toContain(pjsonPath);
+    } finally {
+      await chmod(lockedParent, 0o755);
+    }
+
+    // Retry succeeds after permissions are restored and reports only actually existing files removed
+    const retried = await runResetHard();
+    expect(retried.exitCode, retried.stderr || retried.stdout).toBe(0);
+    await expect(readFile(pjsonPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    expect(retried.stdout).toContain("Removed the following files:");
+    expect(retried.stdout).toContain(path.join(dataDir, "node_modules"));
+    expect(retried.stdout).toContain(path.join(dataDir, "bun.lock"));
+    expect(retried.stdout).toContain(pjsonPath);
+    expect(retried.stdout).not.toContain("yarn.lock");
+  }, 30_000);
+
+  it("reports abandoned dataDir locks cleanly without unsafe automatic unlink", async () => {
+    const dataDir = await makeTempDir("habitat-abandoned-lock-");
+    const lockPath = path.join(dataDir, ".habitat-plugins.lock");
+    // Use an unreachable dead PID to simulate a crashed writer without auto-unlinking
+    await writeFile(lockPath, JSON.stringify({ pid: 999_999, createdAt: Date.now() }), "utf8");
+
+    await expect(withDataDirLock(dataDir, async () => "never")).rejects.toThrow(
+      `Found an abandoned habitat plugins lock at ${lockPath}`
+    );
+    // Lock file must still exist (never auto-unlinked by contending readers)
+    expect(await readFile(lockPath, "utf8")).toContain("999999");
   });
 });
 
