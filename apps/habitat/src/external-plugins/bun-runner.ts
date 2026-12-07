@@ -38,22 +38,28 @@ export function determineLogLevel(
   return defaultLevel;
 }
 
-/** Parse package names listed by `bun pm untrusted` output. */
+/** Parse package names listed by `bun pm untrusted` output, including nested node_modules paths. */
 export function parseUntrustedPackages(output: string): string[] {
   const names = new Set<string>();
   const lines = output.split(/\r?\n/u);
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (line.length === 0) continue;
-    // Matches lines such as:
+    // Handle both top-level and nested node_modules paths, always selecting the leaf package
+    // and preserving @scope/name for scoped packages:
     //   ./node_modules/@scope/pkg @1.0.0
-    //   ./node_modules/pkg @1.0.0
-    //   @scope/pkg@1.0.0
-    //   pkg@1.0.0
-    const nmMatch = /^\.?\/?node_modules\/((?:@[^/\s]+\/)?[^/\s@]+)(?:\s|@|$)/u.exec(line);
-    if (nmMatch?.[1]) {
-      names.add(nmMatch[1]);
-      continue;
+    //   ./node_modules/@hab17-probe/parent/node_modules/@hab17-probe/leaf @2.0.0
+    //   ./node_modules/outer/node_modules/leaf@2.0.0
+    const firstToken = line.split(/\s+/u, 1)[0]?.replaceAll("\\", "/") ?? "";
+    const nmMarker = "node_modules/";
+    const lastNmIndex = firstToken.lastIndexOf(nmMarker);
+    if (lastNmIndex !== -1) {
+      const leafSegment = firstToken.slice(lastNmIndex + nmMarker.length);
+      const leafMatch = /^((?:@[^/\s@]+\/)?[^/\s@]+)(?:@|$)/u.exec(leafSegment);
+      if (leafMatch?.[1]) {
+        names.add(leafMatch[1]);
+        continue;
+      }
     }
     const bareMatch = /^((?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*)@\S+/u.exec(line);
     if (bareMatch?.[1]) {
@@ -61,6 +67,16 @@ export function parseUntrustedPackages(output: string): string[] {
     }
   }
   return [...names].sort();
+}
+
+function assertNoLeadingDashArgs(values: readonly string[], label: string): void {
+  for (const value of values) {
+    if (value.trim().startsWith("-")) {
+      throw new Errors.CLIError(
+        `Invalid ${label} "${value}": positional package arguments must not start with "-".`
+      );
+    }
+  }
 }
 
 export class BunPackageManager {
@@ -88,12 +104,13 @@ export class BunPackageManager {
       readonly logLevel?: ExternalPluginLogLevel;
     }
   ): Promise<BunCommandResult> {
+    assertNoLeadingDashArgs(specifiers, "plugin specifier");
     const args = ["add", "--omit=dev"];
     if (options.force) args.push("--force");
     if (options.noCache) args.push("--no-cache");
     if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
     this.appendLogFlag(args, options.logLevel ?? this.logLevel);
-    args.push(...specifiers);
+    args.push("--", ...specifiers);
     return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
   }
 
@@ -101,9 +118,10 @@ export class BunPackageManager {
     names: readonly string[],
     options: { readonly cwd: string; readonly logLevel?: ExternalPluginLogLevel }
   ): Promise<BunCommandResult> {
+    assertNoLeadingDashArgs(names, "plugin name");
     const args = ["remove"];
     this.appendLogFlag(args, options.logLevel ?? this.logLevel);
-    args.push(...names);
+    args.push("--", ...names);
     return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
   }
 
@@ -115,11 +133,12 @@ export class BunPackageManager {
       readonly logLevel?: ExternalPluginLogLevel;
     }
   ): Promise<BunCommandResult> {
+    assertNoLeadingDashArgs(names, "plugin name");
     const args = ["update", "--omit=dev"];
     if (options.noCache) args.push("--no-cache");
     if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
     this.appendLogFlag(args, options.logLevel ?? this.logLevel);
-    args.push(...names);
+    args.push("--", ...names);
     return this.exec(args, { cwd: options.cwd, logLevel: options.logLevel ?? this.logLevel });
   }
 
@@ -133,8 +152,10 @@ export class BunPackageManager {
   }
 
   async info(specifier: string, options: { readonly cwd: string }): Promise<BunCommandResult> {
-    const args = ["info", specifier, "version", "--json", "--no-cache"];
+    assertNoLeadingDashArgs([specifier], "plugin specifier");
+    const args = ["info", "--json", "--no-cache"];
     if (this.config.npmRegistry) args.push(`--registry=${this.config.npmRegistry}`);
+    args.push("--", specifier, "version");
     return this.exec(args, { cwd: options.cwd, logLevel: "silent" });
   }
 

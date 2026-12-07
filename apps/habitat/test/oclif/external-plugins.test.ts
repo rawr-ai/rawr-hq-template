@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Command, type Config } from "@oclif/core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { parseUntrustedPackages } from "../../src/external-plugins/bun-runner";
+import { BunPackageManager, parseUntrustedPackages } from "../../src/external-plugins/bun-runner";
 import {
   ExternalPluginsManager,
   formatBlockedScriptsWarning,
@@ -44,10 +44,10 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 describe("external CLI plugins specifier and argv mapping", () => {
-  it("preserves npm name, tag, range, pin, bare local path, file:, file://, Git, and HTTP(S) tarball forms", async () => {
+  it("preserves npm name, tag, range, pin, explicit local paths, file:, file://, Git, and HTTP(S) tarball forms", async () => {
     const dir = await makeTempDir("habitat-specifier-");
-    const existingBare = path.join(dir, "local-ext.tgz");
-    await writeFile(existingBare, "fixture");
+    const existingLocal = path.join(dir, "local-ext.tgz");
+    await writeFile(existingLocal, "fixture");
 
     await expect(parsePluginInput("my-plugin")).resolves.toEqual({
       type: "npm",
@@ -72,6 +72,11 @@ describe("external CLI plugins specifier and argv mapping", () => {
       url: "git+https://example.invalid/org/ext.git",
       bunSpecifier: "git+https://example.invalid/org/ext.git",
     });
+    await expect(parsePluginInput("git+ssh://git@example.invalid/org/ext.git")).resolves.toEqual({
+      type: "repo",
+      url: "git+ssh://git@example.invalid/org/ext.git",
+      bunSpecifier: "git+ssh://git@example.invalid/org/ext.git",
+    });
     await expect(parsePluginInput("git+http://127.0.0.1:9999/ext.git")).resolves.toEqual({
       type: "repo",
       url: "git+http://127.0.0.1:9999/ext.git",
@@ -84,9 +89,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
       url: "https://example.invalid/releases/ext-1.0.0.tgz",
       bunSpecifier: "https://example.invalid/releases/ext-1.0.0.tgz",
     });
-    await expect(
-      parsePluginInput("org/ext", { checkLocalPathExists: async () => false })
-    ).resolves.toEqual({
+    await expect(parsePluginInput("org/ext")).resolves.toEqual({
       type: "repo",
       url: "https://github.com/org/ext",
       bunSpecifier: "https://github.com/org/ext",
@@ -97,93 +100,94 @@ describe("external CLI plugins specifier and argv mapping", () => {
       bunSpecifier: "https://github.com/org/ext#v1",
     });
 
-    const fileUrl = pathToFileURL(existingBare).href;
+    const fileUrl = pathToFileURL(existingLocal).href;
     await expect(parsePluginInput(fileUrl)).resolves.toEqual({
       type: "file",
       url: fileUrl,
-      localPath: existingBare,
-      bunSpecifier: existingBare,
+      localPath: existingLocal,
+      bunSpecifier: `file:${existingLocal}`,
     });
-    await expect(parsePluginInput(`file:${existingBare}`)).resolves.toEqual({
+    await expect(parsePluginInput(`file:${existingLocal}`)).resolves.toEqual({
       type: "file",
       url: fileUrl,
-      localPath: existingBare,
-      bunSpecifier: existingBare,
+      localPath: existingLocal,
+      bunSpecifier: `file:${existingLocal}`,
     });
-
-    // Existing bare local path takes precedence over GitHub shorthand
-    const bareParsed = await parsePluginInput(path.relative(process.cwd(), existingBare));
-    expect(bareParsed).toEqual({
+    await expect(parsePluginInput(existingLocal)).resolves.toEqual({
       type: "file",
       url: fileUrl,
-      localPath: existingBare,
-      bunSpecifier: existingBare,
+      localPath: existingLocal,
+      bunSpecifier: `file:${existingLocal}`,
+    });
+    await expect(parsePluginInput("./local-ext.tgz", { baseDir: dir })).resolves.toEqual({
+      type: "file",
+      url: fileUrl,
+      localPath: existingLocal,
+      bunSpecifier: `file:${existingLocal}`,
     });
   });
 
-  it("recognizes existing bare local paths named extension.git or @scope/ext before heuristic classification while keeping explicit URLs and versioned specs decisive", async () => {
-    const callerDir = await makeTempDir("habitat-bare-paths-");
+  it("keeps bare foo, @scope/foo, owner/repo, and *.git classified as registry/GitHub/Git even when CWD contains matching paths", async () => {
+    const callerDir = await makeTempDir("habitat-cwd-collisions-");
+    const bareFooDir = path.join(callerDir, "foo");
+    const scopedDir = path.join(callerDir, "@scope/foo");
+    const ownerRepoDir = path.join(callerDir, "owner/repo");
     const extGitDir = path.join(callerDir, "extension.git");
-    const scopedDir = path.join(callerDir, "@scope/ext");
-    const shorthandDir = path.join(callerDir, "org/local-ext");
-    await mkdir(extGitDir, { recursive: true });
+    await mkdir(bareFooDir, { recursive: true });
     await mkdir(scopedDir, { recursive: true });
-    await mkdir(shorthandDir, { recursive: true });
+    await mkdir(ownerRepoDir, { recursive: true });
+    await mkdir(extGitDir, { recursive: true });
 
-    // Existing bare local paths take precedence over heuristic .git, scoped-name, and shorthand
-    await expect(parsePluginInput("extension.git", { baseDir: callerDir })).resolves.toEqual({
-      type: "file",
-      url: pathToFileURL(extGitDir).href,
-      localPath: extGitDir,
-      bunSpecifier: extGitDir,
+    // Bare package-like names MUST NOT be silently hijacked by matching CWD files/directories
+    await expect(parsePluginInput("foo", { baseDir: callerDir })).resolves.toEqual({
+      type: "npm",
+      name: "foo",
+      tag: "latest",
+      explicitTag: false,
     });
-    await expect(parsePluginInput("@scope/ext", { baseDir: callerDir })).resolves.toEqual({
+    await expect(parsePluginInput("@scope/foo", { baseDir: callerDir })).resolves.toEqual({
+      type: "npm",
+      name: "@scope/foo",
+      tag: "latest",
+      explicitTag: false,
+    });
+    await expect(parsePluginInput("owner/repo", { baseDir: callerDir })).resolves.toEqual({
+      type: "repo",
+      url: "https://github.com/owner/repo",
+      bunSpecifier: "https://github.com/owner/repo",
+    });
+    await expect(parsePluginInput("extension.git", { baseDir: callerDir })).resolves.toEqual({
+      type: "repo",
+      url: "extension.git",
+      bunSpecifier: "extension.git",
+    });
+
+    // Explicit ./, ../, absolute, and file: prefixes resolve locally
+    await expect(parsePluginInput("./foo", { baseDir: callerDir })).resolves.toEqual({
+      type: "file",
+      url: pathToFileURL(bareFooDir).href,
+      localPath: bareFooDir,
+      bunSpecifier: `file:${bareFooDir}`,
+    });
+    await expect(parsePluginInput("./@scope/foo", { baseDir: callerDir })).resolves.toEqual({
       type: "file",
       url: pathToFileURL(scopedDir).href,
       localPath: scopedDir,
-      bunSpecifier: scopedDir,
+      bunSpecifier: `file:${scopedDir}`,
     });
-    await expect(parsePluginInput("org/local-ext", { baseDir: callerDir })).resolves.toEqual({
+    await expect(parsePluginInput("./extension.git", { baseDir: callerDir })).resolves.toEqual({
       type: "file",
-      url: pathToFileURL(shorthandDir).href,
-      localPath: shorthandDir,
-      bunSpecifier: shorthandDir,
+      url: pathToFileURL(extGitDir).href,
+      localPath: extGitDir,
+      bunSpecifier: `file:${extGitDir}`,
     });
-
-    // Explicit versioned registry syntax remains decisive even when matching bare paths exist
-    await expect(parsePluginInput("@scope/ext@1.0.0", { baseDir: callerDir })).resolves.toEqual({
-      type: "npm",
-      name: "@scope/ext",
-      tag: "1.0.0",
-      explicitTag: true,
-    });
-    await expect(parsePluginInput("extension.git@1.0.0", { baseDir: callerDir })).resolves.toEqual({
-      type: "npm",
-      name: "extension.git",
-      tag: "1.0.0",
-      explicitTag: true,
-    });
-
-    // Explicit ./ paths resolve locally even before existence checks
-    const explicitDot = path.join(callerDir, "nonexistent-local");
-    await expect(parsePluginInput("./nonexistent-local", { baseDir: callerDir })).resolves.toEqual({
+    const nestedDir = path.join(callerDir, "sub");
+    await mkdir(nestedDir, { recursive: true });
+    await expect(parsePluginInput("../foo", { baseDir: nestedDir })).resolves.toEqual({
       type: "file",
-      url: pathToFileURL(explicitDot).href,
-      localPath: explicitDot,
-      bunSpecifier: explicitDot,
-    });
-
-    // Non-existent bare paths still fall back to heuristic .git / scoped npm / GitHub shorthand
-    await expect(parsePluginInput("missing.git", { baseDir: callerDir })).resolves.toEqual({
-      type: "repo",
-      url: "missing.git",
-      bunSpecifier: "missing.git",
-    });
-    await expect(parsePluginInput("@scope/missing", { baseDir: callerDir })).resolves.toEqual({
-      type: "npm",
-      name: "@scope/missing",
-      tag: "latest",
-      explicitTag: false,
+      url: pathToFileURL(bareFooDir).href,
+      localPath: bareFooDir,
+      bunSpecifier: `file:${bareFooDir}`,
     });
 
     // Saved relative file: URL resolves against explicit baseDir (dataDir), not caller CWD
@@ -195,23 +199,55 @@ describe("external CLI plugins specifier and argv mapping", () => {
       type: "file",
       url: pathToFileURL(expectedFromDataDir).href,
       localPath: expectedFromDataDir,
-      bunSpecifier: expectedFromDataDir,
+      bunSpecifier: `file:${expectedFromDataDir}`,
     });
   });
 
-  it("explicitly rejects pinned Bun 1.3.14 failing Git schemes and invalid inputs with CLIError", async () => {
-    expect(unsupportedSpecifierReason("git+file:///tmp/repo")).toContain("git+file://");
-    expect(unsupportedSpecifierReason("git://example.invalid/org/repo.git")).toContain("git://");
-    await expect(parsePluginInput("git+file:///tmp/repo")).rejects.toThrow(
-      "Unsupported plugin specifier"
-    );
-    await expect(parsePluginInput("git://example.invalid/org/repo.git")).rejects.toThrow(
-      "Unsupported plugin specifier"
-    );
+  it("explicitly rejects unsupported Git schemes (standalone and @tag suffix), leading-dash specifiers, and unknown schemes without echoing raw URLs", async () => {
+    const fileReason = unsupportedSpecifierReason("git+file:///secret-user:secret-token@/tmp/repo");
+    expect(fileReason).toContain("git+file://");
+    expect(fileReason).not.toContain("secret-token");
+    const gitReason = unsupportedSpecifierReason("git://user:pass@example.invalid/org/repo.git");
+    expect(gitReason).toContain("git://");
+    expect(gitReason).not.toContain("user:pass");
+
+    for (const badSpec of [
+      "git+file:///tmp/repo",
+      "git://example.invalid/org/repo.git",
+      "@scope/ext@git+file:///tmp/repo",
+      "@scope/ext@git://example.invalid/org/repo.git",
+      "ext@git+file:///tmp/repo",
+      "ext@git://example.invalid/org/repo.git",
+    ]) {
+      await expect(parsePluginInput(badSpec), badSpec).rejects.toThrow(
+        "Unsupported plugin specifier"
+      );
+    }
+
+    for (const dashSpec of ["--force", "-f", "ext@--flag", "@scope/ext@--flag"]) {
+      await expect(parsePluginInput(dashSpec), dashSpec).rejects.toThrow('must not start with "-"');
+    }
+    await expect(parsePluginInput("ext@--registry=http://evil")).rejects.toThrow();
+
     await expect(parsePluginInput("ftp://example.invalid/ext.tgz")).rejects.toThrow(
       "Unsupported plugin URL scheme"
     );
     await expect(parsePluginInput("   ")).rejects.toThrow("must not be empty");
+
+    // Defense-in-depth: BunPackageManager rejects leading-dash positional args before spawning Bun
+    const bunPm = new BunPackageManager({
+      config: { scopedEnvVar: () => undefined } as unknown as Config,
+    });
+    await expect(bunPm.add(["--evil"], { cwd: cliRoot })).rejects.toThrow(
+      'must not start with "-"'
+    );
+    await expect(bunPm.remove(["--evil"], { cwd: cliRoot })).rejects.toThrow(
+      'must not start with "-"'
+    );
+    await expect(bunPm.update(["--evil"], { cwd: cliRoot })).rejects.toThrow(
+      'must not start with "-"'
+    );
+    await expect(bunPm.info("--evil", { cwd: cliRoot })).rejects.toThrow('must not start with "-"');
   });
 });
 
@@ -299,17 +335,27 @@ describe("external CLI plugins state, trust tri-state, and warning conditionalit
     expect(whenPresent).not.toContain('will create "trustedDependencies"');
   });
 
-  it("parses bun pm untrusted output and preserves exact pins vs tags/ranges on update", () => {
+  it("parses bun pm untrusted output including nested node_modules leaf packages and preserves exact pins vs tags/ranges on update", () => {
     expect(
       parseUntrustedPackages(
         [
-          "bun pm untrusted v1.3.14",
+          "bun pm untrusted v1.3.14 (0d9b296a)",
           "./node_modules/@fixture/scripted @1.0.0",
+          "./node_modules/@hab17-probe/parent/node_modules/@hab17-probe/leaf @2.0.0",
+          "./node_modules/@outer/pkg/node_modules/unscoped-leaf @1.2.3",
+          "./node_modules/a/node_modules/@b/c/node_modules/@deep/scoped@3.0.0",
+          ' » [postinstall]: node -e "console.log(1)"',
           "plain-pkg@2.1.0",
-          "Found 2 untrusted dependencies with scripts.",
+          "Found 5 untrusted dependencies with scripts.",
         ].join("\n")
       )
-    ).toEqual(["@fixture/scripted", "plain-pkg"]);
+    ).toEqual([
+      "@deep/scoped",
+      "@fixture/scripted",
+      "@hab17-probe/leaf",
+      "plain-pkg",
+      "unscoped-leaf",
+    ]);
 
     const modified: Parameters<typeof normaliseUpdateTag>[1] = [];
     expect(normaliseUpdateTag({}, modified, { name: "ext", tag: "latest", type: "user" })).toBe(
@@ -576,6 +622,7 @@ describe("root inventory seam, export closure, same-root class check, and Node h
 
   it("rejects a single swapped root command class from the exact same package root with zero SDK startup", async () => {
     const rootCopy = await makeTempDir("habitat-same-root-control-");
+    const fixtureDataDir = await makeTempDir("habitat-same-root-data-");
     await cp(path.join(cliRoot, "package.json"), path.join(rootCopy, "package.json"));
     await cp(path.join(cliRoot, "oclif.manifest.json"), path.join(rootCopy, "oclif.manifest.json"));
     await cp(path.join(cliRoot, "dist"), path.join(rootCopy, "dist"), { recursive: true });
@@ -603,7 +650,10 @@ describe("root inventory seam, export closure, same-root class check, and Node h
           console.log(JSON.stringify({ mode: ${JSON.stringify(mode)}, ok: false, startup, error: String(error) }));
         }
       `;
-      return runChild(process.execPath, ["-e", script], { cwd: rootCopy });
+      return runChild(process.execPath, ["-e", script], {
+        cwd: rootCopy,
+        env: { ...process.env, HABITAT_DATA_DIR: fixtureDataDir, NO_COLOR: "1" },
+      });
     };
 
     const control = await runProbe("control");

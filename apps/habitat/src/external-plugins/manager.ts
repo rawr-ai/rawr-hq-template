@@ -8,6 +8,8 @@ import {
   isExactSemver,
   type ParsedPluginSpecifier,
   parsePluginInput,
+  unsupportedGitScheme,
+  unsupportedSavedTagReason,
   unsupportedSpecifierReason,
 } from "./specifier.js";
 import {
@@ -121,6 +123,7 @@ export class ExternalPluginsManager {
   }
 
   async maybeUnfriendlyName(name: string): Promise<string> {
+    if (name.trim().startsWith("-")) return name;
     const unfriendly = this.unfriendlyName(name);
     if (!unfriendly) return name;
     if (typeof process.versions.bun === "string" && (await this.registryHasPackage(unfriendly))) {
@@ -407,22 +410,99 @@ export class ExternalPluginsManager {
     }
   }
 
-  async update(): Promise<void> {
+  async update(
+    options: { readonly onBlockedManifestDependency?: "error" | "warn" } = {}
+  ): Promise<void> {
     this.assertBunRuntime();
     await withDataDirLock(this.config.dataDir, async () => {
       const beforePjson = await this.readRawPjson();
-      const beforeTrust = readTrustedDependenciesState(beforePjson);
-      const snapshot = await captureDataDirSnapshot(this.config.dataDir);
-      let userPlugins = normalizePluginRegistrations(beforePjson?.oclif?.plugins).filter(
+      const allRegistrations = normalizePluginRegistrations(beforePjson?.oclif?.plugins);
+      let userPlugins = allRegistrations.filter(
         (plugin): plugin is Extract<PluginRegistration, { type: "user" }> => plugin.type === "user"
       );
+
+      // Preflight real manifest dependencies before early return, snapshotting, alias migration,
+      // or Bun launch: Bun 1.3.14 resolves the entire dataDir/package.json dependencies table on
+      // mutation, so any blocking git+file:// or git:// entry (even unregistered) triggers refusal.
+      const blockingDeps = findUnsupportedManifestDependencies(beforePjson?.dependencies);
+      if (blockingDeps.length > 0) {
+        // Only type: "user" registrations remove a manifest dependency via `plugins uninstall`;
+        // a type: "link" registration with the same name only unlinks.
+        const registeredUserNames = new Set(userPlugins.map((entry) => entry.name));
+        const summary = blockingDeps.map(({ name, scheme }) => `${name} (${scheme})`).join(", ");
+        const suggestions = blockingDeps.map(({ name }) =>
+          registeredUserNames.has(name)
+            ? `Run "${this.config.bin} plugins uninstall ${name}", then reinstall it from a supported source (npm registry, git+https://, git+http://, git+ssh://, an HTTP(S) tarball URL, or an explicit local path).`
+            : `Remove "${name}" from ${this.pjsonPath} dependencies (for example, run "bun remove -- ${name}" in ${this.config.dataDir}) because it has no user plugin registration, then install from a supported source if needed.`
+        );
+        const message = `Cannot update plugins because ${this.pjsonPath} dependencies contain unsupported Bun 1.3.14 source(s): ${summary}. Existing installations and registrations were preserved untouched.`;
+        if (options.onBlockedManifestDependency === "warn") {
+          ux.warn(`${message}\n${suggestions.join("\n")}`);
+          return;
+        }
+        throw new Errors.CLIError(message, { suggestions });
+      }
+
       if (userPlugins.length === 0) {
-        await cleanupDataDirSnapshot(snapshot);
         return;
       }
 
+      // Filter registration-only unsupported URL/tag entries BEFORE alias migration so an alias
+      // cannot uninstall a record that update must warn on and preserve untouched.
+      const beforeDeps = beforePjson?.dependencies ?? {};
+      const eligibleUserPlugins: Extract<PluginRegistration, { type: "user" }>[] = [];
+      const parsedUrlSpecs = new Map<string, string>();
+      for (const plugin of userPlugins) {
+        if (plugin.name.trim().startsWith("-")) {
+          ux.warn(
+            `Skipping update for ${plugin.name}: package name must not start with "-". Existing installation and registration were preserved.`
+          );
+          continue;
+        }
+        if (plugin.url !== undefined) {
+          const unsupported = unsupportedSpecifierReason(plugin.url);
+          if (unsupported !== undefined) {
+            ux.warn(
+              `Skipping update for ${plugin.name}: ${unsupported} Existing installation and registration were preserved.`
+            );
+            continue;
+          }
+          try {
+            // Replay saved relative file: URLs against dataDir, not caller CWD.
+            const parsed = await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
+            parsedUrlSpecs.set(
+              plugin.name,
+              parsed.type === "npm" ? `${parsed.name}@${parsed.tag}` : parsed.bunSpecifier
+            );
+          } catch (error) {
+            ux.warn(
+              `Skipping update for ${plugin.name}: ${error instanceof Error ? error.message : String(error)} Existing installation and registration were preserved.`
+            );
+            continue;
+          }
+          eligibleUserPlugins.push(plugin);
+          continue;
+        }
+        const effectiveTag = plugin.tag ?? beforeDeps[plugin.name] ?? "latest";
+        const badTag = unsupportedSavedTagReason(effectiveTag);
+        if (badTag !== undefined) {
+          ux.warn(
+            `Skipping update for ${plugin.name}: ${badTag} Existing installation and registration were preserved.`
+          );
+          continue;
+        }
+        eligibleUserPlugins.push(plugin);
+      }
+      if (eligibleUserPlugins.length === 0) {
+        return;
+      }
+      userPlugins = eligibleUserPlugins;
+
+      const beforeTrust = readTrustedDependenciesState(beforePjson);
+      const snapshot = await captureDataDirSnapshot(this.config.dataDir);
+
       try {
-        // Migrate deprecated root aliases if declared.
+        // Migrate deprecated root aliases if declared (only across eligible entries).
         const aliases = this.config.pjson.oclif.aliases ?? {};
         for (const [aliasName, replacement] of Object.entries(aliases)) {
           const match = userPlugins.find((plugin) => plugin.name === aliasName);
@@ -440,27 +520,9 @@ export class ExternalPluginsManager {
 
         const urlPlugins = userPlugins.filter((plugin) => Boolean(plugin.url));
         if (urlPlugins.length > 0) {
-          const specs: string[] = [];
-          for (const plugin of urlPlugins) {
-            const unsupported = unsupportedSpecifierReason(plugin.url!);
-            if (unsupported !== undefined) {
-              ux.warn(
-                `Skipping update for ${plugin.name}: ${unsupported} Existing installation and registration were preserved.`
-              );
-              continue;
-            }
-            try {
-              // Replay saved relative file: URLs against dataDir, not caller CWD.
-              const parsed = await parsePluginInput(plugin.url!, { baseDir: this.config.dataDir });
-              specs.push(
-                parsed.type === "npm" ? `${parsed.name}@${parsed.tag}` : parsed.bunSpecifier
-              );
-            } catch (error) {
-              ux.warn(
-                `Skipping update for ${plugin.name}: ${error instanceof Error ? error.message : String(error)} Existing installation and registration were preserved.`
-              );
-            }
-          }
+          const specs = urlPlugins
+            .map((plugin) => parsedUrlSpecs.get(plugin.name))
+            .filter((spec): spec is string => spec !== undefined);
           if (specs.length > 0) {
             await this.bun.add(specs, {
               cwd: this.config.dataDir,
@@ -470,12 +532,12 @@ export class ExternalPluginsManager {
           }
         }
 
-        const npmPlugins = userPlugins.filter((plugin) => !plugin.url);
+        const eligibleNpmPlugins = userPlugins.filter((plugin) => !plugin.url);
         const jitPlugins = this.config.pjson.oclif.jitPlugins ?? {};
         const modifiedPlugins: PluginRegistration[] = [];
         const currentDeps = (await this.readRawPjson())?.dependencies ?? {};
-        if (npmPlugins.length > 0) {
-          const targets = npmPlugins.map((plugin) =>
+        if (eligibleNpmPlugins.length > 0) {
+          const targets = eligibleNpmPlugins.map((plugin) =>
             normaliseUpdateTag(jitPlugins, modifiedPlugins, plugin, currentDeps[plugin.name])
           );
           await this.bun.add(targets, {
@@ -486,7 +548,7 @@ export class ExternalPluginsManager {
           // Bun `add` reuses an existing lockfile resolution when a semver range is already
           // satisfied; run `bun update` for non-exact-semver ranges so ranges advance while exact
           // pins stay unchanged.
-          const rangeNames = npmPlugins
+          const rangeNames = eligibleNpmPlugins
             .filter((plugin) => {
               const effective = plugin.tag ?? currentDeps[plugin.name] ?? "latest";
               return !isExactSemver(effective);
@@ -667,6 +729,21 @@ export class ExternalPluginsManager {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function findUnsupportedManifestDependencies(
+  dependencies: Readonly<Record<string, string>> | undefined
+): readonly { readonly name: string; readonly scheme: "git+file://" | "git://" }[] {
+  if (!dependencies) return [];
+  const blocking: { readonly name: string; readonly scheme: "git+file://" | "git://" }[] = [];
+  for (const [name, spec] of Object.entries(dependencies)) {
+    if (typeof spec !== "string") continue;
+    const scheme = unsupportedGitScheme(spec);
+    if (scheme !== undefined) {
+      blocking.push({ name, scheme });
+    }
+  }
+  return blocking;
 }
 
 function formatRestoreFailureMessage(

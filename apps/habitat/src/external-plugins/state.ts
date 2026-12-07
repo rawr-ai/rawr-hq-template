@@ -1,6 +1,6 @@
 import { access, cp, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { Errors } from "@oclif/core";
+import { Errors, ux } from "@oclif/core";
 
 export type PluginRegistration =
   | {
@@ -66,6 +66,7 @@ export async function withDataDirLock<T>(dataDir: string, operation: () => Promi
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
 
   let acquired = false;
+  let notifiedContention = false;
   while (!acquired) {
     try {
       const handle = await open(lockPath, "wx");
@@ -96,6 +97,12 @@ export async function withDataDirLock<T>(dataDir: string, operation: () => Promi
       if (ownerPid !== undefined && !isProcessAlive(ownerPid)) {
         throw new Errors.CLIError(
           `Found an abandoned habitat plugins lock at ${lockPath} (PID ${ownerPid} is no longer running). Confirm no plugins operation is active and remove ${lockPath} before retrying.`
+        );
+      }
+      if (!notifiedContention && ownerPid !== undefined) {
+        notifiedContention = true;
+        ux.stderr(
+          `Waiting for another habitat plugins operation (PID ${ownerPid}) holding ${lockPath}...`
         );
       }
       if (Date.now() >= deadline) {

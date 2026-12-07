@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   realpath,
   rm,
   writeFile,
@@ -79,6 +80,7 @@ let habitatExecutable = "";
 let guardDir = "";
 let guardSpawnLog = "";
 let scopedRegistryRequests: string[] = [];
+let extRegistryRequests: string[] = [];
 let extRegistryOrigin = "";
 let extRegistryServer: Server | undefined;
 let cliRegistryServer: Server | undefined;
@@ -250,6 +252,7 @@ beforeAll(async () => {
   const extServer = await startExtensionFixtureServer();
   extRegistryServer = extServer.server;
   extRegistryOrigin = extServer.origin;
+  extRegistryRequests = extServer.requests;
 
   // Build loopback git+http bare repo fixture
   const gitWorkDir = path.join(acceptanceRoot, "fixtures/git-ext-src");
@@ -583,7 +586,7 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
     expect(missing.stderr).toContain("command ext-tag-cmd not found");
   }, 180_000);
 
-  it("supports file:, file://, bare path, HTTP tarball, and git+http while rolling back rejected forms, plain non-Oclif packages, and saved unsupported sources", async () => {
+  it("supports file:, file://, explicit relative path, HTTP tarball, and git+http while rolling back rejected forms, plain non-Oclif packages, and saved unsupported sources", async () => {
     const dataDir = await freshDataDir("inputs-and-rollback");
     const fileExt = await buildPackedFixture({
       name: "@fixture/file-ext",
@@ -591,13 +594,13 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       commandName: "file-ext-cmd",
       output: "file ext 1.0.0",
     });
-    const bareExt = await buildPackedFixture({
-      name: "@fixture/bare-path-ext",
+    const relExt = await buildPackedFixture({
+      name: "@fixture/explicit-rel-ext",
       version: "1.0.0",
-      commandName: "bare-path-cmd",
-      output: "bare path ext 1.0.0",
+      commandName: "explicit-rel-cmd",
+      output: "explicit rel ext 1.0.0",
     });
-    const bareTarballPath = path.join(acceptanceRoot, "packages", bareExt.filename);
+    const relTarballPath = path.join(acceptanceRoot, "packages", relExt.filename);
     const fileTarballPath = path.join(acceptanceRoot, "packages", fileExt.filename);
 
     // 1. file:// URL install
@@ -611,20 +614,21 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       stdout: "file ext 1.0.0\n",
     });
 
-    // 2. Existing bare local path install
-    const relativeBare = path.relative(
+    // 2. Explicit relative local path (`../...`) install
+    const explicitRelative = path.relative(
       path.join(acceptanceRoot, "runtime/workspace"),
-      bareTarballPath
+      relTarballPath
     );
+    expect(explicitRelative.startsWith("../")).toBe(true);
     expect(
-      await runHabitat(["plugins", "install", relativeBare, "--silent"], {
+      await runHabitat(["plugins", "install", explicitRelative, "--silent"], {
         dataDir,
         cwd: path.join(acceptanceRoot, "runtime/workspace"),
       })
     ).toMatchObject({ exitCode: 0 });
-    expect(await runHabitat(["bare-path-cmd"], { dataDir })).toMatchObject({
+    expect(await runHabitat(["explicit-rel-cmd"], { dataDir })).toMatchObject({
       exitCode: 0,
-      stdout: "bare path ext 1.0.0\n",
+      stdout: "explicit rel ext 1.0.0\n",
     });
 
     // 3. Loopback HTTP tarball install
@@ -655,16 +659,27 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       stdout: "git http fixture 1.0.0\n",
     });
 
-    // 5. Rejected installer forms (git+file:// and git://): CLIError + full dataDir preservation
+    // 5. Rejected installer forms (standalone git+file://, git://, @tag suffix, and leading-dash):
+    //    CLIError + full dataDir preservation without echoing raw stored URLs
     const beforeRejectedPjson = await readFile(path.join(dataDir, "package.json"), "utf8");
     const beforeRejectedLock = await readFile(path.join(dataDir, "bun.lock"), "utf8");
-    for (const badSpec of [`git+file://${gitBareDir}`, "git://127.0.0.1/invalid.git"]) {
+    for (const badSpec of [
+      `git+file://${gitBareDir}`,
+      "git://127.0.0.1/invalid.git",
+      `@fixture/bad-suffix@git+file://${gitBareDir}`,
+      "@fixture/bad-suffix@git://127.0.0.1/invalid.git",
+    ]) {
       const bad = await runHabitat(["plugins", "install", badSpec], { dataDir });
-      expect(bad.exitCode).not.toBe(0);
-      expect(bad.stderr).toContain("Unsupported plugin specifier");
+      expect(bad.exitCode, badSpec).not.toBe(0);
+      expect(bad.stderr, badSpec).toContain("Unsupported plugin specifier");
       expect(await readFile(path.join(dataDir, "package.json"), "utf8")).toBe(beforeRejectedPjson);
       expect(await readFile(path.join(dataDir, "bun.lock"), "utf8")).toBe(beforeRejectedLock);
     }
+    const dashRejected = await runHabitat(["plugins", "install", "--", "--evil-flag"], { dataDir });
+    expect(dashRejected.exitCode).not.toBe(0);
+    expect(unwrapOclifWarn(dashRejected.stderr)).toContain('must not start with "-"');
+    expect(await readFile(path.join(dataDir, "package.json"), "utf8")).toBe(beforeRejectedPjson);
+    expect(await readFile(path.join(dataDir, "bun.lock"), "utf8")).toBe(beforeRejectedLock);
 
     // 6. Plain non-Oclif package rollback (Config.valid === false)
     const plainMarkerDir = path.join(acceptanceRoot, "plain-marker");
@@ -868,57 +883,120 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       stdout: "file ext 1.0.0\n",
     });
 
-    // 8. Saved unsupported source (git+file://) alongside eligible entry
-    const savedUnsupportedDir = await freshDataDir("saved-unsupported");
-    await runHabitat(["plugins", "install", pathToFileURL(fileTarballPath).href, "--silent"], {
-      dataDir: savedUnsupportedDir,
+    // 8. Saved unsupported sources (R1 + R2):
+    //    8a. Registration-only unsupported url AND tag (not in manifest dependencies):
+    //        plugins:update and UPDATE_HOOK warn, preserve registrations, and advance an eligible
+    //        1.0.0 -> 1.1.0 registry extension; BOTH soft reset --reinstall and reset --hard
+    //        --reinstall refuse BEFORE any data mutation!
+    const regOnlyEligible100 = await buildPackedFixture({
+      name: "@fixture/r2-eligible",
+      version: "1.0.0",
+      commandName: "r2-eligible-cmd",
+      output: "r2 eligible 1.0.0",
     });
-    // Inject a saved legacy git+file:// entry alongside the working file-ext
+    const regOnlyEligible110 = await buildPackedFixture({
+      name: "@fixture/r2-eligible",
+      version: "1.1.0",
+      commandName: "r2-eligible-cmd",
+      output: "r2 eligible 1.1.0",
+    });
+    registerPackageVersion("@fixture/r2-eligible", regOnlyEligible100, { moveLatest: true });
+
+    const savedUnsupportedDir = await freshDataDir("saved-unsupported-reg-only");
+    expect(
+      await runHabitat(["plugins", "install", "@fixture/r2-eligible", "--silent"], {
+        dataDir: savedUnsupportedDir,
+        registry: extRegistryOrigin,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    expect(await runHabitat(["r2-eligible-cmd"], { dataDir: savedUnsupportedDir })).toMatchObject({
+      exitCode: 0,
+      stdout: "r2 eligible 1.0.0\n",
+    });
+
+    // Inject registration-only unsupported url AND tag entries (NOT in dependencies)
     const savedPjson = JSON.parse(
       await readFile(path.join(savedUnsupportedDir, "package.json"), "utf8")
     ) as { oclif: { plugins: Record<string, unknown>[] } };
-    savedPjson.oclif.plugins.push({
-      name: "@fixture/legacy-git-file",
-      type: "user",
-      url: `git+file://${gitBareDir}`,
-    });
+    savedPjson.oclif.plugins.push(
+      {
+        name: "@fixture/legacy-git-file",
+        type: "user",
+        url: `git+file://${gitBareDir}`,
+      },
+      {
+        name: "@fixture/legacy-git-tag",
+        type: "user",
+        tag: "git://127.0.0.1/legacy-tag.git",
+      }
+    );
     await writeFile(
       path.join(savedUnsupportedDir, "package.json"),
       `${JSON.stringify(savedPjson, null, 2)}\n`
     );
 
-    // Ordinary update warns & preserves the saved unsupported entry while succeeding
+    // Stage 1.1.0 for eligible entry: registration-only unsupported entries warn & remain preserved
+    // while @fixture/r2-eligible advances from 1.0.0 to 1.1.0!
+    registerPackageVersion("@fixture/r2-eligible", regOnlyEligible110, { moveLatest: true });
     const updateWithUnsupported = await runHabitat(["plugins", "update"], {
       dataDir: savedUnsupportedDir,
+      registry: extRegistryOrigin,
     });
-    expect(updateWithUnsupported.exitCode).toBe(0);
+    expect(updateWithUnsupported.exitCode, updateWithUnsupported.stderr).toBe(0);
     expect(updateWithUnsupported.stderr).toContain("Skipping update for @fixture/legacy-git-file");
+    expect(updateWithUnsupported.stderr).toContain("Skipping update for @fixture/legacy-git-tag");
+    expect(await runHabitat(["r2-eligible-cmd"], { dataDir: savedUnsupportedDir })).toMatchObject({
+      exitCode: 0,
+      stdout: "r2 eligible 1.1.0\n",
+    });
     const afterUpdatePjson = JSON.parse(
       await readFile(path.join(savedUnsupportedDir, "package.json"), "utf8")
-    ) as { oclif: { plugins: { name: string; url?: string }[] } };
+    ) as { oclif: { plugins: { name: string; url?: string; tag?: string }[] } };
     expect(
       afterUpdatePjson.oclif.plugins.some(
         (entry) => entry.name === "@fixture/legacy-git-file" && entry.url?.startsWith("git+file://")
       )
     ).toBe(true);
+    expect(
+      afterUpdatePjson.oclif.plugins.some(
+        (entry) => entry.name === "@fixture/legacy-git-tag" && entry.tag?.startsWith("git://")
+      )
+    ).toBe(true);
 
-    // reset --hard --reinstall refuses BEFORE deleting any data files or invoking Bun
-    const preResetPjson = await readFile(path.join(savedUnsupportedDir, "package.json"), "utf8");
-    const preResetLock = await readFile(path.join(savedUnsupportedDir, "bun.lock"), "utf8");
-    const blockedHardReinstall = await runHabitat(["plugins", "reset", "--hard", "--reinstall"], {
+    // BOTH soft reset --reinstall AND reset --hard --reinstall refuse BEFORE any data mutation!
+    const preResetDigest = await digestDirectory(savedUnsupportedDir);
+    for (const resetArgs of [
+      ["plugins", "reset", "--reinstall"],
+      ["plugins", "reset", "--hard", "--reinstall"],
+    ] as const) {
+      const blockedReinstall = await runHabitat(resetArgs, {
+        dataDir: savedUnsupportedDir,
+        registry: extRegistryOrigin,
+      });
+      expect(blockedReinstall.exitCode, resetArgs.join(" ")).not.toBe(0);
+      expect(blockedReinstall.stderr, resetArgs.join(" ")).toContain("@fixture/legacy-git-file");
+      expect(await digestDirectory(savedUnsupportedDir), resetArgs.join(" ")).toBe(preResetDigest);
+    }
+
+    // Remove the url-based entry, leaving ONLY the tag-encoded unsupported entry, and prove soft
+    // reset --reinstall STILL refuses on the unsupported tag before any mutation!
+    expect(
+      await runHabitat(["plugins", "uninstall", "@fixture/legacy-git-file"], {
+        dataDir: savedUnsupportedDir,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    const preTagResetDigest = await digestDirectory(savedUnsupportedDir);
+    const blockedSoftTagReinstall = await runHabitat(["plugins", "reset", "--reinstall"], {
       dataDir: savedUnsupportedDir,
+      registry: extRegistryOrigin,
     });
-    expect(blockedHardReinstall.exitCode).not.toBe(0);
-    expect(blockedHardReinstall.stderr).toContain("@fixture/legacy-git-file");
-    expect(await readFile(path.join(savedUnsupportedDir, "package.json"), "utf8")).toBe(
-      preResetPjson
-    );
-    expect(await readFile(path.join(savedUnsupportedDir, "bun.lock"), "utf8")).toBe(preResetLock);
-    expect(existsSync(path.join(savedUnsupportedDir, "node_modules/@fixture/file-ext"))).toBe(true);
+    expect(blockedSoftTagReinstall.exitCode).not.toBe(0);
+    expect(blockedSoftTagReinstall.stderr).toContain("@fixture/legacy-git-tag");
+    expect(await digestDirectory(savedUnsupportedDir)).toBe(preTagResetDigest);
 
     // Normal uninstall and normal reset --hard (without --reinstall) remain available
     expect(
-      await runHabitat(["plugins", "uninstall", "@fixture/legacy-git-file"], {
+      await runHabitat(["plugins", "uninstall", "@fixture/legacy-git-tag"], {
         dataDir: savedUnsupportedDir,
       })
     ).toMatchObject({ exitCode: 0 });
@@ -926,6 +1004,158 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       await runHabitat(["plugins", "reset", "--hard"], { dataDir: savedUnsupportedDir })
     ).toMatchObject({ exitCode: 0 });
     expect(existsSync(path.join(savedUnsupportedDir, "package.json"))).toBe(false);
+
+    //    8b. Real installed legacy package whose unsupported git+file:// or git:// stays in
+    //        dataDir/package.json `dependencies` alongside an eligible 1.0.0 extension:
+    //        - `plugins update` refuses nonzero with CLIError naming dependency + remediation
+    //        - `UPDATE_HOOK` warns with the same dependency + remediation and exits 0
+    //        - Both leave dataDir and node_modules byte-identical with zero network attempts
+    //        - After `plugins uninstall <legacy>`, `plugins update` advances eligible 1.0.0 -> 1.1.0!
+    const installedCliRoot = await realpath(
+      path.join(isolatedFrozenConsumer, "node_modules/@habitat-ai/cli")
+    );
+    const legacyInstalledPkg = await buildPackedFixture({
+      name: "@fixture/legacy-dep-installed",
+      version: "1.0.0",
+      commandName: "legacy-dep-cmd",
+      output: "legacy dep 1.0.0",
+    });
+    const legacyInstalledPath = path.join(acceptanceRoot, "packages", legacyInstalledPkg.filename);
+    const r2Blocked100 = await buildPackedFixture({
+      name: "@fixture/r2-blocked-eligible",
+      version: "1.0.0",
+      commandName: "r2-blocked-cmd",
+      output: "r2 blocked 1.0.0",
+    });
+    const r2Blocked110 = await buildPackedFixture({
+      name: "@fixture/r2-blocked-eligible",
+      version: "1.1.0",
+      commandName: "r2-blocked-cmd",
+      output: "r2 blocked 1.1.0",
+    });
+
+    for (const [label, unsupportedDepUrl, expectedScheme] of [
+      ["git-file", `git+file://${gitBareDir}`, "git+file://"],
+      ["git-proto", "git://127.0.0.1:9999/legacy-dep.git", "git://"],
+    ] as const) {
+      // Serve ONLY 1.0.0 while seeding this case
+      registryVersions.delete("@fixture/r2-blocked-eligible");
+      registerPackageVersion("@fixture/r2-blocked-eligible", r2Blocked100, { moveLatest: true });
+
+      const mixedDir = await freshDataDir(`r2-manifest-dep-${label}`);
+      expect(
+        await runHabitat(["plugins", "install", "@fixture/r2-blocked-eligible", "--silent"], {
+          dataDir: mixedDir,
+          registry: extRegistryOrigin,
+        })
+      ).toMatchObject({ exitCode: 0 });
+      expect(
+        await runHabitat(["plugins", "install", legacyInstalledPath, "--silent"], {
+          dataDir: mixedDir,
+        })
+      ).toMatchObject({ exitCode: 0 });
+      // Verify BOTH plugins are genuinely installed and invocable
+      expect(await runHabitat(["legacy-dep-cmd"], { dataDir: mixedDir })).toMatchObject({
+        exitCode: 0,
+        stdout: "legacy dep 1.0.0\n",
+      });
+
+      // Rewrite legacy dependency to the real npm-era unsupported git+file:// or git:// specifier
+      const mixedPjson = JSON.parse(
+        await readFile(path.join(mixedDir, "package.json"), "utf8")
+      ) as {
+        dependencies: Record<string, string>;
+        oclif: { plugins: { name: string; type: string; url?: string }[] };
+      };
+      mixedPjson.dependencies["@fixture/legacy-dep-installed"] = unsupportedDepUrl;
+      for (const entry of mixedPjson.oclif.plugins) {
+        if (entry.name === "@fixture/legacy-dep-installed") {
+          entry.url = unsupportedDepUrl;
+        }
+      }
+      await writeFile(
+        path.join(mixedDir, "package.json"),
+        `${JSON.stringify(mixedPjson, null, 2)}\n`
+      );
+
+      // Now stage 1.1.0 on the loopback registry
+      registerPackageVersion("@fixture/r2-blocked-eligible", r2Blocked110, { moveLatest: true });
+
+      const beforeDigest = await digestDirectory(mixedDir);
+      const requestsBeforeCmd = extRegistryRequests.length;
+
+      // (i) `plugins update` MUST fail nonzero with precise CLIError and zero network requests
+      const blockedUpdateCmd = await runHabitat(["plugins", "update"], {
+        dataDir: mixedDir,
+        registry: extRegistryOrigin,
+      });
+      expect(blockedUpdateCmd.exitCode, label).not.toBe(0);
+      const blockedCmdText = unwrapOclifWarn(blockedUpdateCmd.stderr);
+      expect(blockedCmdText, label).toContain("@fixture/legacy-dep-installed");
+      expect(blockedCmdText, label).toContain(expectedScheme);
+      expect(blockedCmdText, label).toContain("plugins uninstall @fixture/legacy-dep-installed");
+      expect(extRegistryRequests.length, `${label} cmd zero network`).toBe(requestsBeforeCmd);
+      expect(await digestDirectory(mixedDir), `${label} cmd untouched`).toBe(beforeDigest);
+
+      // (ii) `UPDATE_HOOK` MUST warn with same dependency/remediation, exit 0, and leave state byte-identical
+      const requestsBeforeHook = extRegistryRequests.length;
+      const hookBlocked = await run(
+        bunExecutable,
+        [
+          "-e",
+          `import { createRequire } from "node:module";
+           const { Config } = createRequire(${JSON.stringify(path.join(installedCliRoot, "package.json"))})("@oclif/core");
+           const config = await Config.load({ root: ${JSON.stringify(installedCliRoot)} });
+           const res = await config.runHook("update", {});
+           if (res.failures.length > 0) { console.error(res.failures[0].error); process.exit(1); }
+           if (res.successes.length !== 1) { console.error("expected 1 update hook success"); process.exit(1); }
+           console.log("SURROUNDING_COMMAND_CONTINUED");`,
+        ],
+        {
+          cwd: isolatedFrozenConsumer,
+          env: {
+            HABITAT_DATA_DIR: mixedDir,
+            HABITAT_NPM_REGISTRY: extRegistryOrigin,
+            HABITAT_COMMAND_TIMEOUT_MS: "0",
+          },
+        }
+      );
+      expect(hookBlocked.exitCode, `${label} hook stderr: ${hookBlocked.stderr}`).toBe(0);
+      expect(hookBlocked.stdout).toContain("SURROUNDING_COMMAND_CONTINUED");
+      const hookWarnText = unwrapOclifWarn(hookBlocked.stderr);
+      expect(hookWarnText, label).toContain("@fixture/legacy-dep-installed");
+      expect(hookWarnText, label).toContain(expectedScheme);
+      expect(hookWarnText, label).toContain("plugins uninstall @fixture/legacy-dep-installed");
+      expect(extRegistryRequests.length, `${label} hook zero network`).toBe(requestsBeforeHook);
+      expect(await digestDirectory(mixedDir), `${label} hook untouched`).toBe(beforeDigest);
+
+      // Both plugins still invoke 1.0.0 untouched
+      expect(await runHabitat(["legacy-dep-cmd"], { dataDir: mixedDir })).toMatchObject({
+        exitCode: 0,
+        stdout: "legacy dep 1.0.0\n",
+      });
+      expect(await runHabitat(["r2-blocked-cmd"], { dataDir: mixedDir })).toMatchObject({
+        exitCode: 0,
+        stdout: "r2 blocked 1.0.0\n",
+      });
+
+      // (iii) Post-remediation positive control: uninstall the blocking legacy dep, then update
+      //       advances @fixture/r2-blocked-eligible cleanly from 1.0.0 -> 1.1.0!
+      expect(
+        await runHabitat(["plugins", "uninstall", "@fixture/legacy-dep-installed"], {
+          dataDir: mixedDir,
+        })
+      ).toMatchObject({ exitCode: 0 });
+      const postRemediationUpdate = await runHabitat(["plugins", "update"], {
+        dataDir: mixedDir,
+        registry: extRegistryOrigin,
+      });
+      expect(postRemediationUpdate, postRemediationUpdate.stderr).toMatchObject({ exitCode: 0 });
+      expect(await runHabitat(["r2-blocked-cmd"], { dataDir: mixedDir })).toMatchObject({
+        exitCode: 0,
+        stdout: "r2 blocked 1.1.0\n",
+      });
+    }
   }, 180_000);
 
   it("enforces separate plugins:link lockfile oracles (bun.lock, bun.lockb, foreign/missing, --no-install) and leaves linked roots untouched on reset --hard --reinstall", async () => {
@@ -1425,11 +1655,37 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       stdout: "lockless ext 1.0.0\n",
     });
 
-    // 3. Concurrent failed install vs plugins:link on the same dataDir: start the packaged
-    //    failing install first, wait until it actually acquires the dataDir lock mid-flight,
-    //    then launch the packaged plugins:link command so both commands truly overlap and
-    //    prove the failed install's rollback cannot erase the link registration.
+    // 3. Deterministic cross-process lock contention (R7): hold the failing non-Oclif install
+    //    inside its critical section via an isolated trusted postinstall barrier, wait until the
+    //    packaged `plugins:link` command ACTUALLY emits live lock-contention status on stderr,
+    //    then release the barrier and assert the invalid install rolls back while link survives.
     const concurrentDir = await freshDataDir("concurrent-install-vs-link");
+    const gateDir = path.join(acceptanceRoot, "fixtures/lock-gate");
+    await mkdir(gateDir, { recursive: true });
+    const enteredGateFile = path.join(gateDir, "entered.txt");
+    const releaseGateFile = path.join(gateDir, "release.txt");
+    const gatedInvalidPkg = await buildPackedFixture({
+      name: "@fixture/gated-invalid-ext",
+      version: "1.0.0",
+      includeOclif: false,
+      postinstallScript: `node -e 'const fs=require("node:fs"); fs.writeFileSync(${JSON.stringify(enteredGateFile)}, String(process.pid)); const end=Date.now()+30000; while(!fs.existsSync(${JSON.stringify(releaseGateFile)}) && Date.now()<end){ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20); }'`,
+    });
+    const gatedInvalidPath = path.join(acceptanceRoot, "packages", gatedInvalidPkg.filename);
+    await writeFile(
+      path.join(concurrentDir, "package.json"),
+      `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: {},
+          trustedDependencies: ["@fixture/gated-invalid-ext"],
+          oclif: { schema: 1, plugins: [] },
+        },
+        null,
+        2
+      )}\n`
+    );
+
     const concurrentLinkSrc = path.join(acceptanceRoot, "fixtures/concurrent-link-ext");
     await writeExtensionSource(concurrentLinkSrc, {
       name: "@fixture/concurrent-link-ext",
@@ -1437,29 +1693,129 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       commandName: "concurrent-link-cmd",
       output: "concurrent link 1.0.0",
     });
+
     const lockFilePath = path.join(concurrentDir, ".habitat-plugins.lock");
     let installSettled = false;
-    const failedInstallPromise = runHabitat(["plugins", "install", plainWithTransitivePath], {
+    const failedInstallPromise = runHabitat(["plugins", "install", gatedInvalidPath], {
       dataDir: concurrentDir,
     }).finally(() => {
       installSettled = true;
     });
-    const waitDeadline = Date.now() + 10_000;
-    while (!installSettled && !existsSync(lockFilePath) && Date.now() < waitDeadline) {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));
+
+    // Deterministically wait for the trusted postinstall gate to enter (NEVER pass if exited/timed out)
+    const enterDeadline = Date.now() + 20_000;
+    while (!existsSync(enteredGateFile) && !installSettled && Date.now() < enterDeadline) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
     }
+    expect(existsSync(enteredGateFile), "gated install must reach postinstall barrier").toBe(true);
+    expect(installSettled, "gated install must still be running inside lock").toBe(false);
+    expect(existsSync(lockFilePath), "dataDir lock must be held by install").toBe(true);
+
+    // Launch packaged `plugins:link` while the lock is deterministically held and await its live
+    // stderr contention observable BEFORE releasing the barrier!
+    let linkSettled = false;
+    let linkSawContention = false;
+    let linkStderrChunks = "";
     const linkPromise = runHabitat(["plugins", "link", concurrentLinkSrc, "--no-install"], {
       dataDir: concurrentDir,
+      onStderr: (chunk) => {
+        linkStderrChunks += chunk;
+        if (linkStderrChunks.includes("Waiting for another habitat plugins operation")) {
+          linkSawContention = true;
+        }
+      },
+    }).finally(() => {
+      linkSettled = true;
     });
+
+    const contendDeadline = Date.now() + 20_000;
+    while (!linkSawContention && !linkSettled && Date.now() < contendDeadline) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+    }
+    expect(
+      linkSawContention,
+      `link must observe live lock contention; stderr=${linkStderrChunks}`
+    ).toBe(true);
+    expect(installSettled, "install must still hold the lock when link contends").toBe(false);
+    expect(linkSettled, "link must block until lock is released").toBe(false);
+
+    // Release the barrier so install proceeds to Config.valid===false rollback, then link commits!
+    await writeFile(releaseGateFile, "go\n");
     const [failedInstallRes, linkRes] = await Promise.all([failedInstallPromise, linkPromise]);
     expect(failedInstallRes.exitCode).not.toBe(0);
     expect(failedInstallRes.stderr).toContain("plugin is invalid");
     expect(linkRes, linkRes.stderr || linkRes.stdout).toMatchObject({ exitCode: 0 });
     expect(existsSync(lockFilePath)).toBe(false);
+    expect(existsSync(path.join(concurrentDir, "node_modules/@fixture/gated-invalid-ext"))).toBe(
+      false
+    );
+    const afterConcurrentPjson = JSON.parse(
+      await readFile(path.join(concurrentDir, "package.json"), "utf8")
+    ) as { trustedDependencies?: string[]; oclif?: { plugins?: { name: string; type: string }[] } };
+    expect(afterConcurrentPjson.trustedDependencies).toEqual(["@fixture/gated-invalid-ext"]);
+    expect(afterConcurrentPjson.oclif?.plugins).toEqual([
+      expect.objectContaining({ name: "@fixture/concurrent-link-ext", type: "link" }),
+    ]);
     expect(await runHabitat(["concurrent-link-cmd"], { dataDir: concurrentDir })).toMatchObject({
       exitCode: 0,
       stdout: "concurrent link 1.0.0\n",
     });
+
+    // 3b. Nested node_modules untrusted script reporting (R3): hoist @hab17-probe/leaf@1.0.0
+    //     (no script) at root, then install @hab17-probe/parent which depends on script-bearing
+    //     @hab17-probe/leaf@2.0.0 so ONLY nested ./node_modules/@hab17-probe/parent/node_modules/@hab17-probe/leaf
+    //     appears in `bun pm untrusted`; assert Habitat names the leaf `@hab17-probe/leaf` and
+    //     gives explicit `bun pm trust @hab17-probe/leaf` remediation!
+    const nestedUntrustedDir = await freshDataDir("nested-untrusted-leaf");
+    const nestedMarkerFile = path.join(acceptanceRoot, "fixtures/nested-leaf-ran.txt");
+    const leaf100Plain = await buildPackedFixture({
+      name: "@hab17-probe/leaf",
+      version: "1.0.0",
+      commandName: "probe-leaf-cmd",
+      output: "probe leaf 1.0.0",
+    });
+    const leaf200Scripted = await buildPackedFixture({
+      name: "@hab17-probe/leaf",
+      version: "2.0.0",
+      includeOclif: false,
+      postinstallScript: `node -e 'require("node:fs").writeFileSync(${JSON.stringify(nestedMarkerFile)}, "ran")'`,
+    });
+    const leaf100Path = path.join(acceptanceRoot, "packages", leaf100Plain.filename);
+    const leaf200Path = path.join(acceptanceRoot, "packages", leaf200Scripted.filename);
+    const parentExt = await buildPackedFixture({
+      name: "@hab17-probe/parent",
+      version: "1.0.0",
+      commandName: "probe-parent-cmd",
+      output: "probe parent 1.0.0",
+      extraDeps: { "@hab17-probe/leaf": `file:${leaf200Path}` },
+    });
+    const parentExtPath = path.join(acceptanceRoot, "packages", parentExt.filename);
+
+    expect(
+      await runHabitat(["plugins", "install", leaf100Path, "--silent"], {
+        dataDir: nestedUntrustedDir,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    const nestedInstall = await runHabitat(["plugins", "install", parentExtPath], {
+      dataDir: nestedUntrustedDir,
+    });
+    expect(nestedInstall, nestedInstall.stderr || nestedInstall.stdout).toMatchObject({
+      exitCode: 0,
+    });
+    expect(existsSync(nestedMarkerFile)).toBe(false);
+    // Confirm Bun really nested @hab17-probe/leaf@2.0.0 inside @hab17-probe/parent/node_modules
+    expect(
+      existsSync(
+        path.join(
+          nestedUntrustedDir,
+          "node_modules/@hab17-probe/parent/node_modules/@hab17-probe/leaf/package.json"
+        )
+      )
+    ).toBe(true);
+    const nestedWarn = unwrapOclifWarn(nestedInstall.stderr);
+    expect(nestedWarn).toContain("for: @hab17-probe/leaf.");
+    expect(nestedWarn).toContain("bun pm trust @hab17-probe/leaf");
+    expect(nestedWarn).not.toContain("bun pm trust @hab17-probe/parent");
 
     // 4. Legacy saved relative file: URL resolves against dataDir, not operator CWD, on update and
     //    reset --hard --reinstall
@@ -1702,10 +2058,13 @@ async function startScopedCliRegistry(
 
 async function startExtensionFixtureServer(): Promise<{
   readonly origin: string;
+  readonly requests: string[];
   readonly server: Server;
 }> {
+  const requests: string[] = [];
   const server = createServer(async (req, res) => {
     const reqPath = (req.url ?? "/").split("?", 1)[0] ?? "/";
+    requests.push(reqPath);
 
     // Loopback HTTP tarball route
     if (reqPath === "/tarballs/http-ext.tgz") {
@@ -1783,7 +2142,33 @@ async function startExtensionFixtureServer(): Promise<{
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
-  return { origin: `http://127.0.0.1:${port}`, server };
+  return { origin: `http://127.0.0.1:${port}`, requests, server };
+}
+
+async function digestDirectory(rootDir: string): Promise<string> {
+  const hash = createHash("sha256");
+  async function walk(currentDir: string): Promise<void> {
+    const entries = (await readdir(currentDir)).sort();
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry);
+      const relPath = path.relative(rootDir, fullPath);
+      const stats = await lstat(fullPath);
+      const mode = stats.mode & 0o7777;
+      if (stats.isSymbolicLink()) {
+        const target = await readlink(fullPath);
+        hash.update(`L:${mode}:${relPath}->${target}\n`);
+      } else if (stats.isDirectory()) {
+        hash.update(`D:${mode}:${relPath}\n`);
+        await walk(fullPath);
+      } else {
+        hash.update(`F:${mode}:${relPath}:`);
+        hash.update(await readFile(fullPath));
+        hash.update("\n");
+      }
+    }
+  }
+  await walk(rootDir);
+  return hash.digest("hex");
 }
 
 async function packageVersion(packagePath: string): Promise<string> {
@@ -1805,6 +2190,7 @@ async function runHabitat(
     readonly cwd?: string;
     readonly dataDir?: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly onStderr?: (chunk: string) => void;
     readonly registry?: string;
   } = {}
 ): Promise<CommandResult> {
@@ -1817,6 +2203,7 @@ async function runHabitat(
         : {}),
       ...(options.env ?? {}),
     },
+    onStderr: options.onStderr,
     timeoutMs: 120_000,
   });
 }
@@ -1827,6 +2214,7 @@ async function run(
   options: {
     readonly cwd?: string;
     readonly env?: NodeJS.ProcessEnv;
+    readonly onStderr?: (chunk: string) => void;
     readonly timeoutMs?: number;
   } = {}
 ): Promise<CommandResult> {
@@ -1853,7 +2241,10 @@ async function run(
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: string) => stderr.push(chunk));
+    child.stderr.on("data", (chunk: string) => {
+      stderr.push(chunk);
+      options.onStderr?.(chunk);
+    });
     child.on("error", (error) => settle(() => reject(error)));
     child.on("close", (exitCode) =>
       settle(() =>

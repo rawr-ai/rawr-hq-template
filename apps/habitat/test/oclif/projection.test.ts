@@ -1,8 +1,11 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Client } from "@habitat-ai/catalog-service/client";
 import { Config } from "@oclif/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OclifRuntimeBinding } from "../../src/harness/oclif/binding";
 import type { OclifSourceBundle } from "../../src/host";
 
@@ -26,6 +29,26 @@ const completed: Awaited<ReturnType<Client["catalog"]["check"]>> = {
   applications: [],
   ok: true,
 };
+
+let fixtureDataDir = "";
+let previousHabitatDataDir: string | undefined;
+
+beforeAll(async () => {
+  previousHabitatDataDir = process.env.HABITAT_DATA_DIR;
+  fixtureDataDir = await mkdtemp(path.join(tmpdir(), "habitat-projection-data-"));
+  process.env.HABITAT_DATA_DIR = fixtureDataDir;
+});
+
+afterAll(async () => {
+  if (previousHabitatDataDir === undefined) {
+    delete process.env.HABITAT_DATA_DIR;
+  } else {
+    process.env.HABITAT_DATA_DIR = previousHabitatDataDir;
+  }
+  if (fixtureDataDir !== "") {
+    await rm(fixtureDataDir, { recursive: true, force: true });
+  }
+});
 
 function loadProjection(binding?: OclifRuntimeBinding): Promise<Config> {
   return Config.load({

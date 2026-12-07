@@ -4,7 +4,12 @@ import { Args, Command, Errors, Flags, type Hook, type Interfaces, Plugin, ux } 
 
 import { determineLogLevel } from "./bun-runner.js";
 import { ExternalPluginsManager } from "./manager.js";
-import { parsePluginInput, stripTrailingTag, unsupportedSpecifierReason } from "./specifier.js";
+import {
+  parsePluginInput,
+  stripTrailingTag,
+  unsupportedSavedTagReason,
+  unsupportedSpecifierReason,
+} from "./specifier.js";
 import { withDataDirLock } from "./state.js";
 
 async function pathEntryExists(filePath: string): Promise<boolean> {
@@ -476,20 +481,56 @@ export class PluginsResetCommand extends Command {
     manager.assertBunRuntime();
 
     await withDataDirLock(this.config.dataDir, async () => {
+      const rawPjson = await manager.readRawPjson();
       const userPlugins = await manager.list();
       const preservedTrust = await manager.readTrustedState();
 
-      // Preflight saved sources before deleting any dataDir files or invoking Bun on --hard --reinstall.
-      if (flags.hard && flags.reinstall) {
+      // Preflight saved sources (in url, tag, or manifest dependencies) before mutating or
+      // deleting any dataDir files or invoking Bun on BOTH soft and hard --reinstall.
+      if (flags.reinstall) {
+        const modeLabel = flags.hard
+          ? "plugins:reset --hard --reinstall"
+          : "plugins:reset --reinstall";
+        const withoutReinstall = flags.hard ? "plugins:reset --hard" : "plugins:reset";
+        const registeredUserNames = new Set(
+          userPlugins.filter((entry) => entry.type === "user").map((entry) => entry.name)
+        );
         for (const plugin of userPlugins) {
-          if (plugin.type !== "user" || plugin.url === undefined) continue;
-          const unsupported = unsupportedSpecifierReason(plugin.url);
-          if (unsupported !== undefined) {
+          if (plugin.type !== "user") continue;
+          if (plugin.name.trim().startsWith("-")) {
             throw new Errors.CLIError(
-              `Cannot run plugins:reset --hard --reinstall because saved plugin "${plugin.name}" uses an unsupported source: ${unsupported} Remove it with "plugins:uninstall ${plugin.name}" or run "plugins:reset --hard" without "--reinstall".`
+              `Cannot run ${modeLabel} because saved plugin "${plugin.name}" has an invalid name starting with "-".`
             );
           }
-          await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
+          if (plugin.url !== undefined) {
+            const unsupported = unsupportedSpecifierReason(plugin.url);
+            if (unsupported !== undefined) {
+              throw new Errors.CLIError(
+                `Cannot run ${modeLabel} because saved plugin "${plugin.name}" uses an unsupported source: ${unsupported} Remove it with "plugins:uninstall ${plugin.name}" or run "${withoutReinstall}" without "--reinstall".`
+              );
+            }
+            await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
+            continue;
+          }
+          if (plugin.tag !== undefined) {
+            const badTag = unsupportedSavedTagReason(plugin.tag);
+            if (badTag !== undefined) {
+              throw new Errors.CLIError(
+                `Cannot run ${modeLabel} because saved plugin "${plugin.name}" uses an unsupported tag: ${badTag} Remove it with "plugins:uninstall ${plugin.name}" or run "${withoutReinstall}" without "--reinstall".`
+              );
+            }
+          }
+        }
+        for (const [depName, depSpec] of Object.entries(rawPjson?.dependencies ?? {})) {
+          if (typeof depSpec !== "string") continue;
+          const unsupported = unsupportedSpecifierReason(depSpec);
+          if (unsupported === undefined) continue;
+          const remediation = registeredUserNames.has(depName)
+            ? `Remove it with "plugins:uninstall ${depName}" or run "${withoutReinstall}" without "--reinstall".`
+            : `Remove "${depName}" from ${manager.pjsonPath} dependencies or run "plugins:reset --hard" without "--reinstall".`;
+          throw new Errors.CLIError(
+            `Cannot run ${modeLabel} because ${manager.pjsonPath} dependency "${depName}" uses an unsupported source: ${unsupported} ${remediation}`
+          );
         }
       }
 
@@ -671,7 +712,7 @@ export class PluginsUpdateCommand extends Command {
 export const UPDATE_HOOK: Hook<"update"> = async function () {
   const manager = new ExternalPluginsManager({ config: this.config });
   try {
-    await manager.update();
+    await manager.update({ onBlockedManifestDependency: "warn" });
   } catch (error) {
     if (error instanceof Errors.CLIError) throw error;
     if (error instanceof Error) {
