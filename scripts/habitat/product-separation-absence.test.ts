@@ -956,7 +956,7 @@ describe("cumulative product-separation absence", () => {
     }
     expect(lockWorkspaces["packages/core/sdk"]).toMatchObject({
       name: "@habitat-ai/sdk",
-      version: "0.9.1",
+      version: "0.9.2",
     });
     expect(lockPackages["@habitat-ai/sdk"]).toEqual([
       "@habitat-ai/sdk@workspace:packages/core/sdk",
