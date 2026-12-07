@@ -217,27 +217,41 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
 - `plugins:inspect` (`PLUGIN...`, default `.`, `-h`, `-v`, `--json`, `strict: false`):
   Pure Oclif plugin and `node_modules` dependency inspection; zero SDK startup.
   - `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
-    `--json`, `strict: false`): Preserves usable existing Bun-accepted forms without
-    silent public narrowing: npm `name`/`@scope/name` with `tag`/`range`/`exact pin`,
-    npm alias tags (`alias@npm:other`, `@scope/alias@npm:other`), explicit local paths
-    (`./`, `../`, `.`, absolute paths, `file:`, `file://`, and explicit
-    `name@file:...`/`@scope/name@file:...`; bare package-like names such as `foo`,
-    `@scope/foo`, `owner/repo` regardless of suffix, and `*.git` retain
-    registry/GitHub/`.git` meaning regardless of CWD), Bun-supported remote URL and Git
-    forms (`git+https://`, `git+http://`, `git+ssh://`, `ssh://`, `http://`, `https://`,
-    SCP-like `git@host:owner/repo` with or without `.git`, `github:`, `gitlab:`,
-    `bitbucket:`, `owner/repo`, `*.git`, and `name@<remote-url-or-shorthand>`), and
-    HTTP(S) remote tarballs. Every rejected or unsupported installer form—specifically
-    `git+file://` and `git://` (standalone or in a `@tag`/`@version` suffix), leading-`-`
-    specifiers or leading-`-` tags (diagnosed specifically before slash/Git heuristics),
+    `--json`, `strict: false`): Preserves usable existing Bun-accepted forms backed by
+    real packaged Bun `1.3.14` install and cold-cache replay proofs: npm
+    `name`/`@scope/name` with `tag`/`range`/`exact pin`, npm alias tags
+    (`alias@npm:other`, `@scope/alias@npm:other`), explicit local paths (`./`, `../`, `.`,
+    absolute paths, `file:`, `file://`, and explicit `name@file:...`/`@scope/name@file:...`,
+    including literal filenames containing `#-`; bare package-like names such as `foo`,
+    `@scope/foo`, `owner/repo` regardless of suffix and including `#ref` fragments with
+    `@`, and `*.git` retain registry/GitHub/`.git` meaning regardless of CWD), direct
+    Bun-supported remote URL and Git forms (`git+https://`, `git+http://`, `git+ssh://`,
+    `ssh://`, `http://`, `https://`, SCP-like `git@host:owner/repo` with or without `.git`
+    for single-label and dotted hostnames, `github:owner/repo`, `owner/repo`,
+    canonicalized `gitlab:group/repo` -> `git+https://gitlab.com/group/repo.git`,
+    canonicalized `bitbucket:owner/repo` -> `git+https://bitbucket.org/owner/repo.git`,
+    and `*.git`), HTTP(S) remote tarballs, and Bun-realizable package-name aliases
+    (`name@http(s)://...` tarballs, `name@https://github.com/owner/repo`, and
+    `name@github:owner/repo`). Plain SCP and `ssh://` unchanged reinstalls resolve by
+    exact dependency source matching (never guessing the SSH username before `@` as an
+    alias and never matching a textual prefix across distinct repository paths). Every
+    rejected or unsupported installer form—specifically `git+file://` and `git://`
+    (standalone, in `@tag`/`@version` suffixes, or inside `npm:` alias targets including
+    nested `@version`), package-name aliases of Git transport URLs (`name@git+https://`,
+    `name@git+http://`, `name@git+ssh://`, `name@ssh://`, `name@http(s)://.../*.git`) and
+    of GitLab/Bitbucket shorthands (`name@gitlab:...`, `name@bitbucket:...`), numeric IPv4
+    SCP hosts (`git@127.0.0.1:owner/repo`, guiding to `ssh://`), leading-`-` specifiers,
+    leading-`-` tags (diagnosed specifically before slash/Git heuristics, including inside
+    `npm:` alias targets), leading-`-` Git `#ref` fragments (`#-...` across new inputs,
+    saved sources, and nested alias targets while preserving explicit local filenames),
     home-relative `~/...` paths, non-shorthand multi-segment paths such as
     `dir/sub/x.tgz` (guiding to explicit `./`), unknown URL schemes, malformed specifiers,
     or a real plain package without an `oclif` manifest that Bun installs and Oclif loads
     without throwing while setting `Config.valid === false`—fails with a precise
     `CLIError`, restores prior `dataDir` state, `trustedDependencies`, registrations, and
     `node_modules` unchanged, and never falls back to another package manager. Positional
-    Bun arguments are protected by leading-`-` rejection and `--` terminators (with
-    `bun info` flags placed before `--`).
+    Bun arguments and Git ref fragments are protected by leading-`-` rejection and `--`
+    terminators (with `bun info` flags placed before `--`).
     Emits `plugins:preinstall`; runs exact-runtime Bun install (`bun add --omit=dev` with
     registry/force/log flags; never `--production`, which freezes the lockfile on Bun
     `1.3.14`) in `dataDir`; loads the installed package via
@@ -264,11 +278,13 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     preflight checks all blocking `dataDir/package.json` `dependencies` together before
     snapshotting, alias migration, or Bun launch, preserving `dataDir` and `node_modules`
     byte-identical with zero network attempts—naming all blocking dependencies and
-    schemes (never raw URLs) and advising one working remediation (`habitat plugins
-    uninstall <name>` only for a single `type: "user"` registered blocker, or
-    `bun remove -- <all blocking names>` inside `dataDir` for multiple blockers or any
-    unregistered blocker, noting optional stale-registration cleanup and never advising
-    soft `plugins:reset` without `--reinstall`). `plugins:update` throws that `CLIError`
+    schemes (never raw URLs) and advising an actionable remediation without advising soft
+    `plugins:reset` without `--reinstall` (`habitat plugins uninstall <name>` for a single
+    `type: "user"` registered blocker, one `bun remove -- <all blocking names>` inside
+    `dataDir` for unregistered-only blockers, or an explicit required sequence of one
+    `bun remove -- <all blocking names>` inside `dataDir` followed by exact named
+    `habitat plugins uninstall <name>` commands for every former `type: "user"`
+    registration in a multi-blocker/mixed set). `plugins:update` throws that `CLIError`
     (exiting nonzero), whereas `UPDATE_HOOK` emits a `Warning:` with the same blocking
     dependencies/remediation and returns cleanly (exit 0) so the surrounding command
     continues. When an unsupported active source is registration-only and not in
@@ -313,9 +329,10 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     before unlinking `package.json` (plain `--hard`) or atomically replacing
     `package.json` with a clean seed preserving exact `trustedDependencies` tri-state
     (`--hard --reinstall`), replays user installs with fresh registry metadata (replaying
-    active `url` and preserving any stored inactive `tag` byte-for-byte), and relinks
-    linked plugins with dependency installation disabled (`install: false`) so linked
-    roots remain completely unchanged.
+    active `url` and preserving both raw active `url` and optional raw inactive `tag`
+    byte-for-byte regardless of parse kind, without persisting a parsed `tag` when `tag`
+    was absent), and relinks linked plugins with dependency installation disabled
+    (`install: false`) so linked roots remain completely unchanged.
 
 ### 3. Verified Bun Version and Runtime Floor
 

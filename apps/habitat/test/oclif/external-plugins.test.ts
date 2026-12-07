@@ -11,9 +11,16 @@ import {
   ExternalPluginsManager,
   formatBlockedScriptsWarning,
   hasNonEmptyUrl,
+  matchInstalledPackageNameFromDeps,
   normaliseUpdateTag,
+  preflightBlockingManifestDependencies,
 } from "../../src/external-plugins/manager";
-import { parsePluginInput, unsupportedSpecifierReason } from "../../src/external-plugins/specifier";
+import {
+  invalidGitRefReason,
+  parsePluginInput,
+  unsupportedSavedTagReason,
+  unsupportedSpecifierReason,
+} from "../../src/external-plugins/specifier";
 import {
   applyTrustedDependenciesState,
   buildNormalizedPjson,
@@ -219,11 +226,110 @@ describe("external CLI plugins specifier and argv mapping", () => {
       "@scope/ext@git://example.invalid/org/repo.git",
       "ext@git+file:///tmp/repo",
       "ext@git://example.invalid/org/repo.git",
+      // R-a: nested npm: alias targets (with and without nested @version)
+      "ext@npm:other@git+file:///secret:tok@/tmp/repo",
+      "ext@npm:git+file:///secret:tok@/tmp/repo",
+      "ext@npm:other@git://user:pass@example.invalid/org/repo.git",
+      "ext@npm:git://user:pass@example.invalid/org/repo.git",
+      "@scope/ext@npm:@s/other@git+file:///tmp/repo",
     ]) {
+      const reason = unsupportedSpecifierReason(badSpec);
+      expect(reason, badSpec).toBeDefined();
+      expect(reason, badSpec).not.toContain("secret:tok");
+      expect(reason, badSpec).not.toContain("user:pass");
       await expect(parsePluginInput(badSpec), badSpec).rejects.toThrow(
         "Unsupported plugin specifier"
       );
     }
+
+    // R-a saved tag & manifest preflight coverage for the four nested npm: forms
+    for (const savedNpmTarget of [
+      "npm:other@git+file:///secret:tok@/tmp/repo",
+      "npm:git+file:///secret:tok@/tmp/repo",
+      "npm:other@git://user:pass@example.invalid/org/repo.git",
+      "npm:git://user:pass@example.invalid/org/repo.git",
+    ]) {
+      const tagReason = unsupportedSavedTagReason(savedNpmTarget);
+      expect(tagReason, savedNpmTarget).toContain("Unsupported plugin specifier");
+      expect(tagReason, savedNpmTarget).not.toContain("secret:tok");
+      expect(tagReason, savedNpmTarget).not.toContain("user:pass");
+      const manifestBlocker = preflightBlockingManifestDependencies({
+        bin: "habitat",
+        dataDir: "/tmp/data",
+        pjsonPath: "/tmp/data/package.json",
+        dependencies: { "@fixture/nested-alias": savedNpmTarget },
+        userPlugins: [],
+      });
+      expect(manifestBlocker?.message, savedNpmTarget).toContain("@fixture/nested-alias");
+      expect(manifestBlocker?.message, savedNpmTarget).not.toContain("secret:tok");
+      expect(manifestBlocker?.message, savedNpmTarget).not.toContain("user:pass");
+    }
+
+    // R-d/e: explicitly rejected package-name aliases of Git transports & GitLab/Bitbucket
+    for (const badGitAlias of [
+      "my-ext@git+https://example.invalid/org/ext.git",
+      "my-ext@git+http://127.0.0.1:9999/org/ext.git",
+      "my-ext@git+ssh://git@example.invalid/org/ext.git",
+      "my-ext@ssh://git@example.invalid/org/ext.git",
+      "my-ext@https://example.invalid/org/ext.git",
+    ]) {
+      await expect(parsePluginInput(badGitAlias), badGitAlias).rejects.toThrow(
+        "package-name aliases of Git transport URLs are not supported"
+      );
+    }
+    for (const badHostAlias of ["my-ext@gitlab:org/sub/ext#main", "my-ext@bitbucket:org/ext#v2"]) {
+      await expect(parsePluginInput(badHostAlias), badHostAlias).rejects.toThrow(
+        "package-name aliases of GitLab or Bitbucket shorthands are not supported"
+      );
+    }
+    expect(unsupportedSavedTagReason("git+https://example.invalid/org/ext.git")).toContain(
+      "package-name aliases of Git transport URLs"
+    );
+    expect(unsupportedSavedTagReason("gitlab:org/sub/ext#main")).toContain(
+      "package-name aliases of GitLab or Bitbucket shorthands"
+    );
+    expect(unsupportedSavedTagReason("bitbucket:org/ext#v2")).toContain(
+      "package-name aliases of GitLab or Bitbucket shorthands"
+    );
+
+    // R-g: reject ambiguous numeric IPv4 SCP hosts with explicit ssh:// remediation
+    for (const numericScp of ["git@127.0.0.1:team/repo", "git@127.0.0.1:team/repo.git"]) {
+      await expect(parsePluginInput(numericScp), numericScp).rejects.toThrow(
+        "numeric IPv4 hosts are ambiguous"
+      );
+      await expect(parsePluginInput(numericScp), numericScp).rejects.toThrow("ssh://");
+    }
+
+    // R-j: reject leading-dash Git ref fragments across new, saved tag, nested alias, and manifest
+    for (const badRefSpec of [
+      "git+https://example.invalid/org/ext.git#--benign-option-ref",
+      "github:org/ext#-v1",
+      "org/ext#-v1",
+      "gitlab:org/ext#--benign-ref",
+      "bitbucket:org/ext#-v1",
+      "git@fixture:team/ext#-x",
+      "ssh://git@fixture.invalid/team/ext#-x",
+      "ext@npm:other#--benign-ref",
+    ]) {
+      expect(invalidGitRefReason(badRefSpec), badRefSpec).toContain('must not start with "-"');
+      await expect(parsePluginInput(badRefSpec), badRefSpec).rejects.toThrow(
+        'Invalid plugin ref: Git ref fragments must not start with "-".'
+      );
+    }
+    expect(unsupportedSavedTagReason("npm:other#--benign-ref")).toContain(
+      'Invalid plugin ref: Git ref fragments must not start with "-".'
+    );
+    expect(
+      preflightBlockingManifestDependencies({
+        bin: "habitat",
+        dataDir: "/tmp/data",
+        pjsonPath: "/tmp/data/package.json",
+        dependencies: {
+          "@fixture/bad-ref": "git+https://example.invalid/org/ext.git#--benign-option-ref",
+        },
+        userPlugins: [],
+      })?.message
+    ).toContain("leading-dash Git ref");
 
     for (const dashSpec of [
       "--force",
@@ -232,6 +338,8 @@ describe("external CLI plugins specifier and argv mapping", () => {
       "@scope/ext@--flag",
       "ext@--registry=http://evil",
       "@scope/ext@--registry=http://evil",
+      "ext@npm:--flag",
+      "ext@npm:other@--flag",
     ]) {
       await expect(parsePluginInput(dashSpec), dashSpec).rejects.toThrow('must not start with "-"');
     }
@@ -304,6 +412,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
         "my-ext@file:./local.tgz",
         {
           type: "repo",
+          aliasName: "my-ext",
           url: `my-ext@${localArchiveUrl}`,
           bunSpecifier: `my-ext@file:${localArchive}`,
         },
@@ -312,6 +421,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
         "@scope/ext@file:./local.tgz",
         {
           type: "repo",
+          aliasName: "@scope/ext",
           url: `@scope/ext@${localArchiveUrl}`,
           bunSpecifier: `@scope/ext@file:${localArchive}`,
         },
@@ -320,6 +430,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
         `my-ext@${localArchiveUrl}`,
         {
           type: "repo",
+          aliasName: "my-ext",
           url: `my-ext@${localArchiveUrl}`,
           bunSpecifier: `my-ext@file:${localArchive}`,
         },
@@ -333,51 +444,62 @@ describe("external CLI plugins specifier and argv mapping", () => {
         },
       ],
       [
+        "owner/repo#feature@-foo",
+        {
+          type: "repo",
+          url: "https://github.com/owner/repo#feature@-foo",
+          bunSpecifier: "https://github.com/owner/repo#feature@-foo",
+        },
+      ],
+      [
+        "owner/repo#feature@",
+        {
+          type: "repo",
+          url: "https://github.com/owner/repo#feature@",
+          bunSpecifier: "https://github.com/owner/repo#feature@",
+        },
+      ],
+      [
         "my-ext@https://example.invalid/ext-1.0.0.tgz",
         {
           type: "repo",
+          aliasName: "my-ext",
           url: "my-ext@https://example.invalid/ext-1.0.0.tgz",
           bunSpecifier: "my-ext@https://example.invalid/ext-1.0.0.tgz",
         },
       ],
       [
-        "my-ext@git+https://example.invalid/org/ext.git",
+        "my-ext@https://github.com/org/ext",
         {
           type: "repo",
-          url: "my-ext@git+https://example.invalid/org/ext.git",
-          bunSpecifier: "my-ext@git+https://example.invalid/org/ext.git",
+          aliasName: "my-ext",
+          url: "my-ext@https://github.com/org/ext",
+          bunSpecifier: "my-ext@https://github.com/org/ext",
         },
       ],
       [
         "my-ext@github:org/ext#v1",
         {
           type: "repo",
+          aliasName: "my-ext",
           url: "my-ext@github:org/ext#v1",
           bunSpecifier: "my-ext@github:org/ext#v1",
-        },
-      ],
-      [
-        "my-ext@gitlab:org/sub/ext#main",
-        {
-          type: "repo",
-          url: "my-ext@gitlab:org/sub/ext#main",
-          bunSpecifier: "my-ext@gitlab:org/sub/ext#main",
         },
       ],
       [
         "gitlab:org/sub/ext#main",
         {
           type: "repo",
-          url: "gitlab:org/sub/ext#main",
-          bunSpecifier: "gitlab:org/sub/ext#main",
+          url: "git+https://gitlab.com/org/sub/ext.git#main",
+          bunSpecifier: "git+https://gitlab.com/org/sub/ext.git#main",
         },
       ],
       [
         "bitbucket:org/ext#v2",
         {
           type: "repo",
-          url: "bitbucket:org/ext#v2",
-          bunSpecifier: "bitbucket:org/ext#v2",
+          url: "git+https://bitbucket.org/org/ext.git#v2",
+          bunSpecifier: "git+https://bitbucket.org/org/ext.git#v2",
         },
       ],
       [
@@ -386,6 +508,22 @@ describe("external CLI plugins specifier and argv mapping", () => {
           type: "repo",
           url: "ssh://git@example.invalid/org/ext.git",
           bunSpecifier: "ssh://git@example.invalid/org/ext.git",
+        },
+      ],
+      [
+        "git@fixture:team/example-extension",
+        {
+          type: "repo",
+          url: "git@fixture:team/example-extension",
+          bunSpecifier: "git@fixture:team/example-extension",
+        },
+      ],
+      [
+        "git@fixture:team/example-extension.git",
+        {
+          type: "repo",
+          url: "git@fixture:team/example-extension.git",
+          bunSpecifier: "git@fixture:team/example-extension.git",
         },
       ],
       [
@@ -407,6 +545,94 @@ describe("external CLI plugins specifier and argv mapping", () => {
     ] as const) {
       await expect(parsePluginInput(input, { baseDir: dir }), input).resolves.toEqual(expected);
     }
+
+    // No-network resolver regression: plain SCP user@host must match by exact URL, never alias
+    // on the SSH username `git`, while verified `pkg@source` aliases match via `aliasName`.
+    const scpSpec = await parsePluginInput("git@example.com:team/example-extension.git");
+    expect(scpSpec.type).toBe("repo");
+    if (scpSpec.type === "repo") {
+      expect(scpSpec.aliasName).toBeUndefined();
+      const unchangedScpDeps = {
+        git: "1.0.1",
+        "example-extension": "git@example.com:team/example-extension.git",
+      };
+      expect(matchInstalledPackageNameFromDeps(scpSpec, unchangedScpDeps, unchangedScpDeps)).toBe(
+        "example-extension"
+      );
+    }
+    const shortScpSpec = await parsePluginInput("git@fixture:team/example-extension");
+    expect(shortScpSpec.type).toBe("repo");
+    if (shortScpSpec.type === "repo") {
+      expect(shortScpSpec.aliasName).toBeUndefined();
+      const unchangedShortScpDeps = {
+        git: "1.0.1",
+        "other-ext": "git@fixture:team/example-extension-extra",
+        "hab17-scp-git-fixture": "git@fixture:team/example-extension",
+      };
+      expect(
+        matchInstalledPackageNameFromDeps(
+          shortScpSpec,
+          unchangedShortScpDeps,
+          unchangedShortScpDeps
+        )
+      ).toBe("hab17-scp-git-fixture");
+      // Textual prefix must never match a different SCP repo path
+      const prefixOnlyScpDeps = {
+        git: "1.0.1",
+        "other-ext": "git@fixture:team/example-extension-extra",
+      };
+      expect(
+        matchInstalledPackageNameFromDeps(shortScpSpec, prefixOnlyScpDeps, prefixOnlyScpDeps)
+      ).toBeUndefined();
+    }
+    const sshSpec = await parsePluginInput("ssh://git@fixture.invalid/team/example-extension");
+    expect(sshSpec.type).toBe("repo");
+    if (sshSpec.type === "repo") {
+      expect(sshSpec.aliasName).toBeUndefined();
+      const unchangedSshDeps = {
+        "other-ext": "ssh://git@fixture.invalid/team/example-extension-extra",
+        "example-extension": "ssh://git@fixture.invalid/team/example-extension",
+      };
+      expect(matchInstalledPackageNameFromDeps(sshSpec, unchangedSshDeps, unchangedSshDeps)).toBe(
+        "example-extension"
+      );
+      const prefixOnlySshDeps = {
+        "other-ext": "ssh://git@fixture.invalid/team/example-extension-extra",
+      };
+      expect(
+        matchInstalledPackageNameFromDeps(sshSpec, prefixOnlySshDeps, prefixOnlySshDeps)
+      ).toBeUndefined();
+    }
+    const namedAliasSpec = await parsePluginInput("my-ext@https://example.invalid/ext-1.0.0.tgz");
+    expect(namedAliasSpec.type).toBe("repo");
+    if (namedAliasSpec.type === "repo") {
+      expect(namedAliasSpec.aliasName).toBe("my-ext");
+      const unchangedAliasDeps = {
+        "my-ext": "https://example.invalid/ext-1.0.0.tgz",
+        other: "1.0.0",
+      };
+      expect(
+        matchInstalledPackageNameFromDeps(namedAliasSpec, unchangedAliasDeps, unchangedAliasDeps)
+      ).toBe("my-ext");
+    }
+
+    // Literal local filenames containing `#-` must remain valid explicit local paths/aliases
+    const hashLocal = path.join(dir, "fixture#-suffix.tgz");
+    const hashLocalUrl = pathToFileURL(hashLocal).href;
+    await expect(parsePluginInput("./fixture#-suffix.tgz", { baseDir: dir })).resolves.toEqual({
+      type: "file",
+      url: hashLocalUrl,
+      localPath: hashLocal,
+      bunSpecifier: `file:${hashLocal}`,
+    });
+    await expect(
+      parsePluginInput("my-ext@file:./fixture#-suffix.tgz", { baseDir: dir })
+    ).resolves.toEqual({
+      type: "repo",
+      aliasName: "my-ext",
+      url: `my-ext@${hashLocalUrl}`,
+      bunSpecifier: `my-ext@file:${hashLocal}`,
+    });
 
     // Raw nonempty url is active (whitespace-only stays active so parse rejects it instead of falling through to tag)
     expect(hasNonEmptyUrl({ name: "a", type: "user", url: "   ", tag: "latest" })).toBe(true);

@@ -613,7 +613,10 @@ export class PluginsResetCommand extends Command {
                 const reinstalled = await manager.install(spec, {
                   force: true,
                   lockHeld: true,
-                  ...(plugin.tag !== undefined ? { preserveTag: plugin.tag } : {}),
+                  savedUrlRegistration: {
+                    url: plugin.url,
+                    ...(plugin.tag !== undefined ? { tag: plugin.tag } : {}),
+                  },
                 });
                 this.log(
                   `Reinstalled ${plugin.name} (${plugin.url.trim()}) -> ${reinstalled.version}`

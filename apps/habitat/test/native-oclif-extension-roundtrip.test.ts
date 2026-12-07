@@ -1317,12 +1317,91 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       afterReinstallUrlFirst.oclif.plugins.find((e) => e.name === "@fixture/url-replay-ext")?.tag
     ).toBe(inactiveRawTag);
 
+    //        (b) Legacy npm-alias URL (`alias@npm:@fixture/host-ext`) reset preservation + fresh
+    //            control: fresh `plugins install` registers tag-only (no `url`), while URL-driven
+    //            `reset --hard --reinstall` preserves exact raw active `url` AND optional raw
+    //            inactive `tag` (and omits `tag` when absent instead of persisting the parsed tag).
+    const aliasHostPkg = await buildPackedFixture({
+      name: "@fixture/alias-host-ext",
+      version: "1.0.0",
+      commandName: "alias-host-cmd",
+      output: "alias host 1.0.0",
+    });
+    registerPackageVersion("@fixture/alias-host-ext", aliasHostPkg, { moveLatest: true });
+    const aliasDir = await freshDataDir("alias-url-reinstall");
+    expect(
+      await runHabitat(["plugins", "install", "my-alias@npm:@fixture/alias-host-ext", "--silent"], {
+        dataDir: aliasDir,
+        registry: extRegistryOrigin,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    expect(await runHabitat(["alias-host-cmd"], { dataDir: aliasDir })).toMatchObject({
+      exitCode: 0,
+      stdout: "alias host 1.0.0\n",
+    });
+    const freshAliasPjson = JSON.parse(
+      await readFile(path.join(aliasDir, "package.json"), "utf8")
+    ) as { oclif: { plugins: { name: string; type: string; url?: string; tag?: string }[] } };
+    const freshAliasEntry = freshAliasPjson.oclif.plugins.find((e) => e.name === "my-alias");
+    expect(freshAliasEntry).toEqual({
+      name: "my-alias",
+      tag: "npm:@fixture/alias-host-ext",
+      type: "user",
+    });
+    expect(Object.hasOwn(freshAliasEntry ?? {}, "url")).toBe(false);
+
+    // Seed saved URL-backed npm-alias records (one with raw inactive tag, one with no tag)
+    const inactiveAliasTag = "git+file:///inactive-alias-tag";
+    freshAliasPjson.oclif.plugins = [
+      {
+        name: "my-alias",
+        type: "user",
+        url: "my-alias@npm:@fixture/alias-host-ext",
+        tag: inactiveAliasTag,
+      },
+      {
+        name: "my-alias-notag",
+        type: "user",
+        url: "my-alias-notag@npm:@fixture/alias-host-ext",
+      },
+    ];
+    await writeFile(
+      path.join(aliasDir, "package.json"),
+      `${JSON.stringify(freshAliasPjson, null, 2)}\n`
+    );
+    const aliasHardReinstall = await runHabitat(["plugins", "reset", "--hard", "--reinstall"], {
+      dataDir: aliasDir,
+      registry: extRegistryOrigin,
+    });
+    expect(aliasHardReinstall, aliasHardReinstall.stderr).toMatchObject({ exitCode: 0 });
+    expect(await runHabitat(["alias-host-cmd"], { dataDir: aliasDir })).toMatchObject({
+      exitCode: 0,
+      stdout: "alias host 1.0.0\n",
+    });
+    const afterAliasReinstall = JSON.parse(
+      await readFile(path.join(aliasDir, "package.json"), "utf8")
+    ) as { oclif: { plugins: { name: string; type: string; url?: string; tag?: string }[] } };
+    expect(afterAliasReinstall.oclif.plugins.find((e) => e.name === "my-alias")).toEqual({
+      name: "my-alias",
+      type: "user",
+      url: "my-alias@npm:@fixture/alias-host-ext",
+      tag: inactiveAliasTag,
+    });
+    const noTagEntry = afterAliasReinstall.oclif.plugins.find((e) => e.name === "my-alias-notag");
+    expect(noTagEntry).toEqual({
+      name: "my-alias-notag",
+      type: "user",
+      url: "my-alias-notag@npm:@fixture/alias-host-ext",
+    });
+    expect(Object.hasOwn(noTagEntry ?? {}, "tag")).toBe(false);
+
     //    8d. Shared manifest-blocker preflight & remediation (C):
     //        (i) TWO actual installed blockers (git+file:// and git://) -> update, hook, soft
     //            reset --reinstall, and hard reset --reinstall ALL name BOTH blockers and advise
-    //            ONE `bun remove -- <a b>` in dataDir (no advice to soft reset without --reinstall);
-    //            executing that advertised command + clearing stale registrations allows eligible
-    //            1.0.0 -> 1.1.0 advancement!
+    //            the required sequence: ONE `bun remove -- <a b>` in dataDir followed by exact
+    //            `habitat plugins uninstall <a>` and `habitat plugins uninstall <b>` (no advice to
+    //            soft reset without --reinstall); executing that advertised sequence allows
+    //            eligible 1.0.0 -> 1.1.0 advancement!
     const multiBlockerDir = await freshDataDir("r2-two-blockers");
     const blockerAPkg = await buildPackedFixture({
       name: "@fixture/legacy-blocker-a",
@@ -1395,6 +1474,12 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       expect(text, cmdArgs.join(" ")).toContain("@fixture/legacy-blocker-a");
       expect(text, cmdArgs.join(" ")).toContain("@fixture/legacy-blocker-b");
       expect(text, cmdArgs.join(" ")).toContain(expectedBunRemove);
+      expect(text, cmdArgs.join(" ")).toContain(
+        '"habitat plugins uninstall @fixture/legacy-blocker-a"'
+      );
+      expect(text, cmdArgs.join(" ")).toContain(
+        '"habitat plugins uninstall @fixture/legacy-blocker-b"'
+      );
       expect(text, cmdArgs.join(" ")).not.toContain('run "plugins:reset" without "--reinstall"');
       expect(await digestDirectory(multiBlockerDir), cmdArgs.join(" ")).toBe(multiBeforeDigest);
     }
@@ -1426,11 +1511,13 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
     expect(multiHookText).toContain("@fixture/legacy-blocker-a");
     expect(multiHookText).toContain("@fixture/legacy-blocker-b");
     expect(multiHookText).toContain(expectedBunRemove);
+    expect(multiHookText).toContain('"habitat plugins uninstall @fixture/legacy-blocker-a"');
+    expect(multiHookText).toContain('"habitat plugins uninstall @fixture/legacy-blocker-b"');
     expect(await digestDirectory(multiBlockerDir)).toBe(multiBeforeDigest);
 
-    // Execute the exact single advertised `bun remove -- ...` command and IMMEDIATELY run
-    // `plugins update` BEFORE optional cleanup of the stale registrations, proving the single
-    // command alone unblocks eligible advancement (1.0.0 -> 1.1.0) while stale registrations warn.
+    // Execute the exact advertised sequence (combined `bun remove -- ...` then exact named
+    // `habitat plugins uninstall` for each former user registration), then verify `plugins update`
+    // advances @fixture/r2-blocked-eligible 1.0.0 -> 1.1.0 cleanly.
     expect(
       (
         await run(
@@ -1440,20 +1527,6 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
         )
       ).exitCode
     ).toBe(0);
-    const unblockedMultiUpdate = await runHabitat(["plugins", "update"], {
-      dataDir: multiBlockerDir,
-      registry: extRegistryOrigin,
-    });
-    expect(unblockedMultiUpdate, unblockedMultiUpdate.stderr).toMatchObject({ exitCode: 0 });
-    const unblockedMultiWarn = unwrapOclifWarn(unblockedMultiUpdate.stderr);
-    expect(unblockedMultiWarn).toContain("Skipping update for @fixture/legacy-blocker-a");
-    expect(unblockedMultiWarn).toContain("Skipping update for @fixture/legacy-blocker-b");
-    expect(await runHabitat(["r2-blocked-cmd"], { dataDir: multiBlockerDir })).toMatchObject({
-      exitCode: 0,
-      stdout: "r2 blocked 1.1.0\n",
-    });
-
-    // Optional follow-up cleanup of the stale registrations also succeeds cleanly.
     expect(
       await runHabitat(["plugins", "uninstall", "@fixture/legacy-blocker-a"], {
         dataDir: multiBlockerDir,
@@ -1464,6 +1537,16 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
         dataDir: multiBlockerDir,
       })
     ).toMatchObject({ exitCode: 0 });
+    expect(
+      await runHabitat(["plugins", "update"], {
+        dataDir: multiBlockerDir,
+        registry: extRegistryOrigin,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    expect(await runHabitat(["r2-blocked-cmd"], { dataDir: multiBlockerDir })).toMatchObject({
+      exitCode: 0,
+      stdout: "r2 blocked 1.1.0\n",
+    });
 
     //        (ii) Single UNREGISTERED manifest dependency (no oclif.plugins entry):
     //             update and UPDATE_HOOK advise `bun remove -- <unregistered>` (NOT `plugins uninstall`);
@@ -1545,6 +1628,99 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       exitCode: 0,
       stdout: "r2 blocked 1.1.0\n",
     });
+
+    //        (iii) Mixed registered (`type: "user"` with active `tag: "latest"` whose manifest
+    //              dependency is `git+file://`) + unregistered (`git://`) blocker set:
+    //              leaving the `tag: "latest"` registration behind after `bun remove` would cause
+    //              `plugins update` to try reinstalling it; the advertised sequence MUST include
+    //              combined `bun remove -- ...` followed by exact `habitat plugins uninstall` for
+    //              the registered blocker (and NOT the unregistered blocker), and running that
+    //              exact sequence advances eligible 1.0.0 -> 1.1.0 cleanly.
+    const mixedBlockerDir = await freshDataDir("r2-mixed-registered-unregistered");
+    registryVersions.delete("@fixture/r2-blocked-eligible");
+    registerPackageVersion("@fixture/r2-blocked-eligible", r2Blocked100, { moveLatest: true });
+    expect(
+      await runHabitat(["plugins", "install", "@fixture/r2-blocked-eligible", "--silent"], {
+        dataDir: mixedBlockerDir,
+        registry: extRegistryOrigin,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    expect(
+      await runHabitat(["plugins", "install", blockerAPath, "--silent"], {
+        dataDir: mixedBlockerDir,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    const mixedPjson = JSON.parse(
+      await readFile(path.join(mixedBlockerDir, "package.json"), "utf8")
+    ) as {
+      dependencies: Record<string, string>;
+      oclif: { plugins: { name: string; type: string; url?: string; tag?: string }[] };
+    };
+    mixedPjson.dependencies["@fixture/legacy-blocker-a"] = `git+file://${gitBareDir}`;
+    mixedPjson.dependencies["@fixture/mixed-unregistered"] = "git://127.0.0.1:9999/mixed.git";
+    for (const entry of mixedPjson.oclif.plugins) {
+      if (entry.name === "@fixture/legacy-blocker-a") {
+        delete entry.url;
+        entry.tag = "latest";
+      }
+    }
+    await writeFile(
+      path.join(mixedBlockerDir, "package.json"),
+      `${JSON.stringify(mixedPjson, null, 2)}\n`
+    );
+    registerPackageVersion("@fixture/r2-blocked-eligible", r2Blocked110, { moveLatest: true });
+    const mixedBeforeDigest = await digestDirectory(mixedBlockerDir);
+
+    const mixedUpdate = await runHabitat(["plugins", "update"], {
+      dataDir: mixedBlockerDir,
+      registry: extRegistryOrigin,
+    });
+    expect(mixedUpdate.exitCode).not.toBe(0);
+    const mixedUpdateText = unwrapOclifWarn(mixedUpdate.stderr);
+    expect(mixedUpdateText).toContain(
+      "bun remove -- @fixture/legacy-blocker-a @fixture/mixed-unregistered"
+    );
+    expect(mixedUpdateText).toContain('"habitat plugins uninstall @fixture/legacy-blocker-a"');
+    expect(mixedUpdateText).not.toContain("plugins uninstall @fixture/mixed-unregistered");
+    expect(await digestDirectory(mixedBlockerDir)).toBe(mixedBeforeDigest);
+
+    // Run exact advertised sequence: combined bun remove, then exact named habitat uninstall
+    expect(
+      (
+        await run(
+          bunExecutable,
+          ["remove", "--", "@fixture/legacy-blocker-a", "@fixture/mixed-unregistered"],
+          { cwd: mixedBlockerDir }
+        )
+      ).exitCode
+    ).toBe(0);
+    expect(
+      await runHabitat(["plugins", "uninstall", "@fixture/legacy-blocker-a"], {
+        dataDir: mixedBlockerDir,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    expect(
+      await runHabitat(["plugins", "update"], {
+        dataDir: mixedBlockerDir,
+        registry: extRegistryOrigin,
+      })
+    ).toMatchObject({ exitCode: 0 });
+    expect(await runHabitat(["r2-blocked-cmd"], { dataDir: mixedBlockerDir })).toMatchObject({
+      exitCode: 0,
+      stdout: "r2 blocked 1.1.0\n",
+    });
+    const afterMixedPjson = JSON.parse(
+      await readFile(path.join(mixedBlockerDir, "package.json"), "utf8")
+    ) as {
+      dependencies?: Record<string, string>;
+      oclif: { plugins: { name: string }[] };
+    };
+    expect(Object.hasOwn(afterMixedPjson.dependencies ?? {}, "@fixture/legacy-blocker-a")).toBe(
+      false
+    );
+    expect(
+      afterMixedPjson.oclif.plugins.some((entry) => entry.name === "@fixture/legacy-blocker-a")
+    ).toBe(false);
   }, 240_000);
 
   it("enforces separate plugins:link lockfile oracles (bun.lock, bun.lockb, foreign/missing, --no-install) and leaves linked roots untouched on reset --hard --reinstall", async () => {
@@ -2289,6 +2465,467 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
     });
   }, 180_000);
 
+  it("qualifies packaged Git/SSH/SCP/GitLab/Bitbucket/GitHub/alias transports with cold-cache replay and rejects R-a/R-d/R-e/R-g/R-j forms cleanly", async () => {
+    const transportRoot = path.join(acceptanceRoot, "transport-matrix");
+    await mkdir(transportRoot, { recursive: true });
+
+    // 1. Build a real Oclif extension Git bare repository served via local file:// rewrite or
+    //    synthetic GIT_SSH_COMMAND (zero external network).
+    const gitSrc = path.join(transportRoot, "git-src");
+    const gitBare = path.join(transportRoot, "example-extension.git");
+    await writeExtensionSource(gitSrc, {
+      name: "hab17-transport-ext",
+      version: "1.0.0",
+      commandName: "transport-git-cmd",
+      output: "transport git 1.0.0",
+    });
+    expect((await run("git", ["init", "-q"], { cwd: gitSrc, env: cleanGitEnv() })).exitCode).toBe(
+      0
+    );
+    expect((await run("git", ["add", "."], { cwd: gitSrc, env: cleanGitEnv() })).exitCode).toBe(0);
+    expect(
+      (await run("git", ["commit", "-q", "-m", "init"], { cwd: gitSrc, env: cleanGitEnv() }))
+        .exitCode
+    ).toBe(0);
+    expect(
+      (
+        await run("git", ["clone", "--bare", "-q", gitSrc, gitBare], {
+          cwd: transportRoot,
+          env: cleanGitEnv(),
+        })
+      ).exitCode
+    ).toBe(0);
+
+    const fakeSsh = path.join(transportRoot, "fake-ssh.sh");
+    await writeFile(fakeSsh, `#!/bin/sh\nexec git upload-pack ${JSON.stringify(gitBare)}\n`, {
+      mode: 0o755,
+    });
+
+    // 2. Build a real GitHub-style `<owner>-<repo>-deadbeef/` archive served via loopback GITHUB_API_URL
+    const ghArchiveDir = path.join(transportRoot, "fixture-org-fixture-repo-deadbeef");
+    const ghTarball = path.join(transportRoot, "gh-archive.tar.gz");
+    await writeExtensionSource(ghArchiveDir, {
+      name: "hab17-github-ext",
+      version: "1.0.0",
+      commandName: "transport-gh-cmd",
+      output: "transport github 1.0.0",
+    });
+    expect(
+      (
+        await run("/usr/bin/tar", ["-czf", ghTarball, "fixture-org-fixture-repo-deadbeef"], {
+          cwd: transportRoot,
+        })
+      ).exitCode
+    ).toBe(0);
+    const ghTarballBytes = await readFile(ghTarball);
+    const ghRequests: string[] = [];
+    const ghServer = createServer((req, res) => {
+      const reqPath = (req.url ?? "/").split("?", 1)[0] ?? "/";
+      ghRequests.push(reqPath);
+      res.writeHead(200, {
+        "content-type": "application/gzip",
+        "content-disposition": "attachment; filename=fixture-org-fixture-repo-deadbeef.tar.gz",
+        "content-length": String(ghTarballBytes.length),
+      });
+      res.end(ghTarballBytes);
+    });
+    await new Promise<void>((resolve) => ghServer.listen(0, "127.0.0.1", resolve));
+    const ghAddress = ghServer.address();
+    const ghPort = typeof ghAddress === "object" && ghAddress ? ghAddress.port : 0;
+    const ghOrigin = `http://127.0.0.1:${ghPort}`;
+
+    // Also pack a file/HTTP tarball fixture for qualified alias checks
+    const aliasTarPkg = await buildPackedFixture({
+      name: "@fixture/alias-tar-ext",
+      version: "1.0.0",
+      commandName: "alias-tar-cmd",
+      output: "alias tar 1.0.0",
+    });
+    const aliasTarPath = path.join(acceptanceRoot, "packages", aliasTarPkg.filename);
+    registerPackageVersion("@fixture/alias-tar-ext", aliasTarPkg, { moveLatest: true });
+    const aliasTarHttpUrl = `${extRegistryOrigin}/@fixture/alias-tar-ext/-/${aliasTarPkg.filename}`;
+
+    const offlineProxyEnv: NodeJS.ProcessEnv = {
+      HTTP_PROXY: "http://127.0.0.1:9",
+      HTTPS_PROXY: "http://127.0.0.1:9",
+      NO_PROXY: "127.0.0.1",
+      GIT_ALLOW_PROTOCOL: "file",
+    };
+
+    try {
+      // 3. Parameterized real packaged install + invoke + cold-cache `plugins update` (with
+      //    existing bun.lock present) across every proven transport/shorthand/alias class, plus
+      //    unchanged `--force` SCP/SSH identity controls and representative `reset --hard --reinstall`.
+      const cases: readonly {
+        readonly id: string;
+        readonly spec: string;
+        readonly expectedName: string;
+        readonly command: string;
+        readonly expectedOut: string;
+        readonly env: NodeJS.ProcessEnv;
+        readonly checkUnchangedScpIdentity?: boolean;
+        readonly checkResetReplay?: boolean;
+        readonly checkGitHubFetch?: boolean;
+      }[] = [
+        {
+          id: "git-https",
+          spec: "git+https://fixture.invalid/team/example-extension.git",
+          expectedName: "hab17-transport-ext",
+          command: "transport-git-cmd",
+          expectedOut: "transport git 1.0.0\n",
+          env: {
+            ...offlineProxyEnv,
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: `url.file://${gitBare}.insteadOf`,
+            GIT_CONFIG_VALUE_0: "https://fixture.invalid/team/example-extension.git",
+          },
+        },
+        {
+          id: "gitlab-shorthand",
+          spec: "gitlab:team/example-extension",
+          expectedName: "hab17-transport-ext",
+          command: "transport-git-cmd",
+          expectedOut: "transport git 1.0.0\n",
+          env: {
+            ...offlineProxyEnv,
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: `url.file://${gitBare}.insteadOf`,
+            GIT_CONFIG_VALUE_0: "https://gitlab.com/team/example-extension.git",
+          },
+          checkResetReplay: true,
+        },
+        {
+          id: "bitbucket-shorthand",
+          spec: "bitbucket:team/example-extension",
+          expectedName: "hab17-transport-ext",
+          command: "transport-git-cmd",
+          expectedOut: "transport git 1.0.0\n",
+          env: {
+            ...offlineProxyEnv,
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: `url.file://${gitBare}.insteadOf`,
+            GIT_CONFIG_VALUE_0: "https://bitbucket.org/team/example-extension.git",
+          },
+        },
+        {
+          id: "git-ssh",
+          spec: "git+ssh://git@fixture.invalid/team/example-extension.git",
+          expectedName: "hab17-transport-ext",
+          command: "transport-git-cmd",
+          expectedOut: "transport git 1.0.0\n",
+          env: { ...offlineProxyEnv, GIT_ALLOW_PROTOCOL: "file:ssh", GIT_SSH_COMMAND: fakeSsh },
+        },
+        {
+          id: "ssh-url",
+          spec: "ssh://git@fixture.invalid/team/example-extension.git",
+          expectedName: "hab17-transport-ext",
+          command: "transport-git-cmd",
+          expectedOut: "transport git 1.0.0\n",
+          env: { ...offlineProxyEnv, GIT_ALLOW_PROTOCOL: "file:ssh", GIT_SSH_COMMAND: fakeSsh },
+          checkUnchangedScpIdentity: true,
+        },
+        {
+          id: "scp-single-label",
+          spec: "git@fixture:team/example-extension",
+          expectedName: "hab17-transport-ext",
+          command: "transport-git-cmd",
+          expectedOut: "transport git 1.0.0\n",
+          env: { ...offlineProxyEnv, GIT_ALLOW_PROTOCOL: "file:ssh", GIT_SSH_COMMAND: fakeSsh },
+          checkUnchangedScpIdentity: true,
+          checkResetReplay: true,
+        },
+        {
+          id: "scp-dotted",
+          spec: "git@fixture.invalid:team/example-extension.git",
+          expectedName: "hab17-transport-ext",
+          command: "transport-git-cmd",
+          expectedOut: "transport git 1.0.0\n",
+          env: { ...offlineProxyEnv, GIT_ALLOW_PROTOCOL: "file:ssh", GIT_SSH_COMMAND: fakeSsh },
+          checkUnchangedScpIdentity: true,
+        },
+        {
+          id: "github-https",
+          spec: "https://github.com/fixture-org/fixture-repo",
+          expectedName: "hab17-github-ext",
+          command: "transport-gh-cmd",
+          expectedOut: "transport github 1.0.0\n",
+          env: { ...offlineProxyEnv, GITHUB_API_URL: ghOrigin },
+          checkGitHubFetch: true,
+        },
+        {
+          id: "github-shorthand",
+          spec: "github:fixture-org/fixture-repo",
+          expectedName: "hab17-github-ext",
+          command: "transport-gh-cmd",
+          expectedOut: "transport github 1.0.0\n",
+          env: { ...offlineProxyEnv, GITHUB_API_URL: ghOrigin },
+          checkGitHubFetch: true,
+        },
+        {
+          id: "github-owner-repo",
+          spec: "fixture-org/fixture-repo",
+          expectedName: "hab17-github-ext",
+          command: "transport-gh-cmd",
+          expectedOut: "transport github 1.0.0\n",
+          env: { ...offlineProxyEnv, GITHUB_API_URL: ghOrigin },
+          checkGitHubFetch: true,
+        },
+        {
+          id: "github-alias-shorthand",
+          spec: "hab17-gh-alias@github:fixture-org/fixture-repo",
+          expectedName: "hab17-gh-alias",
+          command: "transport-gh-cmd",
+          expectedOut: "transport github 1.0.0\n",
+          env: { ...offlineProxyEnv, GITHUB_API_URL: ghOrigin },
+          checkGitHubFetch: true,
+          checkResetReplay: true,
+        },
+        {
+          id: "github-alias-https",
+          spec: "hab17-gh-url-alias@https://github.com/fixture-org/fixture-repo",
+          expectedName: "hab17-gh-url-alias",
+          command: "transport-gh-cmd",
+          expectedOut: "transport github 1.0.0\n",
+          env: { ...offlineProxyEnv, GITHUB_API_URL: ghOrigin },
+          checkGitHubFetch: true,
+        },
+        {
+          id: "http-tarball-alias",
+          spec: `my-http-alias@${aliasTarHttpUrl}`,
+          expectedName: "my-http-alias",
+          command: "alias-tar-cmd",
+          expectedOut: "alias tar 1.0.0\n",
+          env: { ...offlineProxyEnv },
+          checkResetReplay: true,
+        },
+        {
+          id: "file-tarball-alias",
+          spec: `my-file-alias@file:${aliasTarPath}`,
+          expectedName: "my-file-alias",
+          command: "alias-tar-cmd",
+          expectedOut: "alias tar 1.0.0\n",
+          env: { ...offlineProxyEnv },
+        },
+      ];
+
+      const dummyGitPkg = await buildPackedFixture({
+        name: "git",
+        version: "1.0.1",
+        commandName: "dummy-git-cmd",
+        output: "dummy git 1.0.1",
+      });
+      const dummyGitPath = path.join(acceptanceRoot, "packages", dummyGitPkg.filename);
+
+      for (const tc of cases) {
+        const dataDir = await freshDataDir(`transport-${tc.id}`);
+        const initialCache = path.join(transportRoot, `cache-init-${tc.id}`);
+        const updateCache = path.join(transportRoot, `cache-update-${tc.id}`);
+
+        const installed = await runHabitat(["plugins", "install", tc.spec, "--silent"], {
+          dataDir,
+          env: { ...tc.env, BUN_INSTALL_CACHE_DIR: initialCache },
+        });
+        expect(installed, `${tc.id} install: ${installed.stderr}`).toMatchObject({ exitCode: 0 });
+        expect(existsSync(path.join(dataDir, "bun.lock")), `${tc.id} bun.lock`).toBe(true);
+        expect(await runHabitat([tc.command], { dataDir })).toMatchObject({
+          exitCode: 0,
+          stdout: tc.expectedOut,
+        });
+
+        // Cold-cache `plugins update` with the existing bun.lock still present
+        const ghCallsBeforeUpdate = ghRequests.length;
+        const updated = await runHabitat(["plugins", "update"], {
+          dataDir,
+          env: { ...tc.env, BUN_INSTALL_CACHE_DIR: updateCache },
+        });
+        expect(updated, `${tc.id} cold-cache update: ${updated.stderr}`).toMatchObject({
+          exitCode: 0,
+        });
+        expect(await runHabitat([tc.command], { dataDir })).toMatchObject({
+          exitCode: 0,
+          stdout: tc.expectedOut,
+        });
+        if (tc.checkGitHubFetch) {
+          expect(
+            ghRequests.length,
+            `${tc.id} should hit loopback GITHUB_API_URL on cold-cache update`
+          ).toBeGreaterThan(ghCallsBeforeUpdate);
+        }
+
+        // For SCP & ssh://, prove unchanged `--force` reinstall with an unrelated `git` package
+        // installed in dataDir resolves to the real extension and NEVER rewrites `git`.
+        if (tc.checkUnchangedScpIdentity) {
+          const forceCache = path.join(transportRoot, `cache-force-${tc.id}`);
+          expect(
+            await runHabitat(["plugins", "install", dummyGitPath, "--silent"], {
+              dataDir,
+              env: { ...tc.env, BUN_INSTALL_CACHE_DIR: initialCache },
+            })
+          ).toMatchObject({ exitCode: 0 });
+          const forced = await runHabitat(["plugins", "install", tc.spec, "--force", "--silent"], {
+            dataDir,
+            env: { ...tc.env, BUN_INSTALL_CACHE_DIR: forceCache },
+          });
+          expect(forced, `${tc.id} force replay: ${forced.stderr}`).toMatchObject({ exitCode: 0 });
+          const afterForce = JSON.parse(
+            await readFile(path.join(dataDir, "package.json"), "utf8")
+          ) as {
+            oclif: { plugins: { name: string; url?: string }[] };
+          };
+          expect(
+            afterForce.oclif.plugins.some((entry) => entry.name === tc.expectedName),
+            `${tc.id} should register ${tc.expectedName}`
+          ).toBe(true);
+          const gitReg = afterForce.oclif.plugins.find((entry) => entry.name === "git");
+          expect(gitReg?.url, `${tc.id} must not rewrite unrelated git registration`).not.toContain(
+            tc.spec
+          );
+        }
+
+        // Representative cold-cache `reset --hard --reinstall` replay
+        if (tc.checkResetReplay) {
+          const resetCache = path.join(transportRoot, `cache-reset-${tc.id}`);
+          const replayed = await runHabitat(["plugins", "reset", "--hard", "--reinstall"], {
+            dataDir,
+            env: { ...tc.env, BUN_INSTALL_CACHE_DIR: resetCache },
+          });
+          expect(replayed, `${tc.id} reset replay: ${replayed.stderr}`).toMatchObject({
+            exitCode: 0,
+          });
+          expect(await runHabitat([tc.command], { dataDir })).toMatchObject({
+            exitCode: 0,
+            stdout: tc.expectedOut,
+          });
+        }
+      }
+      expect(ghRequests.some((p) => p.includes("/repos/fixture-org/fixture-repo/tarball"))).toBe(
+        true
+      );
+
+      // 4. Packaged preflight rejection checks (R-a, R-d/e, R-g, R-j): zero mutation, zero installs
+      const rejectDir = await freshDataDir("transport-rejections");
+      const rejectBefore = await digestDirectory(rejectDir);
+      for (const [badInput, expectedMsg] of [
+        ["ext@npm:other@git+file:///tmp/repo", "Unsupported plugin specifier (git+file://)"],
+        ["ext@npm:git+file:///tmp/repo", "Unsupported plugin specifier (git+file://)"],
+        [
+          "ext@npm:other@git://example.invalid/org/repo.git",
+          "Unsupported plugin specifier (git://)",
+        ],
+        ["ext@npm:git://example.invalid/org/repo.git", "Unsupported plugin specifier (git://)"],
+        [
+          "my-alias@git+https://example.invalid/team/repo.git",
+          "package-name aliases of Git transport URLs are not supported",
+        ],
+        [
+          "my-alias@gitlab:team/repo",
+          "package-name aliases of GitLab or Bitbucket shorthands are not supported",
+        ],
+        [
+          "my-alias@bitbucket:team/repo",
+          "package-name aliases of GitLab or Bitbucket shorthands are not supported",
+        ],
+        ["git@127.0.0.1:team/repo", "numeric IPv4 hosts are ambiguous"],
+        [
+          "git+https://example.invalid/team/repo.git#--benign-option-ref",
+          'Invalid plugin ref: Git ref fragments must not start with "-".',
+        ],
+      ] as const) {
+        const res = await runHabitat(["plugins", "install", badInput], {
+          dataDir: rejectDir,
+          env: offlineProxyEnv,
+        });
+        expect(res.exitCode, badInput).not.toBe(0);
+        expect(unwrapOclifWarn(res.stderr), badInput).toContain(expectedMsg);
+        expect(await digestDirectory(rejectDir), badInput).toBe(rejectBefore);
+      }
+
+      // 5. Uninstallable legacy saved URL/tag records warn, stay intact, and allow eligible advancement
+      const legacyWarnDir = await freshDataDir("transport-legacy-warn-preserve");
+      const legacyElig100 = await buildPackedFixture({
+        name: "@fixture/legacy-warn-eligible",
+        version: "1.0.0",
+        commandName: "legacy-warn-cmd",
+        output: "legacy warn 1.0.0",
+      });
+      const legacyElig110 = await buildPackedFixture({
+        name: "@fixture/legacy-warn-eligible",
+        version: "1.1.0",
+        commandName: "legacy-warn-cmd",
+        output: "legacy warn 1.1.0",
+      });
+      registerPackageVersion("@fixture/legacy-warn-eligible", legacyElig100, { moveLatest: true });
+      expect(
+        await runHabitat(["plugins", "install", "@fixture/legacy-warn-eligible", "--silent"], {
+          dataDir: legacyWarnDir,
+          registry: extRegistryOrigin,
+        })
+      ).toMatchObject({ exitCode: 0 });
+      const legacyWarnPjson = JSON.parse(
+        await readFile(path.join(legacyWarnDir, "package.json"), "utf8")
+      ) as { oclif: { plugins: { name: string; type: string; url?: string; tag?: string }[] } };
+      legacyWarnPjson.oclif.plugins.push(
+        {
+          name: "@fixture/saved-git-alias-url",
+          type: "user",
+          url: "saved@git+https://example.invalid/team/repo.git",
+        },
+        {
+          name: "@fixture/saved-gitlab-alias-tag",
+          type: "user",
+          tag: "gitlab:team/repo",
+        },
+        {
+          name: "@fixture/saved-nested-npm-tag",
+          type: "user",
+          tag: "npm:other@git+file:///tmp/repo",
+        },
+        {
+          name: "@fixture/saved-bad-ref-tag",
+          type: "user",
+          tag: "v1#--benign-option-ref",
+        }
+      );
+      await writeFile(
+        path.join(legacyWarnDir, "package.json"),
+        `${JSON.stringify(legacyWarnPjson, null, 2)}\n`
+      );
+      registerPackageVersion("@fixture/legacy-warn-eligible", legacyElig110, { moveLatest: true });
+
+      const warnUpdate = await runHabitat(["plugins", "update"], {
+        dataDir: legacyWarnDir,
+        registry: extRegistryOrigin,
+      });
+      expect(warnUpdate, warnUpdate.stderr).toMatchObject({ exitCode: 0 });
+      const warnText = unwrapOclifWarn(warnUpdate.stderr);
+      expect(warnText).toContain("Skipping update for @fixture/saved-git-alias-url");
+      expect(warnText).toContain("Skipping update for @fixture/saved-gitlab-alias-tag");
+      expect(warnText).toContain("Skipping update for @fixture/saved-nested-npm-tag");
+      expect(warnText).toContain("Skipping update for @fixture/saved-bad-ref-tag");
+      expect(await runHabitat(["legacy-warn-cmd"], { dataDir: legacyWarnDir })).toMatchObject({
+        exitCode: 0,
+        stdout: "legacy warn 1.1.0\n",
+      });
+      const afterLegacyWarn = JSON.parse(
+        await readFile(path.join(legacyWarnDir, "package.json"), "utf8")
+      ) as { oclif: { plugins: { name: string; url?: string; tag?: string }[] } };
+      expect(
+        afterLegacyWarn.oclif.plugins.find((e) => e.name === "@fixture/saved-git-alias-url")?.url
+      ).toBe("saved@git+https://example.invalid/team/repo.git");
+      expect(
+        afterLegacyWarn.oclif.plugins.find((e) => e.name === "@fixture/saved-gitlab-alias-tag")?.tag
+      ).toBe("gitlab:team/repo");
+      expect(
+        afterLegacyWarn.oclif.plugins.find((e) => e.name === "@fixture/saved-nested-npm-tag")?.tag
+      ).toBe("npm:other@git+file:///tmp/repo");
+      expect(
+        afterLegacyWarn.oclif.plugins.find((e) => e.name === "@fixture/saved-bad-ref-tag")?.tag
+      ).toBe("v1#--benign-option-ref");
+    } finally {
+      await new Promise<void>((resolve) => ghServer.close(() => resolve()));
+    }
+  }, 240_000);
+
   it("never invokes PATH npm, npx, or yarn and leaves provider homes untouched", async () => {
     expect(existsSync(guardSpawnLog)).toBe(false);
     expect(await providerState()).toEqual({ claude: "claude\n", codex: "codex\n" });
@@ -2686,9 +3323,9 @@ function childEnvironment(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     XDG_CACHE_HOME: path.join(runtimeRoot, "cache"),
     XDG_CONFIG_HOME: path.join(runtimeRoot, "config"),
     XDG_DATA_HOME: path.join(runtimeRoot, "data"),
-    ...overrides,
   };
   for (const name of gitLocalEnvironmentVariables) delete env[name];
+  Object.assign(env, overrides);
   delete env.FORCE_COLOR;
   return env;
 }

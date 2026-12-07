@@ -5,6 +5,7 @@ import { Config, Errors, ux } from "@oclif/core";
 
 import { BunPackageManager, type ExternalPluginLogLevel } from "./bun-runner.js";
 import {
+  invalidGitRefReason,
   isExactSemver,
   type ParsedPluginSpecifier,
   parsePluginInput,
@@ -85,19 +86,29 @@ export function preflightBlockingManifestDependencies(options: {
   const registeredUserNames = new Set(options.userPlugins.map((entry) => entry.name));
   const summary = blockingDeps.map(({ name, scheme }) => `${name} (${scheme})`).join(", ");
   const allNames = blockingDeps.map(({ name }) => name).join(" ");
+  const registeredBlockers = blockingDeps
+    .map(({ name }) => name)
+    .filter((name) => registeredUserNames.has(name));
   const suggestions: string[] = [];
-  if (blockingDeps.length === 1 && registeredUserNames.has(blockingDeps[0]!.name)) {
-    const onlyName = blockingDeps[0]!.name;
+  if (blockingDeps.length === 1 && registeredBlockers.length === 1) {
+    const onlyName = registeredBlockers[0]!;
     suggestions.push(
       `Run "${options.bin} plugins uninstall ${onlyName}", then reinstall it from a supported source (npm registry, git+https://, git+http://, git+ssh://, ssh://, github:, gitlab:, bitbucket:, an HTTP(S) tarball URL, or an explicit local path).`
     );
-  } else {
-    const anyRegistered = blockingDeps.some(({ name }) => registeredUserNames.has(name));
-    const staleNote = anyRegistered
-      ? ` Afterward, remove any remaining stale plugin registrations with "${options.bin} plugins uninstall <name>" or reinstall from supported sources.`
-      : " Afterward, install from a supported source if needed.";
+  } else if (registeredBlockers.length === 0) {
     suggestions.push(
-      `Run "bun remove -- ${allNames}" inside ${options.dataDir} to remove all blocking manifest dependencies.${staleNote}`
+      `Run "bun remove -- ${allNames}" inside ${options.dataDir} to remove all blocking manifest dependencies, then retry.`
+    );
+  } else {
+    const uninstallSequence = registeredBlockers
+      .map((name) => `"${options.bin} plugins uninstall ${name}"`)
+      .join(", then ");
+    const regNoun =
+      registeredBlockers.length === 1
+        ? "its stale plugin registration"
+        : "their stale plugin registrations";
+    suggestions.push(
+      `Run "bun remove -- ${allNames}" inside ${options.dataDir} to remove all blocking manifest dependencies, then run ${uninstallSequence} to remove ${regNoun}, and retry.`
     );
   }
   const message = `Cannot update or reinstall plugins because ${options.pjsonPath} dependencies contain unsupported Bun 1.3.14 source(s): ${summary}. Existing installations and registrations were preserved untouched.`;
@@ -253,7 +264,10 @@ export class ExternalPluginsManager {
     options: {
       readonly force?: boolean;
       readonly lockHeld?: boolean;
-      readonly preserveTag?: string;
+      readonly savedUrlRegistration?: {
+        readonly url: string;
+        readonly tag?: string;
+      };
     } = {}
   ): Promise<Config> {
     this.assertBunRuntime();
@@ -269,7 +283,6 @@ export class ExternalPluginsManager {
         await this.ensurePjson(beforeTrust);
 
         let installedName: string;
-        let registration: Extract<PluginRegistration, { type: "user" }>;
 
         if (spec.type === "npm") {
           const target = `${spec.name}@${spec.tag}`;
@@ -279,11 +292,6 @@ export class ExternalPluginsManager {
             noCache: options.force,
           });
           installedName = spec.name;
-          registration = {
-            name: installedName,
-            tag: spec.tag,
-            type: "user",
-          };
         } else {
           let bunAddTarget = spec.bunSpecifier;
           if (spec.type === "file") {
@@ -304,13 +312,29 @@ export class ExternalPluginsManager {
             beforeDeps,
             afterPjson?.dependencies ?? {}
           );
-          registration = {
-            name: installedName,
-            type: "user",
-            url: spec.url,
-            ...(options.preserveTag !== undefined ? { tag: options.preserveTag } : {}),
-          };
         }
+
+        const registration: Extract<PluginRegistration, { type: "user" }> =
+          options.savedUrlRegistration !== undefined
+            ? {
+                name: installedName,
+                type: "user",
+                url: options.savedUrlRegistration.url,
+                ...(options.savedUrlRegistration.tag !== undefined
+                  ? { tag: options.savedUrlRegistration.tag }
+                  : {}),
+              }
+            : spec.type === "npm"
+              ? {
+                  name: installedName,
+                  tag: spec.tag,
+                  type: "user",
+                }
+              : {
+                  name: installedName,
+                  type: "user",
+                  url: spec.url,
+                };
 
         pluginRoot = join(this.config.dataDir, "node_modules", installedName);
         const freshPjson = JSON.parse(
@@ -737,48 +761,82 @@ export class ExternalPluginsManager {
     beforeDeps: Readonly<Record<string, string>>,
     afterDeps: Readonly<Record<string, string>>
   ): Promise<string> {
-    // 1. Prefer a newly added dependency key.
-    const added = Object.keys(afterDeps).filter((key) => !Object.hasOwn(beforeDeps, key));
-    if (added.length === 1 && added[0] !== undefined) return added[0];
-
-    // 2. If reinstalling a local directory, read its package.json directly.
-    if (spec.type === "file") {
-      try {
-        const localPkg = JSON.parse(
-          await readFile(join(spec.localPath, "package.json"), "utf8")
-        ) as { name?: unknown };
-        if (typeof localPkg.name === "string" && Object.hasOwn(afterDeps, localPkg.name)) {
-          return localPkg.name;
-        }
-      } catch {
-        // Not a directory (e.g. a .tgz archive); fall through to value matching.
-      }
-    }
-
-    // 3. Match by changed dependency value or matching base/URL.
-    const changed = Object.keys(afterDeps).filter((key) => afterDeps[key] !== beforeDeps[key]);
-    if (changed.length === 1 && changed[0] !== undefined) return changed[0];
-
-    const targetBase = spec.type === "file" ? parse(spec.localPath).base : "";
-    if (spec.type === "repo") {
-      const atIdx = spec.url.indexOf("@", spec.url.startsWith("@") ? 1 : 0);
-      if (atIdx !== -1) {
-        const candidateName = spec.url.slice(0, atIdx);
-        if (Object.hasOwn(afterDeps, candidateName)) return candidateName;
-      }
-    }
-    for (const [name, value] of Object.entries(afterDeps)) {
-      if (value === spec.url || value === spec.bunSpecifier) return name;
-      if (spec.type === "file" && targetBase.length > 0 && value.endsWith(targetBase)) {
-        return name;
-      }
-      if (spec.type === "repo" && value.includes(spec.url.replace(/^git\+/u, ""))) {
-        return name;
-      }
-    }
-
+    const localDirPackageName =
+      spec.type === "file" ? await readLocalPackageName(spec.localPath) : undefined;
+    const matched = matchInstalledPackageNameFromDeps(
+      spec,
+      beforeDeps,
+      afterDeps,
+      localDirPackageName
+    );
+    if (matched !== undefined) return matched;
     throw new Errors.CLIError(`Could not determine installed plugin package name for ${spec.url}.`);
   }
+}
+
+export function matchInstalledPackageNameFromDeps(
+  spec: Extract<ParsedPluginSpecifier, { type: "file" | "repo" }>,
+  beforeDeps: Readonly<Record<string, string>>,
+  afterDeps: Readonly<Record<string, string>>,
+  localDirPackageName?: string
+): string | undefined {
+  // 1. Prefer a newly added dependency key.
+  const added = Object.keys(afterDeps).filter((key) => !Object.hasOwn(beforeDeps, key));
+  if (added.length === 1 && added[0] !== undefined) return added[0];
+
+  // 2. If reinstalling a local directory, use its package.json name directly.
+  if (localDirPackageName !== undefined && Object.hasOwn(afterDeps, localDirPackageName)) {
+    return localDirPackageName;
+  }
+
+  // 3. Match by changed dependency value.
+  const changed = Object.keys(afterDeps).filter((key) => afterDeps[key] !== beforeDeps[key]);
+  if (changed.length === 1 && changed[0] !== undefined) return changed[0];
+
+  // 4. Only use explicit parsed aliasName for verified `pkg@source` forms (never plain SCP `user@host`).
+  if (
+    spec.type === "repo" &&
+    spec.aliasName !== undefined &&
+    Object.hasOwn(afterDeps, spec.aliasName)
+  ) {
+    return spec.aliasName;
+  }
+
+  // 5a. Exact dependency value match across ALL entries first (authoritative for unchanged SCP & ssh://).
+  for (const [name, value] of Object.entries(afterDeps)) {
+    if (value === spec.url || value === spec.bunSpecifier) return name;
+  }
+
+  // 5b. Fallback matching for non-SCP/non-ssh:// legacy transports. Never allow textual prefix
+  //     matching to collide across distinct SCP or ssh:// repository paths.
+  const isPlainSshOrScp =
+    spec.type === "repo" &&
+    spec.aliasName === undefined &&
+    (spec.url.startsWith("ssh://") ||
+      (!spec.url.includes("://") && spec.url.includes("@") && spec.url.includes(":")));
+  if (isPlainSshOrScp) {
+    return undefined;
+  }
+
+  const targetBase = spec.type === "file" ? parse(spec.localPath).base : "";
+  const normalizedRepoUrl = spec.type === "repo" ? spec.url.replace(/^git\+/u, "") : "";
+  for (const [name, value] of Object.entries(afterDeps)) {
+    if (spec.type === "file" && targetBase.length > 0 && value.endsWith(targetBase)) {
+      return name;
+    }
+    if (spec.type === "repo" && value.replace(/^git\+/u, "") === normalizedRepoUrl) {
+      return name;
+    }
+    if (
+      spec.type === "repo" &&
+      !spec.url.startsWith("git+ssh://") &&
+      value.includes(normalizedRepoUrl)
+    ) {
+      return name;
+    }
+  }
+
+  return undefined;
 }
 
 function escapeRegExp(value: string): string {
@@ -787,14 +845,24 @@ function escapeRegExp(value: string): string {
 
 function findUnsupportedManifestDependencies(
   dependencies: Readonly<Record<string, string>> | undefined
-): readonly { readonly name: string; readonly scheme: "git+file://" | "git://" }[] {
+): readonly {
+  readonly name: string;
+  readonly scheme: "git+file://" | "git://" | "leading-dash Git ref";
+}[] {
   if (!dependencies) return [];
-  const blocking: { readonly name: string; readonly scheme: "git+file://" | "git://" }[] = [];
+  const blocking: {
+    readonly name: string;
+    readonly scheme: "git+file://" | "git://" | "leading-dash Git ref";
+  }[] = [];
   for (const [name, spec] of Object.entries(dependencies)) {
     if (typeof spec !== "string") continue;
     const scheme = unsupportedGitScheme(spec);
     if (scheme !== undefined) {
       blocking.push({ name, scheme });
+      continue;
+    }
+    if (invalidGitRefReason(spec) !== undefined) {
+      blocking.push({ name, scheme: "leading-dash Git ref" });
     }
   }
   return blocking;
