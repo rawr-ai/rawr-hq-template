@@ -636,7 +636,7 @@ describe("host-scoped HTTP MCP convergence", () => {
     ]);
   });
 
-  it("B4: retires omitted plugin MCP servers from the ledger even when Claude marketplace refresh cascades to uninstall plugins before mid-sync failure", async () => {
+  it("B4: re-points Claude marketplaces in place without cascade and retires omitted plugin MCP servers from the ledger even when the plugin is already gone before recovery", async () => {
     const content = selectedContent(["cognition"]);
     const target = { provider: "claude" as const, home: "/private/tmp/claude-cascade" };
     const session = fakeNativeSession({
@@ -644,6 +644,7 @@ describe("host-scoped HTTP MCP convergence", () => {
       content,
       marketplace: "stale",
       installed: ["cognition"],
+      staleFiles: ["cognition"],
       omitted: ["agent-bus"],
       cascadeRemovePluginsOnMarketplaceRemove: true,
       managedMcpServers: [
@@ -671,15 +672,22 @@ describe("host-scoped HTTP MCP convergence", () => {
     session.installFailure = "command-failed";
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    // Run 1: `marketplace-removed` cascades to uninstall `cognition` and `agent-bus`, then `plugin-installed` fails before `RetireOmitted`!
+    // Run 1: Claude re-points the marketplace in place (no `marketplace-removed` cascade),
+    // then `plugin-installed` fails on `cognition` before `RetireOmitted`.
     const interrupted = await client.providers.sync(
       { ...PRIVATE_CHANNEL_REQUEST, targets: [target] },
       testInvocation
     );
     expect(interrupted.classification).toBe("Partial");
     expect(interrupted.targets[0]?.classification).toBe("Failed");
-    expect(session.hasPluginObservation("agent-bus")).toBe(false);
+    expect(session.mutationCalls()).not.toContain("mutate:marketplace-remove");
+    expect(session.hasPluginObservation("agent-bus")).toBe(true);
     expect(session.mcpServers().map((entry) => entry.name)).toEqual(["agent-bus", "foreign-bus"]);
+
+    // Simulate `agent-bus` already uninstalled before recovery; Run 2 must still retire
+    // its ledger-recorded MCP entry without touching `foreign-bus`.
+    session.hidePluginFromCatalog("agent-bus@rawr-hq");
+    expect(session.hasPluginObservation("agent-bus")).toBe(false);
 
     // Run 2: Even though `agent-bus` plugin is already gone, the ledger still records `agent-bus` and retires it cleanly!
     const recovered = await client.providers.sync(

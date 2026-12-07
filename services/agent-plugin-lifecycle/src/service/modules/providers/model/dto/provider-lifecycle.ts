@@ -628,7 +628,10 @@ export const ProviderSyncPlannedStepSchema = Type.Union([
   ),
   ReadonlyObject(
     Type.Object({
-      kind: Type.Literal("guard-marketplace-removal"),
+      kind: Type.Union([
+        Type.Literal("guard-marketplace-removal"),
+        Type.Literal("guard-marketplace-refresh"),
+      ]),
       identity: MarketplaceIdentitySchema,
     }),
     { additionalProperties: false }

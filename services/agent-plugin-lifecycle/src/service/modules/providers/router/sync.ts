@@ -53,7 +53,7 @@ import {
   completedMutationTarget,
   failedMutationTarget,
   finalNativeAssessmentIssue,
-  marketplaceRemovalIssue,
+  marketplaceRefreshIssue,
   type NativeCommandAttempt,
   type NativeInventoryAttempt,
   type NativeMutationPlanStep,
@@ -84,9 +84,11 @@ import {
   hasOneExactMarketplace,
   type NativeAvailableTargetAssessment,
   type NativePluginFileAssessment,
+  type NativePluginFileReadPlan,
   type NativeReconciliationPolicy,
   type NativeUnavailableTargetAssessment,
   nativePluginFileBatchRequest,
+  nativePluginFileReadRequest,
   planNativePluginFileReads,
   unavailableNativeTarget,
 } from "../model/policy/native-state";
@@ -293,20 +295,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       );
   };
 
-  /** Reads selected files and classifies one already-admitted native inventory. */
-  const assessInventory = (
-    content: SelectedContent,
-    target: ProviderTarget,
+  const readSelectedFiles = (
     session: NativeAgentProviderSession,
-    capabilities: NativeProviderCapabilities,
-    inventory: NativeProviderInventory,
-    mutationIntent: boolean
-  ): Effect.Effect<NativeAvailableTargetAssessment> =>
+    plans: readonly NativePluginFileReadPlan[]
+  ): Effect.Effect<readonly NativePluginFileAssessment[]> =>
     Effect.gen(function* () {
       const fileAssessments: NativePluginFileAssessment[] = [];
-      for (const batch of batchNativePluginFileReads(
-        planNativePluginFileReads(content, target, inventory)
-      )) {
+      for (const batch of batchNativePluginFileReads(plans)) {
         const attempt = yield* Effect.result(
           session.readPluginFileBatches(nativePluginFileBatchRequest(batch))
         );
@@ -325,6 +320,23 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
               : assessNativePluginFileBatch(batch, attempt.success))
         );
       }
+      return fileAssessments;
+    });
+
+  /** Reads selected files and classifies one already-admitted native inventory. */
+  const assessInventory = (
+    content: SelectedContent,
+    target: ProviderTarget,
+    session: NativeAgentProviderSession,
+    capabilities: NativeProviderCapabilities,
+    inventory: NativeProviderInventory,
+    mutationIntent: boolean
+  ): Effect.Effect<NativeAvailableTargetAssessment> =>
+    Effect.gen(function* () {
+      const fileAssessments = yield* readSelectedFiles(
+        session,
+        planNativePluginFileReads(content, target, inventory)
+      );
       const assessment = assessNativeTarget(
         content,
         target,
@@ -661,14 +673,14 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       };
 
       for (const plan of planSteps) {
-        if (plan.kind === "GuardMarketplaceRemoval") {
+        if (plan.kind === "GuardMarketplaceRefresh") {
           const guardAttempt = yield* Effect.result(observeInventory(content, session));
           if (Result.isFailure(guardAttempt)) {
             return failedMutationTarget(assessment, operations, Object.freeze([]), [
               ...issues,
               providerIssue(
                 "NativeObservationFailed",
-                `Marketplace could not be reobserved before removal: ${guardAttempt.failure.detail}`
+                `Marketplace could not be reobserved before refresh: ${guardAttempt.failure.detail}`
               ),
             ]);
           }
@@ -680,13 +692,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
               ...issues,
               providerIssue(
                 "NativeObservationFailed",
-                "Marketplace could not be admitted before removal."
+                "Marketplace could not be admitted before refresh."
               ),
             ]);
           }
           inventory = guardAttempt.success;
           const guardIssue =
-            marketplaceRemovalIssue(content, inventory) ??
+            marketplaceRefreshIssue(content, inventory) ??
             codexMarketplaceRefreshOmittedPluginIssue(content, assessment.inventory, inventory);
           if (guardIssue !== undefined) {
             return failedMutationTarget(assessment, operations, Object.freeze([]), [
@@ -700,12 +712,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
 
         if (plan.kind === "VerifyMember") {
           const fileAttempt = yield* Effect.result(
-            session.readPluginFiles({
-              selector: plan.plan.selector,
-              files: plan.plan.files.map((file) =>
-                Object.freeze({ relativePath: file.path, maxBytes: file.byteLength })
-              ),
-            })
+            session.readPluginFiles(nativePluginFileReadRequest(plan.plan))
           );
           const verification = Result.isFailure(fileAttempt)
             ? failedNativePluginFiles(
@@ -741,6 +748,33 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
               ...issues,
               retirement.issue,
             ]);
+          }
+          if (retirement.mcpNames.length > 0 || retirement.selectors.length > 0) {
+            const installedPlans = planNativePluginFileReads(content, assessment.target, inventory);
+            if (installedPlans.length !== content.members.length) {
+              return failedMutationTarget(
+                assessment,
+                operations,
+                yield* observeTerminalFacts(content, observation),
+                [
+                  ...issues,
+                  providerIssue(
+                    "VerificationFailed",
+                    "Selected members must be installed and verified before retiring omitted content."
+                  ),
+                ]
+              );
+            }
+            const verified = yield* readSelectedFiles(session, installedPlans);
+            const mismatches = verified.flatMap((entry) => (entry.matches ? [] : entry.issues));
+            if (mismatches.length > 0) {
+              return failedMutationTarget(
+                assessment,
+                operations,
+                yield* observeTerminalFacts(content, observation),
+                [...issues, ...mismatches]
+              );
+            }
           }
           for (const name of retirement.mcpNames) {
             const operation: ConfirmedNativeOperation = Object.freeze({

@@ -60,7 +60,7 @@ import {
   completedMutationTarget,
   failedMutationTarget,
   finalNativeAssessmentIssue,
-  marketplaceRemovalIssue,
+  marketplaceRefreshIssue,
   nativeCommandIsRequired,
   notAttemptedAfterMutation,
   planNativeTargetMutation,
@@ -84,6 +84,7 @@ import {
   type NativeReconciliationPolicy,
   type NativeUnavailableTargetAssessment,
   nativePluginFileBatchRequest,
+  nativePluginFileReadRequest,
   planNativePluginFileReads,
   unavailableNativeTarget,
 } from "../model/policy/native-state";
@@ -540,12 +541,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
   ): Effect.Effect<NativePluginFileAssessment> =>
     Effect.gen(function* () {
       const attempt = yield* Effect.result(
-        session.readPluginFiles({
-          selector: plan.selector,
-          files: plan.files.map((file) =>
-            Object.freeze({ relativePath: file.path, maxBytes: file.byteLength })
-          ),
-        })
+        session.readPluginFiles(nativePluginFileReadRequest(plan))
       );
       return Result.isFailure(attempt)
         ? failedNativePluginFiles(
@@ -822,7 +818,7 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
 
       for (const plan of planNativeTargetMutation(content, assessment, nativePolicy)) {
         switch (plan.kind) {
-          case "GuardMarketplaceRemoval": {
+          case "GuardMarketplaceRefresh": {
             const observed = yield* observeInventory(
               content,
               session,
@@ -834,12 +830,12 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
                 ...issues,
                 providerIssue(
                   "NativeObservationFailed",
-                  `Marketplace could not be reobserved before removal: ${observed.detail}`
+                  `Marketplace could not be reobserved before refresh: ${observed.detail}`
                 ),
               ]);
             }
             inventory = observed.inventory;
-            const ownershipIssue = marketplaceRemovalIssue(content, inventory);
+            const ownershipIssue = marketplaceRefreshIssue(content, inventory);
             if (ownershipIssue !== undefined) {
               return failedMutationTarget(assessment, operations, Object.freeze([]), [
                 ...issues,

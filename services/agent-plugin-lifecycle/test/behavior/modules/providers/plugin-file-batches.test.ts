@@ -57,10 +57,16 @@ describe("selected plugin file reads", () => {
       expect(readBatches(many.calls)).toHaveLength(1);
       // Every selected member's complete manifest is still requested with exact byte bounds.
       const content = selectedContent(["cognition", "dev", "docs"]);
-      expect(many.fileReadRequests.map((request) => request.files)).toEqual(
-        content.members.map((member) =>
-          member.manifest.map((file) => ({ relativePath: file.path, maxBytes: file.byteLength }))
-        )
+      expect(many.fileReadRequests).toEqual(
+        content.members.map((member) => ({
+          selector: `${member.pluginId}@rawr-hq`,
+          verifyCompleteTree: true,
+          files: member.manifest.map((file) => ({
+            relativePath: file.path,
+            maxBytes: file.byteLength,
+            mode: file.mode === 0o755 ? "0755" : "0644",
+          })),
+        }))
       );
     }
   });

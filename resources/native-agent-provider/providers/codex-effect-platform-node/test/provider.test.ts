@@ -64,6 +64,42 @@ describe("codex-effect-platform-node", () => {
     expect(await commandLines(fixture.home)).toEqual(["--version"]);
   });
 
+  it("binds the explicit home's configured marketplace ref to its native listing", async () => {
+    const fixture = await makeFixture();
+    const registeredUrl = "https://github.com/example/plugins.git";
+    await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+      marketplaces: [
+        {
+          name: "rawr-hq",
+          root: path.join(fixture.home, "marketplace"),
+          marketplaceSource: { sourceType: "git", source: registeredUrl },
+        },
+      ],
+    });
+    const session = await acquire(fixture);
+    const options = { observePluginConfigForMarketplace: "rawr-hq" };
+    const writeRegistration = (url: string) =>
+      writeFile(
+        path.join(fixture.home, "config.toml"),
+        [
+          "[marketplaces.rawr-hq]",
+          'source_type = "git"',
+          `source = "${url}"`,
+          'ref = "release-11"',
+        ].join("\n")
+      );
+    await writeRegistration(registeredUrl);
+    expect((await Effect.runPromise(session.inventory(options))).marketplaces[0]?.source).toEqual({
+      kind: "git",
+      repositoryUrl: registeredUrl,
+      revision: "release-11",
+    });
+    await writeRegistration("https://github.com/example/other.git");
+    expect(failure(await Effect.runPromiseExit(session.inventory(options)))).toMatchObject({
+      reason: "ProtocolFailed",
+    });
+  });
+
   it("maps exact native inventory from offline config.toml and mutation commands in the explicit home without invoking codex mcp list", async () => {
     const fixture = await makeFixture();
     const localMarketplace = path.join(fixture.root, "local-marketplace");
@@ -1586,7 +1622,7 @@ describe("codex-effect-platform-node", () => {
     expect((await optedIn()).codexSkillOverrides).toEqual({ names: [], hasPaths: false });
   });
 
-  it("reads one bounded point-addressed file batch without touching MCP config, ledger, or mcp list", async () => {
+  it("reads cached plugin files after marketplace removal without consulting MCP config or ledger", async () => {
     const fixture = await makeFixture();
     const pluginRoot = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");
     await mkdir(path.join(pluginRoot, ".codex-plugin"), { recursive: true });
@@ -1663,6 +1699,9 @@ describe("codex-effect-platform-node", () => {
   it("reads many plugins' files against one native listing regardless of plugin count", async () => {
     const listingsFor = async (count: number) => {
       const fixture = await makeFixture();
+      await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+        marketplaces: [{ name: "rawr-hq", root: path.join(fixture.home, "marketplace") }],
+      });
       const names = Array.from({ length: count }, (_, index) => `member-${index}`);
       for (const name of names) {
         const root = path.join(fixture.home, "plugins", "cache", "rawr-hq", name, "1.0.0");
@@ -1700,7 +1739,10 @@ describe("codex-effect-platform-node", () => {
     const one = await listingsFor(1);
     const many = await listingsFor(13);
 
-    expect(one.commands).toEqual(["plugin marketplace list --json", "plugin list --json"]);
+    expect(one.commands).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json --marketplace rawr-hq",
+    ]);
     expect(many.commands).toEqual(one.commands);
     expect(many.observed.plugins).toHaveLength(14);
     for (const [index, name] of many.names.entries()) {
@@ -1736,6 +1778,24 @@ describe("codex-effect-platform-node", () => {
       commandPhase: "not-started",
     });
     expect(await Bun.file(path.join(fixture.home, "commands.log")).exists()).toBe(false);
+  });
+
+  it("uses the full native listing when a file read spans marketplaces", async () => {
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const files = [{ relativePath: ".codex-plugin/plugin.json", maxBytes: 128 }];
+    await Effect.runPromise(
+      session.readPluginFileBatches({
+        plugins: [
+          { selector: "one@rawr-hq", files },
+          { selector: "two@openai-curated-remote", files },
+        ],
+      })
+    );
+    expect(await commandLines(fixture.home)).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json",
+    ]);
   });
 
   it("exposes no config or app-server mechanics", async () => {
@@ -1917,7 +1977,7 @@ case "$*" in
   "--version") printf '%s\\n' 'codex-cli 0.144.6' ;;
   "plugin marketplace list --json")
     if [ -f "$provider_home/codex-marketplaces.json" ]; then cat "$provider_home/codex-marketplaces.json"; else printf '%s\\n' '{"marketplaces":[]}'; fi ;;
-  "plugin list --json")
+  "plugin list --json"|"plugin list --json --marketplace "*)
     if [ -f "$provider_home/codex-plugins.json" ]; then cat "$provider_home/codex-plugins.json"; else printf '%s\\n' '{"installed":[],"available":[]}'; fi ;;
   "mcp list"*)
     printf 'forbidden network-probing mcp list command: %s\\n' "$*" >&2; exit 64 ;;

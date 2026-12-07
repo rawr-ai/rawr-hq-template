@@ -308,8 +308,6 @@ describe("Antigravity real native provider lifecycle integration", () => {
       expect(recoveredV2Sync.classification).toBe("Changed");
       expect(recoveredV2Sync.targets[0]?.operations).toEqual([
         { kind: "marketplace-added", identity: "rawr-hq" },
-        { kind: "plugin-removed", selector: "cognition@rawr-hq" },
-        { kind: "plugin-installed", selector: "cognition@rawr-hq" },
         { kind: "plugin-removed", selector: "docs@rawr-hq" },
       ]);
 

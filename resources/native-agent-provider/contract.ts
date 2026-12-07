@@ -804,6 +804,7 @@ export const NativeProviderPluginFileRequestSchema = Type.Readonly(
         isCanonicalRelativePath,
         () => "Expected one canonical relative POSIX file path"
       ),
+      mode: Type.Optional(Type.Union([Type.Literal("0644"), Type.Literal("0755")])),
       maxBytes: Type.Integer({
         minimum: 0,
         maximum: MAX_NATIVE_PROVIDER_PLUGIN_FILE_BYTES,
@@ -816,13 +817,15 @@ export const NativeProviderPluginFileRequestSchema = Type.Readonly(
 /**
  * Validates a deterministic, aggregate-bounded batch of installed plugin file reads.
  * Canonical ordering lets providers return results that lifecycle comparison can match by
- * position without reinterpreting paths.
+ * position without reinterpreting paths. A complete-tree request also supplies each
+ * expected file mode so the adapter can compare directory membership and executable bits.
  */
 export const NativeProviderPluginFilesReadInputSchema = Refine(
   Type.Readonly(
     Type.Object(
       {
         selector: PluginSelectorSchema,
+        verifyCompleteTree: Type.Optional(Type.Literal(true)),
         files: Type.Unsafe<readonly Static<typeof NativeProviderPluginFileRequestSchema>[]>(
           Type.Array(NativeProviderPluginFileRequestSchema, {
             minItems: 1,
@@ -845,6 +848,7 @@ export const NativeProviderPluginFileReadSchema = Type.Readonly(
   Type.Object(
     {
       kind: Type.Literal("Read"),
+      mode: Type.Optional(Type.Union([Type.Literal("0644"), Type.Literal("0755")])),
       relativePath: SparsePathSchema,
       byteLength: Type.Integer({
         minimum: 0,
@@ -896,13 +900,15 @@ export const NativeProviderPluginFileObservationSchema = Type.Union([
 
 /**
  * Validates a bounded, canonically ordered set of distinct file observations for one plugin.
- * Service policy separately correlates the observations with the requested paths.
+ * Service policy separately correlates observations with requested paths and verifies bytes.
+ * For a complete-tree request the adapter also reports agreement on paths and modes.
  */
 export const NativeProviderPluginFilesSchema = Refine(
   Type.Readonly(
     Type.Object(
       {
         selector: PluginSelectorSchema,
+        completeTreeMatches: Type.Optional(Type.Boolean()),
         files: Type.Unsafe<readonly Static<typeof NativeProviderPluginFileObservationSchema>[]>(
           Type.Array(NativeProviderPluginFileObservationSchema, {
             minItems: 1,
@@ -1271,10 +1277,12 @@ function hasBoundedDistinctPluginFileBatches(
 
 function hasBoundedDistinctFileRequests(
   input: Readonly<{
-    files: readonly Readonly<{ relativePath: string; maxBytes: number }>[];
+    verifyCompleteTree?: true;
+    files: readonly Readonly<{ relativePath: string; maxBytes: number; mode?: string }>[];
   }>
 ): boolean {
   return (
+    (!input.verifyCompleteTree || input.files.every((file) => file.mode !== undefined)) &&
     isCanonicalDistinctOrder(input.files.map((file) => file.relativePath)) &&
     input.files.reduce((total, file) => total + file.maxBytes, 0) <=
       MAX_NATIVE_PROVIDER_PLUGIN_FILES_TOTAL_BYTES

@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { opendir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { Effect, FileSystem, Option, Path, type PlatformError, Semaphore, Stream } from "effect";
@@ -136,6 +137,10 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
     operation: NativeAgentProviderOperation,
     candidate: string
   ) => Effect.Effect<string, NativeAgentProviderFailure>;
+  matchPluginDirectoryEntries: (
+    root: string,
+    files: readonly NativeProviderPluginFileRequest[]
+  ) => Effect.Effect<boolean, NativeAgentProviderFailure>;
   readPluginEntry: (
     operation: NativeAgentProviderOperation,
     root: string,
@@ -433,6 +438,23 @@ export function acquireEffectPlatformNodeProvider(
       mutation,
       requireLocalDirectory,
       readPluginEntry,
+      matchPluginDirectoryEntries: (
+        root: string,
+        files: readonly NativeProviderPluginFileRequest[]
+      ) =>
+        resolvePluginRootInput(
+          fs,
+          paths,
+          provider,
+          "plugin-files-read",
+          home,
+          claudeUserHome,
+          root
+        ).pipe(
+          Effect.flatMap((directory) =>
+            matchPluginDirectoryEntries(fs, paths, provider, home, directory, files)
+          )
+        ),
       observePluginRuntimes,
       readOptionalHomeJson,
       readClaudeUserConfigJson,
@@ -677,7 +699,7 @@ export function requirePluginFileBatchesReadInput(
  * Absent and oversized files remain ordinary observations; every other failure propagates.
  */
 export function readPluginFilesAtRoot(
-  kernel: Pick<EffectPlatformNodeProviderKernel, "readPluginEntry">,
+  kernel: Pick<EffectPlatformNodeProviderKernel, "readPluginEntry" | "matchPluginDirectoryEntries">,
   root: string,
   request: NativeProviderPluginFilesReadInput
 ): Effect.Effect<NativeProviderPluginFiles, NativeAgentProviderFailure> {
@@ -698,13 +720,23 @@ export function readPluginFilesAtRoot(
       ),
     { concurrency: 1 }
   ).pipe(
-    Effect.map((files) => {
-      const observed: NativeProviderPluginFiles = Object.freeze({
-        selector: request.selector,
-        files: Object.freeze(files),
-      });
-      return observed;
-    })
+    Effect.flatMap((files) =>
+      Effect.gen(function* () {
+        const checkTree = request.verifyCompleteTree === true;
+        const completeTreeMatches =
+          checkTree &&
+          files.every(
+            (file, index) => file.kind === "Read" && file.mode === request.files[index]?.mode
+          ) &&
+          (yield* kernel.matchPluginDirectoryEntries(root, request.files));
+        const observed: NativeProviderPluginFiles = Object.freeze({
+          selector: request.selector,
+          files: Object.freeze(files),
+          ...(checkTree ? { completeTreeMatches } : {}),
+        });
+        return observed;
+      })
+    )
   );
 }
 
@@ -717,7 +749,7 @@ export function readPluginFilesAtRoot(
  * plugin becomes that plugin's `Unavailable` outcome and the others keep their observations.
  */
 export function readPluginFileBatchesFromListing(
-  kernel: Pick<EffectPlatformNodeProviderKernel, "readPluginEntry">,
+  kernel: Pick<EffectPlatformNodeProviderKernel, "readPluginEntry" | "matchPluginDirectoryEntries">,
   input: NativeProviderPluginFileBatchesReadInput,
   selectRoot: (selector: string) => Effect.Effect<string, NativeAgentProviderFailure>
 ): Effect.Effect<NativeProviderPluginFileBatches> {
@@ -1395,21 +1427,28 @@ function listPluginRuntimeEntries(
 ): Effect.Effect<{ names: string[]; truncated: boolean }, string> {
   return Effect.gen(function* () {
     yield* requireCanonicalRuntimePath(fs, directory);
-    const listing = yield* Effect.tryPromise({
-      try: async (signal) => {
-        const handle = await opendir(directory, { bufferSize: Math.min(32, limit + 1) });
-        const names: string[] = [];
-        for await (const entry of handle) {
-          signal.throwIfAborted();
-          if (names.length === limit) return { names, truncated: true };
-          names.push(entry.name);
-        }
-        return { names, truncated: false };
-      },
-      catch: () => "A plugin runtime directory could not be read",
-    });
+    const listing = yield* readBoundedDirectoryEntries(directory, limit);
     yield* requireCanonicalRuntimePath(fs, directory);
-    return listing;
+    return { names: listing.entries.map((entry) => entry.name), truncated: listing.truncated };
+  });
+}
+
+function readBoundedDirectoryEntries(
+  directory: string,
+  limit: number
+): Effect.Effect<{ entries: Dirent[]; truncated: boolean }, string> {
+  return Effect.tryPromise({
+    try: async (signal) => {
+      const handle = await opendir(directory, { bufferSize: Math.min(32, limit + 1) });
+      const entries: Dirent[] = [];
+      for await (const entry of handle) {
+        signal.throwIfAborted();
+        if (entries.length === limit) return { entries, truncated: true };
+        entries.push(entry);
+      }
+      return { entries, truncated: false };
+    },
+    catch: () => "Plugin directory could not be read",
   });
 }
 
@@ -1583,6 +1622,102 @@ function sameRuntimeFile(left: FileSystem.File.Info, right: FileSystem.File.Info
   );
 }
 
+/**
+ * Compare the names in every directory named by the manifest. The point reads
+ * already checked each file's bytes, type and mode. Never enter an unexpected subtree.
+ */
+function matchPluginDirectoryEntries(
+  fs: FileSystem.FileSystem,
+  paths: Path.Path,
+  provider: NativeAgentProviderId,
+  home: string,
+  root: string,
+  files: readonly NativeProviderPluginFileRequest[]
+): Effect.Effect<boolean, NativeAgentProviderFailure> {
+  return Effect.gen(function* () {
+    const operation = "plugin-files-read";
+    if (!isContained(paths, home, root)) {
+      return yield* fail(
+        provider,
+        operation,
+        "Aliased",
+        "not-started",
+        root,
+        "Installed plugin root escaped the explicit provider home"
+      );
+    }
+    const directories = new Map<string, Set<string>>();
+    for (const file of files) {
+      let directory = root;
+      for (const name of file.relativePath.split("/")) {
+        let children = directories.get(directory);
+        if (children === undefined) {
+          children = new Set();
+          directories.set(directory, children);
+        }
+        children.add(name);
+        directory = paths.join(directory, name);
+      }
+    }
+    for (const [directory, children] of directories) {
+      yield* requireCanonicalDirectory(fs, paths, provider, operation, directory);
+      const { entries, truncated } = yield* readBoundedDirectoryEntries(
+        directory,
+        children.size + 1
+      ).pipe(
+        Effect.mapError((detail) =>
+          failure(provider, operation, "FilesystemFailed", "not-started", directory, detail)
+        )
+      );
+      yield* requireCanonicalDirectory(fs, paths, provider, operation, directory);
+      if (truncated) return false;
+      let count = 0;
+      for (const entry of entries) {
+        const name = entry.name;
+        if (!children.has(name)) {
+          const extra = paths.join(directory, name);
+          if (entry.isSymbolicLink()) {
+            return yield* fail(
+              provider,
+              operation,
+              "Aliased",
+              "not-started",
+              extra,
+              "Unexpected plugin entry is a symbolic link"
+            );
+          }
+          if (name === ".in_use" && directory === root && entry.isDirectory()) {
+            // Antigravity reserves this directory in its projected bundles.
+            if (provider === "antigravity") continue;
+            if (provider === "claude") {
+              yield* requireCanonicalDirectory(fs, paths, provider, operation, extra);
+              const locks = yield* readBoundedDirectoryEntries(
+                extra,
+                MAX_RUNTIME_ENTRIES_PER_PLUGIN
+              ).pipe(
+                Effect.mapError((detail) =>
+                  failure(provider, operation, "FilesystemFailed", "not-started", extra, detail)
+                )
+              );
+              yield* requireCanonicalDirectory(fs, paths, provider, operation, extra);
+              // Claude places one regular lock file per process inside this directory.
+              if (
+                !locks.truncated &&
+                locks.entries.every((lock) => lock.isFile() && /^[1-9][0-9]*$/.test(lock.name))
+              )
+                continue;
+            }
+          }
+          return false;
+        }
+        count++;
+      }
+      if (count !== children.size) return false;
+    }
+    return true;
+  });
+}
+
 function readBoundedPluginFile(
   fs: FileSystem.FileSystem,
   paths: Path.Path,
@@ -1696,6 +1831,9 @@ function readBoundedPluginFile(
       kind: "Read",
       relativePath,
       byteLength: bytes.byteLength,
+      ...(input.mode === undefined
+        ? {}
+        : { mode: (Number(status.mode) & 0o100) === 0 ? ("0644" as const) : ("0755" as const) }),
       contentBase64: Buffer.from(bytes).toString("base64"),
     });
   });
