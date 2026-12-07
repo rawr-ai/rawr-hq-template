@@ -8,8 +8,6 @@ import type {
   NativeProviderInventory,
   NativeProviderMarketplaceObservation,
   NativeProviderMcpServerObservation,
-  NativeProviderPluginFileObservation,
-  NativeProviderPluginFiles,
   NativeProviderPluginObservation,
   NativeProviderSessionInput,
 } from "@habitat-ai/resource-native-agent-provider";
@@ -23,10 +21,13 @@ import {
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
   type NormalizedInventoryOptions,
+  readPluginFileBatchesFromListing,
+  readPluginFilesAtRoot,
   requireGitMarketplaceSource,
   requireInventoryOptions,
   requireMarketplaceIdentityInput,
   requireMarketplaceSource,
+  requirePluginFileBatchesReadInput,
   requirePluginFilesReadInput,
   requirePluginSelectorInput,
   shouldObserveProviderMcpConfig,
@@ -142,38 +143,21 @@ export function makeClaudeEffectPlatformNodeProvider(
                 requirePluginFilesReadInput("claude", "plugin-files-read", request).pipe(
                   Effect.flatMap((validated) =>
                     claudeInstalledPlugins(kernel).pipe(
+                      Effect.flatMap((plugins) => selectPluginRoot(plugins, validated.selector)),
+                      Effect.flatMap((root) => readPluginFilesAtRoot(kernel, root, validated))
+                    )
+                  )
+                )
+              ),
+            readPluginFileBatches: (request) =>
+              kernel.serialized(
+                "plugin-files-read",
+                requirePluginFileBatchesReadInput("claude", "plugin-files-read", request).pipe(
+                  Effect.flatMap((validated) =>
+                    claudeInstalledPlugins(kernel).pipe(
                       Effect.flatMap((plugins) =>
-                        selectPluginRoot(plugins, validated.selector).pipe(
-                          Effect.flatMap((root) =>
-                            Effect.forEach(
-                              validated.files,
-                              (file) =>
-                                kernel.readPluginEntry("plugin-files-read", root, file).pipe(
-                                  Effect.catchIf(
-                                    (error) =>
-                                      error.reason === "Missing" ||
-                                      error.reason === "LimitExceeded",
-                                    (error) => {
-                                      const missing: NativeProviderPluginFileObservation =
-                                        Object.freeze({
-                                          kind: error.reason === "Missing" ? "Missing" : "TooLarge",
-                                          relativePath: file.relativePath,
-                                        });
-                                      return Effect.succeed(missing);
-                                    }
-                                  )
-                                ),
-                              { concurrency: 1 }
-                            ).pipe(
-                              Effect.map((files) => {
-                                const observed: NativeProviderPluginFiles = Object.freeze({
-                                  selector: validated.selector,
-                                  files: Object.freeze(files),
-                                });
-                                return observed;
-                              })
-                            )
-                          )
+                        readPluginFileBatchesFromListing(kernel, validated, (selector) =>
+                          selectPluginRoot(plugins, selector)
                         )
                       )
                     )

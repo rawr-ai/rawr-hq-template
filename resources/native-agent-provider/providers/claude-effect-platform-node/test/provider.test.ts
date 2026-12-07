@@ -1767,6 +1767,69 @@ describe("claude-effect-platform-node", () => {
     );
   });
 
+  it("reads many plugins' files against one native listing regardless of plugin count", async () => {
+    const listingsFor = async (count: number) => {
+      const fixture = await makeFixture();
+      const names = Array.from({ length: count }, (_, index) => `member-${index}`);
+      const roots = new Map<string, string>();
+      for (const name of names) {
+        const root = path.join(fixture.home, "plugins", "cache", "rawr-hq", name, "1.0.0");
+        roots.set(name, root);
+        await mkdir(path.join(root, ".claude-plugin"), { recursive: true });
+        await writeFile(path.join(root, ".claude-plugin", "plugin.json"), `{"name":"${name}"}\n`);
+      }
+      await writeProviderJson(
+        fixture.home,
+        "claude-plugins.json",
+        names.map((name) => ({
+          id: `${name}@rawr-hq`,
+          version: "1.0.0",
+          enabled: true,
+          installPath: roots.get(name),
+        }))
+      );
+      const session = await acquire(fixture);
+      const observed = await Effect.runPromise(
+        session.readPluginFileBatches({
+          plugins: [
+            ...names.map((name) => ({
+              selector: `${name}@rawr-hq`,
+              files: [{ relativePath: ".claude-plugin/plugin.json", maxBytes: 128 }],
+            })),
+            {
+              selector: "absent@rawr-hq",
+              files: [{ relativePath: ".claude-plugin/plugin.json", maxBytes: 128 }],
+            },
+          ],
+        })
+      );
+      return { names, observed, commands: await commandLines(fixture.home) };
+    };
+
+    const one = await listingsFor(1);
+    const many = await listingsFor(13);
+
+    expect(one.commands).toEqual(["plugin marketplace list --json", "plugin list --json"]);
+    expect(many.commands).toEqual(one.commands);
+    expect(many.observed.plugins).toHaveLength(14);
+    for (const [index, name] of many.names.entries()) {
+      const outcome = many.observed.plugins[index];
+      if (outcome?.kind !== "Observed") throw new Error(`Expected ${name} to be observed`);
+      expect(outcome.observation.selector).toBe(`${name}@rawr-hq`);
+      const file = outcome.observation.files[0];
+      if (file?.kind !== "Read") throw new Error(`Expected ${name} bytes`);
+      expect(Buffer.from(file.contentBase64, "base64").toString("utf8")).toBe(
+        `{"name":"${name}"}\n`
+      );
+    }
+    // A plugin missing from the listing fails alone; the rest keep their exact bytes.
+    expect(many.observed.plugins[13]).toMatchObject({
+      kind: "Unavailable",
+      selector: "absent@rawr-hq",
+      reason: "Missing",
+    });
+  });
+
   it("reads only one selected bounded native package batch per inventory pair", async () => {
     const fixture = await makeFixture();
     const pluginRoot = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");
@@ -1855,6 +1918,7 @@ describe("claude-effect-platform-node", () => {
       "inventory",
       "probe",
       "provider",
+      "readPluginFileBatches",
       "readPluginFiles",
       "removeMarketplace",
       "removeMcpServer",

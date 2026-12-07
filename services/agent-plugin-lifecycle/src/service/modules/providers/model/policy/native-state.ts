@@ -3,12 +3,16 @@ import type {
   NativeProviderCapabilities,
   NativeProviderInventory,
   NativeProviderMarketplaceObservation,
+  NativeProviderPluginFileBatches,
+  NativeProviderPluginFileBatchesReadInput,
   NativeProviderPluginFiles,
   NativeProviderPluginObservation,
 } from "@habitat-ai/resource-native-agent-provider";
 import {
   MAX_NATIVE_PROVIDER_PLUGIN_FILE_BYTES,
   MAX_NATIVE_PROVIDER_PLUGIN_FILES,
+  MAX_NATIVE_PROVIDER_PLUGIN_FILES_TOTAL_BYTES,
+  MAX_NATIVE_PROVIDER_PLUGINS,
 } from "@habitat-ai/resource-native-agent-provider";
 import { decodeBase64 } from "../../../../model/policy/canonical-base64";
 import { contentDigest } from "../../../../model/policy/release-digest";
@@ -191,6 +195,105 @@ export function planNativePluginFileReads(
     plans.push(Object.freeze({ member, selector, files }));
   }
   return Object.freeze(plans);
+}
+
+/**
+ * Groups file-read plans into the fewest aggregate-bounded native reads, in plan order.
+ *
+ * @remarks
+ * One group costs one native listing, so the listing count follows the selected byte and
+ * file totals instead of the member count. A plan that exceeds a bound alone keeps its own
+ * group and is refused by the provider, exactly as a single oversized read is.
+ */
+export function batchNativePluginFileReads(
+  plans: readonly NativePluginFileReadPlan[]
+): readonly (readonly NativePluginFileReadPlan[])[] {
+  const batches: NativePluginFileReadPlan[][] = [];
+  let current: NativePluginFileReadPlan[] = [];
+  let selectors = new Set<string>();
+  let files = 0;
+  let bytes = 0;
+  for (const plan of plans) {
+    const planBytes = plan.files.reduce((total, file) => total + file.byteLength, 0);
+    if (
+      current.length > 0 &&
+      (current.length === MAX_NATIVE_PROVIDER_PLUGINS ||
+        selectors.has(plan.selector) ||
+        files + plan.files.length > MAX_NATIVE_PROVIDER_PLUGIN_FILES ||
+        bytes + planBytes > MAX_NATIVE_PROVIDER_PLUGIN_FILES_TOTAL_BYTES)
+    ) {
+      batches.push(current);
+      current = [];
+      selectors = new Set();
+      files = 0;
+      bytes = 0;
+    }
+    current.push(plan);
+    selectors.add(plan.selector);
+    files += plan.files.length;
+    bytes += planBytes;
+  }
+  if (current.length > 0) batches.push(current);
+  return Object.freeze(batches.map((batch) => Object.freeze(batch)));
+}
+
+/** Projects one group of plans into the provider's exact point-addressed read request. */
+export function nativePluginFileBatchRequest(
+  batch: readonly NativePluginFileReadPlan[]
+): NativeProviderPluginFileBatchesReadInput {
+  return Object.freeze({
+    plugins: Object.freeze(
+      batch.map((plan) =>
+        Object.freeze({
+          selector: plan.selector,
+          files: Object.freeze(
+            plan.files.map((file) =>
+              Object.freeze({ relativePath: file.path, maxBytes: file.byteLength })
+            )
+          ),
+        })
+      )
+    ),
+  });
+}
+
+/** Classifies every plan of one group as failed with a plan-specific detail. */
+export function failedNativePluginFileBatch(
+  batch: readonly NativePluginFileReadPlan[],
+  detail: (plan: NativePluginFileReadPlan) => string
+): readonly NativePluginFileAssessment[] {
+  return Object.freeze(batch.map((plan) => failedNativePluginFiles(plan, detail(plan))));
+}
+
+/**
+ * Classifies one TypeBox-admitted multi-plugin observation against its group of plans.
+ *
+ * @remarks
+ * Outcomes correlate with plans by position and selector. Exact byte identity stays with
+ * `assessNativePluginFiles`; an unavailable plugin fails only its own plan.
+ */
+export function assessNativePluginFileBatch(
+  batch: readonly NativePluginFileReadPlan[],
+  observed: NativeProviderPluginFileBatches
+): readonly NativePluginFileAssessment[] {
+  const invalid = (plan: NativePluginFileReadPlan) =>
+    `Native provider returned an invalid file batch for ${plan.selector}.`;
+  if (observed.plugins.length !== batch.length) {
+    return failedNativePluginFileBatch(batch, invalid);
+  }
+  return Object.freeze(
+    batch.map((plan, index) => {
+      const outcome = observed.plugins.at(index);
+      if (outcome === undefined) return failedNativePluginFiles(plan, invalid(plan));
+      if (outcome.kind === "Observed") return assessNativePluginFiles(plan, outcome.observation);
+      return outcome.selector === plan.selector
+        ? failedNativePluginFiles(
+            plan,
+            `Could not read the selected files for ${plan.selector}: ${outcome.detail}`
+          )
+        : failedNativePluginFiles(plan, invalid(plan));
+    })
+  );
 }
 
 /**

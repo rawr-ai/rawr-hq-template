@@ -918,6 +918,82 @@ export const NativeProviderPluginFilesSchema = Refine(
 );
 
 /**
+ * Validates one aggregate-bounded read of several installed plugins' files.
+ * A provider resolves every listed plugin from one fresh native listing, so the listing cost
+ * does not grow with the number of plugins. Each plugin keeps its own point-addressed request.
+ */
+export const NativeProviderPluginFileBatchesReadInputSchema = Refine(
+  Type.Readonly(
+    Type.Object(
+      {
+        plugins: Type.Unsafe<readonly Static<typeof NativeProviderPluginFilesReadInputSchema>[]>(
+          Type.Array(NativeProviderPluginFilesReadInputSchema, {
+            minItems: 1,
+            maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+          })
+        ),
+      },
+      { additionalProperties: false }
+    )
+  ),
+  hasBoundedDistinctPluginFileBatches,
+  () => "Expected distinct plugin selectors within the aggregate file-count and byte limits"
+);
+
+/**
+ * Reports one plugin of a multi-plugin read whose files could not be observed.
+ * The failure stays local to that plugin so the remaining plugins keep their observations.
+ */
+export const NativeProviderPluginFilesUnavailableSchema = Type.Readonly(
+  Type.Object(
+    {
+      kind: Type.Literal("Unavailable"),
+      selector: PluginSelectorSchema,
+      reason: NativeAgentProviderFailureReasonSchema,
+      detail: BoundedTextSchema,
+    },
+    { additionalProperties: false }
+  )
+);
+
+/** Carries the file observations of one plugin of a multi-plugin read. */
+export const NativeProviderPluginFilesObservedSchema = Type.Readonly(
+  Type.Object(
+    {
+      kind: Type.Literal("Observed"),
+      observation: NativeProviderPluginFilesSchema,
+    },
+    { additionalProperties: false }
+  )
+);
+
+/**
+ * Validates one outcome per requested plugin, in request order.
+ * Service policy separately correlates each outcome with its requested selector.
+ */
+export const NativeProviderPluginFileBatchesSchema = Type.Readonly(
+  Type.Object(
+    {
+      plugins: Type.Unsafe<
+        readonly (
+          | Static<typeof NativeProviderPluginFilesObservedSchema>
+          | Static<typeof NativeProviderPluginFilesUnavailableSchema>
+        )[]
+      >(
+        Type.Array(
+          Type.Union([
+            NativeProviderPluginFilesObservedSchema,
+            NativeProviderPluginFilesUnavailableSchema,
+          ]),
+          { minItems: 1, maxItems: MAX_NATIVE_PROVIDER_PLUGINS }
+        )
+      ),
+    },
+    { additionalProperties: false }
+  )
+);
+
+/**
  * Records that a native provider command returned for a specific operation.
  * Lifecycle policy interprets the operation and combines this result with fresh inventory.
  */
@@ -982,6 +1058,13 @@ export type NativeProviderPluginFileObservation = Static<
   typeof NativeProviderPluginFileObservationSchema
 >;
 export type NativeProviderPluginFiles = Static<typeof NativeProviderPluginFilesSchema>;
+export type NativeProviderPluginFileBatchesReadInput = Static<
+  typeof NativeProviderPluginFileBatchesReadInputSchema
+>;
+export type NativeProviderPluginFilesUnavailable = Static<
+  typeof NativeProviderPluginFilesUnavailableSchema
+>;
+export type NativeProviderPluginFileBatches = Static<typeof NativeProviderPluginFileBatchesSchema>;
 export type NativeProviderMutationResult = Static<typeof NativeProviderMutationResultSchema>;
 
 function isCanonicalAbsolutePath(value: string): boolean {
@@ -1069,6 +1152,14 @@ export type NativeAgentProviderSessionBase = Readonly<{
   readPluginFiles: (
     input: NativeProviderPluginFilesReadInput
   ) => Effect.Effect<NativeProviderPluginFiles, NativeAgentProviderFailure>;
+  /**
+   * Reads several installed plugins' files against one fresh native listing.
+   * A listing failure fails the whole read; a failure confined to one plugin is reported as
+   * that plugin's `Unavailable` outcome.
+   */
+  readPluginFileBatches: (
+    input: NativeProviderPluginFileBatchesReadInput
+  ) => Effect.Effect<NativeProviderPluginFileBatches, NativeAgentProviderFailure>;
   addMarketplace: (
     source: NativeMarketplaceSource
   ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
@@ -1155,6 +1246,27 @@ function isCanonicalDistinctOrder(values: readonly string[]): boolean {
     if (values[index - 1]! >= values[index]!) return false;
   }
   return true;
+}
+
+function hasBoundedDistinctPluginFileBatches(
+  input: Readonly<{
+    plugins: readonly Readonly<{
+      selector: string;
+      files: readonly Readonly<{ maxBytes: number }>[];
+    }>[];
+  }>
+): boolean {
+  let files = 0;
+  let bytes = 0;
+  for (const plugin of input.plugins) {
+    files += plugin.files.length;
+    for (const file of plugin.files) bytes += file.maxBytes;
+  }
+  return (
+    new Set(input.plugins.map((plugin) => plugin.selector)).size === input.plugins.length &&
+    files <= MAX_NATIVE_PROVIDER_PLUGIN_FILES &&
+    bytes <= MAX_NATIVE_PROVIDER_PLUGIN_FILES_TOTAL_BYTES
+  );
 }
 
 function hasBoundedDistinctFileRequests(

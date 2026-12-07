@@ -19,6 +19,8 @@ import type {
   NativeProviderInventory,
   NativeProviderInventoryOptions,
   NativeProviderMcpServerObservation,
+  NativeProviderPluginFileBatches,
+  NativeProviderPluginFileBatchesReadInput,
   NativeProviderPluginFiles,
   NativeProviderPluginFilesReadInput,
   NativeProviderPluginObservation,
@@ -978,6 +980,8 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   readonly calls: string[] = [];
   readonly inventoryOptionsCalls: Array<NativeProviderInventoryOptions | undefined> = [];
   readonly fileReadRequests: NativeProviderPluginFilesReadInput[] = [];
+  /** Selectors whose multi-plugin read outcome is `Unavailable`. */
+  readonly unavailablePluginFiles = new Set<string>();
   inventoryFailureCount = 0;
   inventoryFailureAfterInstall = false;
   inventoryFailureAfterMarketplaceRemove = false;
@@ -1271,6 +1275,32 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         Reflect.deleteProperty(observed, "selector");
       }
       return Object.freeze(observed);
+    });
+  }
+
+  readPluginFileBatches(
+    input: NativeProviderPluginFileBatchesReadInput
+  ): Effect.Effect<NativeProviderPluginFileBatches> {
+    return Effect.suspend(() => {
+      this.calls.push(`read-batches:${input.plugins.map((plugin) => plugin.selector).join(",")}`);
+      return Effect.forEach(
+        input.plugins,
+        (plugin): Effect.Effect<NativeProviderPluginFileBatches["plugins"][number]> =>
+          this.unavailablePluginFiles.has(plugin.selector)
+            ? Effect.succeed(
+                Object.freeze({
+                  kind: "Unavailable" as const,
+                  selector: plugin.selector,
+                  reason: "FilesystemFailed" as const,
+                  detail: "fixture plugin files unavailable",
+                })
+              )
+            : this.readPluginFiles(plugin).pipe(
+                Effect.map((observation) =>
+                  Object.freeze({ kind: "Observed" as const, observation })
+                )
+              )
+      ).pipe(Effect.map((plugins) => Object.freeze({ plugins: Object.freeze(plugins) })));
     });
   }
 

@@ -108,6 +108,13 @@
   performs ordered mutation and immediate confirmation. Repeated
   inventory observes live native state through the same scoped session; it does
   not create a second provider-session lifecycle inside the operation.
+- An assessment reads every installed selected member's files through the
+  session's multi-plugin file read, grouped by pure policy within the
+  provider's plugin, file-count, and byte bounds. One group costs one fresh
+  native listing, so listings do not grow with the member count. Each member
+  is still compared byte for byte against its complete selected manifest, and
+  a member the provider cannot read fails alone. The post-install member
+  verification keeps the single-plugin read.
 
 ## Interfaces
 

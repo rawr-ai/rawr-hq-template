@@ -8,6 +8,7 @@ import type {
 import {
   NativeProviderCapabilitiesSchema,
   NativeProviderInventorySchema,
+  NativeProviderPluginFileBatchesSchema,
   NativeProviderPluginFilesSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { Effect, Result } from "effect";
@@ -68,10 +69,13 @@ import {
 } from "../model/policy/native-mutation";
 import {
   allTargetsConverged,
+  assessNativePluginFileBatch,
   assessNativePluginFiles,
   assessNativeTarget,
+  batchNativePluginFileReads,
   blockedTargetResults,
   convergedMutationTargetResult,
+  failedNativePluginFileBatch,
   failedNativePluginFiles,
   hasBlockingAssessment,
   type NativeAvailableTargetAssessment,
@@ -79,6 +83,7 @@ import {
   type NativePluginFileReadPlan,
   type NativeReconciliationPolicy,
   type NativeUnavailableTargetAssessment,
+  nativePluginFileBatchRequest,
   planNativePluginFileReads,
   unavailableNativeTarget,
 } from "../model/policy/native-state";
@@ -574,8 +579,26 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
   ): Effect.Effect<readonly NativePluginFileAssessment[]> =>
     Effect.gen(function* () {
       const assessments: NativePluginFileAssessment[] = [];
-      for (const plan of planNativePluginFileReads(content, target, inventory)) {
-        assessments.push(yield* assessPluginFilePlan(session, plan));
+      for (const batch of batchNativePluginFileReads(
+        planNativePluginFileReads(content, target, inventory)
+      )) {
+        const attempt = yield* Effect.result(
+          session.readPluginFileBatches(nativePluginFileBatchRequest(batch))
+        );
+        assessments.push(
+          ...(Result.isFailure(attempt)
+            ? failedNativePluginFileBatch(
+                batch,
+                (plan) =>
+                  `Could not read the selected files for ${plan.selector}: ${attempt.failure.detail}`
+              )
+            : !Value.Check(NativeProviderPluginFileBatchesSchema, attempt.success)
+              ? failedNativePluginFileBatch(
+                  batch,
+                  (plan) => `Native provider returned an invalid file batch for ${plan.selector}.`
+                )
+              : assessNativePluginFileBatch(batch, attempt.success))
+        );
       }
       return Object.freeze(assessments);
     });
