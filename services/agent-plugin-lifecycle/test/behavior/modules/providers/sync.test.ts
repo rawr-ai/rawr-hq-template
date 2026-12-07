@@ -2452,9 +2452,6 @@ describe("provider sync", () => {
     expect(recovered.classification).toBe("Changed");
     expect(recovered.targets[0]?.operations).toEqual([
       { kind: "marketplace-added", identity: "rawr-hq" },
-      { kind: "plugin-removed", selector: "cognition@rawr-hq" },
-      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
-      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
       { kind: "plugin-removed", selector: "docs@rawr-hq" },
     ]);
     expect(session.hasPlugin("cognition")).toBe(true);

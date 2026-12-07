@@ -104,12 +104,15 @@ describe("provider status and preflight", () => {
 
     expect(result.classification).toBe("Converged");
     expect(session.calls.filter((call) => call.startsWith("read-batch:"))).toHaveLength(1);
-    expect(session.fileReadRequests[0]?.files).toEqual(
-      content.members[0]?.manifest.map((file) => ({
+    expect(session.fileReadRequests[0]).toEqual({
+      selector: "cognition@rawr-hq",
+      verifyCompleteTree: true,
+      files: content.members[0]?.manifest.map((file) => ({
         relativePath: file.path,
         maxBytes: file.byteLength,
-      }))
-    );
+        mode: file.mode === 0o755 ? "0755" : "0644",
+      })),
+    });
   });
 
   it("converges Claude when its observable marketplace revision matches the selected tag", async () => {

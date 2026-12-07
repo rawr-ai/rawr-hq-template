@@ -250,6 +250,28 @@ export function selectedContentWithHostMcp(
   return buildSelectedContent(pluginIds, {}, source, selectionKind, undefined, mcpByPlugin);
 }
 
+export function selectedContentWithPluginFiles(
+  pluginIds: readonly string[],
+  extraFilesByPlugin: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  source: NativeMarketplaceSource = {
+    kind: "git",
+    repositoryUrl: REPOSITORY_URL,
+    revision: NATIVE_SOURCE_REVISION,
+    sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"],
+  },
+  selectionKind: SelectedContent["selectionKind"] = "complete-set"
+): SelectedContent {
+  return buildSelectedContent(
+    pluginIds,
+    {},
+    source,
+    selectionKind,
+    undefined,
+    {},
+    { extraFilesByPlugin }
+  );
+}
+
 function buildSelectedContent(
   pluginNames: readonly string[],
   aliasesByPlugin: Readonly<Record<string, readonly string[]>>,
@@ -260,6 +282,7 @@ function buildSelectedContent(
   authored?: Readonly<{
     claudeHook?: Readonly<{ pluginName: string; matcher: string }>;
     skill?: Readonly<{ pluginName: string; markdown: string }>;
+    extraFilesByPlugin?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   }>
 ): SelectedContent {
   const repositoryUrl = source.kind === "git" ? source.repositoryUrl : null;
@@ -280,7 +303,8 @@ function buildSelectedContent(
       repositoryUrl,
       mcpByPlugin[pluginName],
       customBytesByPluginPath,
-      pluginName === claudeHook?.pluginName ? claudeHook.matcher : undefined
+      pluginName === claudeHook?.pluginName ? claudeHook.matcher : undefined,
+      authored?.extraFilesByPlugin?.[pluginName]
     )
   );
   const payloads = members.map((entry) => {
@@ -421,7 +445,8 @@ export function member(
   repositoryUrl: string | null = REPOSITORY_URL,
   mcpConfig?: HostMcpFixturePluginConfig,
   customBytesByPluginPath?: Map<string, Uint8Array>,
-  claudeHookMatcher?: string
+  claudeHookMatcher?: string,
+  extraFiles?: Readonly<Record<string, string>>
 ) {
   const pluginId = requirePluginId(pluginName);
   const codexManifest =
@@ -518,6 +543,15 @@ export function member(
           },
         ]
       : [];
+  const extraFileEntries =
+    extraFiles === undefined
+      ? []
+      : Object.entries(extraFiles).map(([relativePath, text]) => ({
+          path: relativePath,
+          mode: 0o644 as const,
+          bytes: encoder.encode(text),
+        }));
+  const overriddenPaths = new Set(extraFileEntries.map((entry) => entry.path));
   const rawEntries = [
     { path: ".claude-plugin/plugin.json", mode: 0o644 as const, bytes: claudeManifest },
     { path: ".codex-plugin/plugin.json", mode: 0o644 as const, bytes: codexManifest },
@@ -531,7 +565,10 @@ export function member(
       bytes: reference,
     },
     ...executableEntries,
-  ].sort((left, right) => compareText(left.path, right.path));
+  ]
+    .filter((entry) => !overriddenPaths.has(entry.path))
+    .concat(extraFileEntries)
+    .sort((left, right) => compareText(left.path, right.path));
   const rawBytesByPath = new Map(rawEntries.map((entry) => [entry.path, entry.bytes] as const));
   const payload = requireParsed(createAgentPluginPayload(rawEntries));
   const antigravity = antigravityFactsForEntries(rawEntries, repositoryUrl);
@@ -957,6 +994,7 @@ interface FakeNativeSessionInput {
   readonly target: ProviderTarget;
   readonly content: SelectedContent;
   readonly marketplace?: "exact" | "stale" | "unrelated" | "foreign-local" | "ambiguous" | "absent";
+  readonly observeCodexMarketplaceRevision?: boolean;
   readonly installed?: readonly string[];
   readonly disabled?: readonly string[];
   readonly omitted?: readonly string[];
@@ -997,6 +1035,9 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   malformedFileBatch = false;
   malformedInventory = false;
   mcpConfigFailure = false;
+  omitCompleteTreeMatches = false;
+  omitObservedFileMode = false;
+  observeCodexMarketplaceRevision = false;
   retainCodexPluginConfigOnRemoval = false;
   codexPluginConfigObservationMissing = false;
   probeFailure = false;
@@ -1033,10 +1074,18 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     this.onInventory = input.onInventory;
     this.cascadeRemovePluginsOnMarketplaceRemove =
       input.cascadeRemovePluginsOnMarketplaceRemove ?? false;
+    this.observeCodexMarketplaceRevision = input.observeCodexMarketplaceRevision ?? false;
     const marketplaces =
       input.marketplace === "absent"
         ? []
-        : [marketplace(input.content, input.marketplace ?? "exact", this.provider)];
+        : [
+            marketplace(
+              input.content,
+              input.marketplace ?? "exact",
+              this.provider,
+              this.observeCodexMarketplaceRevision
+            ),
+          ];
     const installed = [...(input.installed ?? [])];
     const omitted = [...(input.omitted ?? [])];
     const plugins = [...installed, ...omitted]
@@ -1253,23 +1302,47 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       this.calls.push(
         `read-batch:${input.selector}:${input.files.map((file) => file.relativePath).join(",")}`
       );
+      const files = Object.freeze(
+        input.files.map((file) => {
+          const key = `${input.selector}\u0000${file.relativePath}`;
+          const bytes = this.files.get(key);
+          if (bytes === undefined) {
+            return Object.freeze({ kind: "Missing" as const, relativePath: file.relativePath });
+          }
+          if (bytes.byteLength > file.maxBytes) {
+            return Object.freeze({ kind: "TooLarge" as const, relativePath: file.relativePath });
+          }
+          const observedMode =
+            this.fileModes.get(key) === 0o755 ? ("0755" as const) : ("0644" as const);
+          return Object.freeze({
+            kind: "Read" as const,
+            relativePath: file.relativePath,
+            byteLength: bytes.byteLength,
+            ...(file.mode === undefined || this.omitObservedFileMode ? {} : { mode: observedMode }),
+            contentBase64: Buffer.from(bytes).toString("base64"),
+          });
+        })
+      );
+      const checkTree = input.verifyCompleteTree === true && !this.omitCompleteTreeMatches;
+      let completeTreeMatches = false;
+      if (checkTree) {
+        const prefix = `${input.selector}\u0000`;
+        let installedCount = 0;
+        for (const key of this.files.keys()) {
+          if (key.startsWith(prefix)) installedCount += 1;
+        }
+        completeTreeMatches =
+          installedCount === input.files.length &&
+          files.every(
+            (entry, index) =>
+              entry.kind === "Read" &&
+              (this.omitObservedFileMode || entry.mode === input.files[index]?.mode)
+          );
+      }
       const observed = {
         selector: input.selector,
-        files: Object.freeze(
-          input.files.map((file) => {
-            const bytes = this.files.get(`${input.selector}\u0000${file.relativePath}`);
-            return bytes === undefined
-              ? Object.freeze({ kind: "Missing", relativePath: file.relativePath })
-              : bytes.byteLength > file.maxBytes
-                ? Object.freeze({ kind: "TooLarge", relativePath: file.relativePath })
-                : Object.freeze({
-                    kind: "Read",
-                    relativePath: file.relativePath,
-                    byteLength: bytes.byteLength,
-                    contentBase64: Buffer.from(bytes).toString("base64"),
-                  });
-          })
-        ),
+        files,
+        ...(checkTree ? { completeTreeMatches } : {}),
       };
       if (this.malformedFileBatch) {
         Reflect.deleteProperty(observed, "selector");
@@ -1332,7 +1405,10 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
                 ? {
                     kind: "git" as const,
                     repositoryUrl: source.repositoryUrl,
-                    revision: this.provider === "codex" ? null : source.revision,
+                    revision:
+                      this.provider === "codex" && !this.observeCodexMarketplaceRevision
+                        ? null
+                        : source.revision,
                   }
                 : { kind: "local" as const, root: source.root },
             installedRoot: `/tmp/${this.provider}-home/marketplaces/${this.content.marketplace.identity}`,
@@ -1705,7 +1781,10 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   setMarketplace(kind: NonNullable<FakeNativeSessionInput["marketplace"]>): void {
     this.inventoryValue = {
       ...this.inventoryValue,
-      marketplaces: kind === "absent" ? [] : [marketplace(this.content, kind, this.provider)],
+      marketplaces:
+        kind === "absent"
+          ? []
+          : [marketplace(this.content, kind, this.provider, this.observeCodexMarketplaceRevision)],
     };
   }
 
@@ -1770,8 +1849,27 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     }
   }
 
+  setPluginFileMode(name: string, relativePath: string, mode: 0o644 | 0o755): void {
+    const key = `${name}@rawr-hq\u0000${relativePath}`;
+    if (!this.files.has(key)) {
+      throw new Error(`Cannot set mode for absent fixture file ${key}`);
+    }
+    this.fileModes.set(key, mode);
+  }
+
   setStaleManagedPluginFile(name: string, relativePath: string, bytes: Uint8Array): void {
     this.setPluginFile(name, relativePath, bytes);
+    const liveTreeSha256 = this.computeAntigravityTreeSha256(name);
+    if (liveTreeSha256 !== null) {
+      this.antigravityLedger.set(name, {
+        marketplaceIdentity: "rawr-hq",
+        treeSha256: liveTreeSha256,
+      });
+    }
+  }
+
+  setStaleManagedPluginFileMode(name: string, relativePath: string, mode: 0o644 | 0o755): void {
+    this.setPluginFileMode(name, relativePath, mode);
     const liveTreeSha256 = this.computeAntigravityTreeSha256(name);
     if (liveTreeSha256 !== null) {
       this.antigravityLedger.set(name, {
@@ -1879,6 +1977,12 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       return;
     }
     const workspaceFixture = workspaceFixtures.get(this.content);
+    for (const key of [...this.files.keys()]) {
+      if (key.startsWith(`${selector}\u0000`)) {
+        this.files.delete(key);
+        this.fileModes.delete(key);
+      }
+    }
     for (const entry of selected.manifest) {
       const bytes = stale
         ? encoder.encode("stale\n")
@@ -2116,7 +2220,8 @@ function acquireFakeSession<Session extends Readonly<{ home: string }>>(
 function marketplace(
   content: SelectedContent,
   kind: "exact" | "stale" | "unrelated" | "foreign-local" | "ambiguous",
-  provider: ProviderTarget["provider"]
+  provider: ProviderTarget["provider"],
+  observeCodexRevision = false
 ) {
   if (kind === "ambiguous") {
     return {
@@ -2157,7 +2262,11 @@ function marketplace(
       kind: "git" as const,
       repositoryUrl: source.repositoryUrl,
       revision:
-        kind === "exact" ? (provider === "codex" ? null : source.revision) : "agent-plugins-old",
+        kind === "exact"
+          ? provider === "codex" && !observeCodexRevision
+            ? null
+            : source.revision
+          : "agent-plugins-old",
     },
     installedRoot: "/tmp/provider-home/marketplaces/rawr-hq",
   };
