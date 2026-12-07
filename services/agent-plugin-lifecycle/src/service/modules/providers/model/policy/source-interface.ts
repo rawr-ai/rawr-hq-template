@@ -2,6 +2,7 @@ import type {
   ContentTreeEntry,
   ContentWorkspaceFailure,
   DisposableContentTreeEntry,
+  GitBlobAtPathObservation,
   GitBlobObservation,
   GitRefObservation,
   MaterializedContentTree,
@@ -9,6 +10,7 @@ import type {
 import type { Result } from "effect";
 import { MAX_PAYLOAD_BYTES_PER_MEMBER } from "../../../../model/dto/agent-plugin-payload";
 import type { ContentWorkspaceSnapshot } from "../../../../model/dto/content-workspace";
+import { MAX_CURRENT_MAIN_V3_RECORD_BYTES } from "../../../../model/dto/current-main-record";
 import type {
   CanonicalChannelSelection,
   CurrentMainSelectionLocator,
@@ -21,6 +23,7 @@ import {
   payloadEntryBytes,
 } from "../../../../model/policy/agent-plugin-payload";
 import { compareCanonicalText } from "../../../../model/policy/canonical-text-ordering";
+import { decodeCurrentMainRecord } from "../../../../model/policy/current-main-record";
 import { validateDeclaredPluginTree } from "../../../../model/policy/declared-plugin-tree";
 import { parsePluginId, parseReleaseRelativePath } from "../../../../model/policy/release-identity";
 import { decodeAgentPluginReleaseInput } from "../../../../model/policy/release-input";
@@ -99,6 +102,32 @@ export function nativeMarketplaceRevision(
   sourceRef: CanonicalChannelSelection["sourceRef"]
 ): string {
   return sourceRef.slice(QUALIFIED_TAG_PREFIX.length);
+}
+
+/** Admits the prior marketplace ref recorded in the exact selected release tree. */
+export function previousNativeMarketplaceRevision(
+  selection: CanonicalChannelSelection,
+  attempt: Result.Result<GitBlobAtPathObservation, ContentWorkspaceFailure>
+): string | undefined {
+  if (attempt._tag === "Failure") return undefined;
+  const { refCommit, commit, tree, bytes } = attempt.success;
+  if (
+    refCommit !== selection.contentCommit ||
+    commit !== selection.contentCommit ||
+    tree !== selection.contentTree ||
+    bytes.byteLength > MAX_CURRENT_MAIN_V3_RECORD_BYTES
+  ) {
+    return undefined;
+  }
+  const previous = decodeCurrentMainRecord(bytes);
+  return typeof previous !== "string" &&
+    previous.contentAuthority === selection.contentAuthority &&
+    previous.sourceRepositoryIdentity === selection.sourceRepositoryIdentity &&
+    previous.sourceRepositoryUrl === selection.sourceRepositoryUrl &&
+    previous.sourceRef !== selection.sourceRef &&
+    previous.contentCommit !== selection.contentCommit
+    ? nativeMarketplaceRevision(previous.sourceRef)
+    : undefined;
 }
 
 type AgentPluginReleaseInput = ReleaseDerivationSource["releaseInput"];

@@ -236,23 +236,26 @@ export const NativeProviderInventoryOptionsSchema = Type.Readonly(
   )
 );
 
+/** Admits an explicit Git marketplace source for native marketplace operations. */
+export const NativeGitMarketplaceSourceSchema = Type.Readonly(
+  Type.Object(
+    {
+      kind: Type.Literal("git"),
+      repositoryUrl: CanonicalGitRepositoryUrlSchema,
+      revision: RevisionSchema,
+      sparsePaths: SparsePathsSchema,
+    },
+    { additionalProperties: false }
+  )
+);
+
 /**
  * Admits an explicit Git or local source for a native marketplace-add operation.
  * Provider adapters consume this neutral request and own its translation to vendor command
  * arguments.
  */
 export const NativeMarketplaceSourceSchema = Type.Union([
-  Type.Readonly(
-    Type.Object(
-      {
-        kind: Type.Literal("git"),
-        repositoryUrl: CanonicalGitRepositoryUrlSchema,
-        revision: RevisionSchema,
-        sparsePaths: SparsePathsSchema,
-      },
-      { additionalProperties: false }
-    )
-  ),
+  NativeGitMarketplaceSourceSchema,
   Type.Readonly(
     Type.Object(
       {
@@ -263,6 +266,52 @@ export const NativeMarketplaceSourceSchema = Type.Union([
     )
   ),
 ]);
+
+/** Input for Claude-only read-only marketplace-add preflight inspection. */
+export const ClaudeMarketplaceAddPlanInputSchema = ReadonlyObject(
+  Type.Object({
+    identity: MarketplaceIdentitySchema,
+    source: NativeGitMarketplaceSourceSchema,
+    authorizedPreviousRevision: Type.Optional(RevisionSchema),
+  }),
+  { additionalProperties: false }
+);
+
+/** Narrow Claude-only preflight classification for one Git marketplace-add target. */
+export const ClaudeMarketplaceAddPlanSchema = Type.Union([
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("OrdinaryAdd"),
+      policyVisibilityNote: Type.Optional(BoundedTextSchema),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("RotatePinnedUserRef"),
+      previousRevision: RevisionSchema,
+      policyVisibilityNote: Type.Optional(BoundedTextSchema),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      kind: Type.Literal("Blocked"),
+      detail: BoundedTextSchema,
+      policyVisibilityNote: Type.Optional(BoundedTextSchema),
+    }),
+    { additionalProperties: false }
+  ),
+]);
+
+/** Optional guard passed to Claude `addMarketplace` for canonical Git targets. */
+export const ClaudeMarketplaceAddOptionsSchema = ReadonlyObject(
+  Type.Object({
+    identity: MarketplaceIdentitySchema,
+    authorizedPreviousRevision: Type.Optional(RevisionSchema),
+  }),
+  { additionalProperties: false }
+);
 
 /**
  * Names the native marketplace and plugin operations a provider may report.
@@ -1023,7 +1072,11 @@ export type NativeAgentProviderFailureReason = Static<
 export type NativeAgentProviderFailure = Static<typeof NativeAgentProviderFailureSchema>;
 export type NativeProviderSessionInput = Static<typeof NativeProviderSessionInputSchema>;
 export type NativeProviderInventoryOptions = Static<typeof NativeProviderInventoryOptionsSchema>;
+export type NativeGitMarketplaceSource = Static<typeof NativeGitMarketplaceSourceSchema>;
 export type NativeMarketplaceSource = Static<typeof NativeMarketplaceSourceSchema>;
+export type ClaudeMarketplaceAddPlanInput = Static<typeof ClaudeMarketplaceAddPlanInputSchema>;
+export type ClaudeMarketplaceAddPlan = Static<typeof ClaudeMarketplaceAddPlanSchema>;
+export type ClaudeMarketplaceAddOptions = Static<typeof ClaudeMarketplaceAddOptionsSchema>;
 export type NativeProviderCapability = Static<typeof NativeProviderCapabilitySchema>;
 export type NativeProviderCapabilities = Static<typeof NativeProviderCapabilitiesSchema>;
 export type NativeProviderMarketplaceSourceObservation = Static<
@@ -1189,9 +1242,19 @@ export type NativeAgentProviderSessionBase = Readonly<{
 export type CodexNativeAgentProviderSession = NativeAgentProviderSessionBase &
   Readonly<{ provider: "codex" }>;
 
-export type ClaudeNativeAgentProviderSession = NativeAgentProviderSessionBase &
+export type ClaudeNativeAgentProviderSession = Omit<
+  NativeAgentProviderSessionBase,
+  "addMarketplace"
+> &
   Readonly<{
     provider: "claude";
+    inspectMarketplaceAdd?: (
+      input: ClaudeMarketplaceAddPlanInput
+    ) => Effect.Effect<ClaudeMarketplaceAddPlan, NativeAgentProviderFailure>;
+    addMarketplace: (
+      source: NativeMarketplaceSource,
+      options?: ClaudeMarketplaceAddOptions
+    ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
     enablePlugin: (
       input: NativeProviderPluginSelectorInput
     ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;

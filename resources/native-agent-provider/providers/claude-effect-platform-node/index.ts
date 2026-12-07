@@ -33,6 +33,11 @@ import {
   shouldObserveProviderMcpConfig,
 } from "#native-agent-provider-effect-platform-node";
 
+import {
+  type ClaudeManagedPolicyOptions,
+  executeGuardedClaudeGitMarketplaceAdd,
+  inspectClaudeMarketplaceAdd,
+} from "./marketplace-ref";
 import { addClaudeMcpServer, readClaudeLiveMcpServers, removeClaudeMcpServer } from "./mcp";
 
 const NullableStringSchema = Type.Union([Type.String(), Type.Null()]);
@@ -91,8 +96,8 @@ const CLAUDE_CAPABILITIES = [
   "mcp-remove",
 ] satisfies Extract<NativeProviderCapabilities, { provider: "claude" }>["capabilities"];
 
-/** Overrides the ordinary Claude command or resolved host user home only for focused provider tests. */
-export interface ClaudeEffectPlatformNodeProviderOptions {
+/** Overrides the ordinary Claude command, host user home, or managed policy paths only for focused provider tests. */
+export interface ClaudeEffectPlatformNodeProviderOptions extends ClaudeManagedPolicyOptions {
   readonly command?: string;
   readonly hostUserHome?: string;
 }
@@ -104,6 +109,11 @@ export function makeClaudeEffectPlatformNodeProvider(
   options: ClaudeEffectPlatformNodeProviderOptions = {}
 ): NativeAgentProviderResource<ClaudeNativeAgentProviderSession, EffectPlatformNodeRequirements> {
   const command = options.command ?? "claude";
+  const policyOptions: ClaudeManagedPolicyOptions = Object.freeze({
+    ...(options.managedSettingsRoot === undefined
+      ? {}
+      : { managedSettingsRoot: options.managedSettingsRoot }),
+  });
   return Object.freeze({
     acquire: (input: NativeProviderSessionInput) =>
       acquireEffectPlatformNodeProvider("claude", command, input, {
@@ -164,12 +174,39 @@ export function makeClaudeEffectPlatformNodeProvider(
                   )
                 )
               ),
-            addMarketplace: (source) =>
+            inspectMarketplaceAdd: (request) =>
+              inspectClaudeMarketplaceAdd(kernel, request, policyOptions),
+            addMarketplace: (source, addOptions) =>
               kernel.serialized(
                 "marketplace-add",
                 requireMarketplaceSource("claude", "marketplace-add", source).pipe(
-                  Effect.flatMap((validated) => claudeMarketplaceAddArgs(kernel, validated)),
-                  Effect.flatMap((args) => kernel.mutation("marketplace-add", args))
+                  Effect.flatMap((validated) =>
+                    claudeMarketplaceAddArgs(kernel, validated).pipe(
+                      Effect.flatMap((args) =>
+                        addOptions === undefined
+                          ? kernel.mutation("marketplace-add", args)
+                          : validated.kind === "git"
+                            ? executeGuardedClaudeGitMarketplaceAdd(
+                                kernel,
+                                validated,
+                                args,
+                                addOptions,
+                                policyOptions
+                              )
+                            : Effect.fail(
+                                Object.freeze({
+                                  _tag: "NativeAgentProviderFailure" as const,
+                                  provider: "claude" as const,
+                                  operation: "marketplace-add" as const,
+                                  reason: "InvalidInput" as const,
+                                  commandPhase: "not-started" as const,
+                                  detail:
+                                    "Claude marketplace-add guard options apply only to Git marketplace sources",
+                                })
+                              )
+                      )
+                    )
+                  )
                 )
               ),
             removeMarketplace: (request) =>

@@ -1945,6 +1945,7 @@ describe("claude-effect-platform-node", () => {
       "addMcpServer",
       "enablePlugin",
       "home",
+      "inspectMarketplaceAdd",
       "installPlugin",
       "inventory",
       "probe",
@@ -1955,6 +1956,429 @@ describe("claude-effect-platform-node", () => {
       "removeMcpServer",
       "removePlugin",
     ]);
+  });
+
+  it("inspects and rotates an admitted pinned user marketplace ref while preserving unrelated settings and keeping absent/desired parity", async () => {
+    const fixture = await makeFixture();
+    await writeFile(fixture.command, fakeClaudeMarketplaceRefScript(), { mode: 0o755 });
+    await chmod(fixture.command, 0o755);
+    const url = "https://example.invalid/owner/market.git";
+    const sparsePaths = [".agents/plugins", ".claude-plugin", "plugins/agents"] as const;
+    const desired = { kind: "git" as const, repositoryUrl: url, revision: "v12", sparsePaths };
+    const session = await Effect.runPromise(
+      makeNodeClaudeNativeAgentProviderResource({
+        command: fixture.command,
+        managedSettingsRoot: null,
+      }).acquire({ home: fixture.home })
+    );
+
+    // 1. Absent settings.json -> OrdinaryAdd with zero writes, guarded add executes cleanly.
+    const absentPlan = await Effect.runPromise(
+      session.inspectMarketplaceAdd!({ identity: "test-market", source: desired })
+    );
+    expect(absentPlan.kind).toBe("OrdinaryAdd");
+    expect(absentPlan.policyVisibilityNote).toContain("native Claude enforces effective policy");
+    expect(await Bun.file(path.join(fixture.home, "settings.json")).exists()).toBe(false);
+    await Effect.runPromise(session.addMarketplace(desired, { identity: "test-market" }));
+    expect(await commandLines(fixture.home)).toEqual([
+      `plugin marketplace add ${url}#v12 --scope user --sparse .agents/plugins .claude-plugin plugins/agents`,
+    ]);
+
+    // 2. Admitted v11 -> v12 rotation: inspect is read-only, apply edits only source.ref and preserves unrelated settings.
+    await mkdir(path.join(fixture.home, "plugins"), { recursive: true });
+    await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+      "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+      "other-market": { source: { source: "directory", path: "/tmp/other" } },
+    });
+    const initialSettings = {
+      theme: "dark",
+      enabledPlugins: { "keep@test-market": true, "other@other-market": true },
+      extraKnownMarketplaces: {
+        "test-market": {
+          source: { source: "git", url, ref: "v11", sparsePaths },
+        },
+        "other-market": {
+          autoUpdate: false,
+          source: { source: "directory", path: "/tmp/other" },
+        },
+      },
+    };
+    await writeProviderJson(fixture.home, "settings.json", initialSettings);
+    const beforeBytes = await readFile(path.join(fixture.home, "settings.json"), "utf8");
+
+    const rotatePlan = await Effect.runPromise(
+      session.inspectMarketplaceAdd!({
+        identity: "test-market",
+        source: desired,
+        authorizedPreviousRevision: "v11",
+      })
+    );
+    expect(rotatePlan).toMatchObject({ kind: "RotatePinnedUserRef", previousRevision: "v11" });
+    expect(await readFile(path.join(fixture.home, "settings.json"), "utf8")).toBe(beforeBytes);
+
+    await Effect.runPromise(
+      session.addMarketplace(desired, {
+        identity: "test-market",
+        authorizedPreviousRevision: "v11",
+      })
+    );
+    expect(JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))).toEqual({
+      ...initialSettings,
+      extraKnownMarketplaces: {
+        ...initialSettings.extraKnownMarketplaces,
+        "test-market": {
+          source: { source: "git", url, ref: "v12", sparsePaths },
+        },
+      },
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(fixture.home, "plugins", "known_marketplaces.json"), "utf8")
+      )["test-market"].source.ref
+    ).toBe("v12");
+
+    // 3. Crash-retry / already-desired parity: settings already has v12 while registry still has v11 -> OrdinaryAdd, no settings edit.
+    await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+      "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+    });
+    const desiredText = await readFile(path.join(fixture.home, "settings.json"), "utf8");
+    const retryPlan = await Effect.runPromise(
+      session.inspectMarketplaceAdd!({
+        identity: "test-market",
+        source: desired,
+        authorizedPreviousRevision: "v11",
+      })
+    );
+    expect(retryPlan.kind).toBe("OrdinaryAdd");
+    await Effect.runPromise(
+      session.addMarketplace(desired, {
+        identity: "test-market",
+        authorizedPreviousRevision: "v11",
+      })
+    );
+    expect(await readFile(path.join(fixture.home, "settings.json"), "utf8")).toBe(desiredText);
+    expect(
+      JSON.parse(
+        await readFile(path.join(fixture.home, "plugins", "known_marketplaces.json"), "utf8")
+      )["test-market"].source.ref
+    ).toBe("v12");
+  });
+
+  it("blocks genuine declaration, registry, ownership, and managed policy conflicts without mutating settings or invoking Claude", async () => {
+    const fixture = await makeFixture();
+    await writeFile(fixture.command, fakeClaudeMarketplaceRefScript(), { mode: 0o755 });
+    await chmod(fixture.command, 0o755);
+    const managedRoot = path.join(fixture.root, "managed");
+    await mkdir(managedRoot);
+    const url = "https://example.invalid/owner/market.git";
+    const sparsePaths = [".agents/plugins", ".claude-plugin", "plugins/agents"] as const;
+    const desired = { kind: "git" as const, repositoryUrl: url, revision: "v12", sparsePaths };
+    const session = await Effect.runPromise(
+      makeNodeClaudeNativeAgentProviderResource({
+        command: fixture.command,
+        managedSettingsRoot: managedRoot,
+      }).acquire({ home: fixture.home })
+    );
+    await mkdir(path.join(fixture.home, "plugins"), { recursive: true });
+
+    const assertBlocked = async (
+      authorizedPreviousRevision: string | undefined,
+      expectedText: string
+    ) => {
+      const plan = await Effect.runPromise(
+        session.inspectMarketplaceAdd!({
+          identity: "custom-market",
+          source: desired,
+          ...(authorizedPreviousRevision === undefined ? {} : { authorizedPreviousRevision }),
+        })
+      );
+      expect(plan.kind).toBe("Blocked");
+      if (plan.kind === "Blocked") expect(plan.detail).toContain(expectedText);
+
+      const exit = await Effect.runPromiseExit(
+        session.addMarketplace(desired, {
+          identity: "custom-market",
+          ...(authorizedPreviousRevision === undefined ? {} : { authorizedPreviousRevision }),
+        })
+      );
+      expect(failure(exit)).toMatchObject({
+        operation: "marketplace-add",
+        reason: "InvalidInput",
+        commandPhase: "not-started",
+      });
+      expect(await Bun.file(path.join(fixture.home, "commands.log")).exists()).toBe(false);
+    };
+
+    // Unknown old pin
+    await writeProviderJson(fixture.home, "settings.json", {
+      extraKnownMarketplaces: {
+        "custom-market": { source: { source: "git", url, ref: "v9", sparsePaths } },
+      },
+    });
+    await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+      "custom-market": { source: { source: "git", url, ref: "v9", sparsePaths } },
+    });
+    await assertBlocked("v11", '"v9"');
+
+    // Registry mismatch
+    await writeProviderJson(fixture.home, "settings.json", {
+      extraKnownMarketplaces: {
+        "custom-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+      },
+    });
+    await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+      "custom-market": { source: { source: "git", url, ref: "v10", sparsePaths } },
+    });
+    await assertBlocked("v11", '"v10"');
+
+    // Changed sparsePaths
+    await writeProviderJson(fixture.home, "settings.json", {
+      extraKnownMarketplaces: {
+        "custom-market": {
+          source: { source: "git", url, ref: "v11", sparsePaths: [".claude-plugin"] },
+        },
+      },
+    });
+    await assertBlocked("v11", "different source, URL, or sparsePaths");
+
+    // System managed-settings.json claim (even when user settings is absent)
+    await rm(path.join(fixture.home, "settings.json"));
+    await writeProviderJson(managedRoot, "managed-settings.json", {
+      extraKnownMarketplaces: {
+        "custom-market": { source: { source: "git", url, ref: "corp-v1", sparsePaths } },
+      },
+    });
+    await assertBlocked("v11", '"corp-v1"');
+    await rm(path.join(managedRoot, "managed-settings.json"));
+
+    // Home remote-settings.json claim
+    await writeProviderJson(fixture.home, "remote-settings.json", {
+      extraKnownMarketplaces: {
+        "custom-market": { source: { source: "git", url, ref: "remote-v1", sparsePaths } },
+      },
+    });
+    await assertBlocked("v11", '"remote-v1"');
+    await rm(path.join(fixture.home, "remote-settings.json"));
+
+    // Unreadable managed source reports honestly without blocking ordinary add
+    await writeFile(path.join(fixture.home, "remote-settings.json"), "{invalid\n");
+    const visibilityPlan = await Effect.runPromise(
+      session.inspectMarketplaceAdd!({ identity: "custom-market", source: desired })
+    );
+    expect(visibilityPlan.kind).toBe("OrdinaryAdd");
+    expect(visibilityPlan.policyVisibilityNote).toContain("remote-settings.json (InvalidJson)");
+    await rm(path.join(fixture.home, "remote-settings.json"));
+
+    // Ambiguous file ownership: symlinked settings.json
+    const outside = path.join(fixture.root, "outside-settings.json");
+    await writeFile(outside, "{}\n");
+    await symlink(outside, path.join(fixture.home, "settings.json"));
+    await assertBlocked("v11", "symbolic link");
+    await rm(path.join(fixture.home, "settings.json"));
+
+    // Unrelated same-name native registry hidden from marketplace list blocks even when user declaration is absent or desired
+    await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+      "custom-market": { source: { source: "directory", path: "/tmp/unrelated-market" } },
+    });
+    await assertBlocked("v11", "already registers marketplace custom-market");
+    await writeProviderJson(fixture.home, "settings.json", {
+      extraKnownMarketplaces: {
+        "custom-market": { source: { source: "git", url, ref: "v12", sparsePaths } },
+      },
+    });
+    await assertBlocked("v11", "already registers marketplace custom-market");
+
+    // Selected user entry carries extra outer metadata (e.g. autoUpdate: false) that native add would discard -> blocks on both desired and prior refs
+    await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+      "custom-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+    });
+    for (const ref of ["v11", "v12"] as const) {
+      await writeProviderJson(fixture.home, "settings.json", {
+        extraKnownMarketplaces: {
+          "custom-market": {
+            autoUpdate: false,
+            source: { source: "git", url, ref, sparsePaths },
+          },
+          "other-market": {
+            autoUpdate: false,
+            source: { source: "directory", path: "/tmp/other" },
+          },
+        },
+      });
+      await assertBlocked("v11", "would discard declaration metadata");
+    }
+
+    // Unreadable/corrupt known_marketplaces.json blocks ordinary add
+    await writeFile(path.join(fixture.home, "plugins", "known_marketplaces.json"), "{corrupt\n");
+    await rm(path.join(fixture.home, "settings.json"));
+    await assertBlocked("v11", "could not be safely inspected");
+    await rm(path.join(fixture.home, "plugins", "known_marketplaces.json"));
+  });
+
+  it("settles failed and interrupted ref rotations safely while preserving concurrent edits or committed registrations", async () => {
+    const fixture = await makeFixture();
+    await writeFile(fixture.command, fakeClaudeMarketplaceRefScript(), { mode: 0o755 });
+    await chmod(fixture.command, 0o755);
+    const url = "https://example.invalid/owner/market.git";
+    const sparsePaths = [".agents/plugins", ".claude-plugin", "plugins/agents"] as const;
+    const session = await Effect.runPromise(
+      makeNodeClaudeNativeAgentProviderResource({
+        command: fixture.command,
+        managedSettingsRoot: null,
+      }).acquire({ home: fixture.home })
+    );
+    await mkdir(path.join(fixture.home, "plugins"), { recursive: true });
+
+    const seed = async () => {
+      await writeProviderJson(fixture.home, "settings.json", {
+        theme: "dark",
+        extraKnownMarketplaces: {
+          "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+        },
+      });
+      await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+        "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+      });
+    };
+
+    // 1. Failed clone while unrelated setting changes concurrently -> restores v11 and preserves concurrent unrelated edit.
+    await seed();
+    const failWithConcurrentTheme = await Effect.runPromiseExit(
+      session.addMarketplace(
+        { kind: "git", repositoryUrl: url, revision: "fail-concurrent-theme", sparsePaths },
+        { identity: "test-market", authorizedPreviousRevision: "v11" }
+      )
+    );
+    expect(failure(failWithConcurrentTheme)).toMatchObject({
+      operation: "marketplace-add",
+      reason: "CommandFailed",
+    });
+    expect(JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))).toEqual({
+      theme: "light",
+      extraKnownMarketplaces: {
+        "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+      },
+    });
+
+    // 2. Failed clone while concurrent edit changed our marketplace entry -> refuses overwrite and reports changed state.
+    await seed();
+    const failWithConcurrentEntry = await Effect.runPromiseExit(
+      session.addMarketplace(
+        { kind: "git", repositoryUrl: url, revision: "fail-concurrent-entry", sparsePaths },
+        { identity: "test-market", authorizedPreviousRevision: "v11" }
+      )
+    );
+    expect(failure(failWithConcurrentEntry)).toMatchObject({
+      operation: "marketplace-add",
+      reason: "CommandFailed",
+    });
+    expect(String(failure(failWithConcurrentEntry)?.detail)).toContain("changed concurrently");
+    expect(
+      JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))
+        .extraKnownMarketplaces["test-market"].source.ref
+    ).toBe("operator-override");
+
+    // 3. Native committed new registration despite returning failure -> preserves new declaration.
+    await seed();
+    const failAfterCommit = await Effect.runPromiseExit(
+      session.addMarketplace(
+        { kind: "git", repositoryUrl: url, revision: "fail-after-commit", sparsePaths },
+        { identity: "test-market", authorizedPreviousRevision: "v11" }
+      )
+    );
+    expect(failure(failAfterCommit)).toMatchObject({
+      operation: "marketplace-add",
+      reason: "CommandFailed",
+    });
+    expect(
+      JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))
+        .extraKnownMarketplaces["test-market"].source.ref
+    ).toBe("fail-after-commit");
+
+    await seed();
+    const changedRegistration = await Effect.runPromiseExit(
+      session.addMarketplace(
+        { kind: "git", repositoryUrl: url, revision: "fail-concurrent-registration", sparsePaths },
+        { identity: "test-market", authorizedPreviousRevision: "v11" }
+      )
+    );
+    expect(failure(changedRegistration)?.detail).toContain("native registry changed");
+    expect(
+      JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))
+        .extraKnownMarketplaces["test-market"].source.ref
+    ).toBe("fail-concurrent-registration");
+
+    // 4. Failed clone while settings.json mode is changed concurrently -> preserves new mode and reports changed state.
+    await seed();
+    await chmod(path.join(fixture.home, "settings.json"), 0o600);
+    const failWithConcurrentChmod = await Effect.runPromiseExit(
+      session.addMarketplace(
+        { kind: "git", repositoryUrl: url, revision: "fail-concurrent-chmod", sparsePaths },
+        { identity: "test-market", authorizedPreviousRevision: "v11" }
+      )
+    );
+    expect(failure(failWithConcurrentChmod)).toMatchObject({
+      operation: "marketplace-add",
+      reason: "CommandFailed",
+    });
+    expect((await lstat(path.join(fixture.home, "settings.json"))).mode & 0o777).toBe(0o640);
+    expect(
+      JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))
+        .extraKnownMarketplaces["test-market"].source.ref
+    ).toBe("v11");
+
+    // 5. Zero-exit native no-op leaving registry at old ref -> ProtocolFailed postcondition failure and restores v11 cleanly.
+    await seed();
+    const zeroNoOp = await Effect.runPromiseExit(
+      session.addMarketplace(
+        { kind: "git", repositoryUrl: url, revision: "zero-noop-v12", sparsePaths },
+        { identity: "test-market", authorizedPreviousRevision: "v11" }
+      )
+    );
+    expect(failure(zeroNoOp)).toMatchObject({
+      operation: "marketplace-add",
+      reason: "ProtocolFailed",
+      commandPhase: "command-returned",
+    });
+    expect(JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))).toEqual({
+      theme: "dark",
+      extraKnownMarketplaces: {
+        "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+      },
+    });
+
+    // 6. Cooperative interruption while native add is running -> waits for child exit and restores v11 cleanly.
+    await seed();
+    await rm(path.join(fixture.home, "events.log"), { force: true });
+    const hangRevision = "hang-v12";
+    const interruptedExit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          session.addMarketplace(
+            { kind: "git", repositoryUrl: url, revision: hangRevision, sparsePaths },
+            { identity: "test-market", authorizedPreviousRevision: "v11" }
+          )
+        );
+        yield* waitForCommandStart(
+          fixture.home,
+          `plugin marketplace add ${url}#${hangRevision} --scope user --sparse .agents/plugins .claude-plugin plugins/agents`
+        );
+        yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
+      })
+    );
+    expect(Exit.isFailure(interruptedExit) && Cause.hasInterruptsOnly(interruptedExit.cause)).toBe(
+      true
+    );
+    expect(JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))).toEqual({
+      theme: "dark",
+      extraKnownMarketplaces: {
+        "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
+      },
+    });
+    // Ensure no leaked temp files remain.
+    const homeEntries = await readdir(fixture.home);
+    expect(homeEntries.filter((name) => name.startsWith("settings.json.tmp-"))).toEqual([]);
   });
 });
 
@@ -2057,6 +2481,87 @@ function waitForCommandStart(home: string, command: string): Effect.Effect<void>
       if (timer !== undefined) clearTimeout(timer);
     });
   });
+}
+
+function fakeClaudeMarketplaceRefScript(): string {
+  return `#!/bin/sh
+set -eu
+provider_home="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+printf '%s\\n' "$*" >> "$provider_home/commands.log"
+printf 'start:%s\\n' "$*" >> "$provider_home/events.log"
+case "$*" in
+  "plugin marketplace add "*#hang-v12" --scope user"*)
+    sleep 999 ;;
+  "plugin marketplace add "*#fail-concurrent-theme" --scope user"*)
+    PROVIDER_HOME="$provider_home" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const p = process.env.PROVIDER_HOME + "/settings.json";
+      const s = JSON.parse(fs.readFileSync(p, "utf8"));
+      s.theme = "light";
+      fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\\n");
+    '
+    printf '%s\\n' 'clone failed' >&2
+    exit 1 ;;
+  "plugin marketplace add "*#fail-concurrent-entry" --scope user"*)
+    PROVIDER_HOME="$provider_home" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const p = process.env.PROVIDER_HOME + "/settings.json";
+      const s = JSON.parse(fs.readFileSync(p, "utf8"));
+      s.extraKnownMarketplaces["test-market"].source.ref = "operator-override";
+      fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\\n");
+    '
+    printf '%s\\n' 'clone failed' >&2
+    exit 1 ;;
+  "plugin marketplace add "*#zero-noop-v12" --scope user"*)
+    printf '%s\\n' '{}' ;;
+  "plugin marketplace add "*#fail-concurrent-chmod" --scope user"*)
+    chmod 0640 "$provider_home/settings.json"
+    printf '%s\\n' 'clone failed' >&2
+    exit 1 ;;
+  "plugin marketplace add "*#fail-after-commit" --scope user"*|"plugin marketplace add "*#fail-concurrent-registration" --scope user"*)
+    PROVIDER_HOME="$provider_home" M_REF="\${4#*#}" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const p = process.env.PROVIDER_HOME + "/plugins/known_marketplaces.json";
+      const k = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (process.env.M_REF === "fail-after-commit") k["test-market"].source.ref = process.env.M_REF;
+      else k["test-market"].lastUpdated = "changed by another writer";
+      fs.writeFileSync(p, JSON.stringify(k, null, 2) + "\\n");
+    '
+    printf '%s\\n' 'post-commit failure' >&2
+    exit 1 ;;
+  "plugin marketplace add "*" --scope user"*)
+    target="$4"
+    url="\${target%%#*}"
+    ref="\${target#*#}"
+    PROVIDER_HOME="$provider_home" M_URL="$url" M_REF="$ref" "${process.execPath}" -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const settingsPath = path.join(process.env.PROVIDER_HOME, "settings.json");
+      if (fs.existsSync(settingsPath)) {
+        const s = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+        const decl = s.extraKnownMarketplaces && s.extraKnownMarketplaces["test-market"];
+        if (decl && decl.source && decl.source.ref && decl.source.ref !== process.env.M_REF) {
+          process.stderr.write("Cannot add marketplace: declared ref mismatch\\n");
+          process.exit(1);
+        }
+      }
+      const regPath = path.join(process.env.PROVIDER_HOME, "plugins", "known_marketplaces.json");
+      fs.mkdirSync(path.dirname(regPath), { recursive: true });
+      const reg = fs.existsSync(regPath) ? JSON.parse(fs.readFileSync(regPath, "utf8")) : {};
+      reg["test-market"] = {
+        source: {
+          source: "git",
+          url: process.env.M_URL,
+          ref: process.env.M_REF,
+          sparsePaths: [".agents/plugins", ".claude-plugin", "plugins/agents"]
+        }
+      };
+      fs.writeFileSync(regPath, JSON.stringify(reg, null, 2) + "\\n");
+    '
+    printf '%s\\n' '{}' ;;
+  *) printf 'unexpected command: %s\\n' "$*" >&2; exit 64 ;;
+esac
+`;
 }
 
 function fakeClaudeScript(): string {

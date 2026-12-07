@@ -1,4 +1,5 @@
 import type {
+  ClaudeMarketplaceAddOptions,
   NativeAgentProviderFailure,
   NativeAgentProviderSession,
   NativeProviderCapabilities,
@@ -6,6 +7,7 @@ import type {
   NativeProviderMutationResult,
 } from "@habitat-ai/resource-native-agent-provider";
 import {
+  ClaudeMarketplaceAddPlanSchema,
   NativeProviderCapabilitiesSchema,
   NativeProviderInventorySchema,
   NativeProviderPluginFileBatchesSchema,
@@ -15,6 +17,10 @@ import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-co
 import { Effect, Result, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { Value } from "typebox/value";
+import {
+  CURRENT_MAIN_V3_RECORD_PATH,
+  MAX_CURRENT_MAIN_V3_RECORD_BYTES,
+} from "../../../model/dto/current-main-record";
 import type { ReleaseRelativePath } from "../../../model/dto/release-identity";
 import { decodeGitLocator } from "../../../model/policy/current-main-locator";
 import {
@@ -35,6 +41,7 @@ import { MAX_RELEASE_SET_PAYLOAD_BYTES } from "../../../model/policy/release-pay
 import {
   type ConfirmedNativeOperation,
   MAX_PROVIDER_FACTS,
+  MAX_PROVIDER_ISSUES,
   type ProviderAppliedSyncResult,
   type ProviderIssue,
   type ProviderMutationTargetResult,
@@ -150,6 +157,7 @@ import {
   NATIVE_MARKETPLACE_MANIFESTS,
   nativeMarketplaceRevision,
   planSelectedContentChannelPayloadRead,
+  previousNativeMarketplaceRevision,
   selectSelectedContentChannelManifestEntry,
   validateSelectedNativeMarketplaces,
 } from "../model/policy/source-interface";
@@ -250,6 +258,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     kind: "Available";
     session: NativeAgentProviderSession;
     assessment: NativeAvailableTargetAssessment;
+    claudeMarketplaceAdd?: ClaudeMarketplaceAddOptions;
   }>;
   type UnavailableNativeTarget = Readonly<{
     kind: "Unavailable";
@@ -372,7 +381,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const observeTarget = (
     content: SelectedContent,
     target: ProviderTarget,
-    mutationIntent: boolean
+    priorMarketplaceRevision: Effect.Effect<string | undefined>
   ): Effect.Effect<NativeTargetObservation> =>
     Effect.gen(function* () {
       const acquire: Effect.Effect<NativeAgentProviderSession, NativeAgentProviderFailure> =
@@ -453,18 +462,83 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         session,
         capabilities,
         inventory,
-        mutationIntent
+        true
       );
-      return Object.freeze({ kind: "Available" as const, session, assessment });
+      const available = { kind: "Available" as const, session, assessment };
+      const { identity, source } = content.marketplace;
+      if (
+        !assessment.marketplaceRefreshRequired ||
+        assessment.failed ||
+        assessment.collision ||
+        session.provider !== "claude" ||
+        session.inspectMarketplaceAdd === undefined ||
+        source.kind !== "git"
+      ) {
+        return Object.freeze(available);
+      }
+
+      const priorRevision = yield* priorMarketplaceRevision;
+      const claudeMarketplaceAdd: ClaudeMarketplaceAddOptions = Object.freeze({
+        identity,
+        ...(priorRevision === undefined ? {} : { authorizedPreviousRevision: priorRevision }),
+      });
+      const admission = yield* Effect.result(
+        session.inspectMarketplaceAdd({ ...claudeMarketplaceAdd, source })
+      );
+      if (
+        Result.isFailure(admission) ||
+        !Value.Check(ClaudeMarketplaceAddPlanSchema, admission.success) ||
+        (admission.success.kind === "RotatePinnedUserRef" &&
+          admission.success.previousRevision !== priorRevision)
+      ) {
+        return Object.freeze({
+          kind: "Unavailable" as const,
+          assessment: unavailableNativeTarget(
+            target,
+            Result.isFailure(admission)
+              ? `Claude marketplace preflight failed: ${admission.failure.detail}`
+              : "Claude returned an invalid marketplace add plan."
+          ),
+        });
+      }
+
+      const plan = admission.success;
+      const previewDetail =
+        plan.kind === "RotatePinnedUserRef"
+          ? [
+              `Claude marketplace ${identity} would rotate its user settings ref from ${plan.previousRevision} to ${source.revision}.`,
+              plan.policyVisibilityNote,
+            ]
+              .filter(Boolean)
+              .join(" ")
+          : plan.policyVisibilityNote;
+      const issue =
+        plan.kind === "Blocked"
+          ? providerIssue("MarketplaceCollision", plan.detail)
+          : dryRun && previewDetail !== undefined
+            ? providerIssue("MarketplaceDrift", previewDetail)
+            : undefined;
+      return Object.freeze({
+        ...available,
+        claudeMarketplaceAdd,
+        assessment:
+          issue === undefined
+            ? assessment
+            : Object.freeze({
+                ...assessment,
+                collision: plan.kind === "Blocked",
+                issues: Object.freeze([issue, ...assessment.issues].slice(0, MAX_PROVIDER_ISSUES)),
+              }),
+      });
     });
 
   /** Preflights every target sequentially before any target can mutate. */
   const observeTargets = (
     content: SelectedContent,
     targets: readonly ProviderTarget[],
-    mutationIntent: boolean
+    priorMarketplaceRevision: Effect.Effect<string | undefined>
   ): Effect.Effect<readonly NativeTargetObservation[]> =>
-    Effect.forEach(targets, (target) => observeTarget(content, target, mutationIntent), {
+    Effect.forEach(targets, (target) => observeTarget(content, target, priorMarketplaceRevision), {
       concurrency: 1,
     }).pipe(Effect.map((observations) => Object.freeze(observations)));
 
@@ -496,7 +570,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   /** Dispatches one policy-admitted command through the already-acquired session. */
   const nativeCommand = (
     content: SelectedContent,
-    session: NativeAgentProviderSession,
+    { session, claudeMarketplaceAdd }: AvailableNativeTarget,
     operation: ConfirmedNativeOperation
   ):
     | Readonly<{
@@ -508,7 +582,10 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       case "marketplace-added":
         return Object.freeze({
           kind: "Ready",
-          effect: session.addMarketplace(content.marketplace.source),
+          effect:
+            session.provider === "claude" && claudeMarketplaceAdd !== undefined
+              ? session.addMarketplace(content.marketplace.source, claudeMarketplaceAdd)
+              : session.addMarketplace(content.marketplace.source),
         });
       case "marketplace-removed":
         return Object.freeze({
@@ -569,7 +646,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     operation: ConfirmedNativeOperation
   ): Effect.Effect<NativeMutationStep> =>
     Effect.gen(function* () {
-      const dispatch = nativeCommand(content, observation.session, operation);
+      const dispatch = nativeCommand(content, observation, operation);
       if (dispatch.kind === "Refused") {
         return Object.freeze({ kind: "Failed", issue: dispatch.issue });
       }
@@ -1183,13 +1260,29 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
             channelOpening.value,
             channelClosingAttempt
           );
-          return channelClosing.ok
-            ? Object.freeze({
-                ...constructed,
-                sourceRepositoryUrl: channel.value.sourceRepositoryUrl,
-                sourceRef: channel.value.sourceRef,
+          if (!channelClosing.ok) return providerSelectionResolution(channelClosing.result);
+
+          const priorMarketplaceRevision = yield* Effect.cached(
+            context.contentWorkspace
+              .readGitBlobAtPath({
+                root: channelOpening.value.observation.root,
+                refName: channel.value.sourceRef,
+                commit: channel.value.contentCommit,
+                tree: channel.value.contentTree,
+                path: CURRENT_MAIN_V3_RECORD_PATH,
+                maxBytes: MAX_CURRENT_MAIN_V3_RECORD_BYTES,
               })
-            : providerSelectionResolution(channelClosing.result);
+              .pipe(
+                Effect.result,
+                Effect.map((attempt) => previousNativeMarketplaceRevision(channel.value, attempt))
+              )
+          );
+          return Object.freeze({
+            ...constructed,
+            sourceRepositoryUrl: channel.value.sourceRepositoryUrl,
+            sourceRef: channel.value.sourceRef,
+            priorMarketplaceRevision,
+          });
         });
 
   const selected = yield* selectChannel();
@@ -1327,7 +1420,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const initialObservations =
     localTargets.length === 0
       ? Object.freeze([])
-      : yield* observeTargets(selected.content, localTargets, true);
+      : yield* observeTargets(selected.content, localTargets, selected.priorMarketplaceRevision);
   const initialAssessments = Object.freeze(
     initialObservations.map((observation) => observation.assessment)
   );
@@ -1380,7 +1473,11 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const finalObservations =
     localTargets.length === 0
       ? Object.freeze([])
-      : yield* observeTargets(revalidated.content, localTargets, true);
+      : yield* observeTargets(
+          revalidated.content,
+          localTargets,
+          revalidated.priorMarketplaceRevision
+        );
   const finalAssessments = Object.freeze(
     finalObservations.map((observation) => observation.assessment)
   );

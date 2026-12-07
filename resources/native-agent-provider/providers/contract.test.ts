@@ -6,6 +6,9 @@ import {
   type AntigravityNativeAgentProviderSession,
   boundOmittedMcpServerName,
   CanonicalLoopbackHttpUrlSchema,
+  ClaudeMarketplaceAddOptionsSchema,
+  ClaudeMarketplaceAddPlanInputSchema,
+  ClaudeMarketplaceAddPlanSchema,
   type ClaudeNativeAgentProviderSession,
   type CodexNativeAgentProviderSession,
   isNativeAgentProviderFailure,
@@ -603,6 +606,49 @@ describe("native agent provider contract", () => {
         scope: "project",
       })
     ).toBe(false);
+    expect(
+      Value.Check(ClaudeMarketplaceAddPlanInputSchema, {
+        identity: "test-market",
+        source: {
+          kind: "git",
+          repositoryUrl: "https://github.com/example/market.git",
+          revision: "v12",
+          sparsePaths: [".claude-plugin", "plugins"],
+        },
+        authorizedPreviousRevision: "v11",
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(ClaudeMarketplaceAddPlanInputSchema, {
+        identity: "test-market",
+        source: { kind: "local", root: "/tmp/local" },
+      })
+    ).toBe(false);
+    expect(
+      Value.Check(ClaudeMarketplaceAddPlanSchema, {
+        kind: "RotatePinnedUserRef",
+        previousRevision: "v11",
+        policyVisibilityNote: "Uninspected MDM layers are enforced by native Claude.",
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(ClaudeMarketplaceAddPlanSchema, {
+        kind: "Blocked",
+        detail: "Managed policy claims test-market.",
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(ClaudeMarketplaceAddOptionsSchema, {
+        identity: "test-market",
+        authorizedPreviousRevision: "v11",
+      })
+    ).toBe(true);
+    expect(
+      Value.Check(ClaudeMarketplaceAddOptionsSchema, {
+        identity: "test-market",
+        force: true,
+      })
+    ).toBe(false);
   });
 
   it("exposes no app-server, configuration, or generic command methods", () => {
@@ -629,6 +675,7 @@ describe("native agent provider contract", () => {
     };
     const claudeMethods: Readonly<Record<keyof ClaudeNativeAgentProviderSession, true>> = {
       ...codexMethods,
+      inspectMarketplaceAdd: true,
       enablePlugin: true,
     };
     const antigravityMethods: Readonly<Record<keyof AntigravityNativeAgentProviderSession, true>> =

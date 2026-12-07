@@ -13,6 +13,10 @@ import {
   CURRENT_MAIN_V3_RELEASE_INPUT_PATH,
 } from "../../../../src/service/model/dto/current-main-record";
 import {
+  canonicalSerializeCurrentMainRecord,
+  decodeCurrentMainRecord,
+} from "../../../../src/service/model/policy/current-main-record";
+import {
   channelRequest,
   createProviderLifecycleClient,
   FakeNativeProviders,
@@ -28,6 +32,133 @@ import {
 import { testInvocation } from "../../../support/service/client";
 
 describe("provider sync", () => {
+  it("previews and applies only the Claude ref rotation admitted by the selected release's prior record", async () => {
+    const content = selectedContent();
+    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+    });
+    if (session.provider !== "claude") throw new Error("Expected the Claude session");
+    const add = session.addMarketplace.bind(session);
+    const inspected: unknown[] = [];
+    const applied: unknown[] = [];
+    Object.assign(session, {
+      inspectMarketplaceAdd: (input: unknown) => {
+        inspected.push(input);
+        return Effect.succeed({
+          kind: "RotatePinnedUserRef" as const,
+          previousRevision: "agent-plugins-previous",
+          policyVisibilityNote: "Claude checks remaining managed policy during native add.",
+        });
+      },
+      addMarketplace: (source: Parameters<typeof add>[0], options: unknown) => {
+        applied.push(options);
+        return add(source);
+      },
+    });
+    const previousSelectionReads: string[] = [];
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]), {
+      transformContentWorkspace: (resource) => ({
+        ...resource,
+        readGitBlobAtPath: (input) =>
+          resource.readGitBlobAtPath(input).pipe(
+            Effect.map((observation) => {
+              if (
+                input.path !== CURRENT_MAIN_V3_RECORD_PATH ||
+                !input.refName.startsWith("refs/tags/")
+              ) {
+                return observation;
+              }
+              previousSelectionReads.push(input.refName);
+              const current = decodeCurrentMainRecord(observation.bytes);
+              if (typeof current === "string") throw new Error("Invalid current-main fixture");
+              return {
+                ...observation,
+                refCommit: input.commit,
+                commit: input.commit,
+                tree: input.tree,
+                bytes: canonicalSerializeCurrentMainRecord({
+                  ...current,
+                  sourceRef: "refs/tags/agent-plugins-previous",
+                  contentCommit: "3".repeat(40),
+                  contentTree: "4".repeat(40),
+                }),
+              };
+            })
+          ),
+      }),
+    });
+    const request = { ...channelRequest, targets: [target] };
+    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+    expect(preview.classification).toBe("Planned");
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({
+        code: "MarketplaceDrift",
+        detail: expect.stringContaining(
+          "would rotate its user settings ref from agent-plugins-previous to agent-plugins-v1"
+        ),
+      })
+    );
+    expect(session.mutationCalls()).toEqual([]);
+    const result = await client.providers.sync(request, testInvocation);
+    expect(result.classification).toBe("Changed");
+    expect(session.mutationCalls()).toEqual(["mutate:marketplace-add"]);
+    const admission = { identity: "rawr-hq", authorizedPreviousRevision: "agent-plugins-previous" };
+    expect(applied).toEqual([admission]);
+    expect(inspected).toEqual(Array(4).fill({ ...admission, source: content.marketplace.source }));
+    expect(previousSelectionReads).toEqual(Array(4).fill("refs/tags/agent-plugins-v1"));
+  });
+
+  it.each([
+    true,
+    false,
+  ])("blocks every target before writes on an unverified Claude declaration (dryRun %s)", async (dryRun) => {
+    const content = selectedContent();
+    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+    const claude = fakeNativeSession({ target, content, marketplace: "stale" });
+    const codex = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "absent",
+    });
+    const inspected: unknown[] = [];
+    Object.assign(claude, {
+      inspectMarketplaceAdd: (input: unknown) => {
+        inspected.push(input);
+        return Effect.succeed({
+          kind: "Blocked" as const,
+          detail:
+            "Claude marketplace rawr-hq has an unverified old ref. Review its user settings declaration before retrying.",
+        });
+      },
+    });
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([codex, claude])
+    );
+    const result = await client.providers.sync(
+      {
+        ...channelRequest,
+        targets: [channelRequest.targets[0], target],
+        ...(dryRun ? { dryRun: true as const } : {}),
+      },
+      testInvocation
+    );
+    expect(result.classification).toBe("Blocked");
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "MarketplaceCollision",
+        detail: expect.stringContaining("unverified old ref"),
+      })
+    );
+    expect(inspected).toEqual([{ identity: "rawr-hq", source: content.marketplace.source }]);
+    expect(claude.mutationCalls()).toEqual([]);
+    expect(codex.mutationCalls()).toEqual([]);
+  });
+
   it("reports an unsupported Antigravity hook before mutating any target", async () => {
     const content = selectedContentWithClaudeHook("Bash");
     const antigravity = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };
