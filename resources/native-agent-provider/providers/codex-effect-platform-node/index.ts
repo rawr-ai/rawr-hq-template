@@ -274,7 +274,7 @@ function codexInstalledPlugins(
       selectors.map((selector) => selector.slice(selector.lastIndexOf("@") + 1))
     );
     const [market] = markets;
-    const args = ["plugin", "list", "--json"];
+    const args: string[] = [...CODEX_UNFILTERED_PLUGIN_LIST_ARGS];
     // An interrupted refresh can leave installed plugins without a registration.
     if (
       markets.size === 1 &&
@@ -284,12 +284,7 @@ function codexInstalledPlugins(
       args.push("--marketplace", market);
     }
     const pluginOutput = yield* kernel.run("inventory", args);
-    const pluginRecord = yield* decodeProviderJson(
-      "codex",
-      "inventory",
-      CodexPluginListSchema,
-      pluginOutput.stdout
-    );
+    const pluginRecord = yield* decodeCodexPluginList(args, pluginOutput);
     const marketplaces = yield* Effect.forEach(
       marketplaceRecord.marketplaces,
       (entry) => normalizeMarketplace(entry),
@@ -314,7 +309,7 @@ function codexInventory(
       "list",
       "--json",
     ]);
-    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    const pluginOutput = yield* kernel.run("inventory", CODEX_UNFILTERED_PLUGIN_LIST_ARGS);
     const managedMcpServers = yield* kernel.readManagedMcpLedger("inventory");
     const shouldObserveMcp = shouldObserveProviderMcpConfig(options, managedMcpServers);
     const pluginConfigMarketplace = options.observePluginConfigForMarketplace;
@@ -347,11 +342,9 @@ function codexInventory(
       CodexMarketplaceListSchema,
       marketplaceOutput.stdout
     );
-    const pluginRecord = yield* decodeProviderJson(
-      "codex",
-      "inventory",
-      CodexPluginListSchema,
-      pluginOutput.stdout
+    const pluginRecord = yield* decodeCodexPluginList(
+      CODEX_UNFILTERED_PLUGIN_LIST_ARGS,
+      pluginOutput
     );
     const marketplaces = yield* Effect.forEach(
       marketplaceRecord.marketplaces,
@@ -401,6 +394,41 @@ function codexInventory(
 
 // Codex allows ASCII letters, digits, hyphens, underscores, and dots between name segments.
 const CODEX_PLUGIN_NAME = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/u;
+const CODEX_UNFILTERED_PLUGIN_LIST_ARGS = ["plugin", "list", "--json"] as const;
+const CODEX_REMOTE_MARKETPLACE_LIST_WARNING_PREFIX =
+  "Warning: failed to list remote marketplace plugins:";
+
+function isUnfilteredCodexPluginListArgs(args: readonly string[]): boolean {
+  return (
+    args.length === CODEX_UNFILTERED_PLUGIN_LIST_ARGS.length &&
+    CODEX_UNFILTERED_PLUGIN_LIST_ARGS.every((value, index) => args[index] === value)
+  );
+}
+
+function hasRemoteMarketplacePluginListWarning(stderr: string): boolean {
+  return stderr
+    .split(/\r?\n/u)
+    .some((line) => line.startsWith(CODEX_REMOTE_MARKETPLACE_LIST_WARNING_PREFIX));
+}
+
+function decodeCodexPluginList(
+  args: readonly string[],
+  output: Readonly<{ stdout: string; stderr: string }>
+): Effect.Effect<CodexPluginList, NativeAgentProviderFailure> {
+  if (
+    isUnfilteredCodexPluginListArgs(args) &&
+    hasRemoteMarketplacePluginListWarning(output.stderr)
+  ) {
+    return Effect.fail(
+      providerFailure(
+        "inventory",
+        "ProtocolFailed",
+        "Codex unfiltered plugin listing reported a remote marketplace listing failure"
+      )
+    );
+  }
+  return decodeProviderJson("codex", "inventory", CodexPluginListSchema, output.stdout);
+}
 const CODEX_MARKETPLACE_MANIFEST = ".agents/plugins/marketplace.json";
 const MAX_LOCAL_MARKETPLACE_CATALOG_READS = 16;
 const NativeLocalCatalogSchema = Type.Object({

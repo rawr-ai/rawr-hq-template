@@ -1071,6 +1071,179 @@ describe("codex-effect-platform-node", () => {
     expect(forceKillEvents).not.toContain("end:plugin add ignore-term@rawr-hq --json");
   });
 
+  it("grants the 180-second execution cap only to exact unfiltered native Codex plugin list --json", {
+    timeout: 15_000,
+  }, async () => {
+    const files = [{ relativePath: ".codex-plugin/plugin.json", maxBytes: 128 }];
+    const runVirtualBound = async <A>(spec: {
+      registerMarketplace: boolean;
+      waitFile: string;
+      readyEvent: string;
+      pendingSeconds: `${number} seconds`;
+      releaseAfterPending?: boolean;
+      run: (session: Awaited<ReturnType<typeof acquire>>) => Effect.Effect<A, unknown, never>;
+    }) => {
+      const fixture = await makeInstalledPluginFixture(spec.registerMarketplace);
+      const waitPath = path.join(fixture.home, spec.waitFile);
+      await writeFile(waitPath, "wait\n");
+      const exit = await Effect.runPromise(
+        Effect.gen(function* () {
+          const session = yield* makeCodexEffectPlatformNodeProvider({
+            command: fixture.command,
+          }).acquire({ home: fixture.home });
+          const fiber = yield* spec.run(session).pipe(Effect.forkChild({ startImmediately: true }));
+          yield* waitForEvent(fixture.home, spec.readyEvent);
+          yield* TestClock.adjust(spec.pendingSeconds);
+          expect(yield* Effect.sync(() => fiber.pollUnsafe())).toBeUndefined();
+          if (spec.releaseAfterPending) {
+            yield* Effect.promise(() => rm(waitPath));
+          } else {
+            yield* TestClock.adjust("2 seconds");
+          }
+          return yield* Fiber.await(fiber);
+        }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+      );
+      return { exit, commands: await commandLines(fixture.home) };
+    };
+
+    const timedOut = {
+      provider: "codex",
+      operation: "inventory",
+      reason: "CommandTimedOut",
+      commandPhase: "started",
+    };
+
+    // 1. Ordinary exact unfiltered `plugin list --json`: pending at 179s, times out at 181s.
+    const ordinary = await runVirtualBound({
+      registerMarketplace: true,
+      waitFile: "codex-plugin-list.wait",
+      readyEvent: "ready:plugin-list\n",
+      pendingSeconds: "179 seconds",
+      run: (session) => session.inventory({ observeMcpServers: false }),
+    });
+    expect(failure(ordinary.exit)).toMatchObject(timedOut);
+    expect(ordinary.commands).toEqual(["plugin marketplace list --json", "plugin list --json"]);
+
+    // 2. Unfiltered selection fallback survives beyond 120s and succeeds before 180s.
+    const fallback = await runVirtualBound({
+      registerMarketplace: false,
+      waitFile: "codex-plugin-list.wait",
+      readyEvent: "ready:plugin-list\n",
+      pendingSeconds: "179 seconds",
+      releaseAfterPending: true,
+      run: (session) => session.readPluginFiles({ selector: "cognition@rawr-hq", files }),
+    });
+    expect(Exit.isSuccess(fallback.exit)).toBe(true);
+    expect(fallback.commands).toEqual(["plugin marketplace list --json", "plugin list --json"]);
+
+    // 3. Scoped `plugin list --json --marketplace rawr-hq`: pending at 119s, times out at 121s.
+    const scoped = await runVirtualBound({
+      registerMarketplace: true,
+      waitFile: "codex-plugin-list.wait",
+      readyEvent: "ready:plugin-list\n",
+      pendingSeconds: "119 seconds",
+      run: (session) => session.readPluginFiles({ selector: "cognition@rawr-hq", files }),
+    });
+    expect(failure(scoped.exit)).toMatchObject(timedOut);
+    expect(scoped.commands).toEqual([
+      "plugin marketplace list --json",
+      "plugin list --json --marketplace rawr-hq",
+    ]);
+
+    // 4. Marketplace listing (`plugin marketplace list --json`): pending at 119s, times out at 121s.
+    const marketplace = await runVirtualBound({
+      registerMarketplace: true,
+      waitFile: "codex-marketplace-list.wait",
+      readyEvent: "ready:marketplace-list\n",
+      pendingSeconds: "119 seconds",
+      run: (session) => session.inventory({ observeMcpServers: false }),
+    });
+    expect(failure(marketplace.exit)).toMatchObject(timedOut);
+    expect(marketplace.commands).toEqual(["plugin marketplace list --json"]);
+  });
+
+  it("rejects zero-exit unfiltered plugin list output on the exact remote marketplace warning line while allowing valid, scoped, and near-match outputs", async () => {
+    const fixture = await makeInstalledPluginFixture(false);
+    const session = await acquire(fixture);
+    const stderrPath = path.join(fixture.home, "codex-plugin-list.stderr");
+    const files = [{ relativePath: ".codex-plugin/plugin.json", maxBytes: 128 }];
+    const protocolFailure = {
+      provider: "codex",
+      operation: "inventory",
+      reason: "ProtocolFailed",
+      commandPhase: "command-returned",
+    };
+
+    const clean = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+    expect(clean.plugins.map((entry) => entry.selector)).toEqual(["cognition@rawr-hq"]);
+
+    for (const stderr of [
+      "Warning: failed to list remote marketplace plugins: secret-upstream-detail\n",
+      "info: checking marketplaces\nWarning: failed to list remote marketplace plugins: secret-upstream-detail\n",
+      "Warning: failed to list remote marketplace plugins:\r\n",
+      "Warning: failed to list remote marketplace plugins:",
+    ]) {
+      await writeFile(stderrPath, stderr);
+      const rejectedFailure = failure(
+        await Effect.runPromiseExit(session.inventory({ observeMcpServers: false }))
+      );
+      expect(rejectedFailure).toMatchObject(protocolFailure);
+      expect(String(rejectedFailure?.detail)).not.toContain("secret-upstream-detail");
+    }
+
+    await writeFile(
+      stderrPath,
+      "Warning: failed to list remote marketplace plugins: remote timed out\n"
+    );
+    expect(
+      failure(
+        await Effect.runPromiseExit(
+          session.readPluginFiles({ selector: "cognition@rawr-hq", files })
+        )
+      )
+    ).toMatchObject(protocolFailure);
+    expect(
+      failure(
+        await Effect.runPromiseExit(
+          session.readPluginFileBatches({
+            plugins: [
+              { selector: "cognition@rawr-hq", files },
+              { selector: "other@openai-curated", files },
+            ],
+          })
+        )
+      )
+    ).toMatchObject(protocolFailure);
+
+    for (const nearMatch of [
+      " Warning: failed to list remote marketplace plugins: leading space\n",
+      "info: Warning: failed to list remote marketplace plugins: mid-line\n",
+      "warning: failed to list remote marketplace plugins: lowercase\n",
+      "Warning: failed to list remote marketplace plugins without colon\n",
+      "Warning: failed to list remote marketplace plugin: singular\n",
+      "Warning: unrelated marketplace notice\n",
+    ]) {
+      await writeFile(stderrPath, nearMatch);
+      const observed = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+      expect(observed.plugins.map((entry) => entry.selector)).toEqual(["cognition@rawr-hq"]);
+    }
+
+    await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+      marketplaces: [{ name: "rawr-hq", root: path.join(fixture.home, "marketplace") }],
+    });
+    await writeFile(
+      stderrPath,
+      "Warning: failed to list remote marketplace plugins: remote timed out\n"
+    );
+    const scopedRead = await Effect.runPromise(
+      session.readPluginFiles({ selector: "cognition@rawr-hq", files })
+    );
+    expect(scopedRead.files[0]?.kind).toBe("Read");
+    expect((await commandLines(fixture.home)).at(-1)).toBe(
+      "plugin list --json --marketplace rawr-hq"
+    );
+  });
+
   it("returns from interruption only after the native child and process group are gone", async () => {
     const fixture = await makeFixture();
     const session = await acquire(fixture);
@@ -1852,6 +2025,31 @@ async function makeFixture(
   return Object.freeze({ root, command, home });
 }
 
+async function makeInstalledPluginFixture(registerMarketplace: boolean) {
+  const fixture = await makeFixture();
+  const pluginRoot = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");
+  await mkdir(path.join(pluginRoot, ".codex-plugin"), { recursive: true });
+  await writeFile(path.join(pluginRoot, ".codex-plugin", "plugin.json"), '{"name":"cognition"}\n');
+  if (registerMarketplace) {
+    await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+      marketplaces: [{ name: "rawr-hq", root: path.join(fixture.home, "marketplace") }],
+    });
+  }
+  await writeProviderJson(fixture.home, "codex-plugins.json", {
+    installed: [
+      {
+        pluginId: "cognition@rawr-hq",
+        name: "cognition",
+        marketplaceName: "rawr-hq",
+        version: "1.2.3",
+        installed: true,
+        enabled: true,
+      },
+    ],
+  });
+  return fixture;
+}
+
 async function withPathPrefix<A>(root: string, effect: () => Promise<A>): Promise<A> {
   const previous = process.env.PATH;
   process.env.PATH = previous === undefined ? root : `${root}${path.delimiter}${previous}`;
@@ -1976,8 +2174,17 @@ sleep 0.02
 case "$*" in
   "--version") printf '%s\\n' 'codex-cli 0.144.6' ;;
   "plugin marketplace list --json")
+    if [ -f "$provider_home/codex-marketplace-list.wait" ]; then
+      printf '%s\\n' 'ready:marketplace-list' >> "$provider_home/events.log"
+      while [ -f "$provider_home/codex-marketplace-list.wait" ]; do sleep 0.01; done
+    fi
     if [ -f "$provider_home/codex-marketplaces.json" ]; then cat "$provider_home/codex-marketplaces.json"; else printf '%s\\n' '{"marketplaces":[]}'; fi ;;
   "plugin list --json"|"plugin list --json --marketplace "*)
+    if [ -f "$provider_home/codex-plugin-list.wait" ]; then
+      printf '%s\\n' 'ready:plugin-list' >> "$provider_home/events.log"
+      while [ -f "$provider_home/codex-plugin-list.wait" ]; do sleep 0.01; done
+    fi
+    if [ -f "$provider_home/codex-plugin-list.stderr" ]; then cat "$provider_home/codex-plugin-list.stderr" >&2; fi
     if [ -f "$provider_home/codex-plugins.json" ]; then cat "$provider_home/codex-plugins.json"; else printf '%s\\n' '{"installed":[],"available":[]}'; fi ;;
   "mcp list"*)
     printf 'forbidden network-probing mcp list command: %s\\n' "$*" >&2; exit 64 ;;

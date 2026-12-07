@@ -87,6 +87,7 @@ export type NormalizedInventoryOptions = HostMcpInventoryOptions &
 const MAX_PROCESS_OUTPUT_BYTES = 4 * 1_024 * 1_024;
 const PROCESS_START_TIMEOUT = "10 seconds";
 const PROCESS_RUN_TIMEOUT = "2 minutes";
+const CODEX_UNFILTERED_PLUGIN_LIST_RUN_TIMEOUT = "180 seconds";
 const PROCESS_FORCE_KILL_AFTER = "5 seconds";
 const MAX_FAILURE_DETAIL = 4_096;
 const processSemaphores = new Map<string, Semaphore.Semaphore>();
@@ -891,6 +892,22 @@ interface BoundedSpawnInput {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
+  readonly runTimeout?:
+    | typeof PROCESS_RUN_TIMEOUT
+    | typeof CODEX_UNFILTERED_PLUGIN_LIST_RUN_TIMEOUT;
+}
+
+function nativeCommandRunTimeout(
+  provider: NativeAgentProviderId,
+  args: readonly string[]
+): typeof PROCESS_RUN_TIMEOUT | typeof CODEX_UNFILTERED_PLUGIN_LIST_RUN_TIMEOUT {
+  return provider === "codex" &&
+    args.length === 3 &&
+    args[0] === "plugin" &&
+    args[1] === "list" &&
+    args[2] === "--json"
+    ? CODEX_UNFILTERED_PLUGIN_LIST_RUN_TIMEOUT
+    : PROCESS_RUN_TIMEOUT;
 }
 
 function runCommand(
@@ -926,6 +943,7 @@ function runCommand(
       cwd,
       env,
       spawner: input.spawner,
+      runTimeout: nativeCommandRunTimeout(input.provider, input.args),
     });
   });
 }
@@ -1122,7 +1140,7 @@ function spawnBoundedCommand(
           { concurrency: "unbounded" }
         ).pipe(
           Effect.timeoutOrElse({
-            duration: PROCESS_RUN_TIMEOUT,
+            duration: input.runTimeout ?? PROCESS_RUN_TIMEOUT,
             orElse: () =>
               fail(
                 input.provider,
