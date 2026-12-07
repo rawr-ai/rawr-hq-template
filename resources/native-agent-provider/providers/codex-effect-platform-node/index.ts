@@ -153,7 +153,7 @@ export function makeCodexEffectPlatformNodeProvider(
                 "plugin-files-read",
                 requirePluginFilesReadInput("codex", "plugin-files-read", request).pipe(
                   Effect.flatMap((validated) =>
-                    codexInstalledPlugins(kernel).pipe(
+                    codexInstalledPlugins(kernel, [validated.selector]).pipe(
                       Effect.flatMap((plugins) =>
                         selectPluginRoot(kernel, plugins, validated.selector)
                       ),
@@ -167,7 +167,10 @@ export function makeCodexEffectPlatformNodeProvider(
                 "plugin-files-read",
                 requirePluginFileBatchesReadInput("codex", "plugin-files-read", request).pipe(
                   Effect.flatMap((validated) =>
-                    codexInstalledPlugins(kernel).pipe(
+                    codexInstalledPlugins(
+                      kernel,
+                      validated.plugins.map((plugin) => plugin.selector)
+                    ).pipe(
                       Effect.flatMap((plugins) =>
                         readPluginFileBatchesFromListing(kernel, validated, (selector) =>
                           selectPluginRoot(kernel, plugins, selector)
@@ -249,7 +252,8 @@ export function makeNodeCodexNativeAgentProviderResource(
 }
 
 function codexInstalledPlugins(
-  kernel: EffectPlatformNodeProviderKernel
+  kernel: EffectPlatformNodeProviderKernel,
+  selectors: readonly string[]
 ): Effect.Effect<readonly NativeProviderPluginObservation[], NativeAgentProviderFailure> {
   return Effect.gen(function* () {
     const marketplaceOutput = yield* kernel.run("inventory", [
@@ -258,7 +262,15 @@ function codexInstalledPlugins(
       "list",
       "--json",
     ]);
-    const pluginOutput = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    // Resolve requested files in their own marketplace. Collision assessment in
+    // codexInventory still inspects all installed registrations, including hosted ones.
+    const markets = new Set(
+      selectors.map((selector) => selector.slice(selector.lastIndexOf("@") + 1))
+    );
+    const [market] = markets;
+    const args = ["plugin", "list", "--json"];
+    if (markets.size === 1 && market !== undefined) args.push("--marketplace", market);
+    const pluginOutput = yield* kernel.run("inventory", args);
     const marketplaceRecord = yield* decodeProviderJson(
       "codex",
       "inventory",
@@ -273,7 +285,7 @@ function codexInstalledPlugins(
     );
     const marketplaces = yield* Effect.forEach(
       marketplaceRecord.marketplaces,
-      normalizeMarketplace,
+      (entry) => normalizeMarketplace(entry),
       { concurrency: 1 }
     );
     const plugins = yield* Effect.forEach(pluginRecord.installed, normalizePlugin, {
@@ -336,7 +348,11 @@ function codexInventory(
     );
     const marketplaces = yield* Effect.forEach(
       marketplaceRecord.marketplaces,
-      normalizeMarketplace,
+      (entry) =>
+        normalizeMarketplace(
+          entry,
+          entry.name === pluginConfigMarketplace ? configToml : undefined
+        ),
       { concurrency: 1 }
     );
     const plugins = yield* Effect.forEach(pluginRecord.installed, normalizePlugin, {
@@ -781,7 +797,8 @@ function decodeCodexPluginConfig(
 }
 
 function normalizeMarketplace(
-  entry: CodexMarketplaceList["marketplaces"][number]
+  entry: CodexMarketplaceList["marketplaces"][number],
+  configToml?: unknown
 ): Effect.Effect<NativeProviderMarketplaceObservation, NativeAgentProviderFailure> {
   const nativeSource = entry.marketplaceSource;
   if (nativeSource === null || nativeSource === undefined) {
@@ -789,12 +806,38 @@ function normalizeMarketplace(
       Object.freeze({ identity: entry.name, source: null, installedRoot: entry.root })
     );
   }
+  // The native list supplies the registration identity and URL. Codex stores the
+  // requested ref separately in this home's marketplace configuration.
+  let revision: string | null = null;
+  if (nativeSource.sourceType === "git" && Value.Check(CodexConfigTableSchema, configToml)) {
+    const registrations = configToml.marketplaces;
+    if (
+      Value.Check(CodexConfigTableSchema, registrations) &&
+      Object.hasOwn(registrations, entry.name)
+    ) {
+      const registration = registrations[entry.name];
+      if (
+        !Value.Check(CodexConfigTableSchema, registration) ||
+        registration.source_type !== "git" ||
+        registration.source !== nativeSource.source
+      ) {
+        return Effect.fail(
+          providerFailure(
+            "inventory",
+            "ProtocolFailed",
+            "Codex marketplace config and native listing disagree"
+          )
+        );
+      }
+      if (typeof registration.ref === "string") revision = registration.ref;
+    }
+  }
   const source =
     nativeSource.sourceType === "git" && nativeSource.source.startsWith("https://")
       ? Object.freeze({
           kind: "git" as const,
           repositoryUrl: nativeSource.source,
-          revision: null,
+          revision,
         })
       : nativeSource.sourceType === "local" && path.isAbsolute(nativeSource.source)
         ? Object.freeze({ kind: "local" as const, root: nativeSource.source })

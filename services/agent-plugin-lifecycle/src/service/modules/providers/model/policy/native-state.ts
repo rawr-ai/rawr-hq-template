@@ -6,6 +6,7 @@ import type {
   NativeProviderPluginFileBatches,
   NativeProviderPluginFileBatchesReadInput,
   NativeProviderPluginFiles,
+  NativeProviderPluginFilesReadInput,
   NativeProviderPluginObservation,
 } from "@habitat-ai/resource-native-agent-provider";
 import {
@@ -237,23 +238,36 @@ export function batchNativePluginFileReads(
   return Object.freeze(batches.map((batch) => Object.freeze(batch)));
 }
 
+/** Maps a normalized payload file mode into the provider wire format. */
+function nativePluginFileMode(mode: SelectedContentFile["mode"]): "0644" | "0755" {
+  return mode === 0o755 ? "0755" : "0644";
+}
+
+/** Projects one plan into a whole-manifest provider read with complete-tree verification. */
+export function nativePluginFileReadRequest(
+  plan: NativePluginFileReadPlan
+): NativeProviderPluginFilesReadInput {
+  return Object.freeze({
+    selector: plan.selector,
+    verifyCompleteTree: true as const,
+    files: Object.freeze(
+      plan.files.map((file) =>
+        Object.freeze({
+          relativePath: file.path,
+          maxBytes: file.byteLength,
+          mode: nativePluginFileMode(file.mode),
+        })
+      )
+    ),
+  });
+}
+
 /** Projects one group of plans into the provider's exact point-addressed read request. */
 export function nativePluginFileBatchRequest(
   batch: readonly NativePluginFileReadPlan[]
 ): NativeProviderPluginFileBatchesReadInput {
   return Object.freeze({
-    plugins: Object.freeze(
-      batch.map((plan) =>
-        Object.freeze({
-          selector: plan.selector,
-          files: Object.freeze(
-            plan.files.map((file) =>
-              Object.freeze({ relativePath: file.path, maxBytes: file.byteLength })
-            )
-          ),
-        })
-      )
-    ),
+    plugins: Object.freeze(batch.map(nativePluginFileReadRequest)),
   });
 }
 
@@ -316,6 +330,12 @@ export function assessNativePluginFiles(
       `Native provider returned an invalid file batch for ${plan.selector}.`
     );
   }
+  if (observed.completeTreeMatches === undefined) {
+    return failedNativePluginFiles(
+      plan,
+      `Native provider omitted complete-tree verification for ${plan.selector}.`
+    );
+  }
   for (const [index, file] of plan.files.entries()) {
     const item = observed.files.at(index);
     if (item === undefined) {
@@ -347,16 +367,24 @@ export function assessNativePluginFiles(
       );
       continue;
     }
+    if (item.mode === undefined) {
+      return failedNativePluginFiles(
+        plan,
+        `Native provider omitted the requested mode for ${plan.selector}/${file.path}.`
+      );
+    }
     const decoded = decodeBase64(
       item.contentBase64,
       `nativeProviderPluginFiles.${plan.selector}.${file.path}`
     );
     const bytes = decoded.ok ? decoded.value : null;
+    const expectedMode = nativePluginFileMode(file.mode);
     if (
       bytes === null ||
       bytes.byteLength > MAX_NATIVE_PROVIDER_PLUGIN_FILE_BYTES ||
       item.byteLength !== bytes.byteLength ||
       item.byteLength !== file.byteLength ||
+      item.mode !== expectedMode ||
       contentDigest(bytes) !== file.contentDigest
     ) {
       issues.push(
@@ -369,6 +397,15 @@ export function assessNativePluginFiles(
       continue;
     }
     pushFact(facts, "plugin-file", `${plan.selector}/${file.path}`, file.contentDigest);
+  }
+  if (!observed.completeTreeMatches) {
+    issues.push(
+      providerIssue(
+        "PluginFileMismatch",
+        `Installed plugin ${plan.selector} does not match the complete selected file tree.`,
+        plan.member.pluginId
+      )
+    );
   }
   return Object.freeze({
     selector: plan.selector,
@@ -1130,18 +1167,22 @@ function missingMutationCapabilities(
   omittedMcpServers: readonly string[]
 ): readonly string[] {
   const required = new Set<string>();
+  const requiresMarketplaceRemoval =
+    marketplacePresent && marketplaceRefreshRequired && target.provider !== "claude";
   if (marketplaceRefreshRequired) required.add("marketplace-add");
-  if (marketplacePresent && marketplaceRefreshRequired) required.add("marketplace-remove");
+  if (requiresMarketplaceRemoval) required.add("marketplace-remove");
   for (const member of members) {
-    if (!member.installed || !member.filesMatch || marketplaceRefreshRequired) {
+    const replace = member.installed && !member.filesMatch;
+    const needsInstall = !member.installed || replace;
+    if (needsInstall) {
       required.add("plugin-install");
     }
-    if (member.installed && (!member.filesMatch || marketplaceRefreshRequired)) {
+    if (replace) {
       required.add("plugin-remove");
     }
     if (
       ((target.provider === "claude" || target.provider === "antigravity") &&
-        (member.enabled !== true || !member.installed)) ||
+        (member.enabled !== true || needsInstall)) ||
       (target.provider === "codex" && member.enabled === false)
     ) {
       required.add("plugin-enable");
@@ -1168,13 +1209,17 @@ function maximumPlannedOperations(
   omittedSelectors: readonly string[],
   omittedMcpServers: readonly string[]
 ): number {
-  let operations = marketplaceRefreshRequired ? (marketplacePresent ? 2 : 1) : 0;
+  const requiresMarketplaceRemoval =
+    marketplacePresent && marketplaceRefreshRequired && target.provider !== "claude";
+  let operations = marketplaceRefreshRequired ? (requiresMarketplaceRemoval ? 2 : 1) : 0;
   for (const member of members) {
-    if (!member.installed) operations += 1;
-    else if (!member.filesMatch || marketplaceRefreshRequired) operations += 2;
+    const replace = member.installed && !member.filesMatch;
+    const needsInstall = !member.installed || replace;
+    if (replace) operations += 2;
+    else if (!member.installed) operations += 1;
     if (
       (target.provider === "claude" || target.provider === "antigravity") &&
-      (member.enabled !== true || !member.installed)
+      (member.enabled !== true || needsInstall)
     ) {
       operations += 1;
     }

@@ -1767,6 +1767,37 @@ describe("claude-effect-platform-node", () => {
     );
   });
 
+  it("compares complete installed payloads while ignoring Claude's runtime lock directory", async () => {
+    const fixture = await makeFixture();
+    const root = path.join(fixture.home, "plugins", "cache", "rawr-hq", "example", "1.0.0");
+    await mkdir(path.join(root, ".in_use"), { recursive: true });
+    await mkdir(path.join(root, "scripts"));
+    const executable = path.join(root, "scripts", "run");
+    await writeFile(executable, "run", { mode: 0o755 });
+    await writeFile(path.join(root, ".in_use", "12345"), "");
+    await writeProviderJson(fixture.home, "claude-plugins.json", [
+      { id: "example@rawr-hq", version: "1.0.0", enabled: true, installPath: root },
+    ]);
+    const session = await acquire(fixture);
+    const read = () =>
+      Effect.runPromise(
+        session.readPluginFiles({
+          selector: "example@rawr-hq",
+          verifyCompleteTree: true,
+          files: [{ relativePath: "scripts/run", maxBytes: 3, mode: "0755" }],
+        })
+      );
+    expect((await read()).completeTreeMatches).toBe(true);
+    await writeFile(path.join(root, ".in_use", "retired-reference.md"), "stale");
+    expect((await read()).completeTreeMatches).toBe(false);
+    await rm(path.join(root, ".in_use", "retired-reference.md"));
+    await writeFile(path.join(root, "scripts", "retired.md"), "stale");
+    expect((await read()).completeTreeMatches).toBe(false);
+    await rm(path.join(root, "scripts", "retired.md"));
+    await chmod(executable, 0o655);
+    expect((await read()).completeTreeMatches).toBe(false);
+  });
+
   it("reads many plugins' files against one native listing regardless of plugin count", async () => {
     const listingsFor = async (count: number) => {
       const fixture = await makeFixture();

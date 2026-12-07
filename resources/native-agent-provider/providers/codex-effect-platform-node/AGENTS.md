@@ -36,6 +36,10 @@
   exist in `<home>/.habitat-host-mcp-ledger.json`, normalizing malformed or
   oversized foreign `mcp_servers` entries permissively and surfacing any ledger
   rollback write failure alongside the originating `mcp-add` failure.
+- Observe the selected marketplace's configured Git ref from the same home's
+  `config.toml` when its name and source agree with the native marketplace list.
+  Read a single marketplace when resolving files for its named plugins. Keep
+  full installed inventory for collision assessment, including hosted plugins.
 - Own Codex command arguments, protocol decoding, adapter-declared
   capabilities, version observation, and serialized native mutations only.
 - Report canonical provider observations and typed failures through the parent

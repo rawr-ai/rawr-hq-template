@@ -39,8 +39,8 @@ interface NativeCommandPlan {
   readonly condition: ProviderSyncCommandCondition;
 }
 
-interface NativeMarketplaceRemovalGuard {
-  readonly kind: "GuardMarketplaceRemoval";
+interface NativeMarketplaceRefreshGuard {
+  readonly kind: "GuardMarketplaceRefresh";
 }
 
 interface NativeMemberVerificationPlan {
@@ -55,7 +55,7 @@ interface NativeOmittedRetirementPlan {
 /** Identifies one executable command, guard or verification step in a sync plan. */
 export type NativeMutationPlanStep =
   | NativeCommandPlan
-  | NativeMarketplaceRemovalGuard
+  | NativeMarketplaceRefreshGuard
   | NativeMemberVerificationPlan
   | NativeOmittedRetirementPlan;
 
@@ -93,15 +93,19 @@ export function planNativeTargetMutation(
   policy: NativeReconciliationPolicy
 ): readonly NativeMutationPlanStep[] {
   const steps: NativeMutationPlanStep[] = [];
+  const repointMarketplaceInPlace =
+    assessment.target.provider === "claude" && assessment.marketplacePresent;
   if (assessment.marketplaceRefreshRequired) {
     if (assessment.marketplacePresent) {
-      steps.push(Object.freeze({ kind: "GuardMarketplaceRemoval" }));
-      steps.push(
-        commandPlan(
-          { kind: "marketplace-removed", identity: content.marketplace.identity },
-          "Always"
-        )
-      );
+      steps.push(Object.freeze({ kind: "GuardMarketplaceRefresh" }));
+      if (!repointMarketplaceInPlace) {
+        steps.push(
+          commandPlan(
+            { kind: "marketplace-removed", identity: content.marketplace.identity },
+            "Always"
+          )
+        );
+      }
     }
     steps.push(
       commandPlan({ kind: "marketplace-added", identity: content.marketplace.identity }, "Always")
@@ -109,34 +113,36 @@ export function planNativeTargetMutation(
   }
 
   for (const member of assessment.members) {
-    const replace =
-      member.installed && (assessment.marketplaceRefreshRequired || !member.filesMatch);
+    const replace = member.installed && !member.filesMatch;
+    const needsInstall = !member.installed || replace;
+    const needsEnable =
+      (assessment.target.provider === "claude" || assessment.target.provider === "antigravity") &&
+      (member.enabled !== true || needsInstall);
     if (replace) {
       steps.push(commandPlan({ kind: "plugin-removed", selector: member.selector }, "IfInstalled"));
     }
-    if (!member.installed || replace) {
+    if (needsInstall) {
       steps.push(commandPlan({ kind: "plugin-installed", selector: member.selector }, "IfMissing"));
     }
-    if (
-      (assessment.target.provider === "claude" || assessment.target.provider === "antigravity") &&
-      (member.enabled !== true || !member.installed || replace)
-    ) {
+    if (needsEnable) {
       steps.push(
         commandPlan({ kind: "plugin-enabled", selector: member.selector }, "IfPluginNotEnabled")
       );
     }
-    const files = verificationFiles(member.member, assessment.target.provider);
-    if (files !== null) {
-      steps.push(
-        Object.freeze({
-          kind: "VerifyMember",
-          plan: Object.freeze({
-            member: member.member,
-            selector: member.selector,
-            files,
-          }),
-        })
-      );
+    if (needsInstall) {
+      const files = verificationFiles(member.member, assessment.target.provider);
+      if (files !== null) {
+        steps.push(
+          Object.freeze({
+            kind: "VerifyMember",
+            plan: Object.freeze({
+              member: member.member,
+              selector: member.selector,
+              files,
+            }),
+          })
+        );
+      }
     }
   }
 
@@ -207,8 +213,8 @@ export function nativeCommandIsRequired(
   }
 }
 
-/** Admits removal only while the marketplace still belongs to the selected source family. */
-export function marketplaceRemovalIssue(
+/** Admits a marketplace refresh only while the marketplace still belongs to the selected source family. */
+export function marketplaceRefreshIssue(
   content: SelectedContent,
   inventory: NativeProviderInventory
 ): ProviderIssue | undefined {
@@ -593,8 +599,14 @@ export function previewNativeTargetPlan(
     plannedSteps: Object.freeze(
       plan.map((step): ProviderSyncPlannedStep => {
         switch (step.kind) {
-          case "GuardMarketplaceRemoval":
-            return { kind: "guard-marketplace-removal", identity };
+          case "GuardMarketplaceRefresh":
+            return {
+              kind:
+                assessment.target.provider === "claude"
+                  ? "guard-marketplace-refresh"
+                  : "guard-marketplace-removal",
+              identity,
+            };
           case "VerifyMember":
             return { kind: "verify-member", selector: step.plan.selector };
           case "RetireOmitted":
