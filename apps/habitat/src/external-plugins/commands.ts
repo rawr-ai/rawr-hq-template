@@ -3,7 +3,11 @@ import { dirname, join, sep } from "node:path";
 import { Args, Command, Errors, Flags, type Hook, type Interfaces, Plugin, ux } from "@oclif/core";
 
 import { determineLogLevel } from "./bun-runner.js";
-import { ExternalPluginsManager } from "./manager.js";
+import {
+  ExternalPluginsManager,
+  hasNonEmptyUrl,
+  preflightBlockingManifestDependencies,
+} from "./manager.js";
 import {
   parsePluginInput,
   stripTrailingTag,
@@ -485,28 +489,41 @@ export class PluginsResetCommand extends Command {
       const userPlugins = await manager.list();
       const preservedTrust = await manager.readTrustedState();
 
-      // Preflight saved sources (in url, tag, or manifest dependencies) before mutating or
-      // deleting any dataDir files or invoking Bun on BOTH soft and hard --reinstall.
+      // Preflight real manifest blockers TOGETHER first (shared across update/hook/reset), then
+      // preflight individual saved registrations (url-first active source; empty url falls through
+      // to tag) before mutating or deleting any dataDir files or invoking Bun.
       if (flags.reinstall) {
         const modeLabel = flags.hard
           ? "plugins:reset --hard --reinstall"
           : "plugins:reset --reinstall";
-        const withoutReinstall = flags.hard ? "plugins:reset --hard" : "plugins:reset";
-        const registeredUserNames = new Set(
-          userPlugins.filter((entry) => entry.type === "user").map((entry) => entry.name)
+        const userEntries = userPlugins.filter(
+          (entry): entry is Extract<(typeof userPlugins)[number], { type: "user" }> =>
+            entry.type === "user"
         );
-        for (const plugin of userPlugins) {
-          if (plugin.type !== "user") continue;
+        const manifestBlocker = preflightBlockingManifestDependencies({
+          bin: this.config.bin,
+          dataDir: this.config.dataDir,
+          pjsonPath: manager.pjsonPath,
+          dependencies: rawPjson?.dependencies,
+          userPlugins: userEntries,
+        });
+        if (manifestBlocker !== undefined) {
+          throw new Errors.CLIError(manifestBlocker.message, {
+            suggestions: [...manifestBlocker.suggestions],
+          });
+        }
+
+        for (const plugin of userEntries) {
           if (plugin.name.trim().startsWith("-")) {
             throw new Errors.CLIError(
               `Cannot run ${modeLabel} because saved plugin "${plugin.name}" has an invalid name starting with "-".`
             );
           }
-          if (plugin.url !== undefined) {
+          if (hasNonEmptyUrl(plugin)) {
             const unsupported = unsupportedSpecifierReason(plugin.url);
             if (unsupported !== undefined) {
               throw new Errors.CLIError(
-                `Cannot run ${modeLabel} because saved plugin "${plugin.name}" uses an unsupported source: ${unsupported} Remove it with "plugins:uninstall ${plugin.name}" or run "${withoutReinstall}" without "--reinstall".`
+                `Cannot run ${modeLabel} because saved plugin "${plugin.name}" uses an unsupported source: ${unsupported} Remove it with "${this.config.bin} plugins uninstall ${plugin.name}" or run "${this.config.bin} plugins reset --hard" without "--reinstall".`
               );
             }
             await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
@@ -516,21 +533,10 @@ export class PluginsResetCommand extends Command {
             const badTag = unsupportedSavedTagReason(plugin.tag);
             if (badTag !== undefined) {
               throw new Errors.CLIError(
-                `Cannot run ${modeLabel} because saved plugin "${plugin.name}" uses an unsupported tag: ${badTag} Remove it with "plugins:uninstall ${plugin.name}" or run "${withoutReinstall}" without "--reinstall".`
+                `Cannot run ${modeLabel} because saved plugin "${plugin.name}" uses an unsupported tag: ${badTag} Remove it with "${this.config.bin} plugins uninstall ${plugin.name}" or run "${this.config.bin} plugins reset --hard" without "--reinstall".`
               );
             }
           }
-        }
-        for (const [depName, depSpec] of Object.entries(rawPjson?.dependencies ?? {})) {
-          if (typeof depSpec !== "string") continue;
-          const unsupported = unsupportedSpecifierReason(depSpec);
-          if (unsupported === undefined) continue;
-          const remediation = registeredUserNames.has(depName)
-            ? `Remove it with "plugins:uninstall ${depName}" or run "${withoutReinstall}" without "--reinstall".`
-            : `Remove "${depName}" from ${manager.pjsonPath} dependencies or run "plugins:reset --hard" without "--reinstall".`;
-          throw new Errors.CLIError(
-            `Cannot run ${modeLabel} because ${manager.pjsonPath} dependency "${depName}" uses an unsupported source: ${unsupported} ${remediation}`
-          );
         }
       }
 
@@ -600,18 +606,32 @@ export class PluginsResetCommand extends Command {
             }
           } else {
             try {
-              // Replay saved relative file: URLs against dataDir, not caller CWD.
-              const spec = plugin.url
-                ? await parsePluginInput(plugin.url, { baseDir: this.config.dataDir })
-                : {
-                    type: "npm" as const,
-                    name: plugin.name,
-                    tag: plugin.tag ?? "latest",
-                    explicitTag: plugin.tag !== undefined,
-                  };
-              const reinstalled = await manager.install(spec, { force: true, lockHeld: true });
-              const suffix = plugin.tag ? `@${plugin.tag}` : plugin.url ? ` (${plugin.url})` : "";
-              this.log(`Reinstalled ${plugin.name}${suffix} -> ${reinstalled.version}`);
+              // Nonempty url is the active source (preserving any stored inactive tag byte-for-byte);
+              // empty/missing url falls through to tag. Replay relative file: URLs against dataDir.
+              if (hasNonEmptyUrl(plugin)) {
+                const spec = await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
+                const reinstalled = await manager.install(spec, {
+                  force: true,
+                  lockHeld: true,
+                  ...(plugin.tag !== undefined ? { preserveTag: plugin.tag } : {}),
+                });
+                this.log(
+                  `Reinstalled ${plugin.name} (${plugin.url.trim()}) -> ${reinstalled.version}`
+                );
+              } else {
+                const spec = {
+                  type: "npm" as const,
+                  name: plugin.name,
+                  tag: plugin.tag ?? "latest",
+                  explicitTag: plugin.tag !== undefined,
+                };
+                const reinstalled = await manager.install(spec, {
+                  force: true,
+                  lockHeld: true,
+                });
+                const suffix = plugin.tag ? `@${plugin.tag}` : "";
+                this.log(`Reinstalled ${plugin.name}${suffix} -> ${reinstalled.version}`);
+              }
             } catch {
               this.warn(`Failed to reinstall ${plugin.name}`);
             }

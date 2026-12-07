@@ -62,6 +62,48 @@ export function normaliseUpdateTag(
   return `${plugin.name}@${effectiveTag}`;
 }
 
+export function hasNonEmptyUrl(
+  plugin: Extract<PluginRegistration, { type: "user" }>
+): plugin is Extract<PluginRegistration, { type: "user" }> & { readonly url: string } {
+  return typeof plugin.url === "string" && plugin.url.length > 0;
+}
+
+/**
+ * Shared manifest-dependency preflight for `plugins:update`, `UPDATE_HOOK`, and
+ * `plugins:reset [--hard] --reinstall`. Names all blocking `git+file://`/`git://` dependencies
+ * without echoing raw URLs and selects a working remediation command.
+ */
+export function preflightBlockingManifestDependencies(options: {
+  readonly bin: string;
+  readonly dataDir: string;
+  readonly pjsonPath: string;
+  readonly dependencies: Readonly<Record<string, string>> | undefined;
+  readonly userPlugins: readonly Extract<PluginRegistration, { type: "user" }>[];
+}): { readonly message: string; readonly suggestions: readonly string[] } | undefined {
+  const blockingDeps = findUnsupportedManifestDependencies(options.dependencies);
+  if (blockingDeps.length === 0) return undefined;
+  const registeredUserNames = new Set(options.userPlugins.map((entry) => entry.name));
+  const summary = blockingDeps.map(({ name, scheme }) => `${name} (${scheme})`).join(", ");
+  const allNames = blockingDeps.map(({ name }) => name).join(" ");
+  const suggestions: string[] = [];
+  if (blockingDeps.length === 1 && registeredUserNames.has(blockingDeps[0]!.name)) {
+    const onlyName = blockingDeps[0]!.name;
+    suggestions.push(
+      `Run "${options.bin} plugins uninstall ${onlyName}", then reinstall it from a supported source (npm registry, git+https://, git+http://, git+ssh://, ssh://, github:, gitlab:, bitbucket:, an HTTP(S) tarball URL, or an explicit local path).`
+    );
+  } else {
+    const anyRegistered = blockingDeps.some(({ name }) => registeredUserNames.has(name));
+    const staleNote = anyRegistered
+      ? ` Afterward, remove any remaining stale plugin registrations with "${options.bin} plugins uninstall <name>" or reinstall from supported sources.`
+      : " Afterward, install from a supported source if needed.";
+    suggestions.push(
+      `Run "bun remove -- ${allNames}" inside ${options.dataDir} to remove all blocking manifest dependencies.${staleNote}`
+    );
+  }
+  const message = `Cannot update or reinstall plugins because ${options.pjsonPath} dependencies contain unsupported Bun 1.3.14 source(s): ${summary}. Existing installations and registrations were preserved untouched.`;
+  return { message, suggestions };
+}
+
 export function formatBlockedScriptsWarning(options: {
   readonly blockedPackages: readonly string[];
   readonly owningDir: string;
@@ -208,7 +250,11 @@ export class ExternalPluginsManager {
 
   async install(
     spec: ParsedPluginSpecifier,
-    options: { readonly force?: boolean; readonly lockHeld?: boolean } = {}
+    options: {
+      readonly force?: boolean;
+      readonly lockHeld?: boolean;
+      readonly preserveTag?: string;
+    } = {}
   ): Promise<Config> {
     this.assertBunRuntime();
     const runInstall = async (): Promise<Config> => {
@@ -262,6 +308,7 @@ export class ExternalPluginsManager {
             name: installedName,
             type: "user",
             url: spec.url,
+            ...(options.preserveTag !== undefined ? { tag: options.preserveTag } : {}),
           };
         }
 
@@ -424,31 +471,31 @@ export class ExternalPluginsManager {
       // Preflight real manifest dependencies before early return, snapshotting, alias migration,
       // or Bun launch: Bun 1.3.14 resolves the entire dataDir/package.json dependencies table on
       // mutation, so any blocking git+file:// or git:// entry (even unregistered) triggers refusal.
-      const blockingDeps = findUnsupportedManifestDependencies(beforePjson?.dependencies);
-      if (blockingDeps.length > 0) {
-        // Only type: "user" registrations remove a manifest dependency via `plugins uninstall`;
-        // a type: "link" registration with the same name only unlinks.
-        const registeredUserNames = new Set(userPlugins.map((entry) => entry.name));
-        const summary = blockingDeps.map(({ name, scheme }) => `${name} (${scheme})`).join(", ");
-        const suggestions = blockingDeps.map(({ name }) =>
-          registeredUserNames.has(name)
-            ? `Run "${this.config.bin} plugins uninstall ${name}", then reinstall it from a supported source (npm registry, git+https://, git+http://, git+ssh://, an HTTP(S) tarball URL, or an explicit local path).`
-            : `Remove "${name}" from ${this.pjsonPath} dependencies (for example, run "bun remove -- ${name}" in ${this.config.dataDir}) because it has no user plugin registration, then install from a supported source if needed.`
-        );
-        const message = `Cannot update plugins because ${this.pjsonPath} dependencies contain unsupported Bun 1.3.14 source(s): ${summary}. Existing installations and registrations were preserved untouched.`;
+      const manifestBlocker = preflightBlockingManifestDependencies({
+        bin: this.config.bin,
+        dataDir: this.config.dataDir,
+        pjsonPath: this.pjsonPath,
+        dependencies: beforePjson?.dependencies,
+        userPlugins,
+      });
+      if (manifestBlocker !== undefined) {
         if (options.onBlockedManifestDependency === "warn") {
-          ux.warn(`${message}\n${suggestions.join("\n")}`);
+          ux.warn(`${manifestBlocker.message}\n${manifestBlocker.suggestions.join("\n")}`);
           return;
         }
-        throw new Errors.CLIError(message, { suggestions });
+        throw new Errors.CLIError(manifestBlocker.message, {
+          suggestions: [...manifestBlocker.suggestions],
+        });
       }
 
       if (userPlugins.length === 0) {
         return;
       }
 
-      // Filter registration-only unsupported URL/tag entries BEFORE alias migration so an alias
+      // Filter registration-only unsupported active sources BEFORE alias migration so an alias
       // cannot uninstall a record that update must warn on and preserve untouched.
+      // Precedence: nonempty `url` is the active source (ignoring any inactive stored `tag`);
+      // empty/missing `url` falls through to the stored `tag`.
       const beforeDeps = beforePjson?.dependencies ?? {};
       const eligibleUserPlugins: Extract<PluginRegistration, { type: "user" }>[] = [];
       const parsedUrlSpecs = new Map<string, string>();
@@ -459,7 +506,7 @@ export class ExternalPluginsManager {
           );
           continue;
         }
-        if (plugin.url !== undefined) {
+        if (hasNonEmptyUrl(plugin)) {
           const unsupported = unsupportedSpecifierReason(plugin.url);
           if (unsupported !== undefined) {
             ux.warn(
@@ -518,7 +565,7 @@ export class ExternalPluginsManager {
           userPlugins = userPlugins.filter((plugin) => plugin.name !== aliasName);
         }
 
-        const urlPlugins = userPlugins.filter((plugin) => Boolean(plugin.url));
+        const urlPlugins = userPlugins.filter((plugin) => hasNonEmptyUrl(plugin));
         if (urlPlugins.length > 0) {
           const specs = urlPlugins
             .map((plugin) => parsedUrlSpecs.get(plugin.name))
@@ -532,7 +579,7 @@ export class ExternalPluginsManager {
           }
         }
 
-        const eligibleNpmPlugins = userPlugins.filter((plugin) => !plugin.url);
+        const eligibleNpmPlugins = userPlugins.filter((plugin) => !hasNonEmptyUrl(plugin));
         const jitPlugins = this.config.pjson.oclif.jitPlugins ?? {};
         const modifiedPlugins: PluginRegistration[] = [];
         const currentDeps = (await this.readRawPjson())?.dependencies ?? {};
@@ -713,6 +760,13 @@ export class ExternalPluginsManager {
     if (changed.length === 1 && changed[0] !== undefined) return changed[0];
 
     const targetBase = spec.type === "file" ? parse(spec.localPath).base : "";
+    if (spec.type === "repo") {
+      const atIdx = spec.url.indexOf("@", spec.url.startsWith("@") ? 1 : 0);
+      if (atIdx !== -1) {
+        const candidateName = spec.url.slice(0, atIdx);
+        if (Object.hasOwn(afterDeps, candidateName)) return candidateName;
+      }
+    }
     for (const [name, value] of Object.entries(afterDeps)) {
       if (value === spec.url || value === spec.bunSpecifier) return name;
       if (spec.type === "file" && targetBase.length > 0 && value.endsWith(targetBase)) {

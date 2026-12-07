@@ -217,53 +217,66 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
 - `plugins:inspect` (`PLUGIN...`, default `.`, `-h`, `-v`, `--json`, `strict: false`):
   Pure Oclif plugin and `node_modules` dependency inspection; zero SDK startup.
   - `plugins:install` (alias `plugins:add`; `PLUGIN...`, `-f`, `-h`, `--jit`, `-s`, `-v`,
-    `--json`, `strict: false`): Preserves usable existing forms without silent public
-    narrowing: npm `name`/`@scope/name` with `tag`/`range`/`exact pin`, explicit local
-    paths (`./`, `../`, `.`, absolute paths, `file:`, `file://` tarballs and
-    directories; bare package-like names such as `foo`, `@scope/foo`, `owner/repo`, and
-    `*.git` retain registry/GitHub/`.git` meaning regardless of CWD), Bun-supported Git
-    URLs (`git+https://`, `git+http://`, `git+ssh://`, `https://...`, common GitHub
-    `owner/repo` and `github:owner/repo` spellings, and `*.git`), and HTTP(S) remote
-    tarballs. Every rejected or unsupported installer form—for example, `git+file://` and
-    `git://` (standalone or in a `@tag`/`@version` suffix), unknown URL schemes,
-    leading-`-` specifiers, malformed specifiers, or a real plain package without an
-    `oclif` manifest that Bun installs and Oclif loads without throwing while setting
-    `Config.valid === false`—fails with a precise `CLIError`, restores prior `dataDir`
-    state, `trustedDependencies`, registrations, and `node_modules` unchanged, and never
-    falls back to another package manager. Positional Bun arguments are protected by
-    leading-`-` rejection and `--` terminators (with `bun info` flags placed before `--`).
+    `--json`, `strict: false`): Preserves usable existing Bun-accepted forms without
+    silent public narrowing: npm `name`/`@scope/name` with `tag`/`range`/`exact pin`,
+    npm alias tags (`alias@npm:other`, `@scope/alias@npm:other`), explicit local paths
+    (`./`, `../`, `.`, absolute paths, `file:`, `file://`, and explicit
+    `name@file:...`/`@scope/name@file:...`; bare package-like names such as `foo`,
+    `@scope/foo`, `owner/repo` regardless of suffix, and `*.git` retain
+    registry/GitHub/`.git` meaning regardless of CWD), Bun-supported remote URL and Git
+    forms (`git+https://`, `git+http://`, `git+ssh://`, `ssh://`, `http://`, `https://`,
+    SCP-like `git@host:owner/repo` with or without `.git`, `github:`, `gitlab:`,
+    `bitbucket:`, `owner/repo`, `*.git`, and `name@<remote-url-or-shorthand>`), and
+    HTTP(S) remote tarballs. Every rejected or unsupported installer form—specifically
+    `git+file://` and `git://` (standalone or in a `@tag`/`@version` suffix), leading-`-`
+    specifiers or leading-`-` tags (diagnosed specifically before slash/Git heuristics),
+    home-relative `~/...` paths, non-shorthand multi-segment paths such as
+    `dir/sub/x.tgz` (guiding to explicit `./`), unknown URL schemes, malformed specifiers,
+    or a real plain package without an `oclif` manifest that Bun installs and Oclif loads
+    without throwing while setting `Config.valid === false`—fails with a precise
+    `CLIError`, restores prior `dataDir` state, `trustedDependencies`, registrations, and
+    `node_modules` unchanged, and never falls back to another package manager. Positional
+    Bun arguments are protected by leading-`-` rejection and `--` terminators (with
+    `bun info` flags placed before `--`).
     Emits `plugins:preinstall`; runs exact-runtime Bun install (`bun add --omit=dev` with
     registry/force/log flags; never `--production`, which freezes the lockfile on Bun
     `1.3.14`) in `dataDir`; loads the installed package via
     `Config.load({ devPlugins: false, userPlugins: false, name, pjson, root })` (passing
     freshly read `package.json` to bypass `@oclif/core`'s production JSON cache) and
     enforces `loaded.valid === true` before registration; writes the `type: "user"`
-    registration; parses `bun pm untrusted` (including nested `node_modules` leaf paths
-    with scoped names) and reports blocked scripts with `<dataDir>`, explicit
-    `bun pm trust`, and—when `<dataDir>/package.json` lacks `trustedDependencies`—the
-    creation/default-list replacement warning; emits `plugins:postinstall`; rolls back on
-    failure without corrupting preexisting entries.
+    registration; parses `bun pm untrusted` (using a bounded `/node_modules/` marker on
+    the slash-prefixed path token so nested scopes containing `node_modules` and legal
+    `@scope/node_modules` leaf names parse cleanly) and reports blocked scripts with
+    `<dataDir>`, explicit `bun pm trust`, and—when `<dataDir>/package.json` lacks
+    `trustedDependencies`—the creation/default-list replacement warning; emits
+    `plugins:postinstall`; rolls back on failure without corrupting preexisting entries.
   - `plugins:update` (`-h`, `-v`, `strict: true`) and `UPDATE_HOOK`: Updates installed
     `type: "user"` extensions (honoring `aliases` and `jitPlugins`) via exact-runtime Bun
     (`--omit=dev` add + `bun update --omit=dev --no-cache` for non-exact-semver ranges) in
-    `dataDir`. Staged registry acceptance starts with only `1.0.0` served, installs
-    separate cases via a dist-tag (`latest`), a semver range (`^1.0.0`), and an exact pin
-    (`1.0.0`), then serves `1.1.0` and moves `latest` to `1.1.0` before both tag and range
-    checks (since Bun favors `latest` when it satisfies `^1.0.0`): dist-tag and `^1.0.0`
-    advance to `1.1.0`, while pinned `1.0.0` stays at `1.0.0`. For an existing saved
-    unsupported source (`git+file://` or `git://`): if it remains in `dataDir/package.json`
-    `dependencies`, preflight runs before snapshotting, alias migration, or Bun launch,
-    preserving `dataDir` and `node_modules` byte-identical with zero network attempts—
-    `plugins:update` throws a precise `CLIError` (exiting nonzero) naming the blocking
-    dependency and remediation (`habitat plugins uninstall <name>` only for `type: "user"`
-    registrations, or removing the key from `dataDir/package.json` when no `type: "user"`
-    registration exists), whereas `UPDATE_HOOK` warns with the same dependency/remediation
-    and returns cleanly (exit 0) so the surrounding command continues. When the unsupported source (`url` or `tag`) is
-    registration-only and not in `dependencies`, both `plugins:update` and `UPDATE_HOOK`
-    warn, preserve that registration/working installation, and advance eligible entries.
-    Also preserves `trustedDependencies` tri-state and reports blocked scripts (including
-    nested `node_modules` leaf packages and the creation/default-list replacement warning
-    when `<dataDir>/package.json` lacks `trustedDependencies`).
+    `dataDir`, using `url`-first active-source precedence (raw nonempty `url` is active
+    and preserves any stored inactive `tag` byte-for-byte; absent/empty `url` falls
+    through to `tag`). Staged registry acceptance starts with only `1.0.0` served,
+    installs separate cases via a dist-tag (`latest`), a semver range (`^1.0.0`), and an
+    exact pin (`1.0.0`), then serves `1.1.0` and moves `latest` to `1.1.0` before both
+    tag and range checks (since Bun favors `latest` when it satisfies `^1.0.0`): dist-tag
+    and `^1.0.0` advance to `1.1.0`, while pinned `1.0.0` stays at `1.0.0`. For existing
+    saved unsupported sources (`git+file://` or `git://`): shared manifest-dependency
+    preflight checks all blocking `dataDir/package.json` `dependencies` together before
+    snapshotting, alias migration, or Bun launch, preserving `dataDir` and `node_modules`
+    byte-identical with zero network attempts—naming all blocking dependencies and
+    schemes (never raw URLs) and advising one working remediation (`habitat plugins
+    uninstall <name>` only for a single `type: "user"` registered blocker, or
+    `bun remove -- <all blocking names>` inside `dataDir` for multiple blockers or any
+    unregistered blocker, noting optional stale-registration cleanup and never advising
+    soft `plugins:reset` without `--reinstall`). `plugins:update` throws that `CLIError`
+    (exiting nonzero), whereas `UPDATE_HOOK` emits a `Warning:` with the same blocking
+    dependencies/remediation and returns cleanly (exit 0) so the surrounding command
+    continues. When an unsupported active source is registration-only and not in
+    `dependencies`, both `plugins:update` and `UPDATE_HOOK` warn, preserve that
+    registration/working installation, and advance eligible entries. Also preserves
+    `trustedDependencies` tri-state and reports blocked scripts (including nested
+    `node_modules` leaf packages and the creation/default-list replacement warning when
+    `<dataDir>/package.json` lacks `trustedDependencies`).
   - `plugins:uninstall` (aliases `plugins:unlink`, `plugins:remove`; `PLUGIN...`, `-h`,
     `-v`, `strict: false`): Runs exact-runtime Bun removal (`bun remove -- <name>`) in
     `dataDir` for `type: "user"` entries (zero Bun spawns for `type: "link"`), removes
@@ -289,8 +302,9 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     spawns and no lockfile warning, leaving the linked root untouched.
   - Registers `{ name, root, type: "link" }` in `dataDir/package.json`.
   - `plugins:reset` (`--hard`, `--reinstall`, `strict: true`): Both soft
-    `plugins:reset --reinstall` and `plugins:reset --hard --reinstall` preflight saved
-    unsupported sources (in `url`, `tag`, or manifest `dependencies`) and refuse with a
+    `plugins:reset --reinstall` and `plugins:reset --hard --reinstall` run the shared
+    manifest-dependency preflight first and then preflight active saved registration
+    sources (`url`-first; absent/empty `url` falls through to `tag`), refusing with a
     `CLIError` before mutating or deleting any data files or invoking Bun (while normal
     `plugins:reset`, `plugins:reset --hard` without `--reinstall`, and `plugins:uninstall`
     remain available). Soft reset uninstalls user and link entries sequentially preserving
@@ -298,9 +312,10 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     `node_modules`, `bun.lock`, `bun.lockb`, `yarn.lock`, `package-lock.json` sequentially
     before unlinking `package.json` (plain `--hard`) or atomically replacing
     `package.json` with a clean seed preserving exact `trustedDependencies` tri-state
-    (`--hard --reinstall`), replays user installs with fresh registry metadata, and
-    relinks linked plugins with dependency installation disabled (`install: false`) so
-    linked roots remain completely unchanged.
+    (`--hard --reinstall`), replays user installs with fresh registry metadata (replaying
+    active `url` and preserving any stored inactive `tag` byte-for-byte), and relinks
+    linked plugins with dependency installation disabled (`install: false`) so linked
+    roots remain completely unchanged.
 
 ### 3. Verified Bun Version and Runtime Floor
 

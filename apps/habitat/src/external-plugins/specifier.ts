@@ -26,6 +26,48 @@ const UNSCOPED_PACKAGE_RE = /^[a-z0-9-~][a-z0-9-._~]*$/u;
 const EXACT_SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#[^\s]+)?$/u;
+const GITLAB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?:#[^\s]+)?$/u;
+const SCP_GIT_RE =
+  /^[A-Za-z0-9_.-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?:\.git)?(?:#[^\s]+)?$/u;
+
+function isAcceptedRemoteUrlScheme(value: string): boolean {
+  return (
+    value.startsWith("git+http://") ||
+    value.startsWith("git+https://") ||
+    value.startsWith("git+ssh://") ||
+    value.startsWith("ssh://") ||
+    value.startsWith("http://") ||
+    value.startsWith("https://")
+  );
+}
+
+function validateHostShorthand(
+  value: string
+): { readonly normalizedUrl: string; readonly bunSpecifier: string } | undefined {
+  if (value.startsWith("github:")) {
+    const slug = value.slice("github:".length);
+    if (!GITHUB_SHORTHAND_RE.test(slug)) {
+      throw new Errors.CLIError(`Invalid GitHub plugin specifier: ${value}`);
+    }
+    const repoUrl = `https://github.com/${slug}`;
+    return { normalizedUrl: repoUrl, bunSpecifier: repoUrl };
+  }
+  if (value.startsWith("gitlab:")) {
+    const slug = value.slice("gitlab:".length);
+    if (!GITLAB_SHORTHAND_RE.test(slug)) {
+      throw new Errors.CLIError(`Invalid GitLab plugin specifier: ${value}`);
+    }
+    return { normalizedUrl: value, bunSpecifier: value };
+  }
+  if (value.startsWith("bitbucket:")) {
+    const slug = value.slice("bitbucket:".length);
+    if (!GITHUB_SHORTHAND_RE.test(slug)) {
+      throw new Errors.CLIError(`Invalid Bitbucket plugin specifier: ${value}`);
+    }
+    return { normalizedUrl: value, bunSpecifier: value };
+  }
+  return undefined;
+}
 
 export function isValidNpmPackageName(name: string): boolean {
   if (name.length === 0 || name.length > 214) return false;
@@ -67,7 +109,7 @@ export function unsupportedGitScheme(rawInput: string): "git+file://" | "git://"
 export function unsupportedSpecifierReason(rawInput: string): string | undefined {
   const scheme = unsupportedGitScheme(rawInput);
   if (scheme === undefined) return undefined;
-  return `Unsupported plugin specifier (${scheme}): git+file:// and git:// URLs are not supported by Bun 1.3.14. Use git+http://, git+https://, git+ssh://, an HTTP(S) tarball URL, an npm package, or an explicit local path (./, ../, absolute, or file:).`;
+  return `Unsupported plugin specifier (${scheme}): git+file:// and git:// URLs are not supported by Bun 1.3.14. Use git+http://, git+https://, git+ssh://, ssh://, github:, gitlab:, bitbucket:, an HTTP(S) tarball URL, an npm package, or an explicit local path (./, ../, absolute, or file:).`;
 }
 
 /** Check whether a saved plugin tag (such as `tag` in `oclif.plugins`) is invalid or unsupported. */
@@ -112,6 +154,13 @@ export async function parsePluginInput(
   const unsupported = unsupportedSpecifierReason(input);
   if (unsupported !== undefined) {
     throw new Errors.CLIError(unsupported);
+  }
+
+  // Home-relative paths are not auto-expanded; guide to explicit local path prefix.
+  if (input === "~" || input.startsWith("~/")) {
+    throw new Errors.CLIError(
+      `Invalid plugin specifier "${input}": home-relative paths are not expanded automatically. Use an explicit local path (./, ../, an absolute path, or file:) instead.`
+    );
   }
 
   // file:// URL
@@ -162,28 +211,18 @@ export async function parsePluginInput(
     };
   }
 
-  // github:owner/repo[#ref] shorthand
-  if (input.startsWith("github:")) {
-    const slug = input.slice("github:".length);
-    if (!GITHUB_SHORTHAND_RE.test(slug)) {
-      throw new Errors.CLIError(`Invalid GitHub plugin specifier: ${input}`);
-    }
-    const repoUrl = `https://github.com/${slug}`;
+  // Legacy host shorthands: github:, gitlab:, bitbucket:
+  const hostShorthand = validateHostShorthand(input);
+  if (hostShorthand !== undefined) {
     return {
       type: "repo",
-      url: repoUrl,
-      bunSpecifier: repoUrl,
+      url: hostShorthand.normalizedUrl,
+      bunSpecifier: hostShorthand.bunSpecifier,
     };
   }
 
-  // Qualified remote URL schemes (tarballs or Git repos)
-  if (
-    input.startsWith("git+http://") ||
-    input.startsWith("git+https://") ||
-    input.startsWith("git+ssh://") ||
-    input.startsWith("http://") ||
-    input.startsWith("https://")
-  ) {
+  // Qualified remote URL schemes (tarballs or Git repos, including ssh://)
+  if (isAcceptedRemoteUrlScheme(input)) {
     return {
       type: "repo",
       url: input,
@@ -191,9 +230,88 @@ export async function parsePluginInput(
     };
   }
 
-  // Reject any other unknown URL scheme cleanly
+  // Reject any other standalone unknown URL scheme cleanly
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(input)) {
     throw new Errors.CLIError(`Unsupported plugin URL scheme: ${input}`);
+  }
+
+  // Inspect package@suffix forms BEFORE slash/Git heuristics and SCP matching so leading-dash
+  // tags diagnose the tag specifically (e.g. `ext@--registry=http://evil`) and legacy
+  // `name@<npm:|file:|remote-url|host-shorthand>` forms are preserved cleanly without colliding
+  // with SCP-like `git@host:owner/repo` syntax.
+  const atIndex = input.indexOf("@", input.startsWith("@") ? 1 : 0);
+  if (atIndex !== -1) {
+    const pkgPart = input.slice(0, atIndex);
+    const suffix = input.slice(atIndex + 1);
+    if (suffix.length === 0) {
+      throw new Errors.CLIError(`Missing version or tag in plugin specifier: ${input}`);
+    }
+    if (suffix.trim().startsWith("-")) {
+      throw new Errors.CLIError('Invalid plugin tag: tags must not start with "-".');
+    }
+    if (isValidNpmPackageName(pkgPart)) {
+      if (suffix.startsWith("npm:")) {
+        if (suffix.length === "npm:".length) {
+          throw new Errors.CLIError(`Invalid npm alias plugin specifier: ${input}`);
+        }
+        return {
+          type: "npm",
+          name: pkgPart,
+          tag: suffix,
+          explicitTag: true,
+        };
+      }
+      if (suffix.startsWith("file://")) {
+        let localPath: string;
+        try {
+          localPath = fileURLToPath(suffix);
+        } catch {
+          throw new Errors.CLIError(`Invalid file URL plugin specifier: ${input}`);
+        }
+        return {
+          type: "repo",
+          url: `${pkgPart}@${suffix}`,
+          bunSpecifier: `${pkgPart}@file:${localPath}`,
+        };
+      }
+      if (suffix.startsWith("file:")) {
+        const rawPath = suffix.slice("file:".length);
+        if (rawPath.length === 0) {
+          throw new Errors.CLIError(`Invalid file plugin specifier: ${input}`);
+        }
+        const localPath = resolve(baseDir, rawPath);
+        return {
+          type: "repo",
+          url: `${pkgPart}@${pathToFileURL(localPath).href}`,
+          bunSpecifier: `${pkgPart}@file:${localPath}`,
+        };
+      }
+      if (isAcceptedRemoteUrlScheme(suffix)) {
+        return {
+          type: "repo",
+          url: input,
+          bunSpecifier: input,
+        };
+      }
+      if (validateHostShorthand(suffix) !== undefined) {
+        return {
+          type: "repo",
+          url: input,
+          bunSpecifier: input,
+        };
+      }
+    }
+    // SCP-like Git SSH form: git@host.tld:owner/repo[.git][#ref]
+    if (SCP_GIT_RE.test(input)) {
+      return {
+        type: "repo",
+        url: input,
+        bunSpecifier: input,
+      };
+    }
+    if (isValidNpmPackageName(pkgPart) && /^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(suffix)) {
+      throw new Errors.CLIError(`Unsupported plugin URL scheme in tag for ${pkgPart}.`);
+    }
   }
 
   // Scoped npm package: @scope/name[@tag] (decisive regardless of CWD files)
@@ -218,17 +336,19 @@ export async function parsePluginInput(
     };
   }
 
-  // Common GitHub owner/repo[#ref] shorthand (decisive regardless of CWD files)
+  // Common GitHub owner/repo[#ref] shorthand vs path-like local paths (e.g. dir/sub/x.tgz)
   if (input.includes("/")) {
-    if (!GITHUB_SHORTHAND_RE.test(input)) {
-      throw new Errors.CLIError(`Invalid GitHub repository plugin specifier: ${input}`);
+    if (GITHUB_SHORTHAND_RE.test(input)) {
+      const repoUrl = `https://github.com/${input}`;
+      return {
+        type: "repo",
+        url: repoUrl,
+        bunSpecifier: repoUrl,
+      };
     }
-    const repoUrl = `https://github.com/${input}`;
-    return {
-      type: "repo",
-      url: repoUrl,
-      bunSpecifier: repoUrl,
-    };
+    throw new Errors.CLIError(
+      `Invalid plugin specifier "${input}": local paths require an explicit prefix (./, ../, an absolute path, or file:). For example, use "./${input}".`
+    );
   }
 
   // Unscoped npm package or friendly name (decisive regardless of CWD files)

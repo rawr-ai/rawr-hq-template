@@ -47,8 +47,8 @@ extensions to Habitat SDK runtime startup.
   `createOclifHost` exact root-ID and strict class-identity validation, static collision
   and export-closure controls distinct from runtime tamper rejection, zero SDK startup for
   app-native commands, and selected SDK ownership of the curated channel.
-- Keep HAB-17 independent of the `0.9.0` release cohort; production implementation stays
-  parked until this proposal is approved and `#1061` is merged on `main`.
+- Keep HAB-17 independent of the published `0.9.0` release cohort; implementation lands
+  post-`0.9.0` atop canonical `#1064` (including `#1061`), leaving `0.9.0` untouched.
 
 ## Capabilities
 
@@ -85,5 +85,5 @@ None.
   package, no new Habitat blueprint kind, no upstream vendor patch/fork, and no new Bun
   runtime floor beyond the existing `engines.bun: ">=1.3.14"` (verified on Bun `1.3.14`).
 - Affected tests (`native-oclif-extension-roundtrip.test.ts`, `installed-package.test.ts`,
-  `projection.test.ts`) and CLI docs update when implementation lands after approval and
-  `#1061` merges on `main`.
+  `projection.test.ts`, `external-plugins.test.ts`) and CLI docs (`apps/habitat/AGENTS.md`,
+  `apps/habitat/README.md`) reflect this change on the post-`0.9.0` implementation branch.

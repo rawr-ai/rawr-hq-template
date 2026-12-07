@@ -10,6 +10,7 @@ import { BunPackageManager, parseUntrustedPackages } from "../../src/external-pl
 import {
   ExternalPluginsManager,
   formatBlockedScriptsWarning,
+  hasNonEmptyUrl,
   normaliseUpdateTag,
 } from "../../src/external-plugins/manager";
 import { parsePluginInput, unsupportedSpecifierReason } from "../../src/external-plugins/specifier";
@@ -224,12 +225,28 @@ describe("external CLI plugins specifier and argv mapping", () => {
       );
     }
 
-    for (const dashSpec of ["--force", "-f", "ext@--flag", "@scope/ext@--flag"]) {
+    for (const dashSpec of [
+      "--force",
+      "-f",
+      "ext@--flag",
+      "@scope/ext@--flag",
+      "ext@--registry=http://evil",
+      "@scope/ext@--registry=http://evil",
+    ]) {
       await expect(parsePluginInput(dashSpec), dashSpec).rejects.toThrow('must not start with "-"');
     }
-    await expect(parsePluginInput("ext@--registry=http://evil")).rejects.toThrow();
+    await expect(parsePluginInput("ext@--registry=http://evil")).rejects.toThrow(
+      'Invalid plugin tag: tags must not start with "-".'
+    );
+
+    // Path-like non-prefixed local paths and ~/... guide operators to explicit local path prefixes
+    await expect(parsePluginInput("dir/sub/x.tgz")).rejects.toThrow('use "./dir/sub/x.tgz"');
+    await expect(parsePluginInput("~/x")).rejects.toThrow("explicit local path");
 
     await expect(parsePluginInput("ftp://example.invalid/ext.tgz")).rejects.toThrow(
+      "Unsupported plugin URL scheme"
+    );
+    await expect(parsePluginInput("my-ext@ftp://example.invalid/ext.tgz")).rejects.toThrow(
       "Unsupported plugin URL scheme"
     );
     await expect(parsePluginInput("   ")).rejects.toThrow("must not be empty");
@@ -249,6 +266,232 @@ describe("external CLI plugins specifier and argv mapping", () => {
     );
     await expect(bunPm.info("--evil", { cwd: cliRoot })).rejects.toThrow('must not start with "-"');
   });
+
+  it("preserves legacy Bun-accepted forms (npm: aliases, name@file:, name@remote, gitlab/bitbucket/ssh, SCP-like, owner/foo.tgz) and raw-nonempty url precedence", async () => {
+    const dir = await makeTempDir("habitat-legacy-forms-");
+    const localArchive = path.join(dir, "local.tgz");
+    const localArchiveUrl = pathToFileURL(localArchive).href;
+
+    for (const [input, expected] of [
+      [
+        "alias@npm:other",
+        {
+          type: "npm",
+          name: "alias",
+          tag: "npm:other",
+          explicitTag: true,
+        },
+      ],
+      [
+        "alias@npm:@scope/other@1.0.0",
+        {
+          type: "npm",
+          name: "alias",
+          tag: "npm:@scope/other@1.0.0",
+          explicitTag: true,
+        },
+      ],
+      [
+        "@fixture/alias@npm:other",
+        {
+          type: "npm",
+          name: "@fixture/alias",
+          tag: "npm:other",
+          explicitTag: true,
+        },
+      ],
+      [
+        "my-ext@file:./local.tgz",
+        {
+          type: "repo",
+          url: `my-ext@${localArchiveUrl}`,
+          bunSpecifier: `my-ext@file:${localArchive}`,
+        },
+      ],
+      [
+        "@scope/ext@file:./local.tgz",
+        {
+          type: "repo",
+          url: `@scope/ext@${localArchiveUrl}`,
+          bunSpecifier: `@scope/ext@file:${localArchive}`,
+        },
+      ],
+      [
+        `my-ext@${localArchiveUrl}`,
+        {
+          type: "repo",
+          url: `my-ext@${localArchiveUrl}`,
+          bunSpecifier: `my-ext@file:${localArchive}`,
+        },
+      ],
+      [
+        "owner/foo.tgz",
+        {
+          type: "repo",
+          url: "https://github.com/owner/foo.tgz",
+          bunSpecifier: "https://github.com/owner/foo.tgz",
+        },
+      ],
+      [
+        "my-ext@https://example.invalid/ext-1.0.0.tgz",
+        {
+          type: "repo",
+          url: "my-ext@https://example.invalid/ext-1.0.0.tgz",
+          bunSpecifier: "my-ext@https://example.invalid/ext-1.0.0.tgz",
+        },
+      ],
+      [
+        "my-ext@git+https://example.invalid/org/ext.git",
+        {
+          type: "repo",
+          url: "my-ext@git+https://example.invalid/org/ext.git",
+          bunSpecifier: "my-ext@git+https://example.invalid/org/ext.git",
+        },
+      ],
+      [
+        "my-ext@github:org/ext#v1",
+        {
+          type: "repo",
+          url: "my-ext@github:org/ext#v1",
+          bunSpecifier: "my-ext@github:org/ext#v1",
+        },
+      ],
+      [
+        "my-ext@gitlab:org/sub/ext#main",
+        {
+          type: "repo",
+          url: "my-ext@gitlab:org/sub/ext#main",
+          bunSpecifier: "my-ext@gitlab:org/sub/ext#main",
+        },
+      ],
+      [
+        "gitlab:org/sub/ext#main",
+        {
+          type: "repo",
+          url: "gitlab:org/sub/ext#main",
+          bunSpecifier: "gitlab:org/sub/ext#main",
+        },
+      ],
+      [
+        "bitbucket:org/ext#v2",
+        {
+          type: "repo",
+          url: "bitbucket:org/ext#v2",
+          bunSpecifier: "bitbucket:org/ext#v2",
+        },
+      ],
+      [
+        "ssh://git@example.invalid/org/ext.git",
+        {
+          type: "repo",
+          url: "ssh://git@example.invalid/org/ext.git",
+          bunSpecifier: "ssh://git@example.invalid/org/ext.git",
+        },
+      ],
+      [
+        "git@example.invalid:org/ext",
+        {
+          type: "repo",
+          url: "git@example.invalid:org/ext",
+          bunSpecifier: "git@example.invalid:org/ext",
+        },
+      ],
+      [
+        "git@example.invalid:org/ext.git",
+        {
+          type: "repo",
+          url: "git@example.invalid:org/ext.git",
+          bunSpecifier: "git@example.invalid:org/ext.git",
+        },
+      ],
+    ] as const) {
+      await expect(parsePluginInput(input, { baseDir: dir }), input).resolves.toEqual(expected);
+    }
+
+    // Raw nonempty url is active (whitespace-only stays active so parse rejects it instead of falling through to tag)
+    expect(hasNonEmptyUrl({ name: "a", type: "user", url: "   ", tag: "latest" })).toBe(true);
+    expect(
+      hasNonEmptyUrl({ name: "a", type: "user", url: "file:///tmp/x.tgz", tag: "latest" })
+    ).toBe(true);
+    expect(hasNonEmptyUrl({ name: "a", type: "user", url: "", tag: "latest" })).toBe(false);
+    expect(hasNonEmptyUrl({ name: "a", type: "user", tag: "latest" })).toBe(false);
+  });
+
+  it("places positional -- terminator before Bun package specifiers in real spawned argv", async () => {
+    const dir = await makeTempDir("habitat-argv-witness-");
+    const logFile = path.join(dir, "spawns.jsonl");
+    const preloadPath = path.join(dir, "preload.mjs");
+    await writeFile(
+      preloadPath,
+      `import { appendFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import childProcess from "node:child_process";
+import { mock } from "bun:test";
+const origSpawn = childProcess.spawn;
+mock.module("node:child_process", () => ({
+  ...childProcess,
+  spawn(command, args = [], options) {
+    if (Array.isArray(args) && ["add", "remove", "update", "info"].includes(args[0])) {
+      appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ command, args }) + "\\n");
+      const fake = new EventEmitter();
+      fake.stdout = new EventEmitter();
+      fake.stdout.setEncoding = () => {};
+      fake.stderr = new EventEmitter();
+      fake.stderr.setEncoding = () => {};
+      queueMicrotask(() => fake.emit("close", 0));
+      return fake;
+    }
+    return origSpawn.call(this, command, args, options);
+  },
+}));
+`
+    );
+    const runnerImport = pathToFileURL(
+      path.join(cliRoot, "src/external-plugins/bun-runner.ts")
+    ).href;
+    const probe = await runChild(
+      "bun",
+      [
+        "--preload",
+        preloadPath,
+        "-e",
+        `import { BunPackageManager } from ${JSON.stringify(runnerImport)};
+         const pm = new BunPackageManager({ config: { npmRegistry: "http://127.0.0.1:1", scopedEnvVar: () => undefined } });
+         await pm.add(["@fixture/ext@1.0.0"], { cwd: ${JSON.stringify(dir)}, force: true, noCache: true });
+         await pm.update(["@fixture/ext"], { cwd: ${JSON.stringify(dir)}, noCache: true });
+         await pm.remove(["@fixture/ext"], { cwd: ${JSON.stringify(dir)} });
+         await pm.info("@fixture/ext", { cwd: ${JSON.stringify(dir)} });`,
+      ],
+      { cwd: cliRoot }
+    );
+    expect(probe.exitCode, probe.stderr || probe.stdout).toBe(0);
+    const calls = (await readFile(logFile, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { args: string[] });
+    expect(calls.map((c) => c.args)).toEqual([
+      [
+        "add",
+        "--omit=dev",
+        "--force",
+        "--no-cache",
+        "--registry=http://127.0.0.1:1",
+        "--",
+        "@fixture/ext@1.0.0",
+      ],
+      ["update", "--omit=dev", "--no-cache", "--registry=http://127.0.0.1:1", "--", "@fixture/ext"],
+      ["remove", "--", "@fixture/ext"],
+      [
+        "info",
+        "--json",
+        "--no-cache",
+        "--registry=http://127.0.0.1:1",
+        "--",
+        "@fixture/ext",
+        "version",
+      ],
+    ]);
+  }, 20_000);
 });
 
 describe("external CLI plugins state, trust tri-state, and warning conditionality", () => {
@@ -335,26 +578,32 @@ describe("external CLI plugins state, trust tri-state, and warning conditionalit
     expect(whenPresent).not.toContain('will create "trustedDependencies"');
   });
 
-  it("parses bun pm untrusted output including nested node_modules leaf packages and preserves exact pins vs tags/ranges on update", () => {
+  it("parses bun pm untrusted output across top-level, unscoped nested, scoped nested, and node_modules leaf/scope regressions", () => {
     expect(
       parseUntrustedPackages(
         [
           "bun pm untrusted v1.3.14 (0d9b296a)",
           "./node_modules/@fixture/scripted @1.0.0",
-          "./node_modules/@hab17-probe/parent/node_modules/@hab17-probe/leaf @2.0.0",
+          "./node_modules/outer/node_modules/unscoped-nested @1.0.0",
+          "./node_modules/@hab17-node_modules/parent/node_modules/@hab17-node_modules/leaf @2.0.0",
+          "node_modules/@scope/node_modules @1.0.0",
+          "./node_modules/@hab17-probe/node_modules @1.0.0",
           "./node_modules/@outer/pkg/node_modules/unscoped-leaf @1.2.3",
           "./node_modules/a/node_modules/@b/c/node_modules/@deep/scoped@3.0.0",
           ' » [postinstall]: node -e "console.log(1)"',
           "plain-pkg@2.1.0",
-          "Found 5 untrusted dependencies with scripts.",
+          "Found 8 untrusted dependencies with scripts.",
         ].join("\n")
       )
     ).toEqual([
       "@deep/scoped",
       "@fixture/scripted",
-      "@hab17-probe/leaf",
+      "@hab17-node_modules/leaf",
+      "@hab17-probe/node_modules",
+      "@scope/node_modules",
       "plain-pkg",
       "unscoped-leaf",
+      "unscoped-nested",
     ]);
 
     const modified: Parameters<typeof normaliseUpdateTag>[1] = [];

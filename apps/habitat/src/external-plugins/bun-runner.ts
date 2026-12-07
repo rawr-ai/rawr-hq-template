@@ -45,16 +45,16 @@ export function parseUntrustedPackages(output: string): string[] {
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (line.length === 0) continue;
-    // Handle both top-level and nested node_modules paths, always selecting the leaf package
-    // and preserving @scope/name for scoped packages:
-    //   ./node_modules/@scope/pkg @1.0.0
-    //   ./node_modules/@hab17-probe/parent/node_modules/@hab17-probe/leaf @2.0.0
-    //   ./node_modules/outer/node_modules/leaf@2.0.0
+    // Handle both top-level and nested node_modules paths using the bounded `/node_modules/`
+    // directory marker on a slash-prefixed token so scopes containing `node_modules` (e.g.
+    // `@hab17-node_modules/leaf`) and scoped leaves named `node_modules` (`@scope/node_modules`)
+    // both resolve to the exact leaf package name.
     const firstToken = line.split(/\s+/u, 1)[0]?.replaceAll("\\", "/") ?? "";
-    const nmMarker = "node_modules/";
-    const lastNmIndex = firstToken.lastIndexOf(nmMarker);
+    const normalizedToken = `/${firstToken.replace(/^\/+/u, "")}`;
+    const nmMarker = "/node_modules/";
+    const lastNmIndex = normalizedToken.lastIndexOf(nmMarker);
     if (lastNmIndex !== -1) {
-      const leafSegment = firstToken.slice(lastNmIndex + nmMarker.length);
+      const leafSegment = normalizedToken.slice(lastNmIndex + nmMarker.length);
       const leafMatch = /^((?:@[^/\s@]+\/)?[^/\s@]+)(?:@|$)/u.exec(leafSegment);
       if (leafMatch?.[1]) {
         names.add(leafMatch[1]);

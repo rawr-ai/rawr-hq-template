@@ -181,3 +181,18 @@
   `@habitat-ai/cli:acceptance:oclif-installed-package`), strict pinned OpenSpec
   validation, and full `bun run check` on the frozen candidate commit (verified Bun
   `1.3.14`).
+
+## Deferred
+
+The following bounded follow-ups remain out of scope for this change and are tracked for
+future hardening:
+
+- Interruption and crash-recovery cleanup (stale backup/lock artifacts left after abrupt
+  process termination)
+- Malformed `dataDir/package.json` or `trustedDependencies` shape handling
+- `plugins --json` output shape parity beyond canonical command contract coverage
+- Verbose registry URL echo formatting
+- Lock-wait status emission under a Node host
+- Success-vs-link and stale-RMW concurrency oracles
+- Versioned / `x.tgz` bare-name collision coverage
+- Cosmetic scoped Git/GitHub registration shape
