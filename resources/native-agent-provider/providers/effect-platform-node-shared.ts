@@ -18,8 +18,12 @@ import type {
   NativeProviderMcpServerAddInput,
   NativeProviderMcpServerRemoveInput,
   NativeProviderMutationResult,
+  NativeProviderPluginFileBatches,
+  NativeProviderPluginFileBatchesReadInput,
+  NativeProviderPluginFileObservation,
   NativeProviderPluginFileRead,
   NativeProviderPluginFileRequest,
+  NativeProviderPluginFiles,
   NativeProviderPluginFilesReadInput,
   NativeProviderPluginObservation,
   NativeProviderPluginSelectorInput,
@@ -32,6 +36,7 @@ import {
   NativeProviderMarketplaceIdentityInputSchema,
   NativeProviderMcpServerAddInputSchema,
   NativeProviderMcpServerRemoveInputSchema,
+  NativeProviderPluginFileBatchesReadInputSchema,
   NativeProviderPluginFilesReadInputSchema,
   NativeProviderPluginSelectorInputSchema,
   NativeProviderSessionInputSchema,
@@ -647,6 +652,93 @@ export function requireMcpServerRemoveInput(
         undefined,
         "MCP server name is not canonical"
       );
+}
+
+/** Validates one aggregate-bounded read of several plugins' files. */
+export function requirePluginFileBatchesReadInput(
+  provider: NativeAgentProviderId,
+  operation: NativeAgentProviderOperation,
+  input: NativeProviderPluginFileBatchesReadInput
+): Effect.Effect<NativeProviderPluginFileBatchesReadInput, NativeAgentProviderFailure> {
+  return Value.Check(NativeProviderPluginFileBatchesReadInputSchema, input)
+    ? Effect.succeed(input)
+    : fail(
+        provider,
+        operation,
+        "InvalidInput",
+        "not-started",
+        undefined,
+        "Plugin file batches request is invalid"
+      );
+}
+
+/**
+ * Reads one plugin's requested files below its already-resolved installed root.
+ * Absent and oversized files remain ordinary observations; every other failure propagates.
+ */
+export function readPluginFilesAtRoot(
+  kernel: Pick<EffectPlatformNodeProviderKernel, "readPluginEntry">,
+  root: string,
+  request: NativeProviderPluginFilesReadInput
+): Effect.Effect<NativeProviderPluginFiles, NativeAgentProviderFailure> {
+  return Effect.forEach(
+    request.files,
+    (file) =>
+      kernel.readPluginEntry("plugin-files-read", root, file).pipe(
+        Effect.catchIf(
+          (error) => error.reason === "Missing" || error.reason === "LimitExceeded",
+          (error) => {
+            const missing: NativeProviderPluginFileObservation = Object.freeze({
+              kind: error.reason === "Missing" ? "Missing" : "TooLarge",
+              relativePath: file.relativePath,
+            });
+            return Effect.succeed(missing);
+          }
+        )
+      ),
+    { concurrency: 1 }
+  ).pipe(
+    Effect.map((files) => {
+      const observed: NativeProviderPluginFiles = Object.freeze({
+        selector: request.selector,
+        files: Object.freeze(files),
+      });
+      return observed;
+    })
+  );
+}
+
+/**
+ * Reads several plugins' files against one native listing taken by the caller.
+ *
+ * @remarks
+ * The caller lists installed plugins once and holds the session's serialized permit for the
+ * whole read. Root selection and file reads then run per plugin, so a failure confined to one
+ * plugin becomes that plugin's `Unavailable` outcome and the others keep their observations.
+ */
+export function readPluginFileBatchesFromListing(
+  kernel: Pick<EffectPlatformNodeProviderKernel, "readPluginEntry">,
+  input: NativeProviderPluginFileBatchesReadInput,
+  selectRoot: (selector: string) => Effect.Effect<string, NativeAgentProviderFailure>
+): Effect.Effect<NativeProviderPluginFileBatches> {
+  return Effect.forEach(
+    input.plugins,
+    (request) =>
+      selectRoot(request.selector).pipe(
+        Effect.flatMap((root) => readPluginFilesAtRoot(kernel, root, request)),
+        Effect.match({
+          onSuccess: (observation) => Object.freeze({ kind: "Observed" as const, observation }),
+          onFailure: (failure) =>
+            Object.freeze({
+              kind: "Unavailable" as const,
+              selector: request.selector,
+              reason: failure.reason,
+              detail: failure.detail,
+            }),
+        })
+      ),
+    { concurrency: 1 }
+  ).pipe(Effect.map((plugins) => Object.freeze({ plugins: Object.freeze(plugins) })));
 }
 
 /** Validates one bounded point-addressed plugin-file read request. */

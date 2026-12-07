@@ -19,6 +19,8 @@ import type {
   NativeProviderInventory,
   NativeProviderInventoryOptions,
   NativeProviderMcpServerObservation,
+  NativeProviderPluginFileBatches,
+  NativeProviderPluginFileBatchesReadInput,
   NativeProviderPluginFiles,
   NativeProviderPluginFilesReadInput,
   NativeProviderPluginObservation,
@@ -1271,6 +1273,25 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         Reflect.deleteProperty(observed, "selector");
       }
       return Object.freeze(observed);
+    });
+  }
+
+  readPluginFileBatches(
+    input: NativeProviderPluginFileBatchesReadInput
+  ): Effect.Effect<NativeProviderPluginFileBatches> {
+    return Effect.suspend(() => {
+      this.calls.push(`read-batches:${input.plugins.map((plugin) => plugin.selector).join(",")}`);
+      return Effect.forEach(input.plugins, (plugin) => this.readPluginFiles(plugin)).pipe(
+        Effect.map((observations) =>
+          Object.freeze({
+            plugins: Object.freeze(
+              observations.map((observation) =>
+                Object.freeze({ kind: "Observed" as const, observation })
+              )
+            ),
+          })
+        )
+      );
     });
   }
 

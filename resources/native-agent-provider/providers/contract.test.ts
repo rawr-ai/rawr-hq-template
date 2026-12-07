@@ -619,6 +619,7 @@ describe("native agent provider contract", () => {
       probe: true,
       inventory: true,
       readPluginFiles: true,
+      readPluginFileBatches: true,
       addMarketplace: true,
       removeMarketplace: true,
       installPlugin: true,

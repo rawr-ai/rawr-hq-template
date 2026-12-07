@@ -497,6 +497,38 @@ describe("antigravity-effect-platform-node", () => {
       expect(batch.files[1]).toEqual({ kind: "Missing", relativePath: "missing.txt" });
       expect(batch.files[2]).toEqual({ kind: "TooLarge", relativePath: "plugin.json" });
 
+      // One native listing serves every plugin of a multi-plugin read.
+      const listingsBefore = (await commandLines(geminiRoot)).length;
+      const batches = await Effect.runPromise(
+        session.readPluginFileBatches({
+          plugins: [
+            {
+              selector: "cognition@rawr-hq",
+              files: [{ relativePath: "agents/reviewer.md", maxBytes: 512 }],
+            },
+            {
+              selector: "absent@rawr-hq",
+              files: [{ relativePath: "plugin.json", maxBytes: 128 }],
+            },
+            {
+              selector: "missing@fixture-hq",
+              files: [{ relativePath: "plugin.json", maxBytes: 128 }],
+            },
+          ],
+        })
+      );
+      expect((await commandLines(geminiRoot)).slice(listingsBefore)).toEqual([
+        "plugin list --json",
+      ]);
+      expect(batches.plugins[0]).toEqual({
+        kind: "Observed",
+        observation: { selector: "cognition@rawr-hq", files: [batch.files[0]] },
+      });
+      expect(batches.plugins.slice(1)).toMatchObject([
+        { kind: "Unavailable", selector: "absent@rawr-hq", reason: "Missing" },
+        { kind: "Unavailable", selector: "missing@fixture-hq", reason: "Missing" },
+      ]);
+
       await Effect.runPromise(session.removePlugin({ selector: "cognition@rawr-hq" }));
       await Effect.runPromise(session.removeMarketplace({ identity: "local-hq" }));
     });
@@ -553,6 +585,7 @@ describe("antigravity-effect-platform-node", () => {
       "inventory",
       "probe",
       "provider",
+      "readPluginFileBatches",
       "readPluginFiles",
       "removeMarketplace",
       "removeMcpServer",

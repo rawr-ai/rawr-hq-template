@@ -13,8 +13,6 @@ import type {
   NativeProviderMarketplaceSourceObservation,
   NativeProviderMcpServerObservation,
   NativeProviderMutationResult,
-  NativeProviderPluginFileObservation,
-  NativeProviderPluginFiles,
   NativeProviderPluginObservation,
   NativeProviderSessionInput,
 } from "@habitat-ai/resource-native-agent-provider";
@@ -35,10 +33,13 @@ import {
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
   type NormalizedInventoryOptions,
+  readPluginFileBatchesFromListing,
+  readPluginFilesAtRoot,
   requireGitMarketplaceSource,
   requireInventoryOptions,
   requireMarketplaceIdentityInput,
   requireMarketplaceSource,
+  requirePluginFileBatchesReadInput,
   requirePluginFilesReadInput,
   requirePluginSelectorInput,
   shouldObserveProviderMcpConfig,
@@ -243,38 +244,21 @@ export function makeAntigravityEffectPlatformNodeProvider(
                 requirePluginFilesReadInput("antigravity", "plugin-files-read", request).pipe(
                   Effect.flatMap((validated) =>
                     antigravityInstalledPlugins(kernel).pipe(
-                      Effect.flatMap((livePlugins) =>
-                        selectPluginRoot(livePlugins, validated.selector).pipe(
-                          Effect.flatMap((root) =>
-                            Effect.forEach(
-                              validated.files,
-                              (file) =>
-                                kernel.readPluginEntry("plugin-files-read", root, file).pipe(
-                                  Effect.catchIf(
-                                    (error) =>
-                                      error.reason === "Missing" ||
-                                      error.reason === "LimitExceeded",
-                                    (error) => {
-                                      const missing: NativeProviderPluginFileObservation =
-                                        Object.freeze({
-                                          kind: error.reason === "Missing" ? "Missing" : "TooLarge",
-                                          relativePath: file.relativePath,
-                                        });
-                                      return Effect.succeed(missing);
-                                    }
-                                  )
-                                ),
-                              { concurrency: 1 }
-                            ).pipe(
-                              Effect.map((files) => {
-                                const observed: NativeProviderPluginFiles = Object.freeze({
-                                  selector: validated.selector,
-                                  files: Object.freeze(files),
-                                });
-                                return observed;
-                              })
-                            )
-                          )
+                      Effect.flatMap((plugins) => selectPluginRoot(plugins, validated.selector)),
+                      Effect.flatMap((root) => readPluginFilesAtRoot(kernel, root, validated))
+                    )
+                  )
+                )
+              ),
+            readPluginFileBatches: (request) =>
+              kernel.serialized(
+                "plugin-files-read",
+                requirePluginFileBatchesReadInput("antigravity", "plugin-files-read", request).pipe(
+                  Effect.flatMap((validated) =>
+                    antigravityInstalledPlugins(kernel).pipe(
+                      Effect.flatMap((plugins) =>
+                        readPluginFileBatchesFromListing(kernel, validated, (selector) =>
+                          selectPluginRoot(plugins, selector)
                         )
                       )
                     )

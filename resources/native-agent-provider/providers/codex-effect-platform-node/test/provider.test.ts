@@ -1660,6 +1660,84 @@ describe("codex-effect-platform-node", () => {
     expect(failure(aliased)).toMatchObject({ reason: "Aliased", commandPhase: "not-started" });
   });
 
+  it("reads many plugins' files against one native listing regardless of plugin count", async () => {
+    const listingsFor = async (count: number) => {
+      const fixture = await makeFixture();
+      const names = Array.from({ length: count }, (_, index) => `member-${index}`);
+      for (const name of names) {
+        const root = path.join(fixture.home, "plugins", "cache", "rawr-hq", name, "1.0.0");
+        await mkdir(path.join(root, ".codex-plugin"), { recursive: true });
+        await writeFile(path.join(root, ".codex-plugin", "plugin.json"), `{"name":"${name}"}\n`);
+      }
+      await writeProviderJson(fixture.home, "codex-plugins.json", {
+        installed: names.map((name) => ({
+          pluginId: `${name}@rawr-hq`,
+          name,
+          marketplaceName: "rawr-hq",
+          version: "1.0.0",
+          installed: true,
+          enabled: true,
+        })),
+      });
+      const session = await acquire(fixture);
+      const observed = await Effect.runPromise(
+        session.readPluginFileBatches({
+          plugins: [
+            ...names.map((name) => ({
+              selector: `${name}@rawr-hq`,
+              files: [{ relativePath: ".codex-plugin/plugin.json", maxBytes: 128 }],
+            })),
+            {
+              selector: "absent@rawr-hq",
+              files: [{ relativePath: ".codex-plugin/plugin.json", maxBytes: 128 }],
+            },
+          ],
+        })
+      );
+      return { names, observed, commands: await commandLines(fixture.home) };
+    };
+
+    const one = await listingsFor(1);
+    const many = await listingsFor(13);
+
+    expect(one.commands).toEqual(["plugin marketplace list --json", "plugin list --json"]);
+    expect(many.commands).toEqual(one.commands);
+    expect(many.observed.plugins).toHaveLength(14);
+    for (const [index, name] of many.names.entries()) {
+      const outcome = many.observed.plugins[index];
+      if (outcome?.kind !== "Observed") throw new Error(`Expected ${name} to be observed`);
+      expect(outcome.observation.selector).toBe(`${name}@rawr-hq`);
+      const file = outcome.observation.files[0];
+      if (file?.kind !== "Read") throw new Error(`Expected ${name} bytes`);
+      expect(Buffer.from(file.contentBase64, "base64").toString("utf8")).toBe(
+        `{"name":"${name}"}\n`
+      );
+    }
+    // A plugin missing from the listing fails alone; the rest keep their exact bytes.
+    expect(many.observed.plugins[13]).toMatchObject({
+      kind: "Unavailable",
+      selector: "absent@rawr-hq",
+      reason: "Missing",
+    });
+
+    const fixture = await makeFixture();
+    const session = await acquire(fixture);
+    const request = { relativePath: ".codex-plugin/plugin.json", maxBytes: 128 };
+    const duplicated = await Effect.runPromiseExit(
+      session.readPluginFileBatches({
+        plugins: [
+          { selector: "member-0@rawr-hq", files: [request] },
+          { selector: "member-0@rawr-hq", files: [request] },
+        ],
+      })
+    );
+    expect(failure(duplicated)).toMatchObject({
+      reason: "InvalidInput",
+      commandPhase: "not-started",
+    });
+    expect(await Bun.file(path.join(fixture.home, "commands.log")).exists()).toBe(false);
+  });
+
   it("exposes no config or app-server mechanics", async () => {
     const fixture = await makeFixture();
     const session = await acquire(fixture);
@@ -1691,6 +1769,7 @@ describe("codex-effect-platform-node", () => {
       "inventory",
       "probe",
       "provider",
+      "readPluginFileBatches",
       "readPluginFiles",
       "removeMarketplace",
       "removeMcpServer",
