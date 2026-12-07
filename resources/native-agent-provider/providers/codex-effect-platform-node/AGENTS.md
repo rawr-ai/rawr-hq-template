@@ -38,7 +38,8 @@
   rollback write failure alongside the originating `mcp-add` failure.
 - Observe the selected marketplace's configured Git ref from the same home's
   `config.toml` when its name and source agree with the native marketplace list.
-  Read a single marketplace when resolving files for its named plugins. Keep
+  Read a single registered marketplace when resolving files for its named plugins.
+  Fall back to the full listing if a refresh has left the registration absent. Keep
   full installed inventory for collision assessment, including hosted plugins.
 - Own Codex command arguments, protocol decoding, adapter-declared
   capabilities, version observation, and serialized native mutations only.

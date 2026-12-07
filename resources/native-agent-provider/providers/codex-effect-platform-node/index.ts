@@ -262,6 +262,12 @@ function codexInstalledPlugins(
       "list",
       "--json",
     ]);
+    const marketplaceRecord = yield* decodeProviderJson(
+      "codex",
+      "inventory",
+      CodexMarketplaceListSchema,
+      marketplaceOutput.stdout
+    );
     // Resolve requested files in their own marketplace. Collision assessment in
     // codexInventory still inspects all installed registrations, including hosted ones.
     const markets = new Set(
@@ -269,14 +275,15 @@ function codexInstalledPlugins(
     );
     const [market] = markets;
     const args = ["plugin", "list", "--json"];
-    if (markets.size === 1 && market !== undefined) args.push("--marketplace", market);
+    // An interrupted refresh can leave installed plugins without a registration.
+    if (
+      markets.size === 1 &&
+      market !== undefined &&
+      marketplaceRecord.marketplaces.some((entry) => entry.name === market)
+    ) {
+      args.push("--marketplace", market);
+    }
     const pluginOutput = yield* kernel.run("inventory", args);
-    const marketplaceRecord = yield* decodeProviderJson(
-      "codex",
-      "inventory",
-      CodexMarketplaceListSchema,
-      marketplaceOutput.stdout
-    );
     const pluginRecord = yield* decodeProviderJson(
       "codex",
       "inventory",

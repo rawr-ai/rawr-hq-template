@@ -1622,7 +1622,7 @@ describe("codex-effect-platform-node", () => {
     expect((await optedIn()).codexSkillOverrides).toEqual({ names: [], hasPaths: false });
   });
 
-  it("reads one bounded point-addressed file batch without touching MCP config, ledger, or mcp list", async () => {
+  it("reads cached plugin files after marketplace removal without consulting MCP config or ledger", async () => {
     const fixture = await makeFixture();
     const pluginRoot = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition", "1.2.3");
     await mkdir(path.join(pluginRoot, ".codex-plugin"), { recursive: true });
@@ -1669,7 +1669,7 @@ describe("codex-effect-platform-node", () => {
     expect(Buffer.from(skill.contentBase64, "base64").toString("utf8")).toBe("state machine\n");
     expect(await commandLines(fixture.home)).toEqual([
       "plugin marketplace list --json",
-      "plugin list --json --marketplace rawr-hq",
+      "plugin list --json",
     ]);
 
     const escaped = await Effect.runPromiseExit(
@@ -1681,7 +1681,7 @@ describe("codex-effect-platform-node", () => {
     expect(failure(escaped)).toMatchObject({ reason: "InvalidInput", commandPhase: "not-started" });
     expect(await commandLines(fixture.home)).toEqual([
       "plugin marketplace list --json",
-      "plugin list --json --marketplace rawr-hq",
+      "plugin list --json",
     ]);
 
     const aliasTarget = path.join(fixture.root, "aliased-skill.md");
@@ -1699,6 +1699,9 @@ describe("codex-effect-platform-node", () => {
   it("reads many plugins' files against one native listing regardless of plugin count", async () => {
     const listingsFor = async (count: number) => {
       const fixture = await makeFixture();
+      await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+        marketplaces: [{ name: "rawr-hq", root: path.join(fixture.home, "marketplace") }],
+      });
       const names = Array.from({ length: count }, (_, index) => `member-${index}`);
       for (const name of names) {
         const root = path.join(fixture.home, "plugins", "cache", "rawr-hq", name, "1.0.0");
