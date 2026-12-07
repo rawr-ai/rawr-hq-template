@@ -74,21 +74,25 @@ export function hasNonEmptyUrl(
  * `plugins:reset [--hard] --reinstall`. Names the blocking dependency classes without echoing
  * raw Git sources and selects a remediation command.
  */
-export function preflightBlockingManifestDependencies(options: {
+export async function preflightBlockingManifestDependencies(options: {
   readonly bin: string;
   readonly dataDir: string;
   readonly pjsonPath: string;
   readonly dependencies: Readonly<Record<string, string>> | undefined;
   readonly userPlugins: readonly Extract<PluginRegistration, { type: "user" }>[];
-}): { readonly message: string; readonly suggestions: readonly string[] } | undefined {
-  const blockingDeps = findUnsupportedManifestDependencies(options.dependencies);
+}): Promise<{ readonly message: string; readonly suggestions: readonly string[] } | undefined> {
+  const registeredUsers = new Map(options.userPlugins.map((entry) => [entry.name, entry]));
+  const blockingDeps = await findUnsupportedManifestDependencies(
+    options.dependencies,
+    registeredUsers,
+    options.dataDir
+  );
   if (blockingDeps.length === 0) return undefined;
-  const registeredUserNames = new Set(options.userPlugins.map((entry) => entry.name));
   const summary = blockingDeps.map(({ name, source }) => `${name} (${source})`).join(", ");
   const allNames = blockingDeps.map(({ name }) => name).join(" ");
   const registeredBlockers = blockingDeps
     .map(({ name }) => name)
-    .filter((name) => registeredUserNames.has(name));
+    .filter((name) => registeredUsers.has(name));
   const suggestions: string[] = [];
   if (blockingDeps.length === 1 && registeredBlockers.length === 1) {
     const onlyName = registeredBlockers[0]!;
@@ -111,7 +115,7 @@ export function preflightBlockingManifestDependencies(options: {
       `Run "bun remove -- ${allNames}" inside ${options.dataDir} to remove all blocking manifest dependencies, then run ${uninstallSequence} to remove ${regNoun}, and retry.`
     );
   }
-  const message = `Cannot update or reinstall plugins because ${options.pjsonPath} dependencies contain unsupported Bun 1.3.14 source(s): ${summary}. Existing installations and registrations were preserved untouched.`;
+  const message = `Cannot update or reinstall plugins because ${options.pjsonPath} contains Bun 1.3.14 dependency blockers: ${summary}. Existing installations and registrations were preserved untouched.`;
   return { message, suggestions };
 }
 
@@ -494,7 +498,7 @@ export class ExternalPluginsManager {
 
       // Bun resolves the entire dependencies table on mutation. Check registered and unregistered
       // entries before early return, snapshotting, alias migration, or Bun launch.
-      const manifestBlocker = preflightBlockingManifestDependencies({
+      const manifestBlocker = await preflightBlockingManifestDependencies({
         bin: this.config.bin,
         dataDir: this.config.dataDir,
         pjsonPath: this.pjsonPath,
@@ -523,14 +527,15 @@ export class ExternalPluginsManager {
       const eligibleUserPlugins: Extract<PluginRegistration, { type: "user" }>[] = [];
       const parsedUrlSpecs = new Map<string, string>();
       for (const plugin of userPlugins) {
-        const badName = invalidSavedPackageNameReason(plugin.name);
+        const urlBacked = hasNonEmptyUrl(plugin);
+        const badName = invalidSavedPackageNameReason(plugin.name, urlBacked ? "url" : "tag");
         if (badName !== undefined) {
           ux.warn(
             `Skipping update for ${plugin.name}: ${badName} Existing installation and registration were preserved.`
           );
           continue;
         }
-        if (hasNonEmptyUrl(plugin)) {
+        if (urlBacked) {
           try {
             // Replay saved relative file: URLs against dataDir, not caller CWD.
             const parsed = await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
@@ -836,31 +841,74 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
+type HostedShorthand = "github:" | "gitlab:" | "bitbucket:";
+
 type BlockingManifestDependency = {
   readonly name: string;
-  readonly source: "git+file://" | "git://" | "gitlab:" | "bitbucket:" | "leading-dash Git ref";
+  readonly source:
+    | "git+file://"
+    | "git://"
+    | "leading-dash Git ref"
+    | `${HostedShorthand} conflicts with HTTPS replay`;
 };
 
-function findUnsupportedManifestDependencies(
-  dependencies: Readonly<Record<string, string>> | undefined
-): readonly BlockingManifestDependency[] {
+async function findUnsupportedManifestDependencies(
+  dependencies: Readonly<Record<string, string>> | undefined,
+  registeredUsers: ReadonlyMap<string, Extract<PluginRegistration, { type: "user" }>>,
+  dataDir: string
+): Promise<readonly BlockingManifestDependency[]> {
   if (!dependencies) return [];
   const blocking: BlockingManifestDependency[] = [];
   for (const [name, spec] of Object.entries(dependencies)) {
     if (typeof spec !== "string") continue;
     const scheme = unsupportedGitScheme(spec);
-    const source = spec.trimStart();
     if (scheme !== undefined) {
       blocking.push({ name, source: scheme });
-    } else if (source.startsWith("gitlab:")) {
-      blocking.push({ name, source: "gitlab:" });
-    } else if (source.startsWith("bitbucket:")) {
-      blocking.push({ name, source: "bitbucket:" });
     } else if (invalidGitRefReason(spec) !== undefined) {
       blocking.push({ name, source: "leading-dash Git ref" });
+    } else {
+      const registration = registeredUsers.get(name);
+      if (registration === undefined || !hasNonEmptyUrl(registration)) continue;
+      if (invalidSavedPackageNameReason(registration.name, "url") !== undefined) continue;
+      const shorthand = await conflictingHostedShorthand(spec, registration.url, dataDir);
+      if (shorthand !== undefined) {
+        blocking.push({ name, source: `${shorthand} conflicts with HTTPS replay` });
+      }
     }
   }
   return blocking;
+}
+
+async function conflictingHostedShorthand(
+  dependency: string,
+  savedUrl: string,
+  dataDir: string
+): Promise<HostedShorthand | undefined> {
+  const source = dependency.trim();
+  const prefix = source.slice(0, source.indexOf(":") + 1);
+  if (prefix !== "github:" && prefix !== "gitlab:" && prefix !== "bitbucket:") return undefined;
+
+  try {
+    const saved = await parsePluginInput(savedUrl, { baseDir: dataDir });
+    const replay = httpsRepositoryIdentity(saved);
+    if (replay === undefined) return undefined;
+    const hosted = await parsePluginInput(source, { baseDir: dataDir });
+    return replay === httpsRepositoryIdentity(hosted) ? prefix : undefined;
+  } catch {
+    // The registration preflight reports invalid saved URLs. They cannot replay as HTTPS.
+    return undefined;
+  }
+}
+
+function httpsRepositoryIdentity(spec: ParsedPluginSpecifier): string | undefined {
+  if (spec.type !== "repo") return undefined;
+  const offset = spec.aliasName === undefined ? 0 : spec.aliasName.length + 1;
+  const value = spec.bunSpecifier.slice(offset).replace(/^git\+https:\/\//u, "https://");
+  if (!value.startsWith("https://")) return undefined;
+  const url = URL.parse(value);
+  if (url === null) return undefined;
+  const path = url.pathname.replace(/\/+$/u, "").replace(/\.git$/u, "");
+  return `${url.host}${path}`;
 }
 
 function formatRestoreFailureMessage(

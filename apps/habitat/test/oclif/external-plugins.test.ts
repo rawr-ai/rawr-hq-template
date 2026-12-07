@@ -252,7 +252,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
       expect(tagReason, savedNpmTarget).toContain("Unsupported plugin specifier");
       expect(tagReason, savedNpmTarget).not.toContain("secret:tok");
       expect(tagReason, savedNpmTarget).not.toContain("user:pass");
-      const manifestBlocker = preflightBlockingManifestDependencies({
+      const manifestBlocker = await preflightBlockingManifestDependencies({
         bin: "habitat",
         dataDir: "/tmp/data",
         pjsonPath: "/tmp/data/package.json",
@@ -319,15 +319,17 @@ describe("external CLI plugins specifier and argv mapping", () => {
       'Invalid plugin ref: Git ref fragments must not start with "-".'
     );
     expect(
-      preflightBlockingManifestDependencies({
-        bin: "habitat",
-        dataDir: "/tmp/data",
-        pjsonPath: "/tmp/data/package.json",
-        dependencies: {
-          "@fixture/bad-ref": "git+https://example.invalid/org/ext.git#--benign-option-ref",
-        },
-        userPlugins: [],
-      })?.message
+      (
+        await preflightBlockingManifestDependencies({
+          bin: "habitat",
+          dataDir: "/tmp/data",
+          pjsonPath: "/tmp/data/package.json",
+          dependencies: {
+            "@fixture/bad-ref": "git+https://example.invalid/org/ext.git#--benign-option-ref",
+          },
+          userPlugins: [],
+        })
+      )?.message
     ).toContain("leading-dash Git ref");
 
     for (const dashSpec of [
@@ -404,6 +406,9 @@ describe("external CLI plugins specifier and argv mapping", () => {
     try {
       const refReason = 'Git ref fragments must not start with "-".';
       const badUrl = "git+https://fixture.invalid/team/repo.git#main#-fixture";
+      const localFilename = "file:./fixture#main#-fixture.tgz";
+      const namedFile = `fixture-package@${localFilename}`;
+      const nestedFile = `npm:fixture-package@${localFilename}`;
       for (const [input, diagnostic] of [
         [badUrl, refReason],
         ["git+https://fixture.invalid/team/repo.git#main#-fixture#tail", refReason],
@@ -423,7 +428,12 @@ describe("external CLI plugins specifier and argv mapping", () => {
 
       const manager = new ExternalPluginsManager({ config });
       const name = "@fixture/saved";
-      for (const source of [{ url: badUrl, tag: "latest" }, { tag: "main#next#-fixture" }]) {
+      for (const source of [
+        { url: badUrl, tag: "latest" },
+        { tag: "main#next#-fixture" },
+        { tag: namedFile },
+        { tag: nestedFile },
+      ]) {
         const saved = JSON.stringify({
           oclif: { schema: 1, plugins: [{ name, type: "user", ...source }] },
         });
@@ -438,7 +448,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
       for (const [registration, diagnostic] of [
         [{ name: "composite@next", tag: "latest" }, "Invalid npm package name."],
         [
-          { name: "@fixture/invalid!", url: "https://github.com/team/repo" },
+          { name: "@fixture/invalid#name", url: "https://github.com/team/repo" },
           "Invalid npm package name.",
         ],
         [{ name: "-invalid-name", tag: "latest" }, 'package name must not start with "-"'],
@@ -456,20 +466,45 @@ describe("external CLI plugins specifier and argv mapping", () => {
         expect(await readFile(pjsonPath, "utf8")).toBe(saved);
       }
 
-      const saved = JSON.stringify({
-        dependencies: { [name]: badUrl },
-        oclif: { schema: 1, plugins: [] },
+      for (const dep of [badUrl, namedFile, nestedFile]) {
+        const saved = JSON.stringify({
+          dependencies: { [name]: dep },
+          oclif: { schema: 1, plugins: [] },
+        });
+        await writeFile(pjsonPath, saved);
+        await expect(manager.update()).rejects.toThrow("leading-dash Git ref");
+        await expect(
+          manager.update({ onBlockedManifestDependency: "warn" })
+        ).resolves.toBeUndefined();
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("leading-dash Git ref"));
+        await expect(
+          new PluginsResetCommand(["--hard", "--reinstall"], config).run()
+        ).rejects.toThrow("leading-dash Git ref");
+        expect(await readFile(pjsonPath, "utf8")).toBe(saved);
+      }
+      const literalPath = path.join(dataDir, "fixture#main#-fixture.tgz");
+      await expect(parsePluginInput(localFilename, { baseDir: dataDir })).resolves.toEqual({
+        type: "file",
+        url: pathToFileURL(literalPath).href,
+        localPath: literalPath,
+        bunSpecifier: `file:${literalPath}`,
       });
-      await writeFile(pjsonPath, saved);
-      await expect(manager.update()).rejects.toThrow("leading-dash Git ref");
-      await expect(
-        manager.update({ onBlockedManifestDependency: "warn" })
-      ).resolves.toBeUndefined();
-      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("leading-dash Git ref"));
-      await expect(
-        new PluginsResetCommand(["--hard", "--reinstall"], config).run()
-      ).rejects.toThrow("leading-dash Git ref");
-      expect(await readFile(pjsonPath, "utf8")).toBe(saved);
+      await expect(parsePluginInput(namedFile, { baseDir: dataDir })).resolves.toEqual({
+        type: "repo",
+        aliasName: "fixture-package",
+        url: `fixture-package@${pathToFileURL(literalPath).href}`,
+        bunSpecifier: `fixture-package@file:${literalPath}`,
+      });
+      expect(unsupportedSavedTagReason(localFilename)).toBeUndefined();
+      expect(
+        await preflightBlockingManifestDependencies({
+          bin: "habitat",
+          dataDir,
+          pjsonPath,
+          userPlugins: [],
+          dependencies: { [name]: localFilename },
+        })
+      ).toBeUndefined();
       expect(denied).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();

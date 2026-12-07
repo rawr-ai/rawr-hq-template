@@ -84,8 +84,9 @@
   - `plugins:update` (`-h`, `-v`, `strict: true`; resolves registry `latest`/dist-tag and
     semver-range updates while keeping exact version pins unchanged; refuses nonzero with
     precise `CLIError` and untouched state for blocking manifest entries,
-    including raw npm-era `gitlab:` and `bitbucket:` dependency values. Warns
-    and preserves unsupported active sources and invalid registration names
+    including conflicting HTTPS replays of raw npm-era GitHub, GitLab, and
+    Bitbucket dependencies. Preserves working SSH and unregistered dependency
+    states. Warns and preserves unsupported active sources and invalid names
     while advancing eligible entries. Honors `aliases` and
     `jitPlugins`)
   - `UPDATE_HOOK` wired to `oclif.hooks.update` in `apps/habitat/package.json` (warns with
@@ -111,6 +112,9 @@
   with zero spawns (including `UPDATE_HOOK`), specifier CWD collision controls, nested
   `bun pm untrusted` leaf parsing, leading-`-` and `@tag` unsupported-scheme rejection,
   and legacy string normalization plus `trustedDependencies` tri-state preservation.
+  Guarded preflight tests cover ambiguous bare `.git` inputs, invalid saved names
+  and tags, and option-like segments after repeated Git fragment delimiters.
+  The package-manager mock refuses execution in those negative cases.
 - [x] 3.2 Upgrade `apps/habitat/test/native-oclif-extension-roundtrip.test.ts` (using Bun
   for local packs and installs, with disposable `HOME`, XDG, and Bun cache roots) to
   qualify packaged end-to-end:
@@ -165,18 +169,20 @@
     hoisted-collision fixture proving leaf scoped package reporting and explicit
     `bun pm trust` remediation
   - Packaged install, invocation, and cold-cache `plugins update` with the
-    previous lockfile for direct Git HTTP(S) and SSH, single-label and dotted
+    previous lockfile in the `git+http://` loopback case and the transport
+    matrix for `git+https://` and SSH, single-label and dotted
     SCP, direct GitHub URLs and shorthands, GitHub aliases, canonicalized
     GitLab and Bitbucket shorthands, and HTTP and local file tarball aliases.
     Forced reinstall checks the SSH URL and the two SCP identity cases.
     Hard reinstall covers representative sources, including a saved GitHub
     ref containing `@` and the saved npm alias URL with its inactive tag.
-  - Preflight and replay cases for unsupported nested aliases, unqualified
-    `.git` sources, SCP hosts starting with a digit, invalid saved names and
-    tags, and an option-like segment after a repeated Git fragment delimiter.
-    Verify the npm-era host-shorthand blockers refuse before a Bun mutation,
+  - Packaged preflight cases for unsupported nested aliases and SCP hosts
+    starting with a digit. Exercise a URL-backed extension with a legacy
+    uppercase name through update and hard reinstall. Verify conflicting
+    npm-era GitHub, GitLab, and Bitbucket replays refuse before Bun mutation,
     the native hook reports the same remediation, and eligible entries
-    advance after the advertised removal sequence.
+    advance after the advertised removal sequence. Verify working SSH and
+    unregistered npm-era dependency states still update.
   - Exact Bun runtime verification (`process.execPath` of `bin/run.js`) plus hard negative
     guards proving neither `PATH` `npm`, nor bundled `npm-cli.js`, nor
     `@oclif/plugin-plugins` is reachable or invoked, and zero Habitat SDK / provider calls
@@ -205,3 +211,22 @@ The following cases are deferred from this change:
 - Success-vs-link and stale-RMW concurrency oracles
 - Versioned / `x.tgz` bare-name collision coverage
 - Cosmetic scoped Git/GitHub registration shape
+- Saved reset diagnostics that name the plugin and provide remediation for an
+  invalid registration name
+- Preflight for manifest sections beyond `dependencies`
+- SCP edge cases for bracketed IPv6, non-`git` users, and semver-wildcard hosts
+- Compatibility for named local folder aliases and GitHub aliases with a
+  `.git` suffix
+- Bun 1.3.14 can duplicate dependency keys when replaying an unqualified
+  local directory alongside other dependencies. The behavior reproduces
+  with uppercase and lowercase names. The legacy-name packaged case uses Git.
+- Clarifying the difference between fresh hosted shorthand and legacy replay
+  in one-blocker remediation. Quoting dependency keys and selecting the exact
+  Bun executable in manual remediation advice
+- Scheme case-folding in diagnostics after malformed alias prefixes
+- Additional parser fixtures for digit-after-first-character hosts, nested SCP
+  aliases, invalid saved names that embed transport syntax, and shorthand
+  GitHub refs containing `@`
+- Additional packaged coverage for one-blocker remediation and direct
+  subprocess observation of all refusal paths
+- Cleanup of historical review labels in the test comments and fixture names

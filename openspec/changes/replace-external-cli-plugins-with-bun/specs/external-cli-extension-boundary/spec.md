@@ -98,14 +98,17 @@ A rejected source MUST fail with a precise `CLIError` before registration. Rejec
 `git+file://` and `git://` standalone, after a package prefix (including malformed
 prefixes), and within nested `npm:` aliases. Reject package-name aliases of
 `git+https://`, `git+http://`, `git+ssh://`, `ssh://`, HTTP(S) URLs ending in
-`.git`, GitLab or Bitbucket shorthands, and SCP-style remotes. Refuse SCP hosts
-beginning with a digit and suggest an explicit `ssh://` URL.
+`.git`, GitLab or Bitbucket shorthands, and SCP-style remotes. An SCP-shaped
+input must have a valid user or package prefix. Refuse SCP hosts beginning
+with a digit and suggest an explicit `ssh://` URL.
 
 Protect Bun's positional package arguments with `--`. Reject option-like
 specifiers and tags, and reject Git refs when any `#`-delimited fragment segment
 starts with `-` after trimming. Apply ref validation to new sources, nested aliases,
-saved URLs and tags, and manifest dependencies while preserving literal explicit
-local filenames.
+saved URLs and tags, and manifest dependencies. In saved tags and dependency
+values, exempt only a raw explicit local path or `file:` value. A substring which
+resembles a local path cannot exempt a source. Preserve literal characters in
+explicit local paths.
 
 Unknown schemes, malformed specifiers, and installed packages which native
 Oclif reports as `Config.valid === false` also MUST fail with a precise
@@ -115,10 +118,12 @@ mutated it. The writer MUST NOT fall back to another package manager.
 
 For saved `type: "user"` registrations during `plugins:update`, the native
 `update` hook, and `plugins:reset [--hard] --reinstall`, active-source precedence
-MUST be `url`-first. A saved user registration must have a valid npm package
-name before either source path can construct a Bun argument. Update and its
-hook MUST warn and skip invalid names while advancing eligible entries. Either
-reinstall mode MUST refuse an invalid name before doing any mutation.
+MUST be `url`-first. Before constructing a `name@tag` argument, validate the
+stored name as an npm package name. A URL-backed registration may retain
+a legacy name with capital letters. Reject URL-backed names that resemble
+options or contain whitespace, `#`, or `:`. Update and its hook MUST warn and
+skip an invalid record while advancing eligible entries. Either reinstall
+mode MUST refuse an invalid record before mutation.
 
 - When `url` is a raw nonempty string (`url.length > 0`), `url` is the sole
   active source (trimmed only inside specifier parsing so whitespace-only stored
@@ -137,9 +142,12 @@ reinstall mode MUST refuse an invalid name before doing any mutation.
 For existing blocked dependencies and unsupported saved sources:
 - When one or more unsupported sources remain in `dataDir/package.json`
   `dependencies`, shared preflight MUST check all blocking dependencies together.
-  This includes unsupported Git transports, saved Git refs with option-like
-  segments, and npm-era raw `gitlab:` or `bitbucket:` dependency values whose
-  stored form cannot be safely replayed. Fresh installs use canonical URLs.
+  This includes unsupported Git transports and Git refs with option-like
+  segments. A raw npm-era `github:`, `gitlab:`, or `bitbucket:` dependency is a
+  blocker when replaying the HTTPS source of its corresponding registered
+  plugin would conflict with the legacy dependency for that key. Raw unregistered
+  dependencies and working SSH-backed registrations remain eligible for normal
+  updates. Fresh installs use canonical URLs.
   Preflight runs before registration checks, snapshots, alias migration,
   deletion, or Bun launch, leaving `dataDir` and the installed
   tree byte-identical with zero network attempts. Diagnostics MUST name every
@@ -246,8 +254,9 @@ Habitat's admission binding or start the Habitat SDK runtime.
 
 - **WHEN** an existing `dataDir/package.json` contains one or more real installed
   legacy packages (or an unregistered dependency) whose unsupported source
-  (for example, raw `gitlab:` or `bitbucket:` in an npm-era project) remains in
-  `dataDir/package.json` `dependencies` alongside an eligible extension
+  (for example, a raw npm-era hosted shorthand conflicting with its registered
+  HTTPS replay) remains in `dataDir/package.json` `dependencies` alongside an
+  eligible extension
 - **THEN** `habitat plugins update` and `habitat plugins reset [--hard] --reinstall`
   refuse nonzero with a precise `CLIError` naming every blocking dependency and
   source class without exposing raw URLs, along with actionable remediation (`habitat plugins

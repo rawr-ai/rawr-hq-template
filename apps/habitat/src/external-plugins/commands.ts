@@ -501,7 +501,7 @@ export class PluginsResetCommand extends Command {
           (entry): entry is Extract<(typeof userPlugins)[number], { type: "user" }> =>
             entry.type === "user"
         );
-        const manifestBlocker = preflightBlockingManifestDependencies({
+        const manifestBlocker = await preflightBlockingManifestDependencies({
           bin: this.config.bin,
           dataDir: this.config.dataDir,
           pjsonPath: manager.pjsonPath,
@@ -515,13 +515,14 @@ export class PluginsResetCommand extends Command {
         }
 
         for (const plugin of userEntries) {
-          const badName = invalidSavedPackageNameReason(plugin.name);
+          const urlBacked = hasNonEmptyUrl(plugin);
+          const badName = invalidSavedPackageNameReason(plugin.name, urlBacked ? "url" : "tag");
           if (badName !== undefined) {
             throw new Errors.CLIError(
               `Cannot run ${modeLabel} because saved plugin "${plugin.name}" has an invalid name. ${badName}`
             );
           }
-          if (hasNonEmptyUrl(plugin)) {
+          if (urlBacked) {
             const unsupported = unsupportedSpecifierReason(plugin.url);
             if (unsupported !== undefined) {
               throw new Errors.CLIError(

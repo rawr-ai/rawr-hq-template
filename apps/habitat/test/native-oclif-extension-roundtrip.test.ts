@@ -2134,157 +2134,312 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
     });
   });
 
-  it("preserves npm-era GitLab and Bitbucket blockers until combined removal and exact cleanup", async () => {
-    const dataDir = await freshDataDir("legacy-npm-hosted-git");
-    const name = "hab17-legacy-control";
-    const eligible = "@fixture/npm-era-eligible";
-    const commandName = "npm-era-eligible-cmd";
-    const oldPackage = await buildPackedFixture({
+  it("replays a case-sensitive URL-backed package name through update and hard reset", async () => {
+    const dataDir = await freshDataDir("saved-uppercase-name");
+    const sourceDir = path.join(acceptanceRoot, "fixtures/uppercase-extension-source");
+    const name = "@fixture/LegacyExtension";
+    const commandName = "uppercase-legacy-cmd";
+    const url = "https://fixture.invalid/hab17/uppercase-extension.git";
+    const source = `git+${url}`;
+    const eligible = "@fixture/uppercase-eligible-control";
+    const eligibleCommand = "uppercase-eligible-cmd";
+    const eligible100 = await buildPackedFixture({
       name: eligible,
       version: "1.0.0",
-      commandName,
+      commandName: eligibleCommand,
     });
-    const newPackage = await buildPackedFixture({
+    const eligible110 = await buildPackedFixture({
       name: eligible,
       version: "1.1.0",
-      commandName,
+      commandName: eligibleCommand,
     });
-    registerPackageVersion(eligible, oldPackage, { moveLatest: true });
+    registerPackageVersion(eligible, eligible100, { moveLatest: true });
+    await writeExtensionSource(sourceDir, { name, version: "1.0.0", commandName });
+    await commitFixtureRepository(sourceDir);
 
-    // npm 10.9.4 writes hosted shorthands in the root manifest and resolved Git commits in lock v3.
-    // Keep those lock entries and seed the matching name/version package trees in this fixture.
-    const blockers = [
-      {
-        name: "hab17-bitbucket-legacy",
-        source: "bitbucket:hab17/repo",
-        resolved:
-          "git+ssh://git@bitbucket.org/hab17/repo.git#519bd13d0ec3e4993533380eaa3e40cf19e45819",
-      },
-      {
-        name: "hab17-gitlab-legacy",
-        source: "gitlab:hab17/repo",
-        resolved:
-          "git+ssh://git@gitlab.com/hab17/repo.git#9dbfeef80bb1aee94c3aea981f1e1504fa4f057e",
-      },
-    ];
-    const blockerNames = blockers.map((entry) => entry.name);
-    const dependencies = {
-      ...Object.fromEntries(blockers.map((entry) => [entry.name, entry.source])),
-      [eligible]: "^1.0.0",
-    };
-    const plugins = [
-      ...blockers.map((entry) => ({ name: entry.name, type: "user", url: entry.source })),
-      { name: eligible, type: "user", tag: "^1.0.0" },
-    ];
-    const pjsonPath = path.join(dataDir, "package.json");
-    await writeFile(
-      pjsonPath,
-      `${JSON.stringify(
-        {
-          name,
-          private: true,
-          dependencies,
-          oclif: { schema: 1, plugins },
-        },
-        null,
-        2
-      )}\n`
-    );
-    const packageLock = {
-      name,
-      lockfileVersion: 3,
-      requires: true,
-      packages: {
-        "": { name, dependencies },
-        ...Object.fromEntries(
-          blockers.map((entry) => [
-            `node_modules/${entry.name}`,
-            { version: "1.0.0", resolved: entry.resolved },
-          ])
-        ),
-        [`node_modules/${eligible}`]: {
-          version: oldPackage.version,
-          resolved: `${extRegistryOrigin}/${eligible}/-/${oldPackage.filename}`,
-          integrity: `sha512-${createHash("sha512").update(oldPackage.tarball).digest("base64")}`,
-          license: "MIT",
-        },
+    const options = {
+      dataDir,
+      registry: extRegistryOrigin,
+      env: {
+        GIT_ALLOW_PROTOCOL: "file",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: `url.${pathToFileURL(sourceDir).href}.insteadOf`,
+        GIT_CONFIG_VALUE_0: url,
       },
     };
-    await writeFile(
-      path.join(dataDir, "package-lock.json"),
-      `${JSON.stringify(packageLock, null, 2)}\n`
+    const installed = await runHabitat(
+      ["plugins", "install", source, eligible, "--silent"],
+      options
     );
-    await writeFile(path.join(dataDir, ".npmrc"), `registry=${extRegistryOrigin}\n`);
-    for (const plugin of plugins) {
-      await writeExtensionSource(path.join(dataDir, "node_modules", plugin.name), {
-        name: plugin.name,
-        version: "1.0.0",
-        commandName: plugin.name === eligible ? commandName : `${plugin.name}-cmd`,
-      });
-    }
-    expect(existsSync(path.join(dataDir, "bun.lock"))).toBe(false);
+    expect(installed, installed.stderr).toMatchObject({ exitCode: 0 });
     expect(await runHabitat([commandName], { dataDir })).toMatchObject({
+      exitCode: 0,
+      stdout: `${name} 1.0.0\n`,
+    });
+    expect(await runHabitat([eligibleCommand], { dataDir })).toMatchObject({
       exitCode: 0,
       stdout: `${eligible} 1.0.0\n`,
     });
-    registerPackageVersion(eligible, newPackage, { moveLatest: true });
+    const pjsonPath = path.join(dataDir, "package.json");
+    const savedRegistration = { name, type: "user", url: source };
+    const checkCommandsAndRegistration = async () => {
+      expect(await runHabitat([commandName], { dataDir })).toMatchObject({
+        exitCode: 0,
+        stdout: `${name} 1.0.0\n`,
+      });
+      expect(await runHabitat([eligibleCommand], { dataDir })).toMatchObject({
+        exitCode: 0,
+        stdout: `${eligible} 1.1.0\n`,
+      });
+      const saved = JSON.parse(await readFile(pjsonPath, "utf8"));
+      expect(saved.oclif.plugins).toContainEqual(savedRegistration);
+    };
 
-    const env = {
-      HTTP_PROXY: "http://127.0.0.1:9",
-      HTTPS_PROXY: "http://127.0.0.1:9",
-      NO_PROXY: "127.0.0.1",
-      GIT_ALLOW_PROTOCOL: "file",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    };
-    const lifecycle = { dataDir, registry: extRegistryOrigin, env };
+    registerPackageVersion(eligible, eligible110, { moveLatest: true });
+    const updateTrace = path.join(acceptanceRoot, "uppercase-git-update.log");
+    const updated = await runHabitat(["plugins", "update"], {
+      ...options,
+      env: {
+        ...options.env,
+        BUN_INSTALL_CACHE_DIR: path.join(acceptanceRoot, "uppercase-update-cache"),
+        GIT_TRACE: updateTrace,
+      },
+    });
+    expect(updated, updated.stderr).toMatchObject({ exitCode: 0 });
+    expect(unwrapOclifWarn(updated.stderr)).not.toContain(`Skipping update for ${name}`);
+    expect(await readFile(updateTrace, "utf8")).toContain(sourceDir);
+    await checkCommandsAndRegistration();
+
+    const reset = await runHabitat(["plugins", "reset", "--hard", "--reinstall"], options);
+    expect(reset, reset.stderr).toMatchObject({ exitCode: 0 });
+    await checkCommandsAndRegistration();
+
     const before = await digestDirectory(dataDir);
-    const checkRemediation = (stderr: string) => {
-      const diagnostic = unwrapOclifWarn(stderr);
-      expect(diagnostic).toContain("hab17-bitbucket-legacy (bitbucket:)");
-      expect(diagnostic).toContain("hab17-gitlab-legacy (gitlab:)");
-      expect(diagnostic).toContain(`"bun remove -- ${blockerNames.join(" ")}"`);
-      for (const blockerName of blockerNames) {
-        expect(diagnostic).toContain(`"habitat plugins uninstall ${blockerName}"`);
-      }
-    };
-    for (const argv of [
-      ["plugins", "update"],
-      ["plugins", "reset", "--hard", "--reinstall"],
+    for (const invalidAlias of [
+      "extension@git@fixture.invalid:team/repo",
+      "@fixture/extension@git@fixture.invalid:team/repo",
     ]) {
-      const refused = await runHabitat(argv, lifecycle);
-      expect(refused.exitCode, argv.join(" ")).not.toBe(0);
-      checkRemediation(refused.stderr);
+      const refused = await runHabitat(["plugins", "install", invalidAlias], options);
+      expect(refused.exitCode, invalidAlias).not.toBe(0);
+      expect(unwrapOclifWarn(refused.stderr)).toContain("package-name aliases of SCP-like SSH");
       expect(await digestDirectory(dataDir)).toBe(before);
     }
-    const hook = await runInstalledUpdateHook(dataDir, env);
-    expect(hook, hook.stderr).toMatchObject({ exitCode: 0 });
-    expect(unwrapOclifWarn(hook.stderr)).toContain("Warning:");
-    checkRemediation(hook.stderr);
-    expect(await digestDirectory(dataDir)).toBe(before);
+  });
 
-    const removed = await run(bunExecutable, ["remove", "--", ...blockerNames], {
-      cwd: dataDir,
-      env,
+  it("updates compatible npm-era hosted sources and recovers from conflicting HTTPS replay", async () => {
+    const name = "hab17-legacy-control";
+    const eligible = "@fixture/npm-era-eligible";
+    const commandName = "npm-era-eligible-cmd";
+    const oldPackage = await buildPackedFixture({ name: eligible, version: "1.0.0", commandName });
+    const newPackage = await buildPackedFixture({ name: eligible, version: "1.1.0", commandName });
+
+    const gitlabName = "hab17-gitlab-legacy";
+    const gitlabUrl = "ssh://git@gitlab.com/hab17/repo.git";
+    const gitlabRepo = path.join(acceptanceRoot, "fixtures/npm-era-gitlab");
+    await writeExtensionSource(gitlabRepo, {
+      name: gitlabName,
+      version: "1.0.0",
+      commandName: `${gitlabName}-cmd`,
     });
-    expect(removed, removed.stderr).toMatchObject({ exitCode: 0 });
-    for (const blockerName of blockerNames) {
-      const cleaned = await runHabitat(["plugins", "uninstall", blockerName], lifecycle);
-      expect(cleaned, cleaned.stderr).toMatchObject({ exitCode: 0 });
-      expect(existsSync(path.join(dataDir, "node_modules", blockerName))).toBe(false);
-    }
-    const updated = await runHabitat(["plugins", "update"], lifecycle);
-    expect(updated, updated.stderr).toMatchObject({ exitCode: 0 });
-    expect(await runHabitat([commandName], { dataDir })).toMatchObject({
-      exitCode: 0,
-      stdout: `${eligible} 1.1.0\n`,
-    });
-    const after = JSON.parse(await readFile(pjsonPath, "utf8")) as {
-      dependencies: Record<string, string>;
-      oclif: { plugins: unknown[] };
+    const gitRevision = await commitFixtureRepository(gitlabRepo);
+
+    // These root dependencies and lock v3 Git entries come from offline npm 10.9.4
+    // package-lock-only runs against local Git fixtures. Use the actual local commit for SSH replay.
+    const gitlab = {
+      name: gitlabName,
+      source: "gitlab:hab17/repo",
+      resolved: `git+${gitlabUrl}#${gitRevision}`,
     };
-    expect(Object.keys(after.dependencies)).toEqual([eligible]);
-    expect(after.oclif.plugins).toEqual(plugins.slice(-1));
+    const bitbucket = {
+      name: "hab17-bitbucket-legacy",
+      source: "bitbucket:hab17/repo",
+      resolved:
+        "git+ssh://git@bitbucket.org/hab17/repo.git#519bd13d0ec3e4993533380eaa3e40cf19e45819",
+    };
+    const github = {
+      name: "hab17-github-legacy",
+      source: "github:hab17/repo",
+      resolved: "git+ssh://git@github.com/hab17/repo.git#524d7f5690626989a19509ae2777661315bf5a2e",
+    };
+    const cases: readonly {
+      id: string;
+      deps: readonly {
+        name: string;
+        source: string;
+        resolved: string;
+        url?: string;
+        conflict?: string;
+      }[];
+    }[] = [
+      { id: "ssh-backed", deps: [{ ...gitlab, url: `git+${gitlabUrl}` }] },
+      { id: "unregistered", deps: [gitlab] },
+      {
+        id: "gitlab-bitbucket-conflict",
+        deps: [
+          {
+            ...bitbucket,
+            url: bitbucket.source,
+            conflict: "bitbucket: conflicts with HTTPS replay",
+          },
+          { ...gitlab, url: gitlab.source, conflict: "gitlab: conflicts with HTTPS replay" },
+        ],
+      },
+      {
+        id: "github-conflict",
+        deps: [
+          {
+            ...github,
+            url: "https://github.com/hab17/repo",
+            conflict: "github: conflicts with HTTPS replay",
+          },
+        ],
+      },
+    ];
+
+    for (const { id, deps } of cases) {
+      const dataDir = await freshDataDir(`legacy-npm-${id}`);
+      registerPackageVersion(eligible, oldPackage, { moveLatest: true });
+      const dependencies: Record<string, string> = {
+        ...Object.fromEntries(deps.map((entry) => [entry.name, entry.source])),
+        [eligible]: "^1.0.0",
+      };
+      const plugins = [
+        ...deps.flatMap(({ name, url }) => (url ? [{ name, type: "user", url }] : [])),
+        { name: eligible, type: "user", tag: "^1.0.0" },
+      ];
+      const pjsonPath = path.join(dataDir, "package.json");
+      const manifest = { name, private: true, dependencies, oclif: { schema: 1, plugins } };
+      await writeFile(pjsonPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      const packageLock = {
+        name,
+        lockfileVersion: 3,
+        requires: true,
+        packages: {
+          "": { name, dependencies },
+          ...Object.fromEntries(
+            deps.map((entry) => [
+              `node_modules/${entry.name}`,
+              { version: "1.0.0", resolved: entry.resolved },
+            ])
+          ),
+          [`node_modules/${eligible}`]: {
+            version: oldPackage.version,
+            resolved: `${extRegistryOrigin}/${eligible}/-/${oldPackage.filename}`,
+            integrity: `sha512-${createHash("sha512").update(oldPackage.tarball).digest("base64")}`,
+            license: "MIT",
+          },
+        },
+      };
+      await writeFile(
+        path.join(dataDir, "package-lock.json"),
+        `${JSON.stringify(packageLock, null, 2)}\n`
+      );
+      await writeFile(path.join(dataDir, ".npmrc"), `registry=${extRegistryOrigin}\n`);
+      for (const packageName of Object.keys(dependencies)) {
+        await writeExtensionSource(path.join(dataDir, "node_modules", packageName), {
+          name: packageName,
+          version: "1.0.0",
+          commandName: packageName === eligible ? commandName : `${packageName}-cmd`,
+        });
+      }
+      expect(existsSync(path.join(dataDir, "bun.lock"))).toBe(false);
+      expect(await runHabitat([commandName], { dataDir })).toMatchObject({
+        exitCode: 0,
+        stdout: `${eligible} 1.0.0\n`,
+      });
+      registerPackageVersion(eligible, newPackage, { moveLatest: true });
+
+      const trace = path.join(acceptanceRoot, `npm-era-git-trace-${id}.log`);
+      const insteadOf = `url.${pathToFileURL(gitlabRepo).href}.insteadOf`;
+      const env = {
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        BUN_INSTALL_CACHE_DIR: path.join(acceptanceRoot, `npm-era-cache-${id}`),
+        HTTP_PROXY: "http://127.0.0.1:9",
+        HTTPS_PROXY: "http://127.0.0.1:9",
+        NO_PROXY: "127.0.0.1",
+        GIT_ALLOW_PROTOCOL: "file",
+        GIT_CONFIG_COUNT: "2",
+        GIT_CONFIG_KEY_0: insteadOf,
+        GIT_CONFIG_VALUE_0: gitlabUrl,
+        GIT_CONFIG_KEY_1: insteadOf,
+        GIT_CONFIG_VALUE_1: "gitlab:hab17/repo",
+        GIT_TRACE: trace,
+      };
+      const lifecycle = { dataDir, registry: extRegistryOrigin, env };
+      const blockers = deps.filter((entry) => entry.conflict);
+      const blockerNames = blockers.map((entry) => entry.name);
+      if (blockers.length > 0) {
+        const before = await digestDirectory(dataDir);
+        const checkRemediation = (stderr: string) => {
+          const diagnostic = unwrapOclifWarn(stderr);
+          for (const entry of blockers) {
+            expect(diagnostic, id).toContain(`${entry.name} (${entry.conflict})`);
+            expect(diagnostic, id).toContain(`"habitat plugins uninstall ${entry.name}"`);
+          }
+          if (blockers.length > 1) {
+            expect(diagnostic, id).toContain(`"bun remove -- ${blockerNames.join(" ")}"`);
+          }
+        };
+        for (const argv of [
+          ["plugins", "update"],
+          ["plugins", "reset", "--hard", "--reinstall"],
+        ]) {
+          const refused = await runHabitat(argv, lifecycle);
+          expect(refused.exitCode, `${id} ${argv.join(" ")}`).not.toBe(0);
+          checkRemediation(refused.stderr);
+          expect(await digestDirectory(dataDir)).toBe(before);
+        }
+        const hook = await runInstalledUpdateHook(dataDir, env);
+        expect(hook, hook.stderr).toMatchObject({ exitCode: 0 });
+        expect(unwrapOclifWarn(hook.stderr)).toContain("Warning:");
+        checkRemediation(hook.stderr);
+        expect(await digestDirectory(dataDir)).toBe(before);
+
+        if (blockers.length > 1) {
+          const removed = await run(bunExecutable, ["remove", "--", ...blockerNames], {
+            cwd: dataDir,
+            env,
+          });
+          expect(removed, removed.stderr).toMatchObject({ exitCode: 0 });
+        }
+        for (const blockerName of blockerNames) {
+          const cleaned = await runHabitat(["plugins", "uninstall", blockerName], lifecycle);
+          expect(cleaned, cleaned.stderr).toMatchObject({ exitCode: 0 });
+          expect(existsSync(path.join(dataDir, "node_modules", blockerName))).toBe(false);
+        }
+      }
+
+      const updated = await runHabitat(["plugins", "update"], lifecycle);
+      expect(updated, `${id}: ${updated.stderr}`).toMatchObject({ exitCode: 0 });
+      expect(await runHabitat([commandName], { dataDir })).toMatchObject({
+        exitCode: 0,
+        stdout: `${eligible} 1.1.0\n`,
+      });
+      const after = JSON.parse(await readFile(pjsonPath, "utf8")) as typeof manifest;
+      expect(after.oclif.plugins, id).toEqual(
+        plugins.filter((entry) => !blockerNames.includes(entry.name))
+      );
+      for (const entry of deps) {
+        if (entry.conflict) {
+          expect(Object.hasOwn(after.dependencies, entry.name), id).toBe(false);
+        } else {
+          expect(after.dependencies[entry.name], id).toBe(entry.source);
+          expect(
+            await packageVersion(path.join(dataDir, "node_modules", entry.name, "package.json"))
+          ).toBe("1.0.0");
+        }
+      }
+      if (id === "ssh-backed") {
+        expect(await readFile(trace, "utf8")).toContain(gitlabRepo);
+        expect(await runHabitat([`${gitlabName}-cmd`], { dataDir })).toMatchObject({
+          exitCode: 0,
+          stdout: `${gitlabName} 1.0.0\n`,
+        });
+      }
+    }
   });
 
   it("handles fresh-root transitive rollback, lockless same-name rollback, concurrent install-vs-link serialization, and dataDir-relative legacy file URLs", async () => {
@@ -3140,6 +3295,28 @@ async function freshDataDir(name: string): Promise<string> {
   const dir = path.join(acceptanceRoot, "runtime/data", name);
   await mkdir(dir, { recursive: true });
   return dir;
+}
+
+async function commitFixtureRepository(cwd: string): Promise<string> {
+  const env = {
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Fixture",
+    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+  };
+  for (const argv of [
+    ["init", "--quiet", "--initial-branch=main"],
+    ["add", "--all"],
+    ["commit", "--quiet", "-m", "fixture"],
+  ]) {
+    const result = await run("git", argv, { cwd, env });
+    expect(result, result.stderr).toMatchObject({ exitCode: 0 });
+  }
+  const revision = await run("git", ["rev-parse", "HEAD"], { cwd, env });
+  expect(revision, revision.stderr).toMatchObject({ exitCode: 0 });
+  return revision.stdout.trim();
 }
 
 function unwrapOclifWarn(stderr: string): string {

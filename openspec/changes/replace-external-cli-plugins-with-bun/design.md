@@ -262,8 +262,11 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     snapshotting, alias migration, or Bun launch, preserving `dataDir` and `node_modules`
     byte-identical with zero network attempts. It identifies each blocked
     dependency and its source class without exposing the URL, including rejected
-    Git schemes, option-like Git refs, and raw npm-era GitLab/Bitbucket dependency
-    values. It gives an actionable remediation without advising soft
+    Git schemes and option-like Git refs. It also refuses raw npm-era
+    GitHub, GitLab, or Bitbucket dependencies when the matching registered
+    plugin would replay a conflicting HTTPS source for that dependency key.
+    Unregistered hosted dependencies and working SSH registrations can
+    continue through Bun. The diagnostic gives actionable remediation without advising soft
     `plugins:reset` without `--reinstall` (`habitat plugins uninstall <name>` for a single
     `type: "user"` registered blocker, one `bun remove -- <all blocking names>` inside
     `dataDir` for unregistered-only blockers, or an explicit required sequence of one
@@ -276,8 +279,10 @@ The seven lifecycle commands and `UPDATE_HOOK` are implemented and verified insi
     `dependencies`, both `plugins:update` and `UPDATE_HOOK` warn, preserve that
     registration and working installation, and advance eligible entries. This
     includes invalid registration names and unsupported active tags such as a
-    source in SCP notation. Both reinstall modes refuse these entries before
-    deletion or launch. The writer also preserves
+    source in SCP notation. Tag-backed records require a valid npm name.
+    URL-backed records retain legacy uppercase names, with a guard against
+    option-like names and argument delimiters. Both reinstall modes refuse
+    invalid entries before deletion or launch. The writer also preserves
     `trustedDependencies` tri-state and reports blocked scripts (including nested
     `node_modules` leaf packages and the creation/default-list replacement warning when
     `<dataDir>/package.json` lacks `trustedDependencies`).
@@ -359,14 +364,16 @@ The following choices are settled for this specification:
 ## Verified Qualification Summary
 
 - **Packaged install and cold-cache update on Bun `1.3.14`**: The transport
-  tests install and invoke direct `git+https://`, `git+http://`,
-  `git+ssh://`, and `ssh://` sources, SCP with single-label and dotted hosts,
+  matrix installs and invokes direct `git+https://`, `git+ssh://`, and
+  `ssh://` sources, SCP with single-label and dotted hosts,
   GitLab and Bitbucket shorthands, direct and shorthand GitHub sources,
   GitHub URL and shorthand aliases, and HTTP and local file tarball aliases.
   Each update retains the prior lockfile at entry and checks fresh command
   invocation. The GitHub fixture observes its local archive requests and
   exercises a saved GitHub ref containing `@` through update and hard
-  reinstall.
+  reinstall. A separate `git+http://` case observes the loopback Git endpoint
+  during cold-cache update with the existing lockfile and invokes the
+  lock-selected package.
 - **Other replay and argument checks**: Forced reinstall checks the identity
   of the SSH URL and both SCP cases alongside an unrelated package named
   `git`. Representative hard reinstalls cover a single-label SCP source,
@@ -375,7 +382,8 @@ The following choices are settled for this specification:
   cover registry version advancement, local files, and preservation of the
   saved URL and inactive tag when an npm alias drives reinstall. The parser
   tests check source spellings directly, including scoped aliases and explicit
-  local forms.
+  local forms. Guarded unit tests check the ambiguous bare `.git` inputs,
+  invalid saved tags, and option-like Git segments after repeated separators.
 - **Legacy `package-lock.json` first-write case in `dataDir`**: Verified end-to-end on a
   preexisting npm-era `dataDir` containing `package-lock.json`, proving the first normal
   Bun mutation (`--omit=dev`) creates `bun.lock`, preserves `package-lock.json`
