@@ -1,5 +1,7 @@
 # Fluree resources for Habitat
 
+The [renewed inquiry](RENEWED_INQUIRY.md) records the follow-up comparison and its proposed disposition. This page preserves the accepted first pass.
+
 This informative discovery records the HAB-38 recommendation and the evidence needed to authorize a first implementation. Habitat owns the decision about shared components. Each consumer owns adoption and the meaning of its data.
 
 ## Recommendation
