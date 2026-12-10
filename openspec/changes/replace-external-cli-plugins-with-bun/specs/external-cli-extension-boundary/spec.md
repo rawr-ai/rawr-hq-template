@@ -255,7 +255,7 @@ Habitat's admission binding or start the Habitat SDK runtime.
 - **WHEN** an existing `dataDir/package.json` contains one or more real installed
   legacy packages (or an unregistered dependency) whose unsupported source
   (for example, a raw npm-era hosted shorthand conflicting with its registered
-  HTTPS replay) remains in `dataDir/package.json` `dependencies` alongside an
+  HTTPS, `www.`, or SCP replay) remains in `dataDir/package.json` `dependencies` alongside an
   eligible extension
 - **THEN** `habitat plugins update` and `habitat plugins reset [--hard] --reinstall`
   refuse nonzero with a precise `CLIError` naming every blocking dependency and

@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import type { Interfaces } from "@oclif/core";
 import { Errors, ux } from "@oclif/core";
 
+import { invalidBunAddSpecifierReason } from "./specifier.js";
+
 export type ExternalPluginLogLevel = "notice" | "silent" | "verbose";
 
 export interface BunCommandResult {
@@ -79,6 +81,15 @@ function assertNoLeadingDashArgs(values: readonly string[], label: string): void
   }
 }
 
+function assertSafeBunAddSpecifiers(values: readonly string[]): void {
+  for (const value of values) {
+    const reason = invalidBunAddSpecifierReason(value);
+    if (reason !== undefined) {
+      throw new Errors.CLIError(reason);
+    }
+  }
+}
+
 export class BunPackageManager {
   private readonly config: Interfaces.Config;
   private readonly logLevel: ExternalPluginLogLevel;
@@ -104,7 +115,7 @@ export class BunPackageManager {
       readonly logLevel?: ExternalPluginLogLevel;
     }
   ): Promise<BunCommandResult> {
-    assertNoLeadingDashArgs(specifiers, "plugin specifier");
+    assertSafeBunAddSpecifiers(specifiers);
     const args = ["add", "--omit=dev"];
     if (options.force) args.push("--force");
     if (options.noCache) args.push("--no-cache");

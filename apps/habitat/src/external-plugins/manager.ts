@@ -8,6 +8,7 @@ import {
   invalidGitRefReason,
   invalidSavedPackageNameReason,
   isExactSemver,
+  isValidNpmPackageName,
   type ParsedPluginSpecifier,
   parsePluginInput,
   unsupportedGitScheme,
@@ -300,9 +301,15 @@ export class ExternalPluginsManager {
           let bunAddTarget = spec.bunSpecifier;
           if (spec.type === "file") {
             const localName = await readLocalPackageName(spec.localPath);
-            if (localName !== undefined && Object.hasOwn(beforeDeps, localName)) {
-              // Explicitly qualify same-name local replacements to avoid Bun 1.3.14 DependencyLoop.
-              bunAddTarget = `${localName}@file:${spec.localPath}`;
+            if (localName !== undefined) {
+              const badLocalName = invalidSavedPackageNameReason(localName, "url");
+              if (badLocalName !== undefined) {
+                throw new Errors.CLIError(`Cannot install plugin "${localName}": ${badLocalName}`);
+              }
+              if (isValidNpmPackageName(localName) && Object.hasOwn(beforeDeps, localName)) {
+                // Explicitly qualify same-name local replacements to avoid Bun 1.3.14 DependencyLoop.
+                bunAddTarget = `${localName}@file:${spec.localPath}`;
+              }
             }
           }
           await this.bun.add([bunAddTarget], {
@@ -315,6 +322,15 @@ export class ExternalPluginsManager {
             spec,
             beforeDeps,
             afterPjson?.dependencies ?? {}
+          );
+        }
+
+        const registrationSource: "url" | "tag" =
+          options.savedUrlRegistration !== undefined || spec.type !== "npm" ? "url" : "tag";
+        const badInstalledName = invalidSavedPackageNameReason(installedName, registrationSource);
+        if (badInstalledName !== undefined) {
+          throw new Errors.CLIError(
+            `Cannot install plugin "${installedName}": ${badInstalledName}`
           );
         }
 
@@ -842,6 +858,7 @@ function escapeRegExp(value: string): string {
 }
 
 type HostedShorthand = "github:" | "gitlab:" | "bitbucket:";
+type HostedConflictReplayKind = "HTTPS" | "SCP";
 
 type BlockingManifestDependency = {
   readonly name: string;
@@ -849,7 +866,7 @@ type BlockingManifestDependency = {
     | "git+file://"
     | "git://"
     | "leading-dash Git ref"
-    | `${HostedShorthand} conflicts with HTTPS replay`;
+    | `${HostedShorthand} conflicts with ${HostedConflictReplayKind} replay`;
 };
 
 async function findUnsupportedManifestDependencies(
@@ -870,9 +887,12 @@ async function findUnsupportedManifestDependencies(
       const registration = registeredUsers.get(name);
       if (registration === undefined || !hasNonEmptyUrl(registration)) continue;
       if (invalidSavedPackageNameReason(registration.name, "url") !== undefined) continue;
-      const shorthand = await conflictingHostedShorthand(spec, registration.url, dataDir);
-      if (shorthand !== undefined) {
-        blocking.push({ name, source: `${shorthand} conflicts with HTTPS replay` });
+      const conflict = await conflictingHostedShorthand(spec, registration.url, dataDir);
+      if (conflict !== undefined) {
+        blocking.push({
+          name,
+          source: `${conflict.shorthand} conflicts with ${conflict.kind} replay`,
+        });
       }
     }
   }
@@ -883,32 +903,56 @@ async function conflictingHostedShorthand(
   dependency: string,
   savedUrl: string,
   dataDir: string
-): Promise<HostedShorthand | undefined> {
+): Promise<
+  { readonly shorthand: HostedShorthand; readonly kind: HostedConflictReplayKind } | undefined
+> {
   const source = dependency.trim();
   const prefix = source.slice(0, source.indexOf(":") + 1);
   if (prefix !== "github:" && prefix !== "gitlab:" && prefix !== "bitbucket:") return undefined;
 
   try {
     const saved = await parsePluginInput(savedUrl, { baseDir: dataDir });
-    const replay = httpsRepositoryIdentity(saved);
+    const replay = hostedReplayIdentity(saved);
     if (replay === undefined) return undefined;
     const hosted = await parsePluginInput(source, { baseDir: dataDir });
-    return replay === httpsRepositoryIdentity(hosted) ? prefix : undefined;
+    const hostedIdentity = hostedReplayIdentity(hosted);
+    return hostedIdentity !== undefined && replay.identity === hostedIdentity.identity
+      ? { shorthand: prefix, kind: replay.kind }
+      : undefined;
   } catch {
-    // The registration preflight reports invalid saved URLs. They cannot replay as HTTPS.
+    // The registration preflight reports invalid saved URLs. They cannot replay cleanly.
     return undefined;
   }
 }
 
-function httpsRepositoryIdentity(spec: ParsedPluginSpecifier): string | undefined {
+function hostedReplayIdentity(
+  spec: ParsedPluginSpecifier
+): { readonly identity: string; readonly kind: HostedConflictReplayKind } | undefined {
   if (spec.type !== "repo") return undefined;
   const offset = spec.aliasName === undefined ? 0 : spec.aliasName.length + 1;
-  const value = spec.bunSpecifier.slice(offset).replace(/^git\+https:\/\//u, "https://");
-  if (!value.startsWith("https://")) return undefined;
-  const url = URL.parse(value);
-  if (url === null) return undefined;
-  const path = url.pathname.replace(/\/+$/u, "").replace(/\.git$/u, "");
-  return `${url.host}${path}`;
+  const raw = spec.bunSpecifier.slice(offset);
+  if (raw.startsWith("ssh://") || raw.startsWith("git+ssh://")) {
+    return undefined;
+  }
+  const httpCandidate = raw.replace(/^git\+(https?:\/\/)/u, "$1");
+  if (httpCandidate.startsWith("https://") || httpCandidate.startsWith("http://")) {
+    const url = URL.parse(httpCandidate);
+    if (url === null) return undefined;
+    const host = url.host.toLowerCase().replace(/^www\./u, "");
+    const normalizedPath = url.pathname.replace(/\/+$/u, "").replace(/\.git$/u, "");
+    return { identity: `${host}${normalizedPath}`, kind: "HTTPS" };
+  }
+  const withoutFragment = raw.includes("#") ? raw.slice(0, raw.indexOf("#")) : raw;
+  const scpMatch = /^[^@\s]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*):(.+)$/u.exec(withoutFragment);
+  if (scpMatch?.[1] && scpMatch[2]) {
+    const host = scpMatch[1].toLowerCase().replace(/^www\./u, "");
+    const normalizedPath = `/${scpMatch[2]
+      .replace(/^\/+/u, "")
+      .replace(/\/+$/u, "")
+      .replace(/\.git$/u, "")}`;
+    return { identity: `${host}${normalizedPath}`, kind: "SCP" };
+  }
+  return undefined;
 }
 
 function formatRestoreFailureMessage(

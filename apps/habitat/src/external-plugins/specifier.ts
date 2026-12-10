@@ -22,8 +22,11 @@ export type ParsedPluginSpecifier =
       readonly aliasName?: string;
     };
 
-const SCOPED_PACKAGE_RE = /^@[a-z0-9-~][a-z0-9-._~]*\/[a-z0-9-~][a-z0-9-._~]*$/u;
-const UNSCOPED_PACKAGE_RE = /^[a-z0-9-~][a-z0-9-._~]*$/u;
+// Match Bun's npm package-name boundary (disallow `~` so Bun never falls back
+// from an alias parse to SCP/Git parsing on inputs like `a~b@file:...`).
+const SCOPED_PACKAGE_RE = /^@[a-z0-9-][a-z0-9-._]*\/[a-z0-9-][a-z0-9-._]*$/u;
+const UNSCOPED_PACKAGE_RE = /^[a-z0-9-][a-z0-9-._]*$/u;
+const ASCII_WHITESPACE_TRIM_RE = /^[ \t\r\n]+|[ \t\r\n]+$/gu;
 const EXACT_SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 const GITHUB_SHORTHAND_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:#[^\s]+)?$/u;
@@ -137,6 +140,10 @@ function detectUnsupportedGitScheme(value: string): "git+file://" | "git://" | u
   return undefined;
 }
 
+function trimAsciiWhitespace(value: string): string {
+  return value.replace(ASCII_WHITESPACE_TRIM_RE, "");
+}
+
 function isExplicitLocalPathOrFile(value: string): boolean {
   return (
     value.startsWith("file:") ||
@@ -176,16 +183,42 @@ export function unsupportedGitScheme(rawInput: string): "git+file://" | "git://"
 }
 
 /**
- * Reject leading-dash ref segments. An explicit local source may contain a literal `#`.
+ * Reject leading-dash ref segments (including `%23`-encoded `#`). Only an untrimmed
+ * explicit local path or `file:` source may contain a literal `#`, preventing
+ * JS-vs-Bun whitespace mismatches from bypassing the ref guard.
  */
 export function invalidGitRefReason(rawInput: string): string | undefined {
-  const input = rawInput.trim();
-  if (isExplicitLocalPathOrFile(input)) return undefined;
-  const [, ...fragments] = input.split("#");
+  if (isExplicitLocalPathOrFile(rawInput)) return undefined;
+  const normalized = rawInput.replace(/%23/giu, "#");
+  const [, ...fragments] = normalized.split("#");
   if (fragments.some((fragment) => fragment.trimStart().startsWith("-"))) {
     return 'Invalid plugin ref: Git ref fragments must not start with "-".';
   }
   return undefined;
+}
+
+/**
+ * Final-positional guard for `bun add`: only an untrimmed explicit local path/`file:`
+ * or a verified `<validNpmPackageName>@file:` alias may carry a literal `#-...` path.
+ */
+export function invalidBunAddSpecifierReason(specifier: string): string | undefined {
+  if (specifier.trim().startsWith("-")) {
+    return `Invalid plugin specifier "${specifier}": positional package arguments must not start with "-".`;
+  }
+  const badRef = invalidGitRefReason(specifier);
+  if (badRef === undefined) return undefined;
+  if (specifier === trimAsciiWhitespace(specifier) && specifier === specifier.trim()) {
+    const head = stripFragment(specifier);
+    const atIndex = head.indexOf("@", head.startsWith("@") ? 1 : 0);
+    if (atIndex !== -1) {
+      const pkgPart = specifier.slice(0, atIndex);
+      const suffix = specifier.slice(atIndex + 1);
+      if (isValidNpmPackageName(pkgPart) && suffix.startsWith("file:")) {
+        return undefined;
+      }
+    }
+  }
+  return badRef;
 }
 
 /**
@@ -265,8 +298,11 @@ export function unsupportedSavedTagReason(rawTag: string): string | undefined {
   }
   const unsupportedScheme = unsupportedSpecifierReason(tag);
   if (unsupportedScheme !== undefined) return unsupportedScheme;
-  const badRef = invalidGitRefReason(tag);
+  const badRef = invalidGitRefReason(rawTag);
   if (badRef !== undefined) return badRef;
+  if (rawTag !== tag) {
+    return "Plugin tag must not have leading or trailing whitespace.";
+  }
   const unsupportedAlias = unsupportedAliasTargetReason(tag);
   if (unsupportedAlias !== undefined) return unsupportedAlias;
   if (tag.startsWith("npm:")) {
@@ -298,12 +334,12 @@ export async function parsePluginInput(
     readonly expandUnfriendly?: (name: string) => Promise<string>;
   } = {}
 ): Promise<ParsedPluginSpecifier> {
-  const input = rawInput.trim();
-  const baseDir = options.baseDir ?? process.cwd();
-
-  if (input.length === 0) {
+  if (rawInput.trim().length === 0) {
     throw new Errors.CLIError("Plugin specifier must not be empty.");
   }
+
+  const input = trimAsciiWhitespace(rawInput);
+  const baseDir = options.baseDir ?? process.cwd();
 
   if (input.startsWith("-")) {
     throw new Errors.CLIError(
@@ -311,7 +347,7 @@ export async function parsePluginInput(
     );
   }
 
-  const unsupported = unsupportedSpecifierReason(input);
+  const unsupported = unsupportedSpecifierReason(rawInput);
   if (unsupported !== undefined) {
     throw new Errors.CLIError(unsupported);
   }
@@ -321,9 +357,17 @@ export async function parsePluginInput(
   const pkgPart = input.slice(0, atIndex);
   const suffix = input.slice(atIndex + 1);
   const validAliasName = atIndex !== -1 && isValidNpmPackageName(pkgPart);
-  // A valid top-level name@file: alias also passes a literal local filename to Bun.
-  const badRef = invalidGitRefReason(input);
-  if (badRef !== undefined && !(validAliasName && suffix.startsWith("file:"))) {
+  // Only an untrimmed explicit local source or valid top-level <pkg>@file: alias may carry literal `#-...`.
+  const badRef = invalidGitRefReason(rawInput);
+  if (
+    badRef !== undefined &&
+    !(
+      rawInput === input &&
+      rawInput === rawInput.trim() &&
+      validAliasName &&
+      suffix.startsWith("file:")
+    )
+  ) {
     throw new Errors.CLIError(badRef);
   }
 

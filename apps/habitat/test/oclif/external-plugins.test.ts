@@ -17,6 +17,7 @@ import {
   preflightBlockingManifestDependencies,
 } from "../../src/external-plugins/manager";
 import {
+  invalidBunAddSpecifierReason,
   invalidGitRefReason,
   parsePluginInput,
   unsupportedSavedTagReason,
@@ -412,6 +413,16 @@ describe("external CLI plugins specifier and argv mapping", () => {
       for (const [input, diagnostic] of [
         [badUrl, refReason],
         ["git+https://fixture.invalid/team/repo.git#main#-fixture#tail", refReason],
+        ["git+https://fixture.invalid/team/repo.git%23--inert-ref", refReason],
+        ["a~b@file:./fixture#--inert-ref", refReason],
+        ["a~b@file:///tmp/fixture%23--inert-ref", refReason],
+        ["@fixture/a~b@file:./fixture#--inert-ref", refReason],
+        ["\u00A0file:/tmp/fixture#--inert-ref", refReason],
+        ["\u000Bfile:/tmp/fixture#--inert-ref", refReason],
+        ["\u000Cfile:/tmp/fixture#--inert-ref", refReason],
+        ["\uFEFFfile:/tmp/fixture#--inert-ref", refReason],
+        [" file:/tmp/fixture#--inert-ref", refReason],
+        ["\u00A0fixture-package@file:./fixture#--inert-ref.tgz", refReason],
         ["extension@git@fixture.invalid:team/repo", "package-name aliases of SCP-like SSH"],
         [
           "@fixture/extension@git@fixture.invalid:team/repo",
@@ -420,19 +431,53 @@ describe("external CLI plugins specifier and argv mapping", () => {
         ["extension.git", "ambiguous bare .git"],
         ["Invalid!@git://fixture.invalid/team/repo.git", "Unsupported plugin specifier (git://)"],
         ["@fixture/Invalid!@git+file:///tmp/repo", "Unsupported plugin specifier (git+file://)"],
+        ["Name@github:owner/repo", 'Invalid npm package name or SCP-like SSH user before "@"'],
+        ["_x@github:owner/repo", 'Invalid npm package name or SCP-like SSH user before "@"'],
+        ["Name@gitlab:group/repo", 'Invalid npm package name or SCP-like SSH user before "@"'],
+        ["Name@bitbucket:owner/repo", 'Invalid npm package name or SCP-like SSH user before "@"'],
+        ["Name@file:./local.tgz", 'Invalid npm package name or SCP-like SSH user before "@"'],
+        ["Name@npm:other", 'Invalid npm package name or SCP-like SSH user before "@"'],
+        [
+          "Name@https://fixture.invalid/ext.tgz",
+          'Invalid npm package name or SCP-like SSH user before "@"',
+        ],
+        [
+          "Invalid!@fixture.invalid:team/repo",
+          'Invalid npm package name or SCP-like SSH user before "@"',
+        ],
+        ["a~b@file:./local.tgz", 'Invalid npm package name or SCP-like SSH user before "@"'],
+        [
+          "@fixture/a~b@file:./local.tgz",
+          'Invalid npm package name or SCP-like SSH user before "@"',
+        ],
       ] as const) {
-        await expect(new PluginsInstallCommand([input, "--silent"], config).run()).rejects.toThrow(
-          diagnostic
-        );
+        await expect(
+          new PluginsInstallCommand([input, "--silent"], config).run(),
+          input
+        ).rejects.toThrow(diagnostic);
       }
 
       const manager = new ExternalPluginsManager({ config });
       const name = "@fixture/saved";
+      const whitespaceInertCases = [
+        "\u00A0file:/tmp/fixture#--inert-ref",
+        "\u000Bfile:/tmp/fixture#--inert-ref",
+        "\u000Cfile:/tmp/fixture#--inert-ref",
+        "\uFEFFfile:/tmp/fixture#--inert-ref",
+        " file:/tmp/fixture#--inert-ref",
+      ] as const;
       for (const source of [
         { url: badUrl, tag: "latest" },
+        { url: "a~b@file:./fixture#--inert-ref", tag: "latest" },
+        { url: "a~b@file:///tmp/fixture%23--inert-ref", tag: "latest" },
+        { url: "\u00A0file:/tmp/fixture#--inert-ref", tag: "latest" },
+        { url: "\uFEFFfile:/tmp/fixture#--inert-ref", tag: "latest" },
         { tag: "main#next#-fixture" },
         { tag: namedFile },
         { tag: nestedFile },
+        { tag: "a~b@file:./fixture#--inert-ref" },
+        { tag: "a~b@file:///tmp/fixture%23--inert-ref" },
+        ...whitespaceInertCases.map((tag) => ({ tag })),
       ]) {
         const saved = JSON.stringify({
           oclif: { schema: 1, plugins: [{ name, type: "user", ...source }] },
@@ -447,6 +492,8 @@ describe("external CLI plugins specifier and argv mapping", () => {
       }
       for (const [registration, diagnostic] of [
         [{ name: "composite@next", tag: "latest" }, "Invalid npm package name."],
+        [{ name: "a~b", tag: localFilename }, "Invalid npm package name."],
+        [{ name: "@fixture/a~b", tag: localFilename }, "Invalid npm package name."],
         [
           { name: "@fixture/invalid#name", url: "https://github.com/team/repo" },
           "Invalid npm package name.",
@@ -455,6 +502,14 @@ describe("external CLI plugins specifier and argv mapping", () => {
         [{ name, tag: "git@fixture.invalid:team/repo" }, "package-name aliases of SCP-like SSH"],
         [{ name, tag: "-next" }, 'tags must not start with "-"'],
         [{ name, tag: "" }, "Plugin tag must not be empty."],
+        [
+          { name, tag: "\u00A0file:/tmp/fixture" },
+          "Plugin tag must not have leading or trailing whitespace.",
+        ],
+        [
+          { name, tag: " file:/tmp/fixture" },
+          "Plugin tag must not have leading or trailing whitespace.",
+        ],
       ] as const) {
         const saved = JSON.stringify({
           oclif: { schema: 1, plugins: [{ type: "user", ...registration }] },
@@ -466,22 +521,48 @@ describe("external CLI plugins specifier and argv mapping", () => {
         expect(await readFile(pjsonPath, "utf8")).toBe(saved);
       }
 
-      for (const dep of [badUrl, namedFile, nestedFile]) {
+      for (const dep of [
+        badUrl,
+        namedFile,
+        nestedFile,
+        "a~b@file:./fixture#--inert-ref",
+        "a~b@file:///tmp/fixture%23--inert-ref",
+        ...whitespaceInertCases,
+      ]) {
         const saved = JSON.stringify({
           dependencies: { [name]: dep },
           oclif: { schema: 1, plugins: [] },
         });
         await writeFile(pjsonPath, saved);
-        await expect(manager.update()).rejects.toThrow("leading-dash Git ref");
+        await expect(manager.update(), dep).rejects.toThrow("leading-dash Git ref");
         await expect(
-          manager.update({ onBlockedManifestDependency: "warn" })
+          manager.update({ onBlockedManifestDependency: "warn" }),
+          dep
         ).resolves.toBeUndefined();
         expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("leading-dash Git ref"));
         await expect(
-          new PluginsResetCommand(["--hard", "--reinstall"], config).run()
+          new PluginsResetCommand(["--hard", "--reinstall"], config).run(),
+          dep
         ).rejects.toThrow("leading-dash Git ref");
         expect(await readFile(pjsonPath, "utf8")).toBe(saved);
       }
+      // Final-positional guard for `bun add` rejects tilde-alias, encoded %23, and leading-whitespace
+      // forms while preserving untrimmed local paths and valid <pkg>@file: aliases.
+      for (const unsafePositional of [
+        "a~b@file:/tmp/fixture#--inert-ref.tgz",
+        "a~b@file:/tmp/fixture%23--inert-ref.tgz",
+        "@fixture/a~b@file:/tmp/fixture#--inert-ref.tgz",
+        "git+https://fixture.invalid/team/repo.git%23--inert-ref",
+        ...whitespaceInertCases,
+      ]) {
+        expect(invalidBunAddSpecifierReason(unsafePositional), unsafePositional).toContain(
+          refReason
+        );
+      }
+      expect(
+        invalidBunAddSpecifierReason("fixture-package@file:/tmp/fixture#main#-fixture.tgz")
+      ).toBeUndefined();
+      expect(invalidBunAddSpecifierReason("file:/tmp/fixture#main#-fixture.tgz")).toBeUndefined();
       const literalPath = path.join(dataDir, "fixture#main#-fixture.tgz");
       await expect(parsePluginInput(localFilename, { baseDir: dataDir })).resolves.toEqual({
         type: "file",
@@ -508,6 +589,160 @@ describe("external CLI plugins specifier and argv mapping", () => {
       expect(denied).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
+    }
+  });
+
+  it("rejects install-time invalid saved plugin names and rolls back cleanly without affecting siblings", async () => {
+    const dataDir = await makeTempDir("habitat-plugin-invalid-name-");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const baseline = JSON.stringify(
+      {
+        name: "@habitat-ai/cli",
+        private: true,
+        dependencies: { "@fixture/sibling": "1.0.0" },
+        oclif: {
+          schema: 1,
+          plugins: [{ name: "@fixture/sibling", type: "user", tag: "1.0.0" }],
+        },
+      },
+      null,
+      2
+    );
+    await writeFile(pjsonPath, `${baseline}\n`);
+    const config = {
+      bin: "habitat",
+      dataDir,
+      name: "@habitat-ai/cli",
+      pjson: { oclif: {} },
+      runHook: async () => ({ successes: [], failures: [] }),
+      scopedEnvVar: () => undefined,
+    } as unknown as Config;
+
+    vi.spyOn(BunPackageManager.prototype, "assertAvailable").mockReturnValue("/mock/bun");
+    const addSpy = vi.spyOn(BunPackageManager.prototype, "add").mockImplementation(async () => {
+      throw new Error("bun add must not be called when local package.json name is invalid");
+    });
+
+    try {
+      const manager = new ExternalPluginsManager({ config });
+      for (const [badName, expectedMessage] of [
+        ["bad:name", "Invalid npm package name."],
+        ["bad name", "Invalid npm package name."],
+        ["bad#name", "Invalid npm package name."],
+        ["-bad-name", 'package name must not start with "-"'],
+      ] as const) {
+        const pkgDir = await makeTempDir("habitat-bad-name-pkg-");
+        await writeFile(
+          path.join(pkgDir, "package.json"),
+          JSON.stringify({ name: badName, version: "1.0.0", oclif: {} })
+        );
+        const spec = await parsePluginInput(pkgDir);
+        await expect(manager.install(spec), badName).rejects.toThrow(expectedMessage);
+        expect(await readFile(pjsonPath, "utf8")).toBe(`${baseline}\n`);
+      }
+      expect(addSpy).not.toHaveBeenCalled();
+
+      // Also exercise post-bun-add repo name resolution rollback (for Git/remote packages).
+      addSpy.mockImplementationOnce(async () => {
+        const current = JSON.parse(await readFile(pjsonPath, "utf8")) as {
+          dependencies?: Record<string, string>;
+        };
+        current.dependencies = {
+          ...current.dependencies,
+          "bad:repo-name": "git+https://fixture.invalid/team/bad.git",
+        };
+        await writeFile(pjsonPath, `${JSON.stringify(current, null, 2)}\n`);
+        return { stdout: "", stderr: "" };
+      });
+      const repoSpec = await parsePluginInput("git+https://fixture.invalid/team/bad.git");
+      await expect(manager.install(repoSpec)).rejects.toThrow(
+        'Cannot install plugin "bad:repo-name": Invalid npm package name.'
+      );
+      expect(await readFile(pjsonPath, "utf8")).toBe(`${baseline}\n`);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("detects hosted shorthand conflicts for HTTPS, www., aliased GitHub, and SCP replays while preserving working SSH and unregistered controls", async () => {
+    const dataDir = await makeTempDir("habitat-hosted-conflict-");
+    const pjsonPath = path.join(dataDir, "package.json");
+
+    for (const [dep, url, expectedConflict] of [
+      [
+        "github:hab17/repo",
+        "https://www.github.com/hab17/repo",
+        "github: conflicts with HTTPS replay",
+      ],
+      [
+        "github:hab17/repo",
+        "https://WWW.GitHub.com/hab17/repo.git",
+        "github: conflicts with HTTPS replay",
+      ],
+      [
+        "github:hab17/repo",
+        "hab17-ext@https://www.github.com/hab17/repo",
+        "github: conflicts with HTTPS replay",
+      ],
+      ["github:hab17/repo", "git@github.com:hab17/repo.git", "github: conflicts with SCP replay"],
+      ["github:hab17/repo", "git@github.com:hab17/repo", "github: conflicts with SCP replay"],
+      ["gitlab:hab17/repo", "git@gitlab.com:hab17/repo.git", "gitlab: conflicts with SCP replay"],
+      [
+        "gitlab:hab17/repo",
+        "https://www.gitlab.com/hab17/repo.git",
+        "gitlab: conflicts with HTTPS replay",
+      ],
+      [
+        "bitbucket:hab17/repo",
+        "git@bitbucket.org:hab17/repo.git",
+        "bitbucket: conflicts with SCP replay",
+      ],
+      [
+        "bitbucket:hab17/repo",
+        "https://www.bitbucket.org/hab17/repo",
+        "bitbucket: conflicts with HTTPS replay",
+      ],
+    ] as const) {
+      const result = await preflightBlockingManifestDependencies({
+        bin: "habitat",
+        dataDir,
+        pjsonPath,
+        dependencies: { "hab17-ext": dep },
+        userPlugins: [{ name: "hab17-ext", type: "user", url }],
+      });
+      expect(result?.message, `${dep} vs ${url}`).toContain(`hab17-ext (${expectedConflict})`);
+    }
+
+    // Working SSH, matching aliased github: shorthand, and unregistered controls must not be blocked.
+    for (const [dep, userPlugins] of [
+      [
+        "gitlab:hab17/repo",
+        [
+          {
+            name: "hab17-ext",
+            type: "user" as const,
+            url: "git+ssh://git@gitlab.com/hab17/repo.git",
+          },
+        ],
+      ],
+      [
+        "gitlab:hab17/repo",
+        [{ name: "hab17-ext", type: "user" as const, url: "ssh://git@gitlab.com/hab17/repo.git" }],
+      ],
+      [
+        "github:hab17/repo",
+        [{ name: "hab17-ext", type: "user" as const, url: "hab17-ext@github:hab17/repo" }],
+      ],
+      ["gitlab:hab17/repo", []],
+    ] as const) {
+      const result = await preflightBlockingManifestDependencies({
+        bin: "habitat",
+        dataDir,
+        pjsonPath,
+        dependencies: { "hab17-ext": dep },
+        userPlugins,
+      });
+      expect(result, dep).toBeUndefined();
     }
   });
 

@@ -2296,6 +2296,36 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
           },
         ],
       },
+      {
+        id: "github-www-conflict",
+        deps: [
+          {
+            ...github,
+            url: "https://www.github.com/hab17/repo",
+            conflict: "github: conflicts with HTTPS replay",
+          },
+        ],
+      },
+      {
+        id: "scp-conflict",
+        deps: [
+          {
+            ...bitbucket,
+            url: "git@bitbucket.org:hab17/repo.git",
+            conflict: "bitbucket: conflicts with SCP replay",
+          },
+          {
+            ...gitlab,
+            url: "git@gitlab.com:hab17/repo.git",
+            conflict: "gitlab: conflicts with SCP replay",
+          },
+          {
+            ...github,
+            url: "git@github.com:hab17/repo.git",
+            conflict: "github: conflicts with SCP replay",
+          },
+        ],
+      },
     ];
 
     for (const { id, deps } of cases) {
