@@ -328,6 +328,7 @@ describe("claude-effect-platform-node", () => {
   it("resolves <hostUserHome>/.claude strictly when CLAUDE_CONFIG_DIR != home, and keeps CLAUDE_CONFIG_DIR mode for profile .claude or explicit CLAUDE_CONFIG_DIR=~/.claude", async () => {
     const fixture = await makeFixture();
     const userHome = path.join(fixture.root, "user");
+    const inheritedCodexHome = process.env.CODEX_HOME ?? "";
     const defaultClaudeHome = path.join(userHome, ".claude");
     const inheritedOverride = path.join(fixture.root, "inherited-config-dir");
     await mkdir(defaultClaudeHome, { recursive: true });
@@ -401,7 +402,9 @@ describe("claude-effect-platform-node", () => {
         ]);
 
         const envEntries = await lines(path.join(defaultClaudeHome, "env.log"));
-        expect(new Set(envEntries)).toEqual(new Set([`${userHome}||<unset>|set`]));
+        expect(new Set(envEntries)).toEqual(
+          new Set([`${userHome}|${inheritedCodexHome}|<unset>|set`])
+        );
 
         // Post-remove ledger prune failure reports commandPhase: "command-returned" (Minor #1).
         await chmod(defaultClaudeHome, 0o555);
@@ -455,7 +458,7 @@ describe("claude-effect-platform-node", () => {
         await Bun.file(path.join(path.dirname(profileClaudeHome), ".claude.json")).exists()
       ).toBe(false);
       expect(new Set(await lines(path.join(profileClaudeHome, "env.log")))).toEqual(
-        new Set([`${callerHome}||${profileClaudeHome}|set`])
+        new Set([`${callerHome}|${inheritedCodexHome}|${profileClaudeHome}|set`])
       );
     });
 
@@ -482,7 +485,7 @@ describe("claude-effect-platform-node", () => {
       expect(await Bun.file(path.join(defaultClaudeHome, ".claude.json")).exists()).toBe(true);
       expect(await Bun.file(path.join(userHome, ".claude.json")).exists()).toBe(false);
       expect(new Set(await lines(path.join(defaultClaudeHome, "env.log")))).toEqual(
-        new Set([`${callerHome}||${defaultClaudeHome}|set`])
+        new Set([`${callerHome}|${inheritedCodexHome}|${defaultClaudeHome}|set`])
       );
     });
 
@@ -540,7 +543,7 @@ describe("claude-effect-platform-node", () => {
         },
       });
       expect(new Set(await lines(path.join(dotfilesClaudeTarget, "env.log")))).toEqual(
-        new Set([`${symlinkUserHome}||<unset>|set`])
+        new Set([`${symlinkUserHome}|${inheritedCodexHome}|<unset>|set`])
       );
       const symlinkObserved = await Effect.runPromise(symlinkSession.inventory());
       expect(symlinkObserved.mcpServers).toEqual([
@@ -2491,7 +2494,7 @@ printf '%s\\n' "$*" >> "$provider_home/commands.log"
 printf 'start:%s\\n' "$*" >> "$provider_home/events.log"
 case "$*" in
   "plugin marketplace add "*#hang-v12" --scope user"*)
-    sleep 999 ;;
+    exec sleep 999 ;;
   "plugin marketplace add "*#fail-concurrent-theme" --scope user"*)
     PROVIDER_HOME="$provider_home" "${process.execPath}" -e '
       const fs = require("node:fs");

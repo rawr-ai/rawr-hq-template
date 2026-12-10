@@ -24,6 +24,10 @@
       "options": {
         "command": "bun test {projectRoot}/test"
       }
+    },
+    "verify": {
+      "executor": "nx:noop",
+      "dependsOn": ["test"]
     }
   }
 }
