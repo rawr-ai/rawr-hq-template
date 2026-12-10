@@ -110,16 +110,19 @@ values, exempt only a raw explicit local path or `file:` value. A substring whic
 resembles a local path cannot exempt a source. Preserve literal characters in
 explicit local paths.
 
-Unknown schemes, malformed specifiers, and installed packages which native
-Oclif reports as `Config.valid === false` also MUST fail with a precise
-`CLIError`. Preserve prior `dataDir` project state, trust, extension registrations,
-and `node_modules` unchanged, restoring the prior state if installation already
-mutated it. The writer MUST NOT fall back to another package manager.
+Unknown schemes, malformed specifiers, packages whose resolved saved name would
+be rejected on replay (option-like leading `-`, whitespace, `#`, or `:`), and
+installed packages which native Oclif reports as `Config.valid === false` also
+MUST fail with a precise `CLIError`. Preserve prior `dataDir` project state,
+trust, extension registrations, and `node_modules` unchanged, restoring the
+prior state if installation already mutated it. The writer MUST NOT fall back to
+another package manager.
 
 For saved `type: "user"` registrations during `plugins:update`, the native
 `update` hook, and `plugins:reset [--hard] --reinstall`, active-source precedence
 MUST be `url`-first. Before constructing a `name@tag` argument, validate the
-stored name as an npm package name. A URL-backed registration may retain
+stored name as an npm package name (disallowing `~` to match Bun `1.3.14`'s
+package-name boundary). A URL-backed registration may retain
 a legacy name with capital letters. Reject URL-backed names that resemble
 options or contain whitespace, `#`, or `:`. Update and its hook MUST warn and
 skip an invalid record while advancing eligible entries. Either reinstall
@@ -136,18 +139,20 @@ mode MUST refuse an invalid record before mutation.
   A nonempty unsupported `url` follows unsupported-source handling regardless of
   `tag`.
 - When `url` is absent or empty (`""`), source selection MUST fall through to the
-  stored `tag`. An empty tag, an option-like tag, or an SCP-style source stored
-  as a package tag is invalid for replay.
+  stored `tag`. An empty tag, a tag with leading or trailing whitespace, an
+  option-like tag, or an SCP-style source stored as a package tag is invalid for
+  replay.
 
 For existing blocked dependencies and unsupported saved sources:
 - When one or more unsupported sources remain in `dataDir/package.json`
   `dependencies`, shared preflight MUST check all blocking dependencies together.
   This includes unsupported Git transports and Git refs with option-like
   segments. A raw npm-era `github:`, `gitlab:`, or `bitbucket:` dependency is a
-  blocker when replaying the HTTPS source of its corresponding registered
-  plugin would conflict with the legacy dependency for that key. Raw unregistered
-  dependencies and working SSH-backed registrations remain eligible for normal
-  updates. Fresh installs use canonical URLs.
+  blocker when replaying an HTTP(S) (including `www.` or case-variant host/path)
+  or SCP source of its corresponding registered plugin would conflict with the
+  legacy dependency for that key. Matching aliased `github:` shorthands, raw
+  unregistered dependencies, and working SSH-backed registrations remain
+  eligible for normal updates. Fresh installs use canonical URLs.
   Preflight runs before registration checks, snapshots, alias migration,
   deletion, or Bun launch, leaving `dataDir` and the installed
   tree byte-identical with zero network attempts. Diagnostics MUST name every

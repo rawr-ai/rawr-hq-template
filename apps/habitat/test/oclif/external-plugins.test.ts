@@ -659,6 +659,37 @@ describe("external CLI plugins specifier and argv mapping", () => {
         'Cannot install plugin "bad:repo-name": Invalid npm package name.'
       );
       expect(await readFile(pjsonPath, "utf8")).toBe(`${baseline}\n`);
+
+      // Legacy uppercase local plugin reinstall over an existing dependency still receives
+      // `<name>@file:` qualification when its path carries no unsafe ref fragment.
+      const upperDir = await makeTempDir("habitat-upper-reinstall-");
+      await writeFile(
+        path.join(upperDir, "package.json"),
+        JSON.stringify({ name: "Hab17Upper", version: "1.0.0", oclif: {} })
+      );
+      const upperBaseline = JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: { Hab17Upper: `file:${upperDir}` },
+          oclif: {
+            schema: 1,
+            plugins: [{ name: "Hab17Upper", type: "user", url: `file:${upperDir}` }],
+          },
+        },
+        null,
+        2
+      );
+      await writeFile(pjsonPath, `${upperBaseline}\n`);
+      let capturedTarget: string | undefined;
+      addSpy.mockImplementationOnce(async (specifiers) => {
+        capturedTarget = specifiers[0];
+        throw new Error("stop-after-capture");
+      });
+      await expect(manager.install(await parsePluginInput(upperDir))).rejects.toThrow(
+        "stop-after-capture"
+      );
+      expect(capturedTarget).toBe(`Hab17Upper@file:${upperDir}`);
     } finally {
       vi.restoreAllMocks();
     }
@@ -695,6 +726,13 @@ describe("external CLI plugins specifier and argv mapping", () => {
       [
         "bitbucket:hab17/repo",
         "git@bitbucket.org:hab17/repo.git",
+        "bitbucket: conflicts with SCP replay",
+      ],
+      ["github:Owner/Repo", "https://github.com/owner/repo", "github: conflicts with HTTPS replay"],
+      ["github:hab17/repo", "http://github.com/hab17/repo", "github: conflicts with HTTP replay"],
+      [
+        "bitbucket:Owner/Repo",
+        "git@bitbucket.org:owner/repo.git",
         "bitbucket: conflicts with SCP replay",
       ],
       [

@@ -84,11 +84,13 @@
   - `plugins:update` (`-h`, `-v`, `strict: true`; resolves registry `latest`/dist-tag and
     semver-range updates while keeping exact version pins unchanged; refuses nonzero with
     precise `CLIError` and untouched state for blocking manifest entries,
-    including conflicting HTTPS, `www.`, and SCP replays of raw npm-era GitHub,
-    GitLab, and Bitbucket dependencies. Preserves working SSH and unregistered dependency
-    states. Warns and preserves unsupported active sources and invalid names
-    while advancing eligible entries. Honors `aliases` and
-    `jitPlugins`)
+    including conflicting HTTP(S), `www.`, and SCP replays of raw npm-era GitHub,
+    GitLab, and Bitbucket dependencies. Preserves matching aliased `github:`
+    shorthands, working SSH, and unregistered dependency states. Warns and
+    preserves unsupported active sources, invalid names (including `~` in
+    tag-backed npm names), and whitespace-padded saved tags while advancing
+    eligible entries (and rejects invalid saved names with rollback at install
+    time). Honors `aliases` and `jitPlugins`)
   - `UPDATE_HOOK` wired to `oclif.hooks.update` in `apps/habitat/package.json` (warns with
     the same blocking dependency/remediation and returns exit 0 when an unsupported entry
     remains in manifest `dependencies`, keeping `dataDir` and `node_modules`

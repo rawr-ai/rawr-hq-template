@@ -5,10 +5,10 @@ import { Config, Errors, ux } from "@oclif/core";
 
 import { BunPackageManager, type ExternalPluginLogLevel } from "./bun-runner.js";
 import {
+  invalidBunAddSpecifierReason,
   invalidGitRefReason,
   invalidSavedPackageNameReason,
   isExactSemver,
-  isValidNpmPackageName,
   type ParsedPluginSpecifier,
   parsePluginInput,
   unsupportedGitScheme,
@@ -306,9 +306,13 @@ export class ExternalPluginsManager {
               if (badLocalName !== undefined) {
                 throw new Errors.CLIError(`Cannot install plugin "${localName}": ${badLocalName}`);
               }
-              if (isValidNpmPackageName(localName) && Object.hasOwn(beforeDeps, localName)) {
-                // Explicitly qualify same-name local replacements to avoid Bun 1.3.14 DependencyLoop.
-                bunAddTarget = `${localName}@file:${spec.localPath}`;
+              if (Object.hasOwn(beforeDeps, localName)) {
+                const qualifiedTarget = `${localName}@file:${spec.localPath}`;
+                if (invalidBunAddSpecifierReason(qualifiedTarget) === undefined) {
+                  // Explicitly qualify same-name local replacements to avoid Bun 1.3.14 DependencyLoop
+                  // (including legacy uppercase names when the path carries no unsafe ref fragment).
+                  bunAddTarget = qualifiedTarget;
+                }
               }
             }
           }
@@ -858,7 +862,7 @@ function escapeRegExp(value: string): string {
 }
 
 type HostedShorthand = "github:" | "gitlab:" | "bitbucket:";
-type HostedConflictReplayKind = "HTTPS" | "SCP";
+type HostedConflictReplayKind = "HTTPS" | "HTTP" | "SCP";
 
 type BlockingManifestDependency = {
   readonly name: string;
@@ -939,20 +943,31 @@ function hostedReplayIdentity(
     const url = URL.parse(httpCandidate);
     if (url === null) return undefined;
     const host = url.host.toLowerCase().replace(/^www\./u, "");
-    const normalizedPath = url.pathname.replace(/\/+$/u, "").replace(/\.git$/u, "");
-    return { identity: `${host}${normalizedPath}`, kind: "HTTPS" };
+    const normalizedPath = normalizeHostedRepositoryPath(host, url.pathname);
+    return {
+      identity: `${host}${normalizedPath}`,
+      kind: httpCandidate.startsWith("https://") ? "HTTPS" : "HTTP",
+    };
   }
   const withoutFragment = raw.includes("#") ? raw.slice(0, raw.indexOf("#")) : raw;
   const scpMatch = /^[^@\s]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*):(.+)$/u.exec(withoutFragment);
   if (scpMatch?.[1] && scpMatch[2]) {
     const host = scpMatch[1].toLowerCase().replace(/^www\./u, "");
-    const normalizedPath = `/${scpMatch[2]
-      .replace(/^\/+/u, "")
-      .replace(/\/+$/u, "")
-      .replace(/\.git$/u, "")}`;
+    const normalizedPath = normalizeHostedRepositoryPath(host, `/${scpMatch[2]}`);
     return { identity: `${host}${normalizedPath}`, kind: "SCP" };
   }
   return undefined;
+}
+
+function normalizeHostedRepositoryPath(host: string, rawPath: string): string {
+  const cleaned = `/${rawPath
+    .replace(/^\/+/u, "")
+    .replace(/\/+$/u, "")
+    .replace(/\.git$/u, "")}`;
+  if (host === "github.com" || host === "gitlab.com" || host === "bitbucket.org") {
+    return cleaned.toLowerCase();
+  }
+  return cleaned;
 }
 
 function formatRestoreFailureMessage(
