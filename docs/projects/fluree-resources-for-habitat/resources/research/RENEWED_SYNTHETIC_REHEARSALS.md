@@ -161,7 +161,7 @@ console.log("PASS: reviewer used its live lease after projection stopped and clo
 
 ## Reconstructing a published inspection
 
-Save the second script as `reconstruction-rehearsal.mjs`. It uses only Node. It substitutes the current cut or current rule and checks the expected changed result. It supplies two service-recorded reasons with identical graph deltas.
+Save the second script as `reconstruction-rehearsal.mjs`. It uses only Node. It substitutes the current cut or current rule and checks the expected changed result. It looks up two distinct inspection IDs in an in-memory service record fixture and checks that they have identical graph deltas with different reasons.
 
 ```sh
 node reconstruction-rehearsal.mjs
@@ -198,16 +198,24 @@ function reconstruct(commit, rule) {
 }
 
 const graphDelta = Object.freeze(["a approved true -> false", "b approved false -> true"]);
-const serviceHistories = [
-  { graphDelta, admittedReason: "policy recheck" },
-  { graphDelta, admittedReason: "source correction" },
-];
+const serviceHistories = new Map([
+  ["inspection-1", { graphDelta, admittedReason: "policy recheck" }],
+  ["inspection-2", { graphDelta, admittedReason: "source correction" }],
+]);
+
+function readInspection(inspectionId) {
+  const record = serviceHistories.get(inspectionId);
+  if (!record) throw new Error(`unknown inspection ${inspectionId}`);
+  return record;
+}
 
 assert.deepEqual(reconstruct(inspection.commit, inspection.rule), ["a"]);
 assert.deepEqual(reconstruct(current.commit, inspection.rule), ["b"]);
 assert.deepEqual(reconstruct(inspection.commit, current.rule), ["a", "b"]);
-assert.deepEqual(serviceHistories[0].graphDelta, serviceHistories[1].graphDelta);
-assert.notEqual(serviceHistories[0].admittedReason, serviceHistories[1].admittedReason);
-console.log("PASS: exact cut and rule together recover the publication; removing either changes the rows");
-console.log("PASS: identical graph deltas allow distinct service-recorded reasons");
+assert.deepEqual(readInspection("inspection-1").graphDelta, readInspection("inspection-2").graphDelta);
+assert.equal(readInspection("inspection-1").admittedReason, "policy recheck");
+assert.equal(readInspection("inspection-2").admittedReason, "source correction");
+assert.throws(() => readInspection("missing"), /unknown inspection missing/);
+console.log("PASS: exact cut and rule recover the publication; substituting either changes the rows");
+console.log("PASS: two inspection IDs resolve different service-recorded reasons for identical graph deltas");
 ```
