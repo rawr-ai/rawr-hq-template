@@ -192,13 +192,22 @@
   and `apps/habitat/README.md` to reflect the exact root manifest inventory
   (`version:check` + seven `plugins` IDs + selected Habitat topics) and Bun-owned external
   extension lifecycle.
-- [ ] 3.4 Run owning-project targets (`@habitat-ai/cli:typecheck`, `@habitat-ai/cli:test`,
+- [x] 3.4 Run owning-project targets (`@habitat-ai/cli:typecheck`, `@habitat-ai/cli:test`,
   `@habitat-ai/cli:build`, `@habitat-ai/cli:manifest`,
   `@habitat-ai/cli:acceptance:oclif-native-plugins`,
   `@habitat-ai/cli:acceptance:oclif-native-runtime`,
   `@habitat-ai/cli:acceptance:oclif-installed-package`), strict pinned OpenSpec
   validation, and full `bun run check` on the frozen candidate commit (verified Bun
-  `1.3.14`). Record the results against the exact verified commit.
+  `1.3.14`). Record the results against the exact verified commit:
+  rebased commit `21fd323f994a837e428b6e715f08418d6847c7a4` (tree
+  `ad740e76acab57335b2796b6f38cb2a3ede28f1e`, base `origin/main`
+  `d601af97e52071c4e7c7f8f7a46ddb39ff2dc295`, Bun `1.3.14`) passed strict OpenSpec
+  (`1/1`, `0` issues), uncached `@habitat-ai/cli:typecheck` (`30` tasks),
+  `@habitat-ai/cli:test` (`23/23` files, `284` passed / `2` skipped), fresh
+  `habitat:check:policy` and `@habitat-ai/cli:check:policy`, full `bun run check`
+  (`41` projects / `161` tasks), and all three fresh packaged acceptance suites
+  (`acceptance:oclif-native-plugins` `11/11`, `acceptance:oclif-native-runtime`
+  `23/23`, `acceptance:oclif-installed-package` `48` passed / `5` skipped).
 
 ## Deferred
 
