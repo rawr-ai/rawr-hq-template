@@ -7,9 +7,11 @@ These scripts are disposable. They exercise no server, external network, store o
 Use Node 24.18.1. In a disposable directory, install the published dependencies and save the first script as `authority-rehearsal.mjs`. This starts two app runtimes in a single process with fake resources.
 
 ```sh
-npm install --no-audit --no-fund --ignore-scripts @habitat-ai/sdk@0.9.3 effect@4.1.4
+bun add --exact --ignore-scripts @habitat-ai/sdk@0.9.3 effect@4.1.4
 node authority-rehearsal.mjs
 ```
+
+As a negative control, run `node authority-rehearsal.mjs --premature-review-release`. The faulty projector shutdown closes the reviewer's lease. The subsequent review read must reject with `reader lease 1 is closed`, and the script must exit nonzero.
 
 ```js
 import assert from "node:assert/strict";
@@ -24,6 +26,8 @@ import { defineRuntimeResource, requireResource } from "@habitat-ai/sdk/runtime/
 import { Effect } from "effect";
 
 const events = [];
+const readerLeases = [];
+const prematureRelease = process.argv.includes("--premature-review-release");
 const Reader = defineRuntimeResource({
   id: "witness.evidence-read", title: "Evidence reader", purpose: "Read at a selected immutable cut",
 });
@@ -36,24 +40,52 @@ const cut = Object.freeze({
 const reader = requireResource({ resource: Reader, instance: "review", reason: "Review one cut" });
 const projector = requireResource({ resource: Projector, instance: "materialize", reason: "Publish one inspection" });
 
-function fakeProvider(resource, name, value) {
+function openReader() {
+  const id = readerLeases.length + 1;
+  let closed = false;
+  const lease = {
+    id,
+    read: () => Effect.suspend(() => closed
+      ? Effect.fail(new Error(`reader lease ${id} is closed`))
+      : Effect.succeed(cut)),
+    close() {
+      if (closed) return;
+      closed = true;
+      events.push(`close:reader:${id}`);
+    },
+  };
+  readerLeases.push(lease);
+  events.push(`acquire:reader:${id}`);
+  return lease;
+}
+
+function fakeProvider(resource, name, acquire, release) {
   return defineRuntimeProvider({
     id: `witness.${name}`, title: name, provides: resource, requires: [],
     build() {
       return providerFx.acquireRelease({
-        acquire: Effect.sync(() => { events.push(`acquire:${name}`); return value; }),
-        release: () => Effect.sync(() => { events.push(`release:${name}`); }),
+        acquire: Effect.sync(acquire),
+        release: (value) => Effect.sync(() => release(value)),
       });
     },
   });
 }
 
 const selectedReader = providerSelection({
-  resource: Reader, provider: fakeProvider(Reader, "reader", cut), instance: "review",
+  resource: Reader, provider: fakeProvider(Reader, "reader", openReader, (lease) => {
+    events.push(`release:reader:${lease.id}`);
+    lease.close();
+  }), instance: "review",
 });
 const selectedProjector = providerSelection({
   resource: Projector,
-  provider: fakeProvider(Projector, "projector", "synthetic-projection"),
+  provider: fakeProvider(Projector, "projector", () => {
+    events.push("acquire:projector");
+    return "synthetic-projection";
+  }, () => {
+    events.push("release:projector");
+    if (prematureRelease) readerLeases[0].close();
+  }),
   instance: "materialize",
 });
 
@@ -61,15 +93,16 @@ function plugin(capability, resourceRequirements, result) {
   return defineAgentToolPlugin.factory()({
     capability, services: {}, resourceRequirements,
     tools: [defineTool({ id: capability, description: capability, input: toolSchema.object({}),
-      effect: function* (context) { return result(context.resources); },
+      effect: (context) => result(context.resources),
     })],
   })();
 }
 
-const reviewPlugin = plugin("review", [reader], (resources) => resources.get(reader));
-const projectionPlugin = plugin("project", [reader, projector], (resources) => ({
-  source: resources.get(reader), projection: resources.get(projector),
-}));
+const reviewPlugin = plugin("review", [reader], (resources) => resources.get(reader).read());
+const projectionPlugin = plugin("project", [reader, projector], (resources) =>
+  Effect.map(resources.get(reader).read(), (source) => ({
+    source, projection: resources.get(projector),
+  })));
 
 async function start(id, selectedPlugin, providers) {
   let tool;
@@ -98,22 +131,32 @@ assert.deepEqual(events, []);
 await assert.rejects(start("missing-projector", projectionPlugin, [selectedReader]), /resource|derivation/i);
 assert.deepEqual(events, [], "a missing required selection must refuse before acquisition or mount");
 const review = await start("isolated-review", reviewPlugin, [selectedReader]);
+const reviewLease = readerLeases[0];
 try {
   assert.deepEqual(await review.invoke(), cut);
-  assert.deepEqual(events, ["acquire:reader", "mount:isolated-review"]);
+  assert.deepEqual(events, [`acquire:reader:${reviewLease.id}`, "mount:isolated-review"]);
   const projection = await start("isolated-projection", projectionPlugin, [selectedReader, selectedProjector]);
+  const projectionLease = readerLeases[1];
   try {
+    assert.notEqual(projectionLease.id, reviewLease.id);
     assert.deepEqual(await projection.invoke(), { source: cut, projection: "synthetic-projection" });
   } finally {
     await projection.running.stop();
   }
   assert.equal(events.filter((item) => item === "release:projector").length, 1);
   assert.deepEqual(await review.invoke(), cut, "independent reader remains usable after projection stops");
+  await assert.rejects(Effect.runPromise(projectionLease.read()), /reader lease 2 is closed/);
+  assert.deepEqual(events.filter((item) => item.startsWith("close:reader:")), [
+    `close:reader:${projectionLease.id}`,
+  ]);
+  assert.equal(events.filter((item) => item === `release:reader:${projectionLease.id}`).length, 1);
 } finally {
   await review.running.stop();
 }
-assert.equal(events.filter((item) => item === "release:reader").length, 2);
-console.log("PASS: missing selection refused before acquisition; independent review remained available after projector release");
+await assert.rejects(Effect.runPromise(reviewLease.read()), /reader lease 1 is closed/);
+assert.equal(events.filter((item) => item === `close:reader:${reviewLease.id}`).length, 1);
+assert.equal(events.filter((item) => item === `release:reader:${reviewLease.id}`).length, 1);
+console.log("PASS: reviewer used its live lease after projection stopped and closed it exactly once on review shutdown");
 ```
 
 ## Reconstructing a published inspection
