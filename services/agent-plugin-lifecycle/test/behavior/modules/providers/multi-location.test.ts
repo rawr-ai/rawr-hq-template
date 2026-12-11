@@ -1,4 +1,5 @@
 import type { ChildProcessResource } from "@habitat-ai/resource-child-process";
+import type { ContentWorkspaceResource } from "@habitat-ai/resource-content-workspace";
 import { Effect, Stream } from "effect";
 import type { ChildProcess } from "effect/process";
 import { describe, expect, it, vi } from "vitest";
@@ -319,7 +320,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       );
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect((await preview).classification).toBe("Planned");
-      expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+      expect(calls.map((call) => call.dryRun)).toEqual([true]);
       expect(remoteSession.mutationCalls()).toEqual([]);
     } finally {
       vi.useRealTimers();
@@ -1086,5 +1087,284 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       "--",
       "alice@mac-studio",
     ]);
+  });
+
+  it("observes each drifted local and SSH target once during grouped dry-run while preserving full apply preflight", async () => {
+    const content = selectedContent(["cognition", "docs"]);
+    const sharedHome = "/Users/dev/.codex";
+    const localSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: "stale",
+      installed: ["cognition", "docs"],
+      staleFiles: ["docs"],
+    });
+    const remoteSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: "stale",
+      installed: ["cognition", "docs"],
+      staleFiles: ["docs"],
+    });
+    const localProviders = new FakeNativeProviders([localSession]);
+    const remoteProviders = new FakeNativeProviders([remoteSession]);
+    const remote = createProviderLifecycleClient(content, remoteProviders);
+    const { childProcess, calls } = makeFakeSshChildProcess((call) =>
+      executeRemoteClientCli(remote.client, call.remoteArgv)
+    );
+    const local = createProviderLifecycleClient(content, localProviders, { childProcess });
+    const targets: ProviderTarget[] = [
+      { provider: "codex", home: sharedHome },
+      {
+        provider: "codex",
+        home: sharedHome,
+        location: { kind: "ssh", destination: "pro-host", contentWorkspace: "/srv/rawr-hq" },
+      },
+    ];
+
+    const preview = await local.client.providers.sync(
+      { ...channelRequest, targets, dryRun: true },
+      testInvocation
+    );
+    expect(preview.classification).toBe("Planned");
+    expect(localProviders.acquisitionCalls).toHaveLength(1);
+    expect(localSession.calls.filter((call) => call === "probe")).toHaveLength(1);
+    expect(localSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(localSession.inventoryOptionsCalls).toEqual([
+      expect.objectContaining({
+        observeRuntimeCapabilities: true,
+        runtimeSelectedMarketplace: "rawr-hq",
+        observePluginConfigForMarketplace: "rawr-hq",
+      }),
+    ]);
+    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+    expect(remoteProviders.acquisitionCalls).toHaveLength(1);
+    expect(remoteSession.calls.filter((call) => call === "probe")).toHaveLength(1);
+    expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(remoteSession.inventoryOptionsCalls).toEqual([
+      expect.objectContaining({
+        observeRuntimeCapabilities: true,
+        runtimeSelectedMarketplace: "rawr-hq",
+        observePluginConfigForMarketplace: "rawr-hq",
+      }),
+    ]);
+    expect(local.remoteObservationCalls).toHaveLength(1);
+    expect(remote.remoteObservationCalls).toHaveLength(1);
+    expect(localSession.mutationCalls()).toEqual([]);
+    expect(remoteSession.mutationCalls()).toEqual([]);
+
+    // Apply preserves its own two-pass all-target preflight before the first write while each
+    // SSH preview child performs only one full observation instead of nested repeats.
+    const callsBeforeApply = calls.length;
+    const localProbesBeforeApply = localSession.calls.filter((call) => call === "probe").length;
+    const remoteProbesBeforeApply = remoteSession.calls.filter((call) => call === "probe").length;
+    const applied = await local.client.providers.sync(
+      {
+        ...channelRequest,
+        targets,
+        expectedSelectionPin: preview.selection!.selectionPin!,
+      },
+      testInvocation
+    );
+    expect(applied.classification).toBe("Changed");
+    expect(calls.slice(callsBeforeApply).map((call) => call.dryRun)).toEqual([true, true, false]);
+    expect(
+      localSession.calls.filter((call) => call === "probe").length - localProbesBeforeApply
+    ).toBe(2);
+    // 1 per SSH preview (x2) + 2 inside SSH apply child = 4 (down from 6 with nested preview repeats).
+    expect(
+      remoteSession.calls.filter((call) => call === "probe").length - remoteProbesBeforeApply
+    ).toBe(4);
+  });
+
+  it("revalidates local channel selection after the single SSH dry-run preview and reports SourceChanged", async () => {
+    const content = selectedContent(["cognition"]);
+    const sharedHome = "/Users/dev/.codex";
+    const localSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: "absent",
+    });
+    const remoteSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: "absent",
+    });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
+    let channelChangedDuringSsh = false;
+    const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
+      const response = await executeRemoteClientCli(remote.client, call.remoteArgv);
+      channelChangedDuringSsh = true;
+      return response;
+    });
+    const local = createProviderLifecycleClient(content, new FakeNativeProviders([localSession]), {
+      childProcess,
+      transformContentWorkspace: (delegate) =>
+        Object.freeze({
+          ...delegate,
+          inspectGitRef: (input: Parameters<ContentWorkspaceResource<never>["inspectGitRef"]>[0]) =>
+            Effect.map(delegate.inspectGitRef(input), (observation) =>
+              channelChangedDuringSsh && input.refName === "refs/heads/main"
+                ? Object.freeze({ ...observation, tree: "9".repeat(40) })
+                : observation
+            ),
+        }),
+    });
+
+    const preview = await local.client.providers.sync(
+      {
+        ...channelRequest,
+        dryRun: true,
+        targets: [
+          { provider: "codex", home: sharedHome },
+          {
+            provider: "codex",
+            home: sharedHome,
+            location: { kind: "ssh", destination: "pro-host", contentWorkspace: "/srv/rawr-hq" },
+          },
+        ],
+      },
+      testInvocation
+    );
+
+    expect(channelChangedDuringSsh).toBe(true);
+    expect(preview.classification).toBe("Blocked");
+    expect(preview.issues).toContainEqual(expect.objectContaining({ code: "SourceChanged" }));
+    expect(
+      preview.targets.every(
+        (target) => "plannedSteps" in target && target.plannedSteps.length === 0
+      )
+    ).toBe(true);
+    expect(localSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+    expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(local.remoteObservationCalls).toEqual([]);
+    expect(localSession.mutationCalls()).toEqual([]);
+    expect(remoteSession.mutationCalls()).toEqual([]);
+  });
+
+  it("blocks grouped apply when a remote foreign skill conflict appears between preview and apply", async () => {
+    const content = selectedContent();
+    const sharedHome = "/Users/dev/.codex";
+    const localSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: "absent",
+    });
+    const remoteSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: "absent",
+    });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
+    const { childProcess, calls } = makeFakeSshChildProcess((call) =>
+      executeRemoteClientCli(remote.client, call.remoteArgv)
+    );
+    const local = createProviderLifecycleClient(content, new FakeNativeProviders([localSession]), {
+      childProcess,
+    });
+    const targets: ProviderTarget[] = [
+      { provider: "codex", home: sharedHome },
+      {
+        provider: "codex",
+        home: sharedHome,
+        location: { kind: "ssh", destination: "pro-host", contentWorkspace: "/srv/rawr-hq" },
+      },
+    ];
+
+    const preview = await local.client.providers.sync(
+      { ...channelRequest, targets, dryRun: true },
+      testInvocation
+    );
+    expect(preview.classification).toBe("Planned");
+    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+
+    // A conflicting foreign skill appears on the remote host between preview and apply.
+    remoteSession.setForeignPlugin("cognition", "independent", true, {
+      enabled: true,
+      runtime: {
+        capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+        unobserved: [],
+      },
+    });
+
+    const applied = await local.client.providers.sync(
+      {
+        ...channelRequest,
+        targets,
+        expectedSelectionPin: preview.selection!.selectionPin!,
+      },
+      testInvocation
+    );
+    expect(applied.classification).toBe("Blocked");
+    expect(applied.targets[1]?.issues).toContainEqual(
+      expect.objectContaining({ code: "RuntimeCapabilityConflict" })
+    );
+    expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+    expect(localSession.mutationCalls()).toEqual([]);
+    expect(remoteSession.mutationCalls()).toEqual([]);
+  });
+
+  it.each([
+    "remote-blocked",
+    "local-blocked",
+    "remote-failed",
+  ] as const)("observes each target once without remote tag checks on a %s grouped dry run", async (mode) => {
+    const content = selectedContent();
+    const sharedHome = "/Users/dev/.codex";
+    const localSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: mode === "local-blocked" ? "unrelated" : "absent",
+    });
+    const remoteSession = fakeNativeSession({
+      target: { provider: "codex", home: sharedHome },
+      content,
+      marketplace: mode === "remote-blocked" ? "unrelated" : "absent",
+    });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
+    const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
+      if (mode === "remote-failed") {
+        return {
+          exitCode: 255,
+          stderr: "ssh: connect to host pro-host port 22: Connection refused",
+        };
+      }
+      return executeRemoteClientCli(remote.client, call.remoteArgv);
+    });
+    const local = createProviderLifecycleClient(content, new FakeNativeProviders([localSession]), {
+      childProcess,
+    });
+
+    const preview = await local.client.providers.sync(
+      {
+        ...channelRequest,
+        dryRun: true,
+        targets: [
+          { provider: "codex", home: sharedHome },
+          {
+            provider: "codex",
+            home: sharedHome,
+            location: { kind: "ssh", destination: "pro-host", contentWorkspace: "/srv/rawr-hq" },
+          },
+        ],
+      },
+      testInvocation
+    );
+
+    expect(preview.classification).toBe(mode === "remote-failed" ? "Failed" : "Blocked");
+    expect(
+      preview.targets.every(
+        (target) => "plannedSteps" in target && target.plannedSteps.length === 0
+      )
+    ).toBe(true);
+    expect(localSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+    expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(
+      mode === "remote-failed" ? 0 : 1
+    );
+    expect(local.remoteObservationCalls).toEqual([]);
+    expect(localSession.mutationCalls()).toEqual([]);
+    expect(remoteSession.mutationCalls()).toEqual([]);
   });
 });

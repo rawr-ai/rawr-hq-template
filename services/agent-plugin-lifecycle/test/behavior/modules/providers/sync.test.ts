@@ -103,13 +103,15 @@ describe("provider sync", () => {
       })
     );
     expect(session.mutationCalls()).toEqual([]);
+    const admission = { identity: "rawr-hq", authorizedPreviousRevision: "agent-plugins-previous" };
+    expect(inspected).toEqual([{ ...admission, source: content.marketplace.source }]);
+    expect(previousSelectionReads).toEqual(["refs/tags/agent-plugins-v1"]);
     const result = await client.providers.sync(request, testInvocation);
     expect(result.classification).toBe("Changed");
     expect(session.mutationCalls()).toEqual(["mutate:marketplace-add"]);
-    const admission = { identity: "rawr-hq", authorizedPreviousRevision: "agent-plugins-previous" };
     expect(applied).toEqual([admission]);
-    expect(inspected).toEqual(Array(4).fill({ ...admission, source: content.marketplace.source }));
-    expect(previousSelectionReads).toEqual(Array(4).fill("refs/tags/agent-plugins-v1"));
+    expect(inspected).toEqual(Array(3).fill({ ...admission, source: content.marketplace.source }));
+    expect(previousSelectionReads).toEqual(Array(3).fill("refs/tags/agent-plugins-v1"));
   });
 
   it.each([
@@ -391,7 +393,16 @@ describe("provider sync", () => {
       ],
     });
     expect(session.mutationCalls()).toEqual([]);
-    expect(nativeProviders.acquisitionCalls).toHaveLength(2);
+    expect(nativeProviders.acquisitionCalls).toHaveLength(1);
+    expect(session.calls.filter((call) => call === "probe")).toHaveLength(1);
+    expect(session.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(session.inventoryOptionsCalls).toEqual([
+      expect.objectContaining({
+        observeRuntimeCapabilities: true,
+        runtimeSelectedMarketplace: "rawr-hq",
+        observePluginConfigForMarketplace: "rawr-hq",
+      }),
+    ]);
     expect(countCompleteCurrentMainSelections(resourceCalls)).toBe(2);
     expect(remoteObservationCalls).toEqual([
       expect.objectContaining({ refName: "refs/tags/agent-plugins-v1", sourcePath: "" }),
@@ -1587,7 +1598,7 @@ describe("provider sync", () => {
       content,
       new FakeNativeProviders([session])
     );
-    const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
+    const result = await client.providers.sync(channelRequest, testInvocation);
     expect(result.classification).toBe("Blocked");
     expect(result.issues).toContainEqual(
       expect.objectContaining({ code: "RuntimeCapabilityConflict" })
@@ -1595,6 +1606,195 @@ describe("provider sync", () => {
     expect(inventories).toBe(2);
     expect(remoteObservationCalls).toEqual([]);
     expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("revalidates channel selection after the single dry-run inventory read and reports SourceChanged", async () => {
+    const content = selectedContent();
+    let channelChanged = false;
+    let inventories = 0;
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "absent",
+      onInventory: () => {
+        inventories += 1;
+        channelChanged = true;
+      },
+    });
+    const nativeProviders = new FakeNativeProviders([session]);
+    const { client, remoteObservationCalls, resourceCalls } = createProviderLifecycleClient(
+      content,
+      nativeProviders,
+      {
+        transformContentWorkspace: (delegate) =>
+          Object.freeze({
+            ...delegate,
+            inspectGitRef: (
+              input: Parameters<ContentWorkspaceResource<never>["inspectGitRef"]>[0]
+            ) =>
+              Effect.map(delegate.inspectGitRef(input), (observation) =>
+                channelChanged && input.refName === CURRENT_MAIN_V3_CANONICAL_REF
+                  ? Object.freeze({ ...observation, tree: "9".repeat(40) })
+                  : observation
+              ),
+          }),
+      }
+    );
+
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+
+    expect(channelChanged).toBe(true);
+    expect(inventories).toBe(1);
+    expect(nativeProviders.acquisitionCalls).toHaveLength(1);
+    expect(session.calls.filter((call) => call === "probe")).toHaveLength(1);
+    expect(countCompleteCurrentMainSelections(resourceCalls)).toBe(1);
+    expect(
+      resourceCalls.filter((call) => call === `inspect:${CURRENT_MAIN_V3_CANONICAL_REF}`).length
+    ).toBeGreaterThan(3);
+    expect(remoteObservationCalls).toEqual([]);
+    expect(preview).toMatchObject({
+      dryRun: true,
+      classification: "Blocked",
+      selection: {
+        releaseInputDigest: content.releaseInputDigest,
+        pluginIds: ["cognition"],
+      },
+      targets: [{ classification: "Blocked", plannedSteps: [], operations: [] }],
+      issues: [expect.objectContaining({ code: "SourceChanged" })],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("re-observes fresh mutable state on apply after a foreign conflict or convergence appears post-preview", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "absent",
+    });
+    const nativeProviders = new FakeNativeProviders([session]);
+    const { client } = createProviderLifecycleClient(content, nativeProviders);
+
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+    expect(preview.classification).toBe("Planned");
+    expect(nativeProviders.acquisitionCalls).toHaveLength(1);
+    expect(session.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(session.mutationCalls()).toEqual([]);
+
+    // State changes between preview and apply must be caught fresh by apply.
+    session.setForeignPlugin("cognition", "independent", true, {
+      enabled: true,
+      runtime: {
+        capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+        unobserved: [],
+      },
+    });
+
+    const applied = await client.providers.sync(
+      { ...channelRequest, expectedSelectionPin: preview.selection!.selectionPin! },
+      testInvocation
+    );
+    expect(applied.classification).toBe("Blocked");
+    expect(applied.issues).toContainEqual(
+      expect.objectContaining({ code: "RuntimeCapabilityConflict" })
+    );
+    expect(nativeProviders.acquisitionCalls).toHaveLength(2);
+    expect(session.calls.filter((call) => call === "inventory")).toHaveLength(2);
+    expect(session.mutationCalls()).toEqual([]);
+
+    // External convergence between preview and apply must also be observed fresh with zero writes.
+    const convergedSession = fakeNativeSession({
+      target: channelRequest.targets[0],
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+    });
+    const convergedHarness = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([convergedSession])
+    );
+    const secondPreview = await convergedHarness.client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+    expect(secondPreview.classification).toBe("Planned");
+    convergedSession.setMarketplace("exact");
+    const convergedApply = await convergedHarness.client.providers.sync(
+      { ...channelRequest, expectedSelectionPin: secondPreview.selection!.selectionPin! },
+      testInvocation
+    );
+    expect(convergedApply.classification).toBe("Converged");
+    expect(convergedSession.mutationCalls()).toEqual([]);
+  });
+
+  it("observes each target once and emits no plan when a dry-run target is blocked or failed", async () => {
+    const content = selectedContent();
+    const codexTarget = channelRequest.targets[0];
+    const claudeTarget = { provider: "claude" as const, home: "/tmp/claude-dry-run-fail" };
+
+    const driftedCodex = fakeNativeSession({
+      target: codexTarget,
+      content,
+      marketplace: "absent",
+    });
+    const collidingClaude = fakeNativeSession({
+      target: claudeTarget,
+      content,
+      marketplace: "unrelated",
+    });
+    const blockedProviders = new FakeNativeProviders([driftedCodex, collidingClaude]);
+    const blockedClient = createProviderLifecycleClient(content, blockedProviders);
+    const blockedPreview = await blockedClient.client.providers.sync(
+      { ...channelRequest, targets: [codexTarget, claudeTarget], dryRun: true },
+      testInvocation
+    );
+
+    expect(blockedPreview.classification).toBe("Blocked");
+    expect(
+      blockedPreview.targets.every(
+        (target) => "plannedSteps" in target && target.plannedSteps.length === 0
+      )
+    ).toBe(true);
+    expect(blockedProviders.acquisitionCalls).toHaveLength(2);
+    expect(driftedCodex.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(collidingClaude.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(blockedClient.remoteObservationCalls).toEqual([]);
+    expect(driftedCodex.mutationCalls()).toEqual([]);
+    expect(collidingClaude.mutationCalls()).toEqual([]);
+
+    // Missing Claude session triggers acquisition failure (Unavailable / Failed target).
+    const driftedCodexForFail = fakeNativeSession({
+      target: codexTarget,
+      content,
+      marketplace: "absent",
+    });
+    const failedProviders = new FakeNativeProviders([driftedCodexForFail]);
+    const failedClient = createProviderLifecycleClient(content, failedProviders);
+    const failedPreview = await failedClient.client.providers.sync(
+      { ...channelRequest, targets: [codexTarget, claudeTarget], dryRun: true },
+      testInvocation
+    );
+
+    expect(failedPreview.classification).toBe("Failed");
+    expect(failedPreview.targets.map((target) => target.classification)).toEqual([
+      "Failed",
+      "NotAttempted",
+    ]);
+    expect(
+      failedPreview.targets.every(
+        (target) => "plannedSteps" in target && target.plannedSteps.length === 0
+      )
+    ).toBe(true);
+    expect(failedProviders.acquisitionCalls).toHaveLength(2);
+    expect(driftedCodexForFail.calls.filter((call) => call === "inventory")).toHaveLength(1);
+    expect(failedClient.remoteObservationCalls).toEqual([]);
+    expect(driftedCodexForFail.mutationCalls()).toEqual([]);
   });
 
   it("reports an already-disabled imported entry whose uninstall would delete catalog source", async () => {
