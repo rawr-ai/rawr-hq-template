@@ -1470,7 +1470,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     );
   }
 
-  // A read-only preview performs no provider writes; every local and remote target
+  // A read-only preview issues no mutation commands; every local and remote target
   // was observed under the initial selection, and revalidation above confirmed that
   // selection did not change during those observations. Repeating target observation
   // in dry-run mode adds no distinct freshness guarantee. Mutating sync keeps the
