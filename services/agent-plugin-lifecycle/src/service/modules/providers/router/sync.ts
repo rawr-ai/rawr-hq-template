@@ -1470,8 +1470,15 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     );
   }
 
-  const finalObservations =
-    localTargets.length === 0
+  // A read-only preview performs no provider writes; every local and remote target
+  // was observed under the initial selection, and revalidation above confirmed that
+  // selection did not change during those observations. Repeating target observation
+  // in dry-run mode adds no distinct freshness guarantee. Mutating sync keeps the
+  // final all-target preflight immediately before the first write to recheck mutable
+  // local and remote state and retain fresh sessions for mutation.
+  const finalObservations = dryRun
+    ? initialObservations
+    : localTargets.length === 0
       ? Object.freeze([])
       : yield* observeTargets(
           revalidated.content,
@@ -1481,7 +1488,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const finalAssessments = Object.freeze(
     finalObservations.map((observation) => observation.assessment)
   );
-  const finalRemotePreviews = yield* observeRemoteGroups(revalidated.content);
+  const finalRemotePreviews = dryRun
+    ? initialRemotePreviews
+    : yield* observeRemoteGroups(revalidated.content);
   const finalGroupEntries = groupPreflightEntries(finalAssessments, finalRemotePreviews);
   const selection = selectedContentObservation(revalidated.content);
   if (

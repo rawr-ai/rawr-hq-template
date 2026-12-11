@@ -97,7 +97,12 @@
 
 - Status performs one complete governed channel selection from the ready
   content-workspace resource. Sync repeats that complete selection only when
-  mutation may be required. Test selects exact local Git bytes, materializes
+  mutation may be required. In dry-run mode, sync observes every local and
+  remote target once, revalidates the governed channel selection and remote
+  release tag, and returns the preview plan without repeating target
+  observation. Mutating sync keeps the final all-target preflight after channel
+  revalidation so mutable local and remote state is rechecked immediately
+  before the first write. Test selects exact local Git bytes, materializes
   one full marketplace closure at the caller-owned stable root while the call
   owns that root exclusively, and repeats selection against that same root
   before mutation. Sequential calls may converge the same reserved child;
