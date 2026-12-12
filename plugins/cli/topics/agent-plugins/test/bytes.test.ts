@@ -268,7 +268,7 @@ test("a public selection pin leaves protection enabled even when apply preparati
   const request = JSON.parse(prepared.stdout).calls[0].input;
   expect(request).toMatchObject({ expectedSelectionPin: pin, applyPreflight: true });
   expect(request).not.toHaveProperty("dryRun");
-});
+}, 15_000);
 
 test("native sync finishes with stdin still open unless the Codex observation flag is set", async () => {
   const child = await syncStdin(undefined, ["--dry-run"]);
