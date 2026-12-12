@@ -20,9 +20,14 @@ type ObservabilityContext = {
   };
 };
 
-function observe(action: () => void): void {
+function observe(action: () => unknown): void {
   try {
-    action();
+    const result = action();
+    if (result !== undefined) {
+      void Promise.resolve(result).catch(() => {
+        // Observability is evidence, never procedure-result authority.
+      });
+    }
   } catch {
     // Observability is evidence, never procedure-result authority.
   }
@@ -57,7 +62,7 @@ function createObservabilityHandler<
         path: pathLabel,
         ...options.profile.getStartEventAttributes?.({ context, meta, path, pathLabel }),
       });
-      options.profile.onStart?.({ span, context, meta, path, pathLabel });
+      observe(() => options.profile.onStart?.({ span, context, meta, path, pathLabel }));
     });
 
     try {
@@ -76,14 +81,16 @@ function createObservabilityHandler<
             durationMs,
           }),
         });
-        options.profile.onSuccess?.({
-          span,
-          context,
-          meta,
-          path,
-          pathLabel,
-          durationMs,
-        });
+        observe(() =>
+          options.profile.onSuccess?.({
+            span,
+            context,
+            meta,
+            path,
+            pathLabel,
+            durationMs,
+          })
+        );
 
         context.deps.logger.info(options.profile.loggerEvent, {
           outcome: "success",
@@ -129,16 +136,18 @@ function createObservabilityHandler<
             error: details,
           }),
         });
-        options.profile.onError?.({
-          span,
-          context,
-          meta,
-          path,
-          pathLabel,
-          durationMs,
-          error: details,
-          policyEvents: options.policyEvents,
-        });
+        observe(() =>
+          options.profile.onError?.({
+            span,
+            context,
+            meta,
+            path,
+            pathLabel,
+            durationMs,
+            error: details,
+            policyEvents: options.policyEvents,
+          })
+        );
 
         context.deps.logger.error(options.profile.loggerEvent, {
           outcome: "error",

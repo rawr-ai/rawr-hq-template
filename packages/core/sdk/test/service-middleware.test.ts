@@ -304,4 +304,238 @@ describe("Habitat service middleware", () => {
     await expect(client.succeed()).resolves.toBe("ready");
     await expect(client.fail()).rejects.toBe(failure);
   });
+
+  function createObserverHarness(
+    hooks: Parameters<
+      typeof createObservabilityMiddlewareCallback<
+        TestContext,
+        typeof metadataDefaults,
+        { denied: string }
+      >
+    >[1]
+  ) {
+    const order: string[] = [];
+    const payload = { ok: true, id: 1 };
+    const failure = Object.assign(new Error("procedure boom"), {
+      code: "CONFLICT",
+      status: 409,
+    });
+    const policyEvents = { denied: "fixture.denied" };
+    const context: TestContext = {
+      marker: "host-context",
+      deps: {
+        analytics: { track() {} },
+        logger: {
+          info() {
+            order.push("logger.info");
+          },
+          error() {
+            order.push("logger.error");
+          },
+        },
+      },
+    };
+    const base = middlewareBase.use(
+      middlewareBase.middleware(
+        createObservabilityMiddlewareCallback(metadataDefaults, {
+          policyEvents,
+          ...hooks,
+        })
+      )
+    );
+    const client = createRouterClient(
+      {
+        succeed: base.meta(procedureMetadata({ idempotent: true })).handler(() => payload),
+        fail: base.meta(procedureMetadata({ idempotent: false })).handler(() => {
+          throw failure;
+        }),
+      },
+      { context }
+    );
+
+    return { client, context, failure, order, payload, policyEvents };
+  }
+
+  function nextTurn(): Promise<void> {
+    return new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+
+  test("preserves hook arguments, order, and outcome identities across healthy and synchronously throwing hooks", async () => {
+    const span = new RecordingSpan();
+    vi.spyOn(trace, "getActiveSpan").mockReturnValue(span);
+
+    let startArgs: unknown;
+    let successArgs: unknown;
+    let errorArgs: unknown;
+    const healthy = createObserverHarness({
+      onStart(args) {
+        healthy.order.push("onStart");
+        startArgs = args;
+      },
+      onSuccess(args) {
+        healthy.order.push("onSuccess");
+        successArgs = args;
+      },
+      onError(args) {
+        healthy.order.push("onError");
+        errorArgs = args;
+      },
+    });
+
+    await expect(healthy.client.succeed()).resolves.toBe(healthy.payload);
+    expect(healthy.order).toEqual(["onStart", "onSuccess", "logger.info"]);
+    expect(startArgs).toMatchObject({
+      span,
+      context: healthy.context,
+      path: ["succeed"],
+      pathLabel: "succeed",
+    });
+    expect(successArgs).toMatchObject({
+      span,
+      context: healthy.context,
+      path: ["succeed"],
+      pathLabel: "succeed",
+    });
+
+    healthy.order.length = 0;
+    await expect(healthy.client.fail()).rejects.toBe(healthy.failure);
+    expect(healthy.order).toEqual(["onStart", "onError", "logger.error"]);
+    expect(errorArgs).toMatchObject({
+      span,
+      context: healthy.context,
+      path: ["fail"],
+      pathLabel: "fail",
+      policyEvents: healthy.policyEvents,
+      error: {
+        code: "CONFLICT",
+        status: 409,
+        errorName: "Error",
+        errorMessage: "procedure boom",
+      },
+    });
+
+    const throwing = createObserverHarness({
+      onStart() {
+        throwing.order.push("onStart");
+        throw new Error("sync onStart failure");
+      },
+      onSuccess() {
+        throwing.order.push("onSuccess");
+        throw new Error("sync onSuccess failure");
+      },
+      onError() {
+        throwing.order.push("onError");
+        throw new Error("sync onError failure");
+      },
+    });
+
+    await expect(throwing.client.succeed()).resolves.toBe(throwing.payload);
+    expect(throwing.order).toEqual(["onStart", "onSuccess", "logger.info"]);
+
+    throwing.order.length = 0;
+    await expect(throwing.client.fail()).rejects.toBe(throwing.failure);
+    expect(throwing.order).toEqual(["onStart", "onError", "logger.error"]);
+  });
+
+  test("contains immediate and deferred asynchronous rejections from onStart, onSuccess, and onError", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    try {
+      const successDeferred = Promise.withResolvers<void>();
+      const errorDeferred = Promise.withResolvers<void>();
+      const harness = createObserverHarness({
+        onStart() {
+          harness.order.push("onStart");
+          return Promise.reject(new Error("async onStart failure")) as unknown as void;
+        },
+        async onSuccess() {
+          harness.order.push("onSuccess");
+          await successDeferred.promise;
+        },
+        async onError() {
+          harness.order.push("onError");
+          await errorDeferred.promise;
+        },
+      });
+
+      await expect(harness.client.succeed()).resolves.toBe(harness.payload);
+      expect(harness.order).toEqual(["onStart", "onSuccess", "logger.info"]);
+
+      harness.order.length = 0;
+      await expect(harness.client.fail()).rejects.toBe(harness.failure);
+      expect(harness.order).toEqual(["onStart", "onError", "logger.error"]);
+
+      successDeferred.reject(new Error("deferred onSuccess failure"));
+      errorDeferred.reject(new Error("deferred onError failure"));
+      await nextTurn();
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
+  test("never awaits pending advisory hooks before settling procedure outcomes", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+
+    try {
+      const startSuccessDeferred = Promise.withResolvers<void>();
+      const startFailureDeferred = Promise.withResolvers<void>();
+      const successDeferred = Promise.withResolvers<void>();
+      const errorDeferred = Promise.withResolvers<void>();
+      let startCalls = 0;
+      let startReleased = false;
+      let successReleased = false;
+      let errorReleased = false;
+
+      const harness = createObserverHarness({
+        async onStart() {
+          startCalls += 1;
+          if (startCalls === 1) {
+            await startSuccessDeferred.promise;
+            startReleased = true;
+          } else {
+            await startFailureDeferred.promise;
+          }
+        },
+        async onSuccess() {
+          await successDeferred.promise;
+          successReleased = true;
+        },
+        async onError() {
+          await errorDeferred.promise;
+          errorReleased = true;
+        },
+      });
+
+      await expect(harness.client.succeed()).resolves.toBe(harness.payload);
+      expect(startReleased).toBe(false);
+      expect(successReleased).toBe(false);
+
+      startSuccessDeferred.resolve();
+      successDeferred.reject(new Error("late pending success rejection"));
+
+      await expect(harness.client.fail()).rejects.toBe(harness.failure);
+      expect(errorReleased).toBe(false);
+
+      startFailureDeferred.reject(new Error("late pending start rejection"));
+      errorDeferred.reject(new Error("late pending error rejection"));
+      await nextTurn();
+
+      expect(startReleased).toBe(true);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+  });
 });
