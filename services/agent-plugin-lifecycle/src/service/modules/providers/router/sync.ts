@@ -14,7 +14,7 @@ import {
   NativeProviderPluginFilesSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
-import { Effect, Result, Stream } from "effect";
+import { Clock, Effect, Result, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { Value } from "typebox/value";
 import {
@@ -45,11 +45,14 @@ import {
   type ProviderAppliedSyncResult,
   type ProviderIssue,
   type ProviderMutationTargetResult,
+  type ProviderSyncPreflightTarget,
   type ProviderSyncPreviewTarget,
+  type ProviderSyncResult,
   type ProviderTarget,
   type VerificationFact,
 } from "../model/dto/provider-lifecycle";
 import type { SelectedContent } from "../model/dto/selected-content";
+import type { CodexSkillPreviewScope } from "../model/policy/codex-skill-discovery";
 import {
   hasCanonicalProviderHomes,
   hasConsistentSshLocationWorkspaces,
@@ -252,6 +255,41 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   };
 
   const dryRun = canonicalRequest.dryRun === true;
+  if (!dryRun && canonicalRequest.codexSkillObservation !== undefined) {
+    return yield* Effect.fail(
+      errors.BAD_REQUEST({ message: "Codex skill discovery is admitted only for dry-run sync." })
+    );
+  }
+  const applyPreflight = canonicalRequest.applyPreflight === true;
+  if (
+    applyPreflight &&
+    (!dryRun ||
+      canonicalRequest.expectedSelectionPin === undefined ||
+      canonicalRequest.codexSkillObservation !== undefined ||
+      canonicalRequest.targets.some((target) => target.location !== undefined))
+  ) {
+    return yield* Effect.fail(
+      errors.BAD_REQUEST({ message: "SSH apply preparation requires a pinned local dry run." })
+    );
+  }
+  const discoveryScope: CodexSkillPreviewScope | undefined = dryRun
+    ? {
+        requireReadOnlyInventory: !applyPreflight,
+        observation: canonicalRequest.codexSkillObservation,
+        local:
+          canonicalRequest.codexSkillObservation !== undefined &&
+          context.nativeProviders.codex.readSkillDiscoveryScope !== undefined
+            ? yield* context.nativeProviders.codex.readSkillDiscoveryScope()
+            : undefined,
+        now: yield* Clock.currentTimeMillis,
+      }
+    : undefined;
+  const finishPreflight = (
+    selection: ProviderSyncResult["selection"],
+    targets: readonly ProviderSyncPreflightTarget[],
+    content?: SelectedContent
+  ) => syncPreflightResult(dryRun, selection, targets, discoveryScope, content);
+
   const nativePolicy: NativeReconciliationPolicy = Object.freeze({ retireOmitted: true });
 
   type AvailableNativeTarget = Readonly<{
@@ -384,18 +422,25 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     priorMarketplaceRevision: Effect.Effect<string | undefined>
   ): Effect.Effect<NativeTargetObservation> =>
     Effect.gen(function* () {
-      const acquire: Effect.Effect<NativeAgentProviderSession, NativeAgentProviderFailure> =
-        target.provider === "codex"
-          ? context.nativeProviders.codex
-              .acquire({ home: target.home })
-              .pipe(Effect.map((session): NativeAgentProviderSession => session))
-          : target.provider === "claude"
-            ? context.nativeProviders.claude
-                .acquire({ home: target.home })
-                .pipe(Effect.map((session): NativeAgentProviderSession => session))
-            : context.nativeProviders.antigravity
-                .acquire({ home: target.home })
-                .pipe(Effect.map((session): NativeAgentProviderSession => session));
+      const { codex, claude, antigravity } = context.nativeProviders;
+      const requiresReadOnly = dryRun && !applyPreflight && target.provider === "codex";
+      let acquire: Effect.Effect<NativeAgentProviderSession, NativeAgentProviderFailure>;
+      if (requiresReadOnly) {
+        if (codex.acquireReadOnly === undefined) {
+          return Object.freeze({
+            kind: "Unavailable" as const,
+            assessment: unavailableNativeTarget(
+              target,
+              "OS-enforced read-only Codex inventory is unavailable for this provider."
+            ),
+          });
+        }
+        acquire = codex.acquireReadOnly({ home: target.home });
+      } else {
+        const provider =
+          target.provider === "codex" ? codex : target.provider === "claude" ? claude : antigravity;
+        acquire = provider.acquire({ home: target.home });
+      }
       const acquisition = yield* Effect.result(acquire);
       if (Result.isFailure(acquisition)) {
         return Object.freeze({
@@ -1287,19 +1332,14 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
 
   const selected = yield* selectChannel();
   if (selected.kind === "Rejected") {
-    return syncPreflightResult(
-      dryRun,
-      null,
-      rejectedTargets(canonicalRequest.targets, selected.issues)
-    );
+    return finishPreflight(null, rejectedTargets(canonicalRequest.targets, selected.issues));
   }
   const pinnedSelectionPin = selectedContentPin(selected.content);
   if (
     canonicalRequest.expectedSelectionPin !== undefined &&
     pinnedSelectionPin !== canonicalRequest.expectedSelectionPin
   ) {
-    return syncPreflightResult(
-      dryRun,
+    return finishPreflight(
       selectedContentObservation(selected.content),
       sourceChangedTargets(
         canonicalRequest.targets,
@@ -1312,8 +1352,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     canonicalRequest.targets
   );
   if (remoteGroups.length > 0 && pinnedSelectionPin === undefined) {
-    return syncPreflightResult(
-      dryRun,
+    return finishPreflight(
       selectedContentObservation(selected.content),
       rejectedTargets(canonicalRequest.targets, [
         providerIssue(
@@ -1340,9 +1379,16 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
           remoteGroups,
           (group) =>
             Effect.gen(function* () {
-              const request = remotePreviewRequest(group, selection, expectedPin);
+              const request = remotePreviewRequest(group, selection, expectedPin, dryRun);
               const facts = yield* dispatchRemote(request);
-              const observed = remotePreviewTargets(facts, request, group, selection, expectedPin);
+              const observed = remotePreviewTargets(
+                facts,
+                request,
+                group,
+                selection,
+                expectedPin,
+                dryRun
+              );
               // SSH preflight always requests a dry run. The outer request owns fact visibility.
               const previews = dryRun
                 ? observed
@@ -1437,8 +1483,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       )
     )
   ) {
-    return syncPreflightResult(
-      dryRun,
+    return finishPreflight(
       selectedContentObservation(selected.content),
       remoteGroups.length === 0
         ? blockedTargetResults(initialAssessments)
@@ -1451,10 +1496,10 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       group.previews.every((preview) => preview.classification === "Converged")
     )
   ) {
-    return syncPreflightResult(
-      dryRun,
+    return finishPreflight(
       selectedContentObservation(selected.content),
-      groupConvergedTargets(initialAssessments, initialRemotePreviews)
+      groupConvergedTargets(initialAssessments, initialRemotePreviews),
+      selected.content
     );
   }
 
@@ -1463,8 +1508,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     revalidated.kind === "Rejected" ||
     !sameSelectedContent(selected.content, revalidated.content)
   ) {
-    return syncPreflightResult(
-      dryRun,
+    return finishPreflight(
       selectedContentObservation(selected.content),
       sourceChangedTargets(canonicalRequest.targets)
     );
@@ -1504,8 +1548,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       )
     )
   ) {
-    return syncPreflightResult(
-      dryRun,
+    return finishPreflight(
       selection,
       remoteGroups.length === 0
         ? blockedTargetResults(finalAssessments)
@@ -1518,10 +1561,10 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       group.previews.every((preview) => preview.classification === "Converged")
     )
   ) {
-    return syncPreflightResult(
-      dryRun,
+    return finishPreflight(
       selection,
-      groupConvergedTargets(finalAssessments, finalRemotePreviews)
+      groupConvergedTargets(finalAssessments, finalRemotePreviews),
+      revalidated.content
     );
   }
   const remoteAttempt = yield* Effect.result(
@@ -1543,7 +1586,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         ? `Native marketplace source could not be revalidated immediately before mutation: ${remoteAttempt.failure.detail}`
         : "Native marketplace tag no longer resolves to the selected commit and tree."
     );
-    return syncPreflightResult(dryRun, selection, targets);
+    return finishPreflight(selection, targets);
   }
   const plannedTargets = finalObservations.map((observation) => ({
     observation,
@@ -1570,7 +1613,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
                 }
         ),
         ...finalRemotePreviews.flatMap((group) => group.previews),
-      ])
+      ]),
+      discoveryScope,
+      revalidated.content
     );
   }
   const targets = yield* Effect.gen(function* () {

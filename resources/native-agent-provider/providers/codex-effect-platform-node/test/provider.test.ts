@@ -64,6 +64,127 @@ describe("codex-effect-platform-node", () => {
     expect(await commandLines(fixture.home)).toEqual(["--version"]);
   });
 
+  it.skipIf(process.platform !== "darwin")(
+    "write-protects both homes for probe, full inventory, and repeated file inventory",
+    async () => {
+      const fixture = await makeInstalledPluginFixture(true);
+      const userHome = path.join(fixture.root, 'user home "preview"');
+      await mkdir(userHome);
+      await writeProviderJson(fixture.home, "codex-marketplaces.json", {
+        marketplaces: [
+          { name: "rawr-hq", root: path.join(fixture.home, "marketplace") },
+          { name: "foreign", root: path.join(fixture.home, "foreign-marketplace") },
+        ],
+      });
+      await writeProviderJson(fixture.home, "codex-plugins.json", {
+        installed: [
+          {
+            pluginId: "cognition@rawr-hq",
+            name: "cognition",
+            marketplaceName: "rawr-hq",
+            version: "1.2.3",
+            installed: true,
+            enabled: false,
+          },
+          {
+            pluginId: "cognition@openai-curated",
+            name: "cognition",
+            marketplaceName: "openai-curated",
+            version: "2.3.4",
+            installed: true,
+            enabled: true,
+          },
+          {
+            pluginId: "foreign-plugin@foreign",
+            name: "foreign-plugin",
+            marketplaceName: "foreign",
+            version: "1.0.0",
+            installed: true,
+            enabled: true,
+          },
+        ],
+      });
+      await writeFile(
+        fixture.command,
+        `#!/bin/sh
+for home in "$CODEX_HOME" "$HOME"; do
+  if /bin/mkdir "$home/write-witness" 2>/dev/null; then exit 71; fi
+done
+printf '%s\n' 'WARNING: proceeding, even though we could not create PATH aliases: Operation not permitted (os error 1)' >&2
+case "$*" in
+  "--version") printf '%s\n' 'codex-cli 0.174.0' ;;
+  "plugin marketplace list --json") /bin/cat "$CODEX_HOME/codex-marketplaces.json" ;;
+  "plugin list --json"|"plugin list --json --marketplace rawr-hq")
+    /bin/cat "$CODEX_HOME/codex-plugins.json"
+    if [ -f "$CODEX_HOME/remote-warning" ]; then
+      printf '%s\n' 'Warning: failed to list remote marketplace plugins: unavailable' >&2
+    fi ;;
+  *) exit 72 ;;
+esac
+`
+      );
+      await withEnvironment({ HOME: userHome }, async () => {
+        const provider = makeNodeCodexNativeAgentProviderResource({ command: fixture.command });
+        const input = { home: fixture.home, disposableRoot: fixture.root };
+        const session = await Effect.runPromise(provider.acquireReadOnly(input));
+        expect(await Effect.runPromise(session.probe())).toMatchObject({
+          version: "codex-cli 0.174.0",
+        });
+        const inventory = await Effect.runPromise(session.inventory({ observeMcpServers: false }));
+        expect(inventory.marketplaces.map(({ identity }) => identity)).toEqual([
+          "foreign",
+          "rawr-hq",
+        ]);
+        expect(inventory.plugins.map(({ selector, enabled }) => ({ selector, enabled }))).toEqual([
+          { selector: "cognition@openai-curated", enabled: true },
+          { selector: "cognition@rawr-hq", enabled: false },
+          { selector: "foreign-plugin@foreign", enabled: true },
+        ]);
+        const files = [{ relativePath: ".codex-plugin/plugin.json", maxBytes: 128 }];
+        const selected = await Effect.runPromise(
+          session.readPluginFiles({
+            selector: "cognition@rawr-hq",
+            files,
+          })
+        );
+        expect(selected.files[0]?.kind).toBe("Read");
+        const batch = await Effect.runPromise(
+          session.readPluginFileBatches({
+            plugins: [{ selector: "cognition@rawr-hq", files }],
+          })
+        );
+        expect(batch).toMatchObject({ plugins: [{ kind: "Observed" }] });
+        expect(
+          failure(
+            await Effect.runPromiseExit(session.removePlugin({ selector: "cognition@rawr-hq" }))
+          )
+        ).toMatchObject({
+          reason: "InvalidInput",
+          commandPhase: "not-started",
+        });
+        await writeFile(path.join(fixture.home, "remote-warning"), "");
+        expect(
+          failure(await Effect.runPromiseExit(session.inventory({ observeMcpServers: false })))
+        ).toMatchObject({
+          reason: "ProtocolFailed",
+        });
+      });
+      expect(await readdir(userHome)).toEqual([]);
+      expect(await readdir(fixture.home)).not.toContain("write-witness");
+    }
+  );
+
+  it.skipIf(process.platform === "darwin")(
+    "fails read-only acquisition on unsupported hosts",
+    async () => {
+      const fixture = await makeFixture();
+      const provider = makeNodeCodexNativeAgentProviderResource({ command: fixture.command });
+      const result = await Effect.runPromiseExit(provider.acquireReadOnly({ home: fixture.home }));
+      expect(failure(result)).toMatchObject({ operation: "acquire", commandPhase: "not-started" });
+      expect(await readdir(fixture.home)).toEqual([]);
+    }
+  );
+
   it("binds the explicit home's configured marketplace ref to its native listing", async () => {
     const fixture = await makeFixture();
     const registeredUrl = "https://github.com/example/plugins.git";

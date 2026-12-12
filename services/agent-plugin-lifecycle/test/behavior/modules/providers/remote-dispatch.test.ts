@@ -66,7 +66,7 @@ describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
     ] as ProviderSyncPreviewTarget["plannedSteps"]);
     for (const request of [
       remoteStatusRequest(group, selection, pin),
-      remotePreviewRequest(group, selection, pin),
+      remotePreviewRequest(group, selection, pin, true),
       remoteApplyRequest(group, [preview], selection, pin)!,
     ]) {
       expect(request.args).toEqual(
@@ -89,7 +89,7 @@ describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
     const selection = selectedContentObservation(selectedContent());
     const location = { ...group.location, destination: endpoint, port: 2222 };
     const ipv6Group = { location, targets: [{ ...remoteTarget, location }] };
-    const request = remotePreviewRequest(ipv6Group, selection, selection.selectionPin!);
+    const request = remotePreviewRequest(ipv6Group, selection, selection.selectionPin!, true);
     expect(request.location).toEqual(location);
     expect(request.args.slice(-5, -1)).toEqual(["-p", "2222", "--", host]);
   });
@@ -185,7 +185,7 @@ describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
 
     for (const request of [
       remoteStatusRequest(prefixedGroup, selection, pin),
-      remotePreviewRequest(prefixedGroup, selection, pin),
+      remotePreviewRequest(prefixedGroup, selection, pin, true),
       remoteApplyRequest(prefixedGroup, [preview], selection, pin)!,
     ]) {
       const remoteCommand = request.args.at(-1) ?? "";

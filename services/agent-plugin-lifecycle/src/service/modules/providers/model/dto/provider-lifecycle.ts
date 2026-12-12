@@ -23,6 +23,7 @@ import {
   EmptyReadonlyArray,
   NonEmptyReadonlyArray,
 } from "../../../../model/dto/structural";
+import { CodexSkillDiscoverySchema, CodexSkillObservationSchema } from "./codex-skill-observation";
 import {
   HostMcpServerNameSchema,
   HostMcpServerUrlSchema,
@@ -30,6 +31,9 @@ import {
 } from "./selected-content";
 
 const MAX_TARGETS = 64;
+/** SSH wire markers bind guarded preview and pinned apply preparation to distinct requests. */
+export const SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG = "require-read-only-codex-preview";
+export const SSH_SYNC_APPLY_PREFLIGHT_ENV = "HABITAT_AGENT_PLUGIN_SYNC_APPLY_PREFLIGHT";
 export const MAX_CONFIRMED_NATIVE_OPERATIONS =
   MAX_NATIVE_PROVIDER_PLUGINS +
   MAX_NATIVE_PROVIDER_MCP_SERVERS +
@@ -184,6 +188,8 @@ export const ProviderSyncRequestSchema = ReadonlyObject(
     dryRun: Type.Optional(
       Type.Literal(true, { description: "Preview the admitted sync plan without applying it." })
     ),
+    codexSkillObservation: Type.Optional(CodexSkillObservationSchema),
+    applyPreflight: Type.Optional(Type.Literal(true)),
   }),
   { additionalProperties: false }
 );
@@ -657,6 +663,8 @@ export const ProviderSyncPlannedStepSchema = Type.Union([
 
 const previewTargetProperties = {
   ...targetObservationProperties,
+  codexSkillDiscovery: Type.Optional(CodexSkillDiscoverySchema),
+  readOnlyCodexInventory: Type.Optional(Type.Literal(true)),
   operations: EmptyReadonlyArray(ConfirmedNativeOperationSchema),
 } as const;
 
@@ -693,7 +701,10 @@ export const ProviderSyncPreviewResultSchema = ReadonlyObject(
     targets: BoundedReadonlyArray(providerSyncPreviewTargetSchema, { maxItems: MAX_TARGETS }),
     operation: Type.Literal("sync"),
     dryRun: Type.Literal(true),
+    managedOperationCount: Type.Optional(Type.Integer({ minimum: 0 })),
     classification: Type.Union([
+      Type.Literal("Incomplete"),
+      Type.Literal("Overlap"),
       Type.Literal("Planned"),
       Type.Literal("Converged"),
       Type.Literal("Blocked"),

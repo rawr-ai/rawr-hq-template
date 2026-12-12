@@ -28,6 +28,7 @@ import {
   receiveAgentPluginTelemetry,
   runAgentPluginCommand,
 } from "./support/agent-plugin-telemetry-matrix.js";
+import { verifyInstalledCodexSkillPreview } from "./support/codex-skill-preview.js";
 import {
   verifyDevRepository,
   verifyDevStack,
@@ -1747,6 +1748,44 @@ describe("installed Habitat products", () => {
         })
       );
       expect(proof.processInstances).toBe(proof.receipts.length);
+    }
+  );
+
+  it.skipIf(process.env.HABITAT_NATIVE_AGENT_ACCEPTANCE !== "1" || process.platform !== "darwin")(
+    "qualifies Codex skill overlap preview from the installed pair",
+    async () => {
+      const codex = process.env.HABITAT_ACCEPTANCE_CODEX_BIN;
+      const git = process.env.HABITAT_ACCEPTANCE_GIT_BIN;
+      if (codex === undefined || git === undefined) {
+        throw new Error(
+          "Native Codex skill preview acceptance requires explicit Codex and Git binaries."
+        );
+      }
+      await withInstalledOperation(async (signal) => {
+        const root = path.join(acceptanceRoot, "codex-skill-consumer");
+        await mkdir(root);
+        await writeFile(
+          path.join(root, "package.json"),
+          JSON.stringify({
+            name: "codex-skill-preview-consumer",
+            private: true,
+            dependencies: { "@habitat-ai/cli": installVersion, "@habitat-ai/sdk": installVersion },
+          })
+        );
+        const installed = await run("bun", ["install", "--ignore-scripts"], {
+          cwd: root,
+          timeoutMs: 120_000,
+        });
+        expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
+        await assertCandidateLockfile(root);
+        await verifyInstalledCodexSkillPreview({
+          cliRoot: path.join(root, "node_modules/@habitat-ai/cli"),
+          root: path.join(acceptanceRoot, "codex-skill-preview"),
+          codex,
+          git,
+          signal,
+        });
+      });
     }
   );
 

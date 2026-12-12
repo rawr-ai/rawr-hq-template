@@ -12,6 +12,10 @@ import type {
   ProviderTarget,
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
+  SSH_SYNC_APPLY_PREFLIGHT_ENV,
+  SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+} from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
+import {
   buildRemoteCliCommand,
   buildSshCommandArgs,
 } from "../../../../src/service/modules/providers/model/policy/remote-ssh";
@@ -128,7 +132,8 @@ function makeFakeSshChildProcess(
       const destination = args[separator + 1]!;
       const remoteCommand = args[separator + 2]!;
       const remoteArgv = parsePosixShellWords(remoteCommand);
-      const subcommand = remoteArgv[3] as "status" | "sync";
+      const commandOffset = remoteArgv[0] === "env" ? 2 : 0;
+      const subcommand = remoteArgv[commandOffset + 3] as "status" | "sync";
       const record: RecordedSshSpawn = {
         command: command.command,
         args,
@@ -173,22 +178,25 @@ async function executeRemoteClientCli(
   client: Client,
   remoteArgv: readonly string[]
 ): Promise<RemoteSpawnResponse> {
-  expect(remoteArgv.slice(0, 3)).toEqual(["habitat", "agent", "plugins"]);
-  const subcommand = remoteArgv[3];
+  const applyPreflight =
+    remoteArgv[0] === "env" && remoteArgv[1] === `${SSH_SYNC_APPLY_PREFLIGHT_ENV}=1`;
+  const argv = applyPreflight ? remoteArgv.slice(2) : remoteArgv;
+  expect(argv.slice(0, 3)).toEqual(["habitat", "agent", "plugins"]);
+  const subcommand = argv[3];
   let contentWorkspace: string | undefined;
   let repositoryIdentity: string | undefined;
   let expectedSelectionPin: string | undefined;
   let dryRun = false;
   const targets: ProviderTarget[] = [];
 
-  for (let index = 4; index < remoteArgv.length; index += 1) {
-    const token = remoteArgv[index]!;
-    if (token === "--json") continue;
+  for (let index = 4; index < argv.length; index += 1) {
+    const token = argv[index]!;
+    if (token === "--json" || token === `--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`) continue;
     if (token === "--dry-run") {
       dryRun = true;
       continue;
     }
-    const value = remoteArgv[++index]!;
+    const value = argv[++index]!;
     if (token === "--channel") {
       expect(value).toBe("current-main");
     } else if (token === "--content-workspace") {
@@ -227,7 +235,11 @@ async function executeRemoteClientCli(
     };
   }
   const result = await client.providers.sync(
-    { ...requestBase, ...(dryRun ? { dryRun: true as const } : {}) },
+    {
+      ...requestBase,
+      ...(dryRun ? { dryRun: true as const } : {}),
+      ...(applyPreflight ? { applyPreflight: true as const } : {}),
+    },
     testInvocation
   );
   return {
@@ -274,7 +286,8 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
     const applied = await client.providers.sync(request, testInvocation);
 
-    expect(preview.classification).toBe(classification);
+    expect(preview.classification).toBe(classification === "Converged" ? "Incomplete" : "Blocked");
+    expect(preview.targets[0]?.classification).toBe(classification);
     expect(applied.classification).toBe(classification);
     const previewFacts = preview.targets[0]!.facts;
     expect(previewFacts).toContainEqual(
@@ -288,6 +301,55 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(applied.targets[0]?.issues).toEqual(preview.targets[0]?.issues);
     expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
     expect(remoteSession.mutationCalls()).toEqual([]);
+  });
+
+  it("requires guarded peer inventory for ordinary preview while preserving pinned apply preparation", async () => {
+    const content = selectedContent();
+    const target = { provider: "codex", home: "/Users/remote/.codex" } as const;
+    const remote = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([fakeNativeSession({ target, content, installed: ["cognition"] })])
+    );
+    const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
+      const response = await executeRemoteClientCli(remote.client, call.remoteArgv);
+      if (call.remoteArgv[0] === "env") return response;
+      const envelope = JSON.parse(response.stdout!);
+      for (const entry of envelope.result.targets) delete entry.readOnlyCodexInventory;
+      return { ...response, stdout: JSON.stringify(envelope) };
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([]), {
+      childProcess,
+    });
+    const request = {
+      ...channelRequest,
+      targets: [
+        {
+          ...target,
+          location: { kind: "ssh", destination: "remote-a", contentWorkspace: "/srv/rawr-hq" },
+        },
+      ],
+    } as const;
+
+    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+    expect(preview).toMatchObject({
+      classification: "Failed",
+      targets: [
+        {
+          classification: "Failed",
+          issues: [
+            {
+              code: "TargetUnavailable",
+              detail: "Remote host remote-a did not confirm OS-enforced read-only Codex inventory.",
+            },
+          ],
+        },
+      ],
+    });
+    expect(calls[0]?.remoteArgv).toContain(`--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`);
+
+    const applied = await client.providers.sync(request, testInvocation);
+    expect(applied.classification).toBe("Converged");
+    expect(calls[1]?.remoteArgv.slice(0, 2)).toEqual(["env", `${SSH_SYNC_APPLY_PREFLIGHT_ENV}=1`]);
   });
 
   it("waits for a live SSH preview beyond the former two-minute batch deadline", async () => {
@@ -463,6 +525,25 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(localSession.mutationCalls()).toHaveLength(localMutationsAfterApply);
     expect(hostASession.mutationCalls()).toHaveLength(hostAMutationsAfterApply);
     expect(hostBSession.mutationCalls()).toHaveLength(hostBMutationsAfterApply);
+
+    const settledPreview = await client.providers.sync(
+      {
+        ...channelRequest,
+        targets,
+        dryRun: true,
+        expectedSelectionPin: preview.selection!.selectionPin!,
+      },
+      testInvocation
+    );
+    expect(settledPreview).toMatchObject({
+      classification: "Incomplete",
+      managedOperationCount: 0,
+      targets: [
+        { classification: "Converged", codexSkillDiscovery: { reason: "ObservationMissing" } },
+        { classification: "Converged", codexSkillDiscovery: { reason: "RemoteTarget" } },
+        { classification: "Converged", codexSkillDiscovery: { reason: "RemoteTarget" } },
+      ],
+    });
 
     const observedStatus = await client.providers.status(
       {
