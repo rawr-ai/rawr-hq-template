@@ -263,18 +263,26 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const applyPreflight = canonicalRequest.applyPreflight === true;
   if (
     applyPreflight &&
-    (!dryRun ||
+    (dryRun ||
       canonicalRequest.expectedSelectionPin === undefined ||
       canonicalRequest.codexSkillObservation !== undefined ||
       canonicalRequest.targets.some((target) => target.location !== undefined))
   ) {
     return yield* Effect.fail(
-      errors.BAD_REQUEST({ message: "SSH apply preparation requires a pinned local dry run." })
+      errors.BAD_REQUEST({
+        message:
+          "SSH apply preparation requires a pinned local request without dry-run or discovery.",
+      })
     );
   }
-  const discoveryScope: CodexSkillPreviewScope | undefined = dryRun
+  // Both modes stop before any plan is applied. Only public dry-run guards native startup.
+  const planOnly = dryRun || applyPreflight;
+  // One observation names one local home. Its full inventory is evidence for discovery only.
+  const installedPluginIds = new Set<string>();
+  const discoveryScope: CodexSkillPreviewScope | undefined = planOnly
     ? {
-        requireReadOnlyInventory: !applyPreflight,
+        requireReadOnlyInventory: dryRun,
+        installedPluginIds,
         observation: canonicalRequest.codexSkillObservation,
         local:
           canonicalRequest.codexSkillObservation !== undefined &&
@@ -288,7 +296,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     selection: ProviderSyncResult["selection"],
     targets: readonly ProviderSyncPreflightTarget[],
     content?: SelectedContent
-  ) => syncPreflightResult(dryRun, selection, targets, discoveryScope, content);
+  ) => syncPreflightResult(planOnly, selection, targets, discoveryScope, content);
 
   const nativePolicy: NativeReconciliationPolicy = Object.freeze({ retireOmitted: true });
 
@@ -423,7 +431,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   ): Effect.Effect<NativeTargetObservation> =>
     Effect.gen(function* () {
       const { codex, claude, antigravity } = context.nativeProviders;
-      const requiresReadOnly = dryRun && !applyPreflight && target.provider === "codex";
+      const requiresReadOnly = dryRun && target.provider === "codex";
       let acquire: Effect.Effect<NativeAgentProviderSession, NativeAgentProviderFailure>;
       if (requiresReadOnly) {
         if (codex.acquireReadOnly === undefined) {
@@ -1389,7 +1397,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
                 expectedPin,
                 dryRun
               );
-              // SSH preflight always requests a dry run. The outer request owns fact visibility.
+              // The outer request owns preview-only fact visibility.
               const previews = dryRun
                 ? observed
                 : Object.freeze(
@@ -1470,6 +1478,17 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const initialAssessments = Object.freeze(
     initialObservations.map((observation) => observation.assessment)
   );
+  const observedHome = discoveryScope?.observation?.codexHome;
+  if (observedHome !== undefined) {
+    const assessment = initialAssessments.find(
+      ({ target }) => target.provider === "codex" && target.home === observedHome
+    );
+    if (assessment?.kind === "Available") {
+      for (const plugin of assessment.inventory.plugins) {
+        if (plugin.installed) installedPluginIds.add(plugin.selector);
+      }
+    }
+  }
   const initialRemotePreviews = yield* observeRemoteGroups(selected.content);
   const initialGroupEntries = groupPreflightEntries(initialAssessments, initialRemotePreviews);
   if (
@@ -1514,13 +1533,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     );
   }
 
-  // A read-only preview issues no mutation commands; every local and remote target
+  // Neither preview nor apply preparation issues mutation commands. Each target
   // was observed under the initial selection, and revalidation above confirmed that
   // selection did not change during those observations. Repeating target observation
-  // in dry-run mode adds no distinct freshness guarantee. Mutating sync keeps the
+  // in either mode adds no distinct freshness guarantee. Mutating sync keeps the
   // final all-target preflight immediately before the first write to recheck mutable
   // local and remote state and retain fresh sessions for mutation.
-  const finalObservations = dryRun
+  const finalObservations = planOnly
     ? initialObservations
     : localTargets.length === 0
       ? Object.freeze([])
@@ -1532,7 +1551,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const finalAssessments = Object.freeze(
     finalObservations.map((observation) => observation.assessment)
   );
-  const finalRemotePreviews = dryRun
+  const finalRemotePreviews = planOnly
     ? initialRemotePreviews
     : yield* observeRemoteGroups(revalidated.content);
   const finalGroupEntries = groupPreflightEntries(finalAssessments, finalRemotePreviews);
@@ -1595,7 +1614,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         ? planNativeTargetMutation(revalidated.content, observation.assessment, nativePolicy)
         : Object.freeze([]),
   }));
-  if (dryRun) {
+  if (planOnly) {
     return syncPreviewResult(
       selection,
       Object.freeze([

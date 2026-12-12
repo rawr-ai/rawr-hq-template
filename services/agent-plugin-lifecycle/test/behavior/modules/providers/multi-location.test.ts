@@ -12,7 +12,7 @@ import type {
   ProviderTarget,
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
-  SSH_SYNC_APPLY_PREFLIGHT_ENV,
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
@@ -39,7 +39,7 @@ interface RecordedSshSpawn {
   readonly remoteCommand: string;
   readonly remoteArgv: readonly string[];
   readonly subcommand: "status" | "sync";
-  readonly dryRun: boolean;
+  readonly planOnly: boolean;
 }
 
 type RemoteSpawnResponse = Readonly<{
@@ -132,8 +132,7 @@ function makeFakeSshChildProcess(
       const destination = args[separator + 1]!;
       const remoteCommand = args[separator + 2]!;
       const remoteArgv = parsePosixShellWords(remoteCommand);
-      const commandOffset = remoteArgv[0] === "env" ? 2 : 0;
-      const subcommand = remoteArgv[commandOffset + 3] as "status" | "sync";
+      const subcommand = remoteArgv[3] as "status" | "sync";
       const record: RecordedSshSpawn = {
         command: command.command,
         args,
@@ -142,7 +141,9 @@ function makeFakeSshChildProcess(
         remoteCommand,
         remoteArgv,
         subcommand,
-        dryRun: remoteArgv.includes("--dry-run"),
+        planOnly:
+          remoteArgv.includes("--dry-run") ||
+          remoteArgv.includes(`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`),
       };
       calls.push(record);
       return Effect.promise(() => handler(record)).pipe(
@@ -178,9 +179,8 @@ async function executeRemoteClientCli(
   client: Client,
   remoteArgv: readonly string[]
 ): Promise<RemoteSpawnResponse> {
-  const applyPreflight =
-    remoteArgv[0] === "env" && remoteArgv[1] === `${SSH_SYNC_APPLY_PREFLIGHT_ENV}=1`;
-  const argv = applyPreflight ? remoteArgv.slice(2) : remoteArgv;
+  const applyPreflight = remoteArgv.includes(`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`);
+  const argv = remoteArgv;
   expect(argv.slice(0, 3)).toEqual(["habitat", "agent", "plugins"]);
   const subcommand = argv[3];
   let contentWorkspace: string | undefined;
@@ -192,6 +192,7 @@ async function executeRemoteClientCli(
   for (let index = 4; index < argv.length; index += 1) {
     const token = argv[index]!;
     if (token === "--json" || token === `--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`) continue;
+    if (token === `--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`) continue;
     if (token === "--dry-run") {
       dryRun = true;
       continue;
@@ -299,8 +300,43 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(sharedFacts.length).toBeGreaterThan(0);
     expect(applied.targets[0]?.facts).toEqual(sharedFacts);
     expect(applied.targets[0]?.issues).toEqual(preview.targets[0]?.issues);
-    expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+    expect(calls.map((call) => call.planOnly)).toEqual([true, true]);
     expect(remoteSession.mutationCalls()).toEqual([]);
+  });
+
+  it("rejects an apply preflight combined with dry-run before native observation", async () => {
+    const content = selectedContent();
+    const target = channelRequest.targets[0];
+    const session = fakeNativeSession({ target, content, installed: ["cognition"] });
+    const providers = new FakeNativeProviders([session]);
+    const { client } = createProviderLifecycleClient(content, providers);
+    const expectedSelectionPin = selectedContentPin(content)!;
+    await expect(
+      client.providers.sync(
+        { ...channelRequest, dryRun: true, applyPreflight: true, expectedSelectionPin },
+        testInvocation
+      )
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      client.providers.sync({ ...channelRequest, applyPreflight: true }, testInvocation)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      client.providers.sync(
+        {
+          ...channelRequest,
+          expectedSelectionPin,
+          applyPreflight: true,
+          targets: [
+            {
+              ...target,
+              location: { kind: "ssh", destination: "remote-a", contentWorkspace: "/srv/rawr-hq" },
+            },
+          ],
+        },
+        testInvocation
+      )
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(providers.acquisitionCalls).toEqual([]);
   });
 
   it("requires guarded peer inventory for ordinary preview while preserving pinned apply preparation", async () => {
@@ -310,11 +346,19 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       content,
       new FakeNativeProviders([fakeNativeSession({ target, content, installed: ["cognition"] })])
     );
+    let omitPreparationMarker = false;
     const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
       const response = await executeRemoteClientCli(remote.client, call.remoteArgv);
-      if (call.remoteArgv[0] === "env") return response;
       const envelope = JSON.parse(response.stdout!);
-      for (const entry of envelope.result.targets) delete entry.readOnlyCodexInventory;
+      if (call.remoteArgv.includes(`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`)) {
+        expect(envelope.result).toHaveProperty("applyPreflight", true);
+        expect(envelope.result).not.toHaveProperty("dryRun");
+        if (!omitPreparationMarker) return response;
+        delete envelope.result.applyPreflight;
+        envelope.result.dryRun = true;
+      } else {
+        for (const entry of envelope.result.targets) delete entry.readOnlyCodexInventory;
+      }
       return { ...response, stdout: JSON.stringify(envelope) };
     });
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([]), {
@@ -349,7 +393,17 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
 
     const applied = await client.providers.sync(request, testInvocation);
     expect(applied.classification).toBe("Converged");
-    expect(calls[1]?.remoteArgv.slice(0, 2)).toEqual(["env", `${SSH_SYNC_APPLY_PREFLIGHT_ENV}=1`]);
+    expect(calls[1]?.remoteArgv).toContain(`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`);
+    expect(calls[1]?.remoteArgv).not.toContain("--dry-run");
+
+    omitPreparationMarker = true;
+    const incompatible = await client.providers.sync(request, testInvocation);
+    expect(incompatible).toMatchObject({
+      classification: "Failed",
+      targets: [{ operations: [], issues: [{ code: "TargetUnavailable" }] }],
+    });
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.remoteArgv).toEqual(calls[1]?.remoteArgv);
   });
 
   it("waits for a live SSH preview beyond the former two-minute batch deadline", async () => {
@@ -382,7 +436,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       );
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect((await preview).classification).toBe("Planned");
-      expect(calls.map((call) => call.dryRun)).toEqual([true]);
+      expect(calls.map((call) => call.planOnly)).toEqual([true]);
       expect(remoteSession.mutationCalls()).toEqual([]);
     } finally {
       vi.useRealTimers();
@@ -470,7 +524,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(localSession.mutationCalls()).toEqual([]);
     expect(hostASession.mutationCalls()).toEqual([]);
     expect(hostBSession.mutationCalls()).toEqual([]);
-    expect(calls.every((call) => call.dryRun)).toBe(true);
+    expect(calls.every((call) => call.planOnly)).toBe(true);
     expect(calls.find((call) => call.destination === "beta-host")?.args).toContain("-p");
     expect(calls.find((call) => call.destination === "beta-host")?.args).toContain("2222");
     for (const call of calls) {
@@ -762,7 +816,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     );
     expect(localSession.mutationCalls()).toEqual([]);
     expect(healthySession.mutationCalls()).toEqual([]);
-    expect(calls.every((call) => call.dryRun)).toBe(true);
+    expect(calls.every((call) => call.planOnly)).toBe(true);
   });
 
   it("re-observes initially converged remote locations in final preflight before the first write", async () => {
@@ -793,7 +847,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
 
     let remotePreflightCount = 0;
     const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
-      expect(call.dryRun).toBe(true);
+      expect(call.planOnly).toBe(true);
       remotePreflightCount += 1;
       return executeRemoteClientCli(
         remotePreflightCount === 1 ? convergedClient : collidingClient,
@@ -826,7 +880,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     );
 
     expect(remotePreflightCount).toBe(2);
-    expect(calls.every((call) => call.dryRun)).toBe(true);
+    expect(calls.every((call) => call.planOnly)).toBe(true);
     expect(result.classification).toBe("Blocked");
     expect(result.targets[1]?.issues).toEqual(
       expect.arrayContaining([expect.objectContaining({ code: "MarketplaceCollision" })])
@@ -905,7 +959,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(partial.targets[1]?.operations).toEqual([
       { kind: "marketplace-added", identity: "rawr-hq" },
     ]);
-    expect(calls.filter((call) => call.destination === "host-b" && !call.dryRun)).toHaveLength(0);
+    expect(calls.filter((call) => call.destination === "host-b" && !call.planOnly)).toHaveLength(0);
     expect(hostBSession.mutationCalls()).toEqual([]);
 
     hostASession.installFailure = null;
@@ -959,7 +1013,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
         call.destination === "host-a" ? hostAClient : hostBClient,
         call.remoteArgv
       );
-      if (call.destination !== "host-a" || call.dryRun || !loseHostAApplyResult) {
+      if (call.destination !== "host-a" || call.planOnly || !loseHostAApplyResult) {
         return response;
       }
       if (failure === "lost SSH reply") {
@@ -1105,7 +1159,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(result.targets.map((entry) => entry.classification)).toEqual(["NotAttempted", "Failed"]);
     expect(result.targets[1]?.target.home).toBe(remoteTarget.home);
     expect(result.targets[1]?.issues[0]?.code).toBe("TargetUnavailable");
-    expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+    expect(calls.map((call) => call.planOnly)).toEqual([true, true]);
     expect(localSession.mutationCalls()).toEqual([]);
     expect(remoteSession.mutationCalls()).toEqual([]);
   });
@@ -1218,7 +1272,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
         observePluginConfigForMarketplace: "rawr-hq",
       }),
     ]);
-    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+    expect(calls.map((call) => call.planOnly)).toEqual([true]);
     expect(remoteProviders.acquisitionCalls).toHaveLength(1);
     expect(remoteSession.calls.filter((call) => call === "probe")).toHaveLength(1);
     expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
@@ -1248,7 +1302,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       testInvocation
     );
     expect(applied.classification).toBe("Changed");
-    expect(calls.slice(callsBeforeApply).map((call) => call.dryRun)).toEqual([true, true, false]);
+    expect(calls.slice(callsBeforeApply).map((call) => call.planOnly)).toEqual([true, true, false]);
     expect(
       localSession.calls.filter((call) => call === "probe").length - localProbesBeforeApply
     ).toBe(2);
@@ -1317,7 +1371,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       )
     ).toBe(true);
     expect(localSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
-    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+    expect(calls.map((call) => call.planOnly)).toEqual([true]);
     expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
     expect(local.remoteObservationCalls).toEqual([]);
     expect(localSession.mutationCalls()).toEqual([]);
@@ -1358,7 +1412,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       testInvocation
     );
     expect(preview.classification).toBe("Planned");
-    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+    expect(calls.map((call) => call.planOnly)).toEqual([true]);
 
     // A conflicting foreign skill appears on the remote host between preview and apply.
     remoteSession.setForeignPlugin("cognition", "independent", true, {
@@ -1381,7 +1435,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(applied.targets[1]?.issues).toContainEqual(
       expect.objectContaining({ code: "RuntimeCapabilityConflict" })
     );
-    expect(calls.map((call) => call.dryRun)).toEqual([true, true]);
+    expect(calls.map((call) => call.planOnly)).toEqual([true, true]);
     expect(localSession.mutationCalls()).toEqual([]);
     expect(remoteSession.mutationCalls()).toEqual([]);
   });
@@ -1440,7 +1494,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       )
     ).toBe(true);
     expect(localSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
-    expect(calls.map((call) => call.dryRun)).toEqual([true]);
+    expect(calls.map((call) => call.planOnly)).toEqual([true]);
     expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(
       mode === "remote-failed" ? 0 : 1
     );

@@ -33,7 +33,7 @@ import {
 const MAX_TARGETS = 64;
 /** SSH wire markers bind guarded preview and pinned apply preparation to distinct requests. */
 export const SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG = "require-read-only-codex-preview";
-export const SSH_SYNC_APPLY_PREFLIGHT_ENV = "HABITAT_AGENT_PLUGIN_SYNC_APPLY_PREFLIGHT";
+export const SSH_SYNC_APPLY_PREFLIGHT_FLAG = "ssh-apply-preflight";
 export const MAX_CONFIRMED_NATIVE_OPERATIONS =
   MAX_NATIVE_PROVIDER_PLUGINS +
   MAX_NATIVE_PROVIDER_MCP_SERVERS +
@@ -695,24 +695,35 @@ const providerSyncPreviewTargetSchema = Type.Union([
   ),
 ]);
 
-export const ProviderSyncPreviewResultSchema = ReadonlyObject(
-  Type.Object({
-    ...resultProperties,
-    targets: BoundedReadonlyArray(providerSyncPreviewTargetSchema, { maxItems: MAX_TARGETS }),
-    operation: Type.Literal("sync"),
-    dryRun: Type.Literal(true),
-    managedOperationCount: Type.Optional(Type.Integer({ minimum: 0 })),
-    classification: Type.Union([
-      Type.Literal("Incomplete"),
-      Type.Literal("Overlap"),
-      Type.Literal("Planned"),
-      Type.Literal("Converged"),
-      Type.Literal("Blocked"),
-      Type.Literal("Failed"),
-    ]),
+const syncPlanProperties = {
+  ...resultProperties,
+  targets: BoundedReadonlyArray(providerSyncPreviewTargetSchema, { maxItems: MAX_TARGETS }),
+  operation: Type.Literal("sync"),
+  managedOperationCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  classification: Type.Union([
+    Type.Literal("Incomplete"),
+    Type.Literal("Overlap"),
+    Type.Literal("Planned"),
+    Type.Literal("Converged"),
+    Type.Literal("Blocked"),
+    Type.Literal("Failed"),
+  ]),
+};
+
+export const ProviderSyncPreviewResultSchema = Type.Union([
+  ReadonlyObject(Type.Object({ ...syncPlanProperties, dryRun: Type.Literal(true) }), {
+    additionalProperties: false,
   }),
-  { additionalProperties: false }
-);
+  ReadonlyObject(
+    Type.Object({
+      ...syncPlanProperties,
+      applyPreflight: Type.Literal(true, {
+        description: "Non-applying SSH preparation. Native inventory can write.",
+      }),
+    }),
+    { additionalProperties: false }
+  ),
+]);
 
 export const ProviderSyncResultSchema = Type.Union([
   ProviderAppliedSyncResultSchema,

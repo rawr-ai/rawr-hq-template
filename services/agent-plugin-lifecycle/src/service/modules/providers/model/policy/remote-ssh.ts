@@ -19,7 +19,7 @@ import {
   ProviderAppliedSyncResultSchema,
   ProviderStatusResultSchema,
   ProviderSyncPreviewResultSchema,
-  SSH_SYNC_APPLY_PREFLIGHT_ENV,
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "../dto/provider-lifecycle";
 import {
@@ -129,9 +129,6 @@ export function buildRemoteCliCommand(input: {
   readonly executableSearchPath?: readonly string[];
 }): string {
   const argv: string[] = [
-    ...(input.codexPreview === "apply-preflight"
-      ? ["env", `${SSH_SYNC_APPLY_PREFLIGHT_ENV}=1`]
-      : []),
     "habitat",
     "agent",
     "plugins",
@@ -146,6 +143,7 @@ export function buildRemoteCliCommand(input: {
     input.expectedSelectionPin,
     "--json",
     ...(input.dryRun === true ? ["--dry-run"] : []),
+    ...(input.codexPreview === "apply-preflight" ? [`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`] : []),
     ...(input.codexPreview === "read-only" ? [`--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`] : []),
     ...input.targets.flatMap((target) => ["--target", `${target.provider}=${target.home}`]),
   ];
@@ -284,7 +282,7 @@ export function remoteStatusTargets(
     : unavailableRemoteStatusTargets(group.targets, validated.detail);
 }
 
-/** Builds the read-only remote `sync --dry-run` preflight request for one SSH location. */
+/** Requests a guarded preview or explicit non-applying preparation for one SSH location. */
 export function remotePreviewRequest(
   group: RemoteSshTargetGroup,
   selection: SelectedContentObservation,
@@ -304,7 +302,7 @@ export function remotePreviewRequest(
       repositoryIdentity: selection.repositoryIdentity,
       expectedSelectionPin,
       targets: group.targets,
-      dryRun: true,
+      dryRun: codexPreview !== "apply-preflight",
       codexPreview,
       executableSearchPath: group.location.executableSearchPath,
     })
@@ -333,6 +331,14 @@ export function remotePreviewTargets(
     expectedSelectionPin
   );
   if (!validated.ok) return unavailableRemotePreviewTargets(group.targets, validated.detail);
+  const preparing =
+    !requiresReadOnlyInventory && group.targets.some((target) => target.provider === "codex");
+  if ("applyPreflight" in outcome.result !== preparing) {
+    return unavailableRemotePreviewTargets(
+      group.targets,
+      `Remote host ${group.location.destination} did not confirm the requested sync mode.`
+    );
+  }
   if (
     requiresReadOnlyInventory &&
     validated.targets.some(
@@ -644,7 +650,7 @@ function hasConsistentRemoteClassification(
   if (result.operation === "status") {
     return statusClassification(result.targets) === result.classification;
   }
-  if ("dryRun" in result) {
+  if ("dryRun" in result || "applyPreflight" in result) {
     return (
       previewClassification(result.targets) === result.classification &&
       (result.managedOperationCount === undefined ||

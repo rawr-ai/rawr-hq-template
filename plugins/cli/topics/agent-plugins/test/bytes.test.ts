@@ -5,7 +5,7 @@ import {
   MAX_CODEX_SKILL_OBSERVATION_BYTES,
   MAX_CURRENT_MAIN_RECORD_BYTES,
   MAX_RELEASE_INPUT_ENVELOPE_BYTES,
-  SSH_SYNC_APPLY_PREFLIGHT_ENV,
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { checkCommand } from "../src/commands/check.js";
@@ -240,18 +240,34 @@ test("a public selection pin leaves protection enabled even when apply preparati
   const pin = `sp1_${"a".repeat(64)}`;
   const argv = [...syncArgv, "--dry-run", "--selection-pin", pin];
   const guard = `--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`;
-  const env = { ...process.env, [SSH_SYNC_APPLY_PREFLIGHT_ENV]: "1" };
-  for (const [flags, environment, applyPreflight] of [
-    [argv, { ...env, [SSH_SYNC_APPLY_PREFLIGHT_ENV]: undefined }, undefined],
-    [argv, env, true],
-    [[...argv, guard], env, undefined],
+  const legacy = "HABITAT_AGENT_PLUGIN_SYNC_APPLY_PREFLIGHT";
+  const env = { ...process.env, [legacy]: "1" };
+  for (const [flags, environment] of [
+    [argv, { ...env, [legacy]: undefined }],
+    [argv, env],
+    [[...argv, guard], env],
   ] as const) {
     const child = await nativeStdin(undefined, "./support/sync-stdin.ts", flags, environment);
     expect(child.code, child.stderr).toBe(0);
     const input = JSON.parse(child.stdout).calls[0].input;
     expect(input).toMatchObject({ dryRun: true, expectedSelectionPin: pin });
-    expect(input.applyPreflight).toBe(applyPreflight);
+    expect(input.applyPreflight).toBeUndefined();
   }
+  const prepare = `--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`;
+  const pinned = [...syncArgv, "--selection-pin", pin, prepare];
+  for (const flags of [
+    [...syncArgv, prepare],
+    [...pinned, "--dry-run"],
+    [...pinned, observationFlag],
+  ]) {
+    const refused = await nativeStdin(undefined, "./support/sync-stdin.ts", flags, env);
+    expect(refused.code).toBe(2);
+  }
+  const prepared = await nativeStdin(undefined, "./support/sync-stdin.ts", pinned, env);
+  expect(prepared.code, prepared.stderr).toBe(0);
+  const request = JSON.parse(prepared.stdout).calls[0].input;
+  expect(request).toMatchObject({ expectedSelectionPin: pin, applyPreflight: true });
+  expect(request).not.toHaveProperty("dryRun");
 });
 
 test("native sync finishes with stdin still open unless the Codex observation flag is set", async () => {

@@ -96,6 +96,15 @@ export const CodexSkillDiscoverySchema = ReadonlyObject(
     ),
     evidence: Type.Optional(evidenceSchema),
     overlaps: BoundedReadonlyArray(overlapSchema, { maxItems: MAX_DISCOVERED_SKILLS }),
+    pluginEntries: Type.Optional(
+      BoundedReadonlyArray(outputSkill, { maxItems: MAX_DISCOVERED_SKILLS })
+    ),
+    contradictoryPaths: Type.Optional(
+      BoundedReadonlyArray(nativeSkillProperties.path, { maxItems: MAX_DISCOVERED_SKILLS })
+    ),
+    errorPaths: Type.Optional(
+      BoundedReadonlyArray(nativeSkillProperties.path, { maxItems: MAX_DISCOVERED_SKILLS })
+    ),
     unattributedEntries: Type.Optional(
       BoundedReadonlyArray(outputSkill, { maxItems: MAX_DISCOVERED_SKILLS })
     ),

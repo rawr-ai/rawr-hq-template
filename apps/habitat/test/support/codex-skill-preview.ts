@@ -71,7 +71,7 @@ export async function verifyInstalledCodexSkillPreview(input: {
     const result = await runAgentPluginCommand({
       cliRoot: input.cliRoot,
       cwd,
-      env,
+      env: { ...env, HABITAT_AGENT_PLUGIN_SYNC_APPLY_PREFLIGHT: "1" },
       args: ["agent", "plugins", ...args],
       stdin,
       signal: input.signal,
@@ -354,6 +354,7 @@ async function verifyCodexSkillPreview(input: {
     const managedBytes = await readFile(managedPath);
     const retired = await preview("NoOverlap", "Converged", await capture([managed]));
     expect(retired).toHaveProperty("targets.0.codexSkillDiscovery.overlaps", []);
+    expect(retired).toHaveProperty("targets.0.codexSkillDiscovery.pluginEntries", [managed]);
     expect(await readFile(managedPath)).toEqual(managedBytes);
   } finally {
     await rename(parked, looseDirectory);

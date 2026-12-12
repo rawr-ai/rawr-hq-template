@@ -1,5 +1,5 @@
 import {
-  SSH_SYNC_APPLY_PREFLIGHT_ENV,
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
@@ -13,6 +13,11 @@ import type { services } from "../services.js";
 const syncFlags = {
   ...channelFlags,
   "dry-run": Flags.boolean({ description: "Preview sync without applying changes" }),
+  [SSH_SYNC_APPLY_PREFLIGHT_FLAG]: Flags.boolean({
+    hidden: true,
+    dependsOn: ["selection-pin"],
+    exclusive: ["dry-run", SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG, "codex-skills-observation-stdin"],
+  }),
   [SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG]: Flags.boolean({
     hidden: true,
     dependsOn: ["dry-run", "selection-pin"],
@@ -34,10 +39,7 @@ export const syncCommand = createOclifCommand({
     clients,
   }: OclifCommandContext<{}, typeof syncFlags, typeof services>) {
     const targets = channelTargets(flags);
-    const applyPreflight =
-      flags["dry-run"] === true &&
-      flags[SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG] !== true &&
-      process.env[SSH_SYNC_APPLY_PREFLIGHT_ENV] === "1";
+    const applyPreflight = flags[SSH_SYNC_APPLY_PREFLIGHT_FLAG] === true;
     const codexSkillObservation = flags["codex-skills-observation-stdin"]
       ? yield* Effect.tryPromise({
           try: () => readCodexSkillObservation(process.stdin, process.stdin.isTTY),

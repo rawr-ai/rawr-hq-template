@@ -8,6 +8,7 @@ const MAX_OBSERVATION_AGE_MS = 5 * 60 * 1_000;
 
 export interface CodexSkillPreviewScope {
   readonly requireReadOnlyInventory: boolean;
+  readonly installedPluginIds: ReadonlySet<string>;
   readonly local: CodexSkillDiscoveryScope | undefined;
   readonly now: number;
   readonly observation: CodexSkillObservation | undefined;
@@ -24,13 +25,20 @@ function projectSkill({ name, path, scope, pluginId, enabled }: NativeSkill): Na
   return { name, path, scope, ...(pluginId === undefined ? {} : { pluginId }), enabled };
 }
 
-/** Joins exact native names to installed selected plugin IDs within one admitted discovery scope. */
+/** Project only the absolute path from a native skill error. Messages may contain private data. */
+function nativeErrorPath(error: unknown): string[] {
+  if (typeof error !== "object" || error === null || !("path" in error)) return [];
+  const { path } = error;
+  return typeof path === "string" && isCanonicalProviderHome(path) ? [path] : [];
+}
+
+/** Joins exact native names to all installed plugin IDs within one admitted discovery scope. */
 export function codexSkillDiscovery(
   preview: ProviderSyncPreviewTarget,
   scope: CodexSkillPreviewScope,
   content: SelectedContent | undefined
 ): CodexSkillDiscovery {
-  const { target, classification, facts } = preview;
+  const { target, classification } = preview;
   const { local, observation } = scope;
   if (target.location !== undefined) return unavailable("RemoteTarget");
   if (observation === undefined || observation.codexHome !== target.home)
@@ -66,9 +74,7 @@ export function codexSkillDiscovery(
   if (content === undefined || (classification !== "Converged" && classification !== "Planned"))
     return insufficient("ManagedInstallationUnverified");
 
-  const installed = new Set(
-    facts.filter((fact) => fact.kind === "plugin-installed").map((fact) => fact.subject)
-  );
+  const installed = scope.installedPluginIds;
   const expected = new Map<string, readonly string[]>();
   const expectedNames = new Set<string>();
   for (const member of content.members) {
@@ -104,7 +110,10 @@ export function codexSkillDiscovery(
       continue;
     }
     if (skill.pluginId !== null) {
-      if (!installed.has(skill.pluginId)) continue;
+      if (!installed.has(skill.pluginId)) {
+        unknownEntries.push(skill);
+        continue;
+      }
       const names = installedSkills.get(skill.pluginId) ?? new Set<string>();
       names.add(skill.name);
       installedSkills.set(skill.pluginId, names);
@@ -115,11 +124,12 @@ export function codexSkillDiscovery(
     byName.set(skill.name, entries);
   }
 
+  const pluginEntries: NativeSkill[] = [];
   const overlaps: Overlap[] = [];
   for (const [qualifiedName, { managed, loose }] of byName) {
-    if (managed.length === 0 || loose.length === 0) continue;
     // A path with contradictory native ownership cannot supply either side of a pair.
     const distinctManaged = managed.filter((skill) => !duplicatePaths.has(skill.path));
+    pluginEntries.push(...distinctManaged);
     const distinctLoose = loose.filter((skill) => !duplicatePaths.has(skill.path));
     if (distinctManaged.length > 0 && distinctLoose.length > 0)
       overlaps.push({
@@ -136,14 +146,19 @@ export function codexSkillDiscovery(
   const unattributedEntries = unknownEntries.filter(
     (skill) =>
       byName.get(skill.name)?.managed.length ||
+      (skill.pluginId != null && byName.get(skill.name)?.loose.length) ||
       (skill.pluginId != null && installed.has(skill.pluginId)) ||
       expectedNames.has(skill.name) ||
       duplicatePaths.has(skill.path)
   );
 
+  const errorPaths = [...new Set(discovered.errors.flatMap(nativeErrorPath))];
   const findings = {
     evidence,
     overlaps,
+    pluginEntries,
+    ...(duplicatePaths.size === 0 ? {} : { contradictoryPaths: [...duplicatePaths] }),
+    ...(errorPaths.length === 0 ? {} : { errorPaths }),
     ...(unattributedEntries.length === 0 ? {} : { unattributedEntries }),
     ...(unobservedInstallations.length === 0 ? {} : { unobservedInstallations }),
   };

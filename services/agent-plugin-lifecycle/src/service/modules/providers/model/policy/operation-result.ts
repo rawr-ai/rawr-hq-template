@@ -192,11 +192,10 @@ export function syncPreviewResult(
   content?: SelectedContent
 ): ProviderSyncPreviewResult {
   const diagnosed = targets.map((target) =>
-    scope !== undefined && target.target.provider === "codex"
+    scope?.requireReadOnlyInventory === true && target.target.provider === "codex"
       ? Object.freeze({
           ...target,
-          ...(scope.requireReadOnlyInventory &&
-          (target.classification === "Converged" || target.classification === "Planned")
+          ...(target.classification === "Converged" || target.classification === "Planned"
             ? { readOnlyCodexInventory: true as const }
             : {}),
           codexSkillDiscovery: codexSkillDiscovery(target, scope, content),
@@ -205,7 +204,9 @@ export function syncPreviewResult(
   );
   return Object.freeze({
     operation: "sync",
-    dryRun: true,
+    ...(scope?.requireReadOnlyInventory === false
+      ? { applyPreflight: true as const }
+      : { dryRun: true as const }),
     classification: previewClassification(diagnosed),
     managedOperationCount: managedPreviewOperationCount(diagnosed),
     selection,

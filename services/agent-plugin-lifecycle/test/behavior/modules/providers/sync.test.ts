@@ -516,10 +516,13 @@ describe("provider sync", () => {
     } as const;
 
     async function preview(
-      skills: readonly (
-        | typeof managed
-        | (Omit<typeof loose, "name"> & { name: string; pluginId?: null })
-      )[],
+      skills: readonly {
+        name: string;
+        path: string;
+        scope: "user" | "repo";
+        enabled: boolean;
+        pluginId?: string | null;
+      }[],
       attribution: Omit<typeof evidence, "observedAtMs"> & { observedAtMs: number } = evidence,
       errors: readonly unknown[] = []
     ) {
@@ -533,6 +536,63 @@ describe("provider sync", () => {
       );
     }
 
+    const foreign = {
+      ...managed,
+      name: "vendor:skill",
+      pluginId: "vendor@other",
+      path: `${target.home}/plugins/cache/other/vendor/skills/skill/SKILL.md`,
+    };
+    session.setForeignPlugin("vendor", "other", true, { enabled: true });
+    const independent = { ...loose, name: foreign.name, pluginId: null };
+    expect(await preview([managed, foreign, independent])).toMatchObject({
+      classification: "Overlap",
+      managedOperationCount: 0,
+      targets: [
+        {
+          plannedSteps: [],
+          codexSkillDiscovery: {
+            status: "Overlap",
+            overlaps: [{ qualifiedName: foreign.name, managed: [foreign], loose: [independent] }],
+          },
+        },
+      ],
+    });
+    expect(await preview([managed])).toMatchObject({
+      targets: [{ codexSkillDiscovery: { status: "NoOverlap", pluginEntries: [managed] } }],
+    });
+    const unverified = { ...foreign, pluginId: "vendor@absent" };
+    expect(await preview([managed, unverified, independent])).toMatchObject({
+      classification: "Incomplete",
+      targets: [
+        {
+          codexSkillDiscovery: {
+            status: "Insufficient",
+            unattributedEntries: [unverified],
+            overlaps: [],
+          },
+        },
+      ],
+    });
+    const affected = "/fixture/broken/SKILL.md";
+    const contradictory = await preview(
+      [managed, { ...loose, path: managed.path, pluginId: null }],
+      evidence,
+      [{ path: affected, message: "private error" }, { path: "private payload" }]
+    );
+    expect(contradictory).toMatchObject({
+      classification: "Incomplete",
+      targets: [
+        {
+          codexSkillDiscovery: {
+            status: "Insufficient",
+            contradictoryPaths: [managed.path],
+            errorPaths: [affected],
+            overlaps: [],
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(contradictory)).not.toMatch(/private (error|payload)/);
     expect(
       await preview([managed, { ...loose, name: "other:cognition", pluginId: null }])
     ).toMatchObject({

@@ -136,6 +136,16 @@ reports the target unavailable if it cannot acquire that guard or complete
 the guarded inventory. An SSH destination must support the guarded preview
 request and the write guard on that host.
 
+For SSH sync, use matching Habitat versions on both hosts. Public dry runs
+always require guarded Codex inventory, including when you supply a selection
+pin. A remote apply uses a separate, pinned preparation request for Codex.
+The peer accepts that request only for local targets, without dry-run or
+discovery flags. Preparation does not apply the plan. Native startup during
+preparation can write to the selected home. If an older peer rejects the
+request or fails to confirm the requested mode, sync stops before applying
+the plan. Upgrade the peer before retrying. Habitat does not retry with a
+different mode.
+
 To check one local Codex home, collect the native result separately from
 preview. Use a Codex app-server client on the same host, with the exact
 `HOME` and `CODEX_HOME` you intend to inspect. With a stdio client, use
@@ -184,7 +194,15 @@ with its local target syntax.
 
 - `Overlap` reports the exact qualified name returned by Codex and the paths,
   scopes, and native plugin IDs of the installed Marketplace entry and the
-  loose entry. The result leaves loose ownership and selection unresolved.
+  loose entry. The plugin side (`managed`) includes installed native plugin
+  IDs outside the selected channel. Reporting them grants no authority to
+  change those installations. Loose ownership and selection remain unresolved.
+- `pluginEntries` lists the observed skill identities for installed plugins.
+  After independently verifying and retiring a duplicate, capture fresh
+  discovery and check that the expected plugin entry remains.
+- For incomplete discovery, `contradictoryPaths` identifies paths reported
+  more than once and `errorPaths` lists canonical absolute paths supplied by
+  native errors. Habitat omits raw error messages.
 - `NoOverlap` means the qualified response showed no such pair in that scope.
   A managed plan with no commands reports `Converged` only when discovery is
   complete for all selected Codex homes.
