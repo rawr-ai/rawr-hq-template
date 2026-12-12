@@ -205,7 +205,7 @@ A package-only upgrade may correctly generate no migration file. Do not replay
 an older plan or synthesize one. No consumer copies or independently maintains
 the preset wiring.
 
-**Windows is not supported in 0.9.4.** Installed-package acceptance runs on
+**Windows is not supported in 0.10.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
