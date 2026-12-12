@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { open } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ClaudeMarketplaceAddOptions,
@@ -16,10 +17,7 @@ import {
 } from "@habitat-ai/resource-native-agent-provider";
 import { Cause, Effect, Exit, type PlatformError } from "effect";
 import { Value } from "typebox/value";
-import {
-  type EffectPlatformNodeProviderKernel,
-  isAlreadyExistsPlatformError,
-} from "#native-agent-provider-effect-platform-node";
+import type { EffectPlatformNodeProviderKernel } from "#native-agent-provider-effect-platform-node";
 import { readBoundedOptionalHomeJson } from "../host-mcp-ledger";
 
 const MAX_SETTINGS_BYTES = 4 * 1_024 * 1_024;
@@ -522,21 +520,41 @@ function compareAndReplaceSettings(
   nextText: string,
   commandPhase: NativeProviderCommandPhase
 ): Effect.Effect<boolean, NativeAgentProviderFailure> {
-  const mode = snapshot.mode === 0 ? 0o600 : snapshot.mode & 0o777;
+  const mode = snapshot.mode;
   const tempPath = kernel.homePath(
     `settings.json.tmp-${process.pid}-${Date.now()}-${randomUUID()}`
   );
+  const removeTemp = kernel.fs.remove(tempPath, { force: true }).pipe(Effect.ignore);
+  const tempFailure = (cause: unknown) =>
+    claudeError(
+      "marketplace-add",
+      cause instanceof Error && "code" in cause && cause.code === "ENOENT"
+        ? "Missing"
+        : "FilesystemFailed",
+      commandPhase,
+      tempPath,
+      cause instanceof Error ? cause.message : String(cause)
+    );
   return Effect.acquireUseRelease(
-    kernel.fs.writeFileString(tempPath, nextText, { flag: "wx", mode }).pipe(
-      Effect.tapError((cause) =>
-        isAlreadyExistsPlatformError(cause)
-          ? Effect.void
-          : kernel.fs.remove(tempPath, { force: true }).pipe(Effect.ignore)
-      ),
-      mapPlatform(tempPath, commandPhase),
-      Effect.as(tempPath)
-    ),
-    (createdTemp) =>
+    Effect.gen(function* () {
+      const handle = yield* Effect.tryPromise({
+        try: () => open(tempPath, "wx", mode & 0o600),
+        catch: tempFailure,
+      });
+      yield* Effect.tryPromise({
+        try: async () => {
+          try {
+            await handle.writeFile(nextText);
+            // File creation applies the process umask. Restore the snapshot mode on this handle.
+            await handle.chmod(mode);
+          } finally {
+            await handle.close();
+          }
+        },
+        catch: tempFailure,
+      }).pipe(Effect.tapError(() => removeTemp));
+    }),
+    () =>
       Effect.gen(function* () {
         const current = yield* readRegularSettingsSnapshot(kernel);
         if (
@@ -547,11 +565,11 @@ function compareAndReplaceSettings(
           return false;
         }
         yield* kernel.fs
-          .rename(createdTemp, snapshot.path)
+          .rename(tempPath, snapshot.path)
           .pipe(mapPlatform(snapshot.path, commandPhase));
         return true;
       }),
-    (createdTemp) => kernel.fs.remove(createdTemp, { force: true }).pipe(Effect.ignore)
+    () => removeTemp
   );
 }
 
