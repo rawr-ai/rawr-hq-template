@@ -2246,6 +2246,8 @@ describe("claude-effect-platform-node", () => {
 
     // 1. Failed clone while unrelated setting changes concurrently -> restores v11 and preserves concurrent unrelated edit.
     await seed();
+    const settingsPath = path.join(fixture.home, "settings.json");
+    await chmod(settingsPath, 0o660);
     const failWithConcurrentTheme = await Effect.runPromiseExit(
       session.addMarketplace(
         { kind: "git", repositoryUrl: url, revision: "fail-concurrent-theme", sparsePaths },
@@ -2256,7 +2258,9 @@ describe("claude-effect-platform-node", () => {
       operation: "marketplace-add",
       reason: "CommandFailed",
     });
-    expect(JSON.parse(await readFile(path.join(fixture.home, "settings.json"), "utf8"))).toEqual({
+    expect(await readFile(path.join(fixture.home, "settings-mode-at-add"), "utf8")).toBe("660");
+    expect((await lstat(settingsPath)).mode & 0o777).toBe(0o660);
+    expect(JSON.parse(await readFile(settingsPath, "utf8"))).toEqual({
       theme: "light",
       extraKnownMarketplaces: {
         "test-market": { source: { source: "git", url, ref: "v11", sparsePaths } },
@@ -2499,6 +2503,8 @@ case "$*" in
     PROVIDER_HOME="$provider_home" "${process.execPath}" -e '
       const fs = require("node:fs");
       const p = process.env.PROVIDER_HOME + "/settings.json";
+      const mode = fs.statSync(p).mode & 0o777;
+      fs.writeFileSync(process.env.PROVIDER_HOME + "/settings-mode-at-add", mode.toString(8));
       const s = JSON.parse(fs.readFileSync(p, "utf8"));
       s.theme = "light";
       fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\\n");
