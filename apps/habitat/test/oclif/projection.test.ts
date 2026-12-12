@@ -1,8 +1,11 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Client } from "@habitat-ai/catalog-service/client";
 import { Config } from "@oclif/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OclifRuntimeBinding } from "../../src/harness/oclif/binding";
 import type { OclifSourceBundle } from "../../src/host";
 
@@ -27,6 +30,26 @@ const completed: Awaited<ReturnType<Client["catalog"]["check"]>> = {
   ok: true,
 };
 
+let fixtureDataDir = "";
+let previousHabitatDataDir: string | undefined;
+
+beforeAll(async () => {
+  previousHabitatDataDir = process.env.HABITAT_DATA_DIR;
+  fixtureDataDir = await mkdtemp(path.join(tmpdir(), "habitat-projection-data-"));
+  process.env.HABITAT_DATA_DIR = fixtureDataDir;
+});
+
+afterAll(async () => {
+  if (previousHabitatDataDir === undefined) {
+    delete process.env.HABITAT_DATA_DIR;
+  } else {
+    process.env.HABITAT_DATA_DIR = previousHabitatDataDir;
+  }
+  if (fixtureDataDir !== "") {
+    await rm(fixtureDataDir, { recursive: true, force: true });
+  }
+});
+
 function loadProjection(binding?: OclifRuntimeBinding): Promise<Config> {
   return Config.load({
     root: fileURLToPath(new URL("../..", import.meta.url)),
@@ -35,7 +58,7 @@ function loadProjection(binding?: OclifRuntimeBinding): Promise<Config> {
 }
 
 describe("Habitat native Oclif projection", () => {
-  it("retains the selected topic inventory and the app and vendor native commands", async () => {
+  it("retains the selected topic inventory and the closed app-native command set", async () => {
     const config = await loadProjection({
       presentation: false,
       onFinally() {},
@@ -56,10 +79,29 @@ describe("Habitat native Oclif projection", () => {
       "dev:stack:drain",
       "dev:worktree:cleanup",
       "hook",
+      "plugins",
+      "plugins:inspect",
+      "plugins:install",
+      "plugins:link",
+      "plugins:reset",
+      "plugins:uninstall",
+      "plugins:update",
       "resolve",
       "version:check",
     ]);
-    expect(sourceBundle.entries.map(({ ref }) => ref.commandId)).not.toContain("version:check");
+    const selectedIds = sourceBundle.entries.map(({ ref }) => ref.commandId);
+    for (const appNativeId of [
+      "version:check",
+      "plugins",
+      "plugins:inspect",
+      "plugins:install",
+      "plugins:link",
+      "plugins:reset",
+      "plugins:uninstall",
+      "plugins:update",
+    ]) {
+      expect(selectedIds).not.toContain(appNativeId);
+    }
     expect([...config.commandIDs].sort()).toEqual([
       "agent:plugins:check",
       "agent:plugins:package",
@@ -152,10 +194,11 @@ describe("Habitat native Oclif projection", () => {
     }
   });
 
-  it("refuses command execution without a selected admission binding", async () => {
+  it("refuses selected command execution without an admission binding while allowing app-native plugins", async () => {
     const config = await loadProjection();
     await expect(config.runCommand("resolve")).rejects.toThrow(
       "Native Oclif dispatch has no selected Habitat admission binding."
     );
+    await expect(config.runCommand("plugins", ["--json"])).resolves.toEqual(expect.any(Array));
   });
 });

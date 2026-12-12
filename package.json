@@ -112,7 +112,6 @@
     "@nx/js": "23.1.1",
     "@oclif/core": "^4.13.2",
     "@oclif/plugin-help": "^6.2.27",
-    "@oclif/plugin-plugins": "^5.4.84",
     "@opentelemetry/api": "1.9.0",
     "@types/cross-spawn": "6.0.6",
     "@types/node": "^24.13.3",
