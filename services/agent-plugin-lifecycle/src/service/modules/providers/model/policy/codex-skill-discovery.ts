@@ -90,6 +90,7 @@ export function codexSkillDiscovery(
 
   const installedSkills = new Map<string, Set<string>>();
   const byName = new Map<string, { managed: NativeSkill[]; loose: NativeSkill[] }>();
+  const pluginRoot = `${target.home}/plugins/`;
   const unknownEntries: NativeSkill[] = [];
   const paths = new Set<string>();
   const duplicatePaths = new Set<string>();
@@ -104,7 +105,7 @@ export function codexSkillDiscovery(
 
     if (
       skill.pluginId === undefined ||
-      (skill.pluginId === null && skill.path.startsWith(`${target.home}/plugins/`))
+      (skill.pluginId === null && skill.path.startsWith(pluginRoot))
     ) {
       unknownEntries.push(skill);
       continue;
@@ -146,7 +147,8 @@ export function codexSkillDiscovery(
   const unattributedEntries = unknownEntries.filter(
     (skill) =>
       byName.get(skill.name)?.managed.length ||
-      (skill.pluginId != null && byName.get(skill.name)?.loose.length) ||
+      ((skill.pluginId != null || skill.path.startsWith(pluginRoot)) &&
+        byName.get(skill.name)?.loose.length) ||
       (skill.pluginId != null && installed.has(skill.pluginId)) ||
       expectedNames.has(skill.name) ||
       duplicatePaths.has(skill.path)
