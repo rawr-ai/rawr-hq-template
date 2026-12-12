@@ -360,20 +360,7 @@ export class ExternalPluginsManager {
                   url: spec.url,
                 };
 
-        pluginRoot = join(this.config.dataDir, "node_modules", installedName);
-        const freshPjson = JSON.parse(
-          await readFile(join(pluginRoot, "package.json"), "utf8")
-        ) as Interfaces.PJSON;
-        // Pass freshly read package.json so @oclif/core's production JSON cache cannot return a
-        // stale prior version's valid=true manifest during same-name forced replacement.
-        loaded = await Config.load({
-          devPlugins: false,
-          name: installedName,
-          pjson: freshPjson,
-          root: pluginRoot,
-          userPlugins: false,
-        });
-        this.assertValidPlugin(loaded);
+        ({ loaded, pluginRoot } = await this.loadAndValidateInstalledPlugin(installedName));
 
         // Persist registration while preserving exact trustedDependencies tri-state and normalizing strings.
         const currentAfter = await this.readRawPjson();
@@ -545,7 +532,7 @@ export class ExternalPluginsManager {
       // empty/missing `url` falls through to the stored `tag`.
       const beforeDeps = beforePjson?.dependencies ?? {};
       const eligibleUserPlugins: Extract<PluginRegistration, { type: "user" }>[] = [];
-      const parsedUrlSpecs = new Map<string, string>();
+      const parsedUrlSpecs = new Map<string, ParsedPluginSpecifier>();
       for (const plugin of userPlugins) {
         const urlBacked = hasNonEmptyUrl(plugin);
         const badName = invalidSavedPackageNameReason(plugin.name, urlBacked ? "url" : "tag");
@@ -559,10 +546,7 @@ export class ExternalPluginsManager {
           try {
             // Replay saved relative file: URLs against dataDir, not caller CWD.
             const parsed = await parsePluginInput(plugin.url, { baseDir: this.config.dataDir });
-            parsedUrlSpecs.set(
-              plugin.name,
-              parsed.type === "npm" ? `${parsed.name}@${parsed.tag}` : parsed.bunSpecifier
-            );
+            parsedUrlSpecs.set(plugin.name, parsed);
           } catch (error) {
             ux.warn(
               `Skipping update for ${plugin.name}: ${error instanceof Error ? error.message : String(error)} Existing installation and registration were preserved.`
@@ -608,16 +592,85 @@ export class ExternalPluginsManager {
         }
 
         const urlPlugins = userPlugins.filter((plugin) => hasNonEmptyUrl(plugin));
-        if (urlPlugins.length > 0) {
-          const specs = urlPlugins
-            .map((plugin) => parsedUrlSpecs.get(plugin.name))
+        const inferredUrlPlugins: Extract<PluginRegistration, { type: "user" }>[] = [];
+        const explicitUrlPlugins: Extract<PluginRegistration, { type: "user" }>[] = [];
+        for (const plugin of urlPlugins) {
+          const parsed = parsedUrlSpecs.get(plugin.name);
+          if (parsed === undefined) continue;
+          if (
+            parsed.type === "file" ||
+            (parsed.type === "repo" && parsed.aliasName === undefined)
+          ) {
+            inferredUrlPlugins.push(plugin);
+          } else {
+            const targetName = parsed.type === "npm" ? parsed.name : parsed.aliasName;
+            if (targetName !== plugin.name) {
+              throw new Errors.CLIError(
+                `Plugin "${plugin.name}" source targets package "${targetName}" instead of "${plugin.name}". Existing installations and registrations were preserved.`
+              );
+            }
+            explicitUrlPlugins.push(plugin);
+          }
+        }
+
+        // Isolate only sources where Bun infers identity so a rename cannot overwrite a sibling.
+        for (const plugin of inferredUrlPlugins) {
+          const parsed = parsedUrlSpecs.get(plugin.name);
+          if (parsed === undefined) continue;
+          if (parsed.type === "file") {
+            const localName = await readLocalPackageName(parsed.localPath);
+            if (localName !== undefined && localName !== plugin.name) {
+              throw new Errors.CLIError(
+                `Plugin "${plugin.name}" source resolved to package "${localName}" instead of "${plugin.name}". Existing installations and registrations were preserved.`
+              );
+            }
+          }
+          const depsBefore = (await this.readRawPjson())?.dependencies ?? {};
+          const spec = parsed.type === "npm" ? `${parsed.name}@${parsed.tag}` : parsed.bunSpecifier;
+          await this.bun.add([spec], {
+            cwd: this.config.dataDir,
+            force: true,
+            noCache: true,
+          });
+          const depsAfter = (await this.readRawPjson())?.dependencies ?? {};
+          for (const [depKey, depValue] of Object.entries(depsAfter)) {
+            if (depKey === plugin.name) continue;
+            if (!Object.hasOwn(depsBefore, depKey) || depsBefore[depKey] !== depValue) {
+              throw new Errors.CLIError(
+                `Plugin "${plugin.name}" source resolved to unexpected dependency "${depKey}" instead of "${plugin.name}". Existing installations and registrations were preserved.`
+              );
+            }
+          }
+        }
+
+        // Preserve batching for URL entries with explicit known package keys.
+        if (explicitUrlPlugins.length > 0) {
+          const depsBeforeExplicit = (await this.readRawPjson())?.dependencies ?? {};
+          const allowedExplicitKeys = new Set([
+            ...Object.keys(depsBeforeExplicit),
+            ...explicitUrlPlugins.map((plugin) => plugin.name),
+          ]);
+          const explicitSpecs = explicitUrlPlugins
+            .map((plugin) => {
+              const parsed = parsedUrlSpecs.get(plugin.name);
+              if (parsed === undefined) return undefined;
+              return parsed.type === "npm" ? `${parsed.name}@${parsed.tag}` : parsed.bunSpecifier;
+            })
             .filter((spec): spec is string => spec !== undefined);
-          if (specs.length > 0) {
-            await this.bun.add(specs, {
+          if (explicitSpecs.length > 0) {
+            await this.bun.add(explicitSpecs, {
               cwd: this.config.dataDir,
               force: true,
               noCache: true,
             });
+          }
+          const depsAfterExplicit = (await this.readRawPjson())?.dependencies ?? {};
+          for (const depKey of Object.keys(depsAfterExplicit)) {
+            if (!allowedExplicitKeys.has(depKey)) {
+              throw new Errors.CLIError(
+                `Update added unexpected dependency "${depKey}" to ${this.pjsonPath}. Existing installations and registrations were preserved.`
+              );
+            }
           }
         }
 
@@ -626,6 +679,10 @@ export class ExternalPluginsManager {
         const modifiedPlugins: PluginRegistration[] = [];
         const currentDeps = (await this.readRawPjson())?.dependencies ?? {};
         if (eligibleNpmPlugins.length > 0) {
+          const allowedNpmKeys = new Set([
+            ...Object.keys(currentDeps),
+            ...eligibleNpmPlugins.map((plugin) => plugin.name),
+          ]);
           const targets = eligibleNpmPlugins.map((plugin) =>
             normaliseUpdateTag(jitPlugins, modifiedPlugins, plugin, currentDeps[plugin.name])
           );
@@ -649,10 +706,46 @@ export class ExternalPluginsManager {
               noCache: true,
             });
           }
+          const depsAfterNpm = (await this.readRawPjson())?.dependencies ?? {};
+          for (const depKey of Object.keys(depsAfterNpm)) {
+            if (!allowedNpmKeys.has(depKey)) {
+              throw new Errors.CLIError(
+                `Update added unexpected dependency "${depKey}" to ${this.pjsonPath}. Existing installations and registrations were preserved.`
+              );
+            }
+          }
+        }
+
+        // Validate final installed bytes and resolved dependency keys after the last Bun mutation.
+        const afterPjson = await this.readRawPjson();
+        const afterDeps = afterPjson?.dependencies ?? {};
+        for (const plugin of userPlugins) {
+          if (!Object.hasOwn(afterDeps, plugin.name)) {
+            throw new Errors.CLIError(
+              `Plugin "${plugin.name}" did not resolve under "${plugin.name}" in ${this.pjsonPath}. Existing installations and registrations were preserved.`
+            );
+          }
+          let isExplicitAlias = false;
+          if (hasNonEmptyUrl(plugin)) {
+            const parsed = parsedUrlSpecs.get(plugin.name);
+            isExplicitAlias =
+              (parsed?.type === "repo" && parsed.aliasName !== undefined) ||
+              (parsed?.type === "npm" && parsed.tag.startsWith("npm:"));
+          } else {
+            const effective = plugin.tag ?? currentDeps[plugin.name] ?? "latest";
+            isExplicitAlias =
+              effective.startsWith("npm:") ||
+              effective.startsWith("file:") ||
+              effective.startsWith("http://") ||
+              effective.startsWith("https://") ||
+              effective.startsWith("github:");
+          }
+          await this.loadAndValidateInstalledPlugin(plugin.name, {
+            requireExactManifestName: !isExplicitAlias,
+          });
         }
 
         // Re-persist normalized registrations and exact trustedDependencies tri-state.
-        const afterPjson = await this.readRawPjson();
         const next = buildNormalizedPjson(this.config.name, afterPjson);
         applyTrustedDependenciesState(next, beforeTrust);
         if (modifiedPlugins.length > 0) {
@@ -711,6 +804,44 @@ export class ExternalPluginsManager {
       // Never delete the only prior node_modules backup when rollback itself fails.
       return restoreError;
     }
+  }
+
+  private async loadAndValidateInstalledPlugin(
+    name: string,
+    options: { readonly requireExactManifestName?: boolean } = {}
+  ): Promise<{ readonly loaded: Config; readonly pluginRoot: string }> {
+    const pluginRoot = join(this.config.dataDir, "node_modules", name);
+    let freshPjson: Interfaces.PJSON;
+    try {
+      freshPjson = JSON.parse(
+        await readFile(join(pluginRoot, "package.json"), "utf8")
+      ) as Interfaces.PJSON;
+    } catch (error) {
+      throw new Errors.CLIError(
+        `Plugin "${name}" could not be validated after installation: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    if (typeof freshPjson.name !== "string" || freshPjson.name.trim().length === 0) {
+      throw new Errors.CLIError(
+        `Plugin "${name}" manifest must declare a non-empty "name". Existing installations and registrations were preserved.`
+      );
+    }
+    if (options.requireExactManifestName && freshPjson.name !== name) {
+      throw new Errors.CLIError(
+        `Plugin "${name}" source resolved to package "${freshPjson.name}" instead of "${name}". Existing installations and registrations were preserved.`
+      );
+    }
+    // Pass freshly read package.json so @oclif/core's production JSON cache cannot return a
+    // stale prior version's valid=true manifest during same-name forced replacement or update.
+    const loaded = await Config.load({
+      devPlugins: false,
+      name,
+      pjson: freshPjson,
+      root: pluginRoot,
+      userPlugins: false,
+    });
+    this.assertValidPlugin(loaded);
+    return { loaded, pluginRoot };
   }
 
   assertValidPlugin(plugin: Config): true {

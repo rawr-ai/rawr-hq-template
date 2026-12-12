@@ -3315,6 +3315,174 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
     }
   }, 240_000);
 
+  it("rolls back newly invalid Oclif plugins and renamed unaliased Git sources across update and UPDATE_HOOK", async () => {
+    // 1. Newly invalid registry 1.1.0 (missing oclif manifest) rolls back across update & UPDATE_HOOK
+    // while preserving exact pins, linked entries, and explicit trustedDependencies tri-state.
+    const dataDir = await freshDataDir("update-invalid-rollback");
+    const targetName = "@fixture/update-invalid-target";
+    const targetCmd = "update-invalid-target-cmd";
+    const pinName = "@fixture/update-invalid-pin";
+    const pinCmd = "update-invalid-pin-cmd";
+    const target100 = await buildPackedFixture({
+      name: targetName,
+      version: "1.0.0",
+      commandName: targetCmd,
+    });
+    const target110Invalid = await buildPackedFixture({
+      name: targetName,
+      version: "1.1.0",
+      includeOclif: false,
+    });
+    const pin100 = await buildPackedFixture({
+      name: pinName,
+      version: "1.0.0",
+      commandName: pinCmd,
+    });
+    registerPackageVersion(targetName, target100, { moveLatest: true });
+    registerPackageVersion(pinName, pin100, { moveLatest: true });
+
+    const linkedRoot = path.join(acceptanceRoot, "fixtures/update-invalid-link");
+    await writeExtensionSource(linkedRoot, {
+      name: "@fixture/update-invalid-link",
+      version: "1.0.0",
+      commandName: "update-invalid-link-cmd",
+    });
+
+    const install = await runHabitat(
+      ["plugins", "install", targetName, `${pinName}@1.0.0`, "--silent"],
+      { dataDir, registry: extRegistryOrigin }
+    );
+    expect(install, install.stderr).toMatchObject({ exitCode: 0 });
+    const link = await runHabitat(["plugins", "link", linkedRoot, "--no-install"], { dataDir });
+    expect(link, link.stderr).toMatchObject({ exitCode: 0 });
+
+    const pjsonPath = path.join(dataDir, "package.json");
+    const manifest = JSON.parse(await readFile(pjsonPath, "utf8")) as Record<string, unknown>;
+    manifest.trustedDependencies = ["@fixture/trust-sentinel"];
+    await writeFile(pjsonPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    registerPackageVersion(targetName, target110Invalid, { moveLatest: true });
+    const beforeInvalid = await digestDirectory(dataDir);
+
+    const invalidUpdate = await runHabitat(["plugins", "update"], {
+      dataDir,
+      registry: extRegistryOrigin,
+    });
+    expect(invalidUpdate.exitCode).not.toBe(0);
+    expect(invalidUpdate.stderr).toContain("plugin is invalid");
+    expect(await digestDirectory(dataDir)).toBe(beforeInvalid);
+
+    const invalidHook = await runInstalledUpdateHook(dataDir);
+    expect(invalidHook.exitCode).not.toBe(0);
+    expect(invalidHook.stderr).toContain("plugin is invalid");
+    expect(await digestDirectory(dataDir)).toBe(beforeInvalid);
+
+    expect(await runHabitat([targetCmd], { dataDir })).toMatchObject({
+      exitCode: 0,
+      stdout: `${targetName} 1.0.0\n`,
+    });
+    expect(await runHabitat([pinCmd], { dataDir })).toMatchObject({
+      exitCode: 0,
+      stdout: `${pinName} 1.0.0\n`,
+    });
+    expect(await runHabitat(["update-invalid-link-cmd"], { dataDir })).toMatchObject({
+      exitCode: 0,
+      stdout: "@fixture/update-invalid-link 1.0.0\n",
+    });
+
+    // 2. Unaliased Git source whose upstream package.json name changes rolls back across update & UPDATE_HOOK
+    const gitDataDir = await freshDataDir("update-renamed-git-rollback");
+    const gitRepoDir = path.join(acceptanceRoot, "fixtures/update-renamed-git-repo");
+    const origName = "@fixture/git-rename-orig";
+    const origCmd = "git-rename-orig-cmd";
+    const renamedName = "@fixture/git-rename-other";
+    const remoteUrl = "https://fixture.invalid/hab17/rename-ext.git";
+    const gitSource = `git+${remoteUrl}`;
+    await writeExtensionSource(gitRepoDir, {
+      name: origName,
+      version: "1.0.0",
+      commandName: origCmd,
+    });
+    await commitFixtureRepository(gitRepoDir);
+
+    const gitEnv = {
+      GIT_ALLOW_PROTOCOL: "file",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.${pathToFileURL(gitRepoDir).href}.insteadOf`,
+      GIT_CONFIG_VALUE_0: remoteUrl,
+    };
+    const gitInstall = await runHabitat(["plugins", "install", gitSource, "--silent"], {
+      dataDir: gitDataDir,
+      env: gitEnv,
+    });
+    expect(gitInstall, gitInstall.stderr).toMatchObject({ exitCode: 0 });
+    expect(await runHabitat([origCmd], { dataDir: gitDataDir })).toMatchObject({
+      exitCode: 0,
+      stdout: `${origName} 1.0.0\n`,
+    });
+
+    // Rename upstream package.json name on main while remaining a valid Oclif plugin.
+    await writeExtensionSource(gitRepoDir, {
+      name: renamedName,
+      version: "1.1.0",
+      commandName: "git-rename-other-cmd",
+    });
+    const commitEnv = {
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Fixture",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Fixture",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    };
+    for (const argv of [
+      ["add", "--all"],
+      ["commit", "--quiet", "-m", "rename package"],
+    ]) {
+      const committed = await run("git", argv, { cwd: gitRepoDir, env: commitEnv });
+      expect(committed, committed.stderr).toMatchObject({ exitCode: 0 });
+    }
+    const rev2Result = await run("git", ["rev-parse", "HEAD"], { cwd: gitRepoDir, env: commitEnv });
+    expect(rev2Result, rev2Result.stderr).toMatchObject({ exitCode: 0 });
+    const renamedCommit = rev2Result.stdout.trim();
+
+    // Point the saved unaliased URL explicitly at the renamed commit (without removing bun.lock),
+    // then prove update and UPDATE_HOOK refuse and roll back to this exact pre-update state.
+    const gitPjsonPath = path.join(gitDataDir, "package.json");
+    const gitManifest = JSON.parse(await readFile(gitPjsonPath, "utf8")) as {
+      oclif: { plugins: { name: string; type: string; url?: string }[] };
+    };
+    gitManifest.oclif.plugins = gitManifest.oclif.plugins.map((entry) =>
+      entry.name === origName ? { ...entry, url: `${gitSource}#${renamedCommit}` } : entry
+    );
+    await writeFile(gitPjsonPath, `${JSON.stringify(gitManifest, null, 2)}\n`);
+
+    const beforeRename = await digestDirectory(gitDataDir);
+    const coldCacheEnv = {
+      ...gitEnv,
+      BUN_INSTALL_CACHE_DIR: path.join(acceptanceRoot, "runtime/cache/bun-rename-update"),
+    };
+    const renameUpdate = await runHabitat(["plugins", "update"], {
+      dataDir: gitDataDir,
+      env: coldCacheEnv,
+    });
+    expect(renameUpdate.exitCode).not.toBe(0);
+    expect(renameUpdate.stderr).toContain(renamedName);
+    expect(await digestDirectory(gitDataDir)).toBe(beforeRename);
+
+    const renameHook = await runInstalledUpdateHook(gitDataDir, coldCacheEnv);
+    expect(renameHook.exitCode).not.toBe(0);
+    expect(renameHook.stderr).toContain(renamedName);
+    expect(await digestDirectory(gitDataDir)).toBe(beforeRename);
+
+    expect(await runHabitat([origCmd], { dataDir: gitDataDir })).toMatchObject({
+      exitCode: 0,
+      stdout: `${origName} 1.0.0\n`,
+    });
+  }, 120_000);
+
   it("never invokes PATH npm, npx, or yarn and leaves provider homes untouched", async () => {
     expect(existsSync(guardSpawnLog)).toBe(false);
     expect(await providerState()).toEqual({ claude: "claude\n", codex: "codex\n" });

@@ -7,7 +7,11 @@ import { Command, type Config, ux } from "@oclif/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BunPackageManager, parseUntrustedPackages } from "../../src/external-plugins/bun-runner";
-import { PluginsInstallCommand, PluginsResetCommand } from "../../src/external-plugins/commands";
+import {
+  PluginsInstallCommand,
+  PluginsResetCommand,
+  UPDATE_HOOK,
+} from "../../src/external-plugins/commands";
 import {
   ExternalPluginsManager,
   formatBlockedScriptsWarning,
@@ -781,6 +785,350 @@ describe("external CLI plugins specifier and argv mapping", () => {
         userPlugins,
       });
       expect(result, dep).toBeUndefined();
+    }
+  });
+
+  it("rolls back newly invalid Oclif plugins in update and UPDATE_HOOK while preserving prior state, trust, links, excluded entries, and pins", async () => {
+    const dataDir = await makeTempDir("habitat-update-invalid-");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const linkedRoot = await makeTempDir("habitat-linked-intact-");
+    const updatingDir = path.join(dataDir, "node_modules", "@fixture/updating");
+    const pinnedDir = path.join(dataDir, "node_modules", "@fixture/pinned");
+    await mkdir(updatingDir, { recursive: true });
+    await mkdir(pinnedDir, { recursive: true });
+    const validUpdatingPjson = JSON.stringify({
+      name: "@fixture/updating",
+      version: "1.0.0",
+      oclif: { bin: "habitat", commands: "./dist/commands" },
+    });
+    const validPinnedPjson = JSON.stringify({
+      name: "@fixture/pinned",
+      version: "1.0.0",
+      oclif: { bin: "habitat", commands: "./dist/commands" },
+    });
+    await writeFile(path.join(updatingDir, "package.json"), validUpdatingPjson);
+    await writeFile(path.join(pinnedDir, "package.json"), validPinnedPjson);
+
+    const baseline = `${JSON.stringify(
+      {
+        name: "@habitat-ai/cli",
+        private: true,
+        dependencies: {
+          "@fixture/updating": "latest",
+          "@fixture/pinned": "1.0.0",
+        },
+        trustedDependencies: ["@fixture/trust-sentinel"],
+        oclif: {
+          schema: 1,
+          plugins: [
+            { name: "@fixture/updating", type: "user", tag: "latest" },
+            { name: "@fixture/pinned", type: "user", tag: "1.0.0" },
+            { name: "@fixture/linked", type: "link", root: linkedRoot },
+            { name: "@fixture/skipped", type: "user", url: "git+file:///tmp/unsupported" },
+          ],
+        },
+      },
+      null,
+      2
+    )}\n`;
+    await writeFile(pjsonPath, baseline);
+
+    const config = {
+      bin: "habitat",
+      dataDir,
+      name: "@habitat-ai/cli",
+      pjson: { oclif: {} },
+      runHook: async () => ({ successes: [], failures: [] }),
+      scopedEnvVar: () => undefined,
+    } as unknown as Config;
+
+    vi.spyOn(BunPackageManager.prototype, "assertAvailable").mockReturnValue("/mock/bun");
+    vi.spyOn(ux, "warn").mockImplementation(() => {});
+    vi.spyOn(BunPackageManager.prototype, "add").mockImplementation(async () => {
+      // Simulate upstream publishing 1.1.0 without an `oclif` section.
+      await writeFile(
+        path.join(updatingDir, "package.json"),
+        JSON.stringify({ name: "@fixture/updating", version: "1.1.0" })
+      );
+      return { stdout: "", stderr: "" };
+    });
+    vi.spyOn(BunPackageManager.prototype, "update").mockResolvedValue({ stdout: "", stderr: "" });
+    vi.spyOn(BunPackageManager.prototype, "listUntrusted").mockResolvedValue([]);
+
+    try {
+      const manager = new ExternalPluginsManager({ config });
+      await expect(manager.update()).rejects.toThrow("plugin is invalid");
+      expect(await readFile(pjsonPath, "utf8")).toBe(baseline);
+      expect(await readFile(path.join(updatingDir, "package.json"), "utf8")).toBe(
+        validUpdatingPjson
+      );
+      expect(await readFile(path.join(pinnedDir, "package.json"), "utf8")).toBe(validPinnedPjson);
+
+      // Native UPDATE_HOOK must also refuse and leave prior state byte-identical.
+      await expect(
+        UPDATE_HOOK.call(
+          {
+            config,
+            error: (msg: string) => {
+              throw new Error(msg);
+            },
+          } as never,
+          { config, context: {} as never } as never
+        )
+      ).rejects.toThrow("plugin is invalid");
+      expect(await readFile(pjsonPath, "utf8")).toBe(baseline);
+      expect(await readFile(path.join(updatingDir, "package.json"), "utf8")).toBe(
+        validUpdatingPjson
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("rejects unaliased URL/file/Git replay renaming a plugin or adding an unexpected key while preserving explicit aliases", async () => {
+    const dataDir = await makeTempDir("habitat-update-rename-");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const config = {
+      bin: "habitat",
+      dataDir,
+      name: "@habitat-ai/cli",
+      pjson: { oclif: {} },
+      runHook: async () => ({ successes: [], failures: [] }),
+      scopedEnvVar: () => undefined,
+    } as unknown as Config;
+
+    vi.spyOn(BunPackageManager.prototype, "assertAvailable").mockReturnValue("/mock/bun");
+    vi.spyOn(BunPackageManager.prototype, "listUntrusted").mockResolvedValue([]);
+    const addSpy = vi.spyOn(BunPackageManager.prototype, "add");
+
+    try {
+      const manager = new ExternalPluginsManager({ config });
+
+      // 1. Unaliased file: local directory renamed from @fixture/file-ext to @fixture/renamed-file
+      const localDir = await makeTempDir("habitat-renamed-local-");
+      await writeFile(
+        path.join(localDir, "package.json"),
+        JSON.stringify({
+          name: "@fixture/renamed-file",
+          version: "1.1.0",
+          oclif: { bin: "habitat", commands: "./dist/commands" },
+        })
+      );
+      const installedFileDir = path.join(dataDir, "node_modules", "@fixture/file-ext");
+      await mkdir(installedFileDir, { recursive: true });
+      const origFilePkg = JSON.stringify({
+        name: "@fixture/file-ext",
+        version: "1.0.0",
+        oclif: { bin: "habitat", commands: "./dist/commands" },
+      });
+      await writeFile(path.join(installedFileDir, "package.json"), origFilePkg);
+      const fileBaseline = `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: { "@fixture/file-ext": `file:${localDir}` },
+          trustedDependencies: [],
+          oclif: {
+            schema: 1,
+            plugins: [
+              { name: "@fixture/file-ext", type: "user", url: pathToFileURL(localDir).href },
+            ],
+          },
+        },
+        null,
+        2
+      )}\n`;
+      await writeFile(pjsonPath, fileBaseline);
+      addSpy.mockImplementation(async () => {
+        throw new Error("bun add must not be called for a renamed local file source");
+      });
+      await expect(manager.update()).rejects.toThrow("@fixture/renamed-file");
+      expect(await readFile(pjsonPath, "utf8")).toBe(fileBaseline);
+      expect(await readFile(path.join(installedFileDir, "package.json"), "utf8")).toBe(origFilePkg);
+      expect(addSpy).not.toHaveBeenCalled();
+
+      // 2. Unaliased Git replay adds an unexpected dependency key -> refuses and rolls back
+      const gitDir = path.join(dataDir, "node_modules", "@fixture/git-ext");
+      await mkdir(gitDir, { recursive: true });
+      const origGitPkg = JSON.stringify({
+        name: "@fixture/git-ext",
+        version: "1.0.0",
+        oclif: { bin: "habitat", commands: "./dist/commands" },
+      });
+      await writeFile(path.join(gitDir, "package.json"), origGitPkg);
+      const gitBaseline = `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: {
+            "@fixture/git-ext": "git+https://fixture.invalid/team/ext.git",
+            "@fixture/sibling": "1.0.0",
+          },
+          oclif: {
+            schema: 1,
+            plugins: [
+              {
+                name: "@fixture/git-ext",
+                type: "user",
+                url: "git+https://fixture.invalid/team/ext.git",
+              },
+            ],
+          },
+        },
+        null,
+        2
+      )}\n`;
+      await writeFile(pjsonPath, gitBaseline);
+      addSpy.mockImplementationOnce(async () => {
+        const cur = JSON.parse(await readFile(pjsonPath, "utf8")) as {
+          dependencies: Record<string, string>;
+        };
+        cur.dependencies["@fixture/unexpected-name"] = "git+https://fixture.invalid/team/ext.git";
+        await writeFile(pjsonPath, `${JSON.stringify(cur, null, 2)}\n`);
+        return { stdout: "", stderr: "" };
+      });
+      await expect(manager.update()).rejects.toThrow("@fixture/unexpected-name");
+      expect(await readFile(pjsonPath, "utf8")).toBe(gitBaseline);
+      expect(await readFile(path.join(gitDir, "package.json"), "utf8")).toBe(origGitPkg);
+
+      // 3. Unaliased Git replay overwrites an existing sibling key -> refuses and rolls back
+      addSpy.mockImplementationOnce(async () => {
+        const cur = JSON.parse(await readFile(pjsonPath, "utf8")) as {
+          dependencies: Record<string, string>;
+        };
+        cur.dependencies["@fixture/sibling"] = "git+https://fixture.invalid/team/ext.git";
+        await writeFile(pjsonPath, `${JSON.stringify(cur, null, 2)}\n`);
+        return { stdout: "", stderr: "" };
+      });
+      await expect(manager.update()).rejects.toThrow("@fixture/sibling");
+      expect(await readFile(pjsonPath, "utf8")).toBe(gitBaseline);
+
+      // 4. Explicit aliases preserve batching and allow different upstream package.json names.
+      const aliasDir = path.join(dataDir, "node_modules", "hab17-alias");
+      const npmAliasDir = path.join(dataDir, "node_modules", "hab17-npm-alias");
+      await mkdir(aliasDir, { recursive: true });
+      await mkdir(npmAliasDir, { recursive: true });
+      await writeFile(
+        path.join(aliasDir, "package.json"),
+        JSON.stringify({
+          name: "@fixture/upstream-name",
+          version: "1.1.0",
+          oclif: { bin: "habitat", commands: "./dist/commands" },
+        })
+      );
+      await writeFile(
+        path.join(npmAliasDir, "package.json"),
+        JSON.stringify({
+          name: "@fixture/upstream-npm",
+          version: "1.1.0",
+          oclif: { bin: "habitat", commands: "./dist/commands" },
+        })
+      );
+      const aliasBaseline = `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: {
+            "hab17-alias": "https://fixture.invalid/ext.tgz",
+            "hab17-npm-alias": "npm:@fixture/upstream-npm",
+          },
+          oclif: {
+            schema: 1,
+            plugins: [
+              {
+                name: "hab17-alias",
+                type: "user",
+                url: "hab17-alias@https://fixture.invalid/ext.tgz",
+              },
+              {
+                name: "hab17-npm-alias",
+                type: "user",
+                url: "hab17-npm-alias@npm:@fixture/upstream-npm",
+              },
+            ],
+          },
+        },
+        null,
+        2
+      )}\n`;
+      await writeFile(pjsonPath, aliasBaseline);
+      addSpy.mockClear();
+      addSpy.mockResolvedValueOnce({ stdout: "", stderr: "" });
+      await expect(manager.update()).resolves.toBeUndefined();
+      // Both explicit-key URL entries must batch into a single bun.add call.
+      expect(addSpy).toHaveBeenCalledTimes(1);
+      expect(addSpy.mock.calls[0]?.[0]).toEqual([
+        "hab17-alias@https://fixture.invalid/ext.tgz",
+        "hab17-npm-alias@npm:@fixture/upstream-npm",
+      ]);
+
+      // 5. Ordinary same-key registry input saved as a URL requires exact manifest name and nonempty name.
+      const regUrlDir = path.join(dataDir, "node_modules", "@fixture/reg-url");
+      await mkdir(regUrlDir, { recursive: true });
+      const regUrlBaseline = `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: { "@fixture/reg-url": "latest" },
+          oclif: {
+            schema: 1,
+            plugins: [{ name: "@fixture/reg-url", type: "user", url: "@fixture/reg-url@latest" }],
+          },
+        },
+        null,
+        2
+      )}\n`;
+      await writeFile(pjsonPath, regUrlBaseline);
+      await writeFile(
+        path.join(regUrlDir, "package.json"),
+        JSON.stringify({
+          name: "@fixture/reg-url",
+          version: "1.0.0",
+          oclif: { bin: "habitat", commands: "./dist/commands" },
+        })
+      );
+      addSpy.mockImplementationOnce(async () => {
+        await writeFile(
+          path.join(regUrlDir, "package.json"),
+          JSON.stringify({
+            name: "@fixture/different-reg",
+            version: "1.1.0",
+            oclif: { bin: "habitat", commands: "./dist/commands" },
+          })
+        );
+        return { stdout: "", stderr: "" };
+      });
+      await expect(manager.update()).rejects.toThrow("@fixture/different-reg");
+      expect(await readFile(pjsonPath, "utf8")).toBe(regUrlBaseline);
+
+      // Empty manifest name must also fail validation and roll back.
+      addSpy.mockImplementationOnce(async () => {
+        await writeFile(
+          path.join(regUrlDir, "package.json"),
+          JSON.stringify({
+            name: "   ",
+            version: "1.1.0",
+            oclif: { bin: "habitat", commands: "./dist/commands" },
+          })
+        );
+        return { stdout: "", stderr: "" };
+      });
+      await expect(manager.update()).rejects.toThrow('non-empty "name"');
+      expect(await readFile(pjsonPath, "utf8")).toBe(regUrlBaseline);
+
+      // Missing resolved dependency key for an updated plugin must fail and roll back.
+      addSpy.mockImplementationOnce(async () => {
+        const cur = JSON.parse(await readFile(pjsonPath, "utf8")) as {
+          dependencies: Record<string, string>;
+        };
+        delete cur.dependencies["@fixture/reg-url"];
+        await writeFile(pjsonPath, `${JSON.stringify(cur, null, 2)}\n`);
+        return { stdout: "", stderr: "" };
+      });
+      await expect(manager.update()).rejects.toThrow('did not resolve under "@fixture/reg-url"');
+      expect(await readFile(pjsonPath, "utf8")).toBe(regUrlBaseline);
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 
