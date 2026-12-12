@@ -1,7 +1,7 @@
 import { readFile, rm, stat } from "node:fs/promises";
 import { basename, join, parse, resolve } from "node:path";
 import type { Interfaces } from "@oclif/core";
-import { Config, Errors, ux } from "@oclif/core";
+import { Config, Errors, Plugin, ux } from "@oclif/core";
 
 import { BunPackageManager, type ExternalPluginLogLevel } from "./bun-runner.js";
 import {
@@ -740,7 +740,7 @@ export class ExternalPluginsManager {
               effective.startsWith("https://") ||
               effective.startsWith("github:");
           }
-          await this.loadAndValidateInstalledPlugin(plugin.name, {
+          await this.validateUpdatedPlugin(plugin.name, {
             requireExactManifestName: !isExplicitAlias,
           });
         }
@@ -806,10 +806,10 @@ export class ExternalPluginsManager {
     }
   }
 
-  private async loadAndValidateInstalledPlugin(
+  private async readFreshInstalledPjson(
     name: string,
     options: { readonly requireExactManifestName?: boolean } = {}
-  ): Promise<{ readonly loaded: Config; readonly pluginRoot: string }> {
+  ): Promise<{ readonly freshPjson: Interfaces.PJSON; readonly pluginRoot: string }> {
     const pluginRoot = join(this.config.dataDir, "node_modules", name);
     let freshPjson: Interfaces.PJSON;
     try {
@@ -831,8 +831,16 @@ export class ExternalPluginsManager {
         `Plugin "${name}" source resolved to package "${freshPjson.name}" instead of "${name}". Existing installations and registrations were preserved.`
       );
     }
+    return { freshPjson, pluginRoot };
+  }
+
+  private async loadAndValidateInstalledPlugin(
+    name: string,
+    options: { readonly requireExactManifestName?: boolean } = {}
+  ): Promise<{ readonly loaded: Config; readonly pluginRoot: string }> {
+    const { freshPjson, pluginRoot } = await this.readFreshInstalledPjson(name, options);
     // Pass freshly read package.json so @oclif/core's production JSON cache cannot return a
-    // stale prior version's valid=true manifest during same-name forced replacement or update.
+    // stale prior version's valid=true manifest during same-name forced replacement.
     const loaded = await Config.load({
       devPlugins: false,
       name,
@@ -844,7 +852,25 @@ export class ExternalPluginsManager {
     return { loaded, pluginRoot };
   }
 
-  assertValidPlugin(plugin: Config): true {
+  private async validateUpdatedPlugin(
+    name: string,
+    options: { readonly requireExactManifestName?: boolean } = {}
+  ): Promise<void> {
+    const { freshPjson, pluginRoot } = await this.readFreshInstalledPjson(name, options);
+    // Use public Plugin.load (never Config.load) during update / UPDATE_HOOK so validating an
+    // extension in-process cannot overwrite Oclif's shared rootPlugin or exitCodes cache.
+    const plugin = new Plugin({
+      isRoot: true,
+      name,
+      pjson: freshPjson,
+      root: pluginRoot,
+      type: "user",
+    });
+    await plugin.load();
+    this.assertValidPlugin(plugin);
+  }
+
+  assertValidPlugin(plugin: { readonly valid: boolean }): true {
     if (plugin.valid === true) return true;
     throw new Errors.CLIError("plugin is invalid", {
       suggestions: [

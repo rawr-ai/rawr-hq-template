@@ -3,7 +3,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Command, type Config, ux } from "@oclif/core";
+import { Command, Config, Errors, ux } from "@oclif/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BunPackageManager, parseUntrustedPackages } from "../../src/external-plugins/bun-runner";
@@ -1127,6 +1127,83 @@ describe("external CLI plugins specifier and argv mapping", () => {
       });
       await expect(manager.update()).rejects.toThrow('did not resolve under "@fixture/reg-url"');
       expect(await readFile(pjsonPath, "utf8")).toBe(regUrlBaseline);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("does not overwrite host Oclif exitCodes when updating a valid extension that declares its own exitCodes", async () => {
+    const hostRoot = await makeTempDir("habitat-host-exitcodes-");
+    await writeFile(
+      path.join(hostRoot, "package.json"),
+      JSON.stringify({ name: "@fixture/host-cli", version: "1.0.0", oclif: { bin: "habitat" } })
+    );
+    const hostConfig = await Config.load({
+      devPlugins: false,
+      root: hostRoot,
+      userPlugins: false,
+    });
+    const baselineExit = new Errors.CLIError("host before update").oclif.exit;
+    expect(baselineExit).toBe(2);
+
+    const dataDir = await makeTempDir("habitat-update-exitcodes-");
+    const pjsonPath = path.join(dataDir, "package.json");
+    const extDir = path.join(dataDir, "node_modules", "@fixture/custom-exit-ext");
+    await mkdir(extDir, { recursive: true });
+    await writeFile(
+      path.join(extDir, "package.json"),
+      JSON.stringify({
+        name: "@fixture/custom-exit-ext",
+        version: "1.1.0",
+        oclif: {
+          bin: "habitat",
+          commands: "./dist/commands",
+          exitCodes: { default: 42 },
+        },
+      })
+    );
+    await writeFile(
+      pjsonPath,
+      `${JSON.stringify(
+        {
+          name: "@habitat-ai/cli",
+          private: true,
+          dependencies: { "@fixture/custom-exit-ext": "latest" },
+          oclif: {
+            schema: 1,
+            plugins: [{ name: "@fixture/custom-exit-ext", type: "user", tag: "latest" }],
+          },
+        },
+        null,
+        2
+      )}\n`
+    );
+
+    const config = {
+      bin: "habitat",
+      dataDir,
+      name: "@habitat-ai/cli",
+      pjson: { oclif: {} },
+      runHook: async () => ({ successes: [], failures: [] }),
+      scopedEnvVar: () => undefined,
+    } as unknown as Config;
+
+    vi.spyOn(BunPackageManager.prototype, "assertAvailable").mockReturnValue("/mock/bun");
+    vi.spyOn(BunPackageManager.prototype, "add").mockResolvedValue({ stdout: "", stderr: "" });
+    vi.spyOn(BunPackageManager.prototype, "update").mockResolvedValue({ stdout: "", stderr: "" });
+    vi.spyOn(BunPackageManager.prototype, "listUntrusted").mockResolvedValue([]);
+
+    try {
+      await UPDATE_HOOK.call(
+        {
+          config,
+          error: (msg: string) => {
+            throw new Error(msg);
+          },
+        } as never,
+        { config: hostConfig, context: {} as never } as never
+      );
+      expect(new Errors.CLIError("host after update").oclif.exit).toBe(baselineExit);
     } finally {
       vi.restoreAllMocks();
     }
