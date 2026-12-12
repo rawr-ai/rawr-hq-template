@@ -123,6 +123,12 @@
   This gate requires POSIX native CLIs; it is not a Windows provider receipt.
   Ordinary installed acceptance retains container-free OTLP transport,
   service ancestry and shutdown proof without requiring those native CLIs.
+- On macOS, that target also runs the installed Codex skill overlap case with
+  the system write guard. The case compares both disposable homes before and
+  after each preview. Its snapshot records directory entry names, `lstat`
+  modes, nanosecond modification and change timestamps, SHA-256 digests of
+  regular file contents, and symlink target strings. This case qualifies the
+  local macOS preview. Live SSH preview remains unqualified.
 - Run `@habitat-ai/cli:acceptance:generators-installed-package` for native Nx
   generator and installed source-authoring command changes.
 - Run `@habitat-ai/cli:acceptance:generators-installed-package` for source

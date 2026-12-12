@@ -1,9 +1,10 @@
+import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import type {
+  CodexNativeAgentProviderResource,
   CodexNativeAgentProviderSession,
   NativeAgentProviderFailure,
-  NativeAgentProviderResource,
   NativeMarketplaceSource,
   NativeProviderCapabilities,
   NativeProviderInventory,
@@ -15,11 +16,12 @@ import type {
 import {
   MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
   MAX_NATIVE_PROVIDER_PLUGINS,
+  NativeProviderHomeSchema,
   NativeProviderInventorySchema,
   NativeProviderMarketplaceObservationSchema,
   NativeProviderPluginObservationSchema,
 } from "@habitat-ai/resource-native-agent-provider";
-import { Effect, Result } from "effect";
+import { Effect, FileSystem, Result } from "effect";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import {
@@ -110,132 +112,232 @@ export interface CodexEffectPlatformNodeProviderOptions {
   readonly command?: string;
 }
 
+type CodexProviderWithReadOnly<R = never> = CodexNativeAgentProviderResource<R> &
+  Required<Pick<CodexNativeAgentProviderResource<R>, "acquireReadOnly">>;
+
 /**
  * Constructs the platform-requiring Codex provider without choosing a runtime.
  */
 export function makeCodexEffectPlatformNodeProvider(
   options: CodexEffectPlatformNodeProviderOptions = {}
-): NativeAgentProviderResource<CodexNativeAgentProviderSession, EffectPlatformNodeRequirements> {
+): CodexProviderWithReadOnly<EffectPlatformNodeRequirements> {
   const command = options.command ?? "codex";
+  const acquire = (input: NativeProviderSessionInput) =>
+    acquireEffectPlatformNodeProvider("codex", command, input).pipe(
+      Effect.map((kernel) => makeCodexSession(kernel, false))
+    );
+  const acquireReadOnly = (input: NativeProviderSessionInput) =>
+    acquireEffectPlatformNodeProvider("codex", command, input, {
+      acquireCommandWrapper: requireCodexReadOnlyWrapper,
+    }).pipe(Effect.map((kernel) => makeCodexSession(kernel, true)));
   return Object.freeze({
-    acquire: (input: NativeProviderSessionInput) =>
-      acquireEffectPlatformNodeProvider("codex", command, input).pipe(
-        Effect.map((kernel): CodexNativeAgentProviderSession => {
-          const probe: CodexNativeAgentProviderSession["probe"] = () =>
-            kernel.serialized(
-              "probe",
-              Effect.gen(function* () {
-                const version = yield* kernel.run("probe", ["--version"]);
-                return Object.freeze({
-                  provider: "codex",
-                  home: kernel.home,
-                  version: yield* requireVersion(version.stdout),
-                  capabilities: [...CODEX_CAPABILITIES],
-                }) satisfies NativeProviderCapabilities;
-              })
-            );
-
-          const inventory: CodexNativeAgentProviderSession["inventory"] = (inventoryOptions) =>
-            kernel.serialized(
-              "inventory",
-              requireInventoryOptions("codex", inventoryOptions).pipe(
-                Effect.flatMap((normalized) => codexInventory(kernel, normalized))
-              )
-            );
-
-          return Object.freeze({
-            provider: "codex",
-            home: kernel.home,
-            probe,
-            inventory,
-            readPluginFiles: (request) =>
-              kernel.serialized(
-                "plugin-files-read",
-                requirePluginFilesReadInput("codex", "plugin-files-read", request).pipe(
-                  Effect.flatMap((validated) =>
-                    codexInstalledPlugins(kernel, [validated.selector]).pipe(
-                      Effect.flatMap((plugins) =>
-                        selectPluginRoot(kernel, plugins, validated.selector)
-                      ),
-                      Effect.flatMap((root) => readPluginFilesAtRoot(kernel, root, validated))
-                    )
-                  )
-                )
-              ),
-            readPluginFileBatches: (request) =>
-              kernel.serialized(
-                "plugin-files-read",
-                requirePluginFileBatchesReadInput("codex", "plugin-files-read", request).pipe(
-                  Effect.flatMap((validated) =>
-                    codexInstalledPlugins(
-                      kernel,
-                      validated.plugins.map((plugin) => plugin.selector)
-                    ).pipe(
-                      Effect.flatMap((plugins) =>
-                        readPluginFileBatchesFromListing(kernel, validated, (selector) =>
-                          selectPluginRoot(kernel, plugins, selector)
-                        )
-                      )
-                    )
-                  )
-                )
-              ),
-            addMarketplace: (source) =>
-              kernel.serialized(
-                "marketplace-add",
-                requireMarketplaceSource("codex", "marketplace-add", source).pipe(
-                  Effect.flatMap((validated) => codexMarketplaceAddArgs(kernel, validated)),
-                  Effect.flatMap((args) => kernel.mutation("marketplace-add", args))
-                )
-              ),
-            removeMarketplace: (request) =>
-              kernel.serialized(
-                "marketplace-remove",
-                requireMarketplaceIdentityInput("codex", "marketplace-remove", request).pipe(
-                  Effect.flatMap((identity) =>
-                    kernel.mutation("marketplace-remove", [
-                      "plugin",
-                      "marketplace",
-                      "remove",
-                      identity,
-                      "--json",
-                    ])
-                  )
-                )
-              ),
-            installPlugin: (request) =>
-              kernel.serialized(
-                "plugin-install",
-                requirePluginSelectorInput("codex", "plugin-install", request).pipe(
-                  Effect.flatMap((selector) =>
-                    kernel.mutation("plugin-install", ["plugin", "add", selector, "--json"])
-                  )
-                )
-              ),
-            removePlugin: (request) =>
-              kernel.serialized(
-                "plugin-remove",
-                requirePluginSelectorInput("codex", "plugin-remove", request).pipe(
-                  Effect.flatMap((selector) =>
-                    CODEX_PLUGIN_NAME.test(selector.slice(0, selector.indexOf("@")))
-                      ? kernel.mutation("plugin-remove", ["plugin", "remove", selector, "--json"])
-                      : Effect.fail(
-                          providerFailure(
-                            "plugin-remove",
-                            "InvalidInput",
-                            "Codex plugin name is invalid",
-                            "not-started"
-                          )
-                        )
-                  )
-                )
-              ),
-            addMcpServer: (request) => addCodexMcpServer(kernel, request),
-            removeMcpServer: (request) => removeCodexMcpServer(kernel, request),
-          });
-        })
-      ),
+    readSkillDiscoveryScope: () => Effect.sync(() => ({ host: hostname(), userHome: homedir() })),
+    acquire,
+    acquireReadOnly,
   });
+}
+
+function makeCodexSession(
+  kernel: EffectPlatformNodeProviderKernel,
+  readOnly: boolean
+): CodexNativeAgentProviderSession {
+  const probe: CodexNativeAgentProviderSession["probe"] = () =>
+    kernel.serialized(
+      "probe",
+      Effect.gen(function* () {
+        const version = yield* kernel.run("probe", ["--version"]);
+        return Object.freeze({
+          provider: "codex",
+          home: kernel.home,
+          version: yield* requireVersion(version.stdout),
+          capabilities: [...CODEX_CAPABILITIES],
+        }) satisfies NativeProviderCapabilities;
+      })
+    );
+
+  const inventory: CodexNativeAgentProviderSession["inventory"] = (inventoryOptions) =>
+    kernel.serialized(
+      "inventory",
+      requireInventoryOptions("codex", inventoryOptions).pipe(
+        Effect.flatMap((normalized) => codexInventory(kernel, normalized))
+      )
+    );
+
+  const session: CodexNativeAgentProviderSession = {
+    provider: "codex",
+    home: kernel.home,
+    probe,
+    inventory,
+    readPluginFiles: (request) =>
+      kernel.serialized(
+        "plugin-files-read",
+        requirePluginFilesReadInput("codex", "plugin-files-read", request).pipe(
+          Effect.flatMap((validated) =>
+            codexInstalledPlugins(kernel, [validated.selector]).pipe(
+              Effect.flatMap((plugins) => selectPluginRoot(kernel, plugins, validated.selector)),
+              Effect.flatMap((root) => readPluginFilesAtRoot(kernel, root, validated))
+            )
+          )
+        )
+      ),
+    readPluginFileBatches: (request) =>
+      kernel.serialized(
+        "plugin-files-read",
+        requirePluginFileBatchesReadInput("codex", "plugin-files-read", request).pipe(
+          Effect.flatMap((validated) =>
+            codexInstalledPlugins(
+              kernel,
+              validated.plugins.map((plugin) => plugin.selector)
+            ).pipe(
+              Effect.flatMap((plugins) =>
+                readPluginFileBatchesFromListing(kernel, validated, (selector) =>
+                  selectPluginRoot(kernel, plugins, selector)
+                )
+              )
+            )
+          )
+        )
+      ),
+    addMarketplace: (source) =>
+      kernel.serialized(
+        "marketplace-add",
+        requireMarketplaceSource("codex", "marketplace-add", source).pipe(
+          Effect.flatMap((validated) => codexMarketplaceAddArgs(kernel, validated)),
+          Effect.flatMap((args) => kernel.mutation("marketplace-add", args))
+        )
+      ),
+    removeMarketplace: (request) =>
+      kernel.serialized(
+        "marketplace-remove",
+        requireMarketplaceIdentityInput("codex", "marketplace-remove", request).pipe(
+          Effect.flatMap((identity) =>
+            kernel.mutation("marketplace-remove", [
+              "plugin",
+              "marketplace",
+              "remove",
+              identity,
+              "--json",
+            ])
+          )
+        )
+      ),
+    installPlugin: (request) =>
+      kernel.serialized(
+        "plugin-install",
+        requirePluginSelectorInput("codex", "plugin-install", request).pipe(
+          Effect.flatMap((selector) =>
+            kernel.mutation("plugin-install", ["plugin", "add", selector, "--json"])
+          )
+        )
+      ),
+    removePlugin: (request) =>
+      kernel.serialized(
+        "plugin-remove",
+        requirePluginSelectorInput("codex", "plugin-remove", request).pipe(
+          Effect.flatMap((selector) =>
+            CODEX_PLUGIN_NAME.test(selector.slice(0, selector.indexOf("@")))
+              ? kernel.mutation("plugin-remove", ["plugin", "remove", selector, "--json"])
+              : Effect.fail(
+                  providerFailure(
+                    "plugin-remove",
+                    "InvalidInput",
+                    "Codex plugin name is invalid",
+                    "not-started"
+                  )
+                )
+          )
+        )
+      ),
+    addMcpServer: (request) => addCodexMcpServer(kernel, request),
+    removeMcpServer: (request) => removeCodexMcpServer(kernel, request),
+  };
+  if (!readOnly) return Object.freeze(session);
+  return Object.freeze({
+    ...session,
+    addMarketplace: () => codexReadOnlyMutationFailure("marketplace-add"),
+    removeMarketplace: () => codexReadOnlyMutationFailure("marketplace-remove"),
+    installPlugin: () => codexReadOnlyMutationFailure("plugin-install"),
+    removePlugin: () => codexReadOnlyMutationFailure("plugin-remove"),
+    addMcpServer: () => codexReadOnlyMutationFailure("mcp-add"),
+    removeMcpServer: () => codexReadOnlyMutationFailure("mcp-remove"),
+  });
+}
+
+const MACOS_SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+const CODEX_READ_ONLY_SANDBOX = [
+  "(version 1)",
+  "(allow default)",
+  '(deny file-write* (subpath (param "codex-home")) (subpath (param "user-home")))',
+].join("\n");
+
+function requireCodexReadOnlyWrapper(codexHome: string) {
+  return Effect.gen(function* () {
+    if (process.platform !== "darwin") {
+      return yield* Effect.fail(
+        providerFailure(
+          "acquire",
+          "CommandFailed",
+          "Codex read-only preview requires the qualified macOS write guard",
+          "not-started"
+        )
+      );
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const userHome = homedir();
+    yield* requireCanonicalPreviewUserHome(fs, userHome);
+    yield* fs
+      .access(MACOS_SANDBOX_EXEC)
+      .pipe(
+        Effect.mapError(() =>
+          providerFailure(
+            "acquire",
+            "CommandFailed",
+            "The macOS write guard is unavailable for Codex read-only preview",
+            "not-started"
+          )
+        )
+      );
+    return {
+      executable: MACOS_SANDBOX_EXEC,
+      args: [
+        "-D",
+        `codex-home=${codexHome}`,
+        "-D",
+        `user-home=${userHome}`,
+        "-p",
+        CODEX_READ_ONLY_SANDBOX,
+      ],
+      env: { HOME: userHome },
+    };
+  });
+}
+
+function requireCanonicalPreviewUserHome(fs: FileSystem.FileSystem, home: string) {
+  const invalid = providerFailure(
+    "acquire",
+    "InvalidInput",
+    "Codex read-only preview requires an existing canonical POSIX user home",
+    "not-started"
+  );
+  return Effect.gen(function* () {
+    if (!Value.Check(NativeProviderHomeSchema, home)) return yield* Effect.fail(invalid);
+    const resolved = yield* fs.realPath(home).pipe(Effect.mapError(() => invalid));
+    const status = yield* fs.stat(home).pipe(Effect.mapError(() => invalid));
+    if (resolved !== home || status.type !== "Directory") {
+      return yield* Effect.fail(invalid);
+    }
+  });
+}
+
+function codexReadOnlyMutationFailure(operation: NativeAgentProviderFailure["operation"]) {
+  return Effect.fail(
+    providerFailure(
+      operation,
+      "InvalidInput",
+      "Codex read-only session cannot mutate",
+      "not-started"
+    )
+  );
 }
 
 /**
@@ -244,10 +346,13 @@ export function makeCodexEffectPlatformNodeProvider(
  */
 export function makeNodeCodexNativeAgentProviderResource(
   options: CodexEffectPlatformNodeProviderOptions = {}
-): NativeAgentProviderResource<CodexNativeAgentProviderSession, never> {
+): CodexProviderWithReadOnly {
   const provider = makeCodexEffectPlatformNodeProvider(options);
   return Object.freeze({
+    ...provider,
     acquire: (input) => provider.acquire(input).pipe(Effect.provide(NodeServices.layer)),
+    acquireReadOnly: (input) =>
+      provider.acquireReadOnly(input).pipe(Effect.provide(NodeServices.layer)),
   });
 }
 

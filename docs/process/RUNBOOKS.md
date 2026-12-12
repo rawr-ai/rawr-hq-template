@@ -92,6 +92,9 @@ Each SSH destination needs:
 - a POSIX-compatible login shell and a `habitat` that supports
   `--selection-pin` on its non-interactive `PATH`, with the provider CLIs it
   manages (or an explicit optional `--remote-path` prefix for that host).
+  During a staggered update, use the new preview format on the controlling
+  CLI before introducing it on an SSH destination. Older controllers can
+  refuse the expanded preview result.
 - a Marketplace checkout at the remote workspace with the same repository
   identity and the reviewed `current-main` record.
 
@@ -118,6 +121,99 @@ habitat agent plugins status --channel current-main \
 
 Two names for one host, such as an alias and its address, count as two
 locations. Name each host once.
+
+## Check Codex skill overlap before syncing
+
+A normal `habitat agent plugins sync --dry-run` reports managed commands and
+Codex skill discovery separately. Each Codex target has a
+`codexSkillDiscovery` result. `Unavailable` means preview had no discovery
+for that home. `Insufficient` means discovery could not support a complete
+result, for example because it expired, reported errors, or lacked an
+installation or entry identity. A target can have a managed plan even when
+its discovery is incomplete. The Codex managed inventory for a preview uses
+the macOS write guard for the Codex home and process user home. Preview
+reports the target unavailable if it cannot acquire that guard or complete
+the guarded inventory. An SSH destination must support the guarded preview
+request and the write guard on that host.
+
+For SSH sync, use matching Habitat versions on both hosts. Public dry runs
+always require guarded Codex inventory, including when you supply a selection
+pin. A remote apply uses a separate, pinned preparation request for Codex.
+The peer accepts that request only for local targets, without dry-run or
+discovery flags. Preparation does not apply the plan. Native startup during
+preparation can write to the selected home. If an older peer rejects the
+request or fails to confirm the requested mode, sync stops before applying
+the plan. Upgrade the peer before retrying. Habitat does not retry with a
+different mode.
+
+To check one local Codex home, collect the native result separately from
+preview. Use a Codex app-server client on the same host, with the exact
+`HOME` and `CODEX_HOME` you intend to inspect. With a stdio client, use
+`codex app-server --listen stdio://`, exchange `initialize` with the
+client name and version, and send the `initialized` notification. Request
+`skills/list` with `forceReload: true` and one absolute directory where
+Codex should discover repository skills.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"skills/list","params":{"cwds":["/absolute/discovery/cwd"],"forceReload":true}}
+```
+
+Keep the response for that request ID. Starting Codex and refreshing native
+discovery can write to the selected home. Collect the response in a session
+authorized to use that home. Habitat preview reads the supplied response on
+stdin and does not start app-server.
+
+Immediately after collection, wrap that response using the host, exact homes,
+Codex version, and requested directory from the collecting session. The example
+uses `jq` to copy the native result from the saved JSON-RPC response and
+timestamp it. Repeat the native request after changing a skill, switching
+directory, or letting the response expire.
+
+```sh
+jq -e --arg host "${discovery_host:?}" \
+  --arg userHome "${discovery_user_home:?}" \
+  --arg codexHome "${discovery_codex_home:?}" \
+  --arg cwd "${discovery_cwd:?}" \
+  --arg codexVersion "${discovery_codex_version:?}" '
+  select(.id == 2 and has("result")) |
+  {source: "codex.skills/list", forceReload: true, $host, $userHome, $codexHome,
+   $cwd, $codexVersion, observedAtMs: (now * 1000 | floor), result}
+' "${skills_list_response:?}" |
+  habitat agent plugins sync --channel current-main \
+    --content-workspace "${content_workspace:?}" \
+    --repository-identity "${repository_identity:?}" \
+    --target "codex=$discovery_codex_home" \
+    --dry-run --codex-skills-observation-stdin --json
+```
+
+The stdin limit is 1 MiB and Habitat checks the host, user home, Codex
+home, native response directory, and five-minute age at preview admission.
+Use the output only for the discovery directory and scopes reported by that
+capture. For an SSH target, run this evidence-backed preview on the destination
+with its local target syntax.
+
+- `Overlap` reports the exact qualified name returned by Codex and the paths,
+  scopes, and native plugin IDs of the installed Marketplace entry and the
+  loose entry. The plugin side (`managed`) includes installed native plugin
+  IDs outside the selected channel. Reporting them grants no authority to
+  change those installations. Loose ownership and selection remain unresolved.
+- `pluginEntries` lists the observed skill identities for installed plugins.
+  After independently verifying and retiring a duplicate, capture fresh
+  discovery and check that the expected plugin entry remains.
+- For incomplete discovery, `contradictoryPaths` identifies paths reported
+  more than once and `errorPaths` lists canonical absolute paths supplied by
+  native errors. Habitat omits raw error messages.
+- `NoOverlap` means the qualified response showed no such pair in that scope.
+  A managed plan with no commands reports `Converged` only when discovery is
+  complete for all selected Codex homes.
+- `Incomplete` or `Overlap` at the top level exits 1. A valid managed plan can
+  still report `Planned` with exit 0 while discovery is unavailable or
+  insufficient. Check each Codex target before acting on its skill evidence.
+- `managedOperationCount` counts previewed native commands and observed
+  candidates for guarded retirement. Conditions and reobservation determine
+  which actions apply actually takes. Loose skill entries do not add commands
+  to the plan. Any decision to remove one requires separately verified
+  ownership, exact identity, and separate operator action.
 
 ## Recover a blocked Codex plugin retirement
 

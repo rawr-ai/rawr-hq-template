@@ -1,3 +1,4 @@
+import { homedir, hostname } from "node:os";
 import type {
   ContentWorkspaceFailure,
   ContentWorkspaceResource,
@@ -350,10 +351,12 @@ describe("provider sync", () => {
       operation: "sync",
       dryRun: true,
       classification: "Planned",
+      managedOperationCount: 5,
       selection: { sourceCommit: content.sourceCommit, sourceTree: content.sourceTree },
       targets: [
         {
           classification: "Planned",
+          codexSkillDiscovery: { status: "Unavailable", reason: "ObservationMissing" },
           operations: [],
           plannedSteps: [
             { kind: "guard-marketplace-removal", identity: "rawr-hq" },
@@ -425,9 +428,256 @@ describe("provider sync", () => {
     const repeat = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
     expect(repeat).toMatchObject({
       dryRun: true,
-      classification: "Converged",
-      targets: [{ classification: "Converged", plannedSteps: [], operations: [] }],
+      classification: "Incomplete",
+      managedOperationCount: 0,
+      targets: [
+        {
+          classification: "Converged",
+          plannedSteps: [],
+          operations: [],
+          codexSkillDiscovery: { status: "Unavailable", reason: "ObservationMissing" },
+        },
+      ],
     });
+  });
+
+  it("refuses Codex preview without a qualified inventory guard and still admits normal apply", async () => {
+    const target = channelRequest.targets[0];
+    const content = selectedContent();
+    const session = fakeNativeSession({ target, content, installed: ["cognition"] });
+    const providers = new FakeNativeProviders([session]);
+    const { acquire, readSkillDiscoveryScope } = providers.codex;
+    const { client } = createProviderLifecycleClient(content, {
+      ...providers,
+      codex: { acquire, readSkillDiscoveryScope },
+    });
+
+    const preview = await client.providers.sync(
+      { ...channelRequest, dryRun: true },
+      testInvocation
+    );
+    expect(preview).toMatchObject({
+      classification: "Failed",
+      managedOperationCount: 0,
+      targets: [
+        {
+          target,
+          classification: "Failed",
+          operations: [],
+          plannedSteps: [],
+          issues: [
+            {
+              code: "TargetUnavailable",
+              detail: "OS-enforced read-only Codex inventory is unavailable for this provider.",
+            },
+          ],
+        },
+      ],
+    });
+    expect(preview.targets[0]).not.toHaveProperty("readOnlyCodexInventory");
+    expect(providers.acquisitionCalls).toEqual([]);
+    expect(session.mutationCalls()).toEqual([]);
+
+    const applied = await client.providers.sync(channelRequest, testInvocation);
+    expect(applied.classification).toBe("Converged");
+    expect(providers.acquisitionCalls).toHaveLength(1);
+  });
+
+  it("requires exact native identity and fresh scoped discovery before claiming no overlap", async () => {
+    const target = channelRequest.targets[0];
+    const content = selectedContent();
+    const session = fakeNativeSession({ target, content, installed: ["cognition"] });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const name = "cognition:cognition";
+    const cwd = "/fixture/working-directory";
+    const managed = {
+      name,
+      path: `${target.home}/plugins/cache/rawr-hq/cognition/skills/cognition/SKILL.md`,
+      scope: "user",
+      enabled: true,
+      pluginId: "cognition@rawr-hq",
+    } as const;
+    const loose = {
+      name,
+      path: "/fixture/working-directory/.agents/skills/cognition/SKILL.md",
+      scope: "repo",
+      enabled: true,
+    } as const;
+    const evidence = {
+      source: "codex.skills/list",
+      host: hostname(),
+      userHome: homedir(),
+      codexHome: target.home,
+      cwd,
+      forceReload: true,
+      codexVersion: "0.174.0",
+      observedAtMs: Date.now(),
+    } as const;
+
+    async function preview(
+      skills: readonly {
+        name: string;
+        path: string;
+        scope: "user" | "repo";
+        enabled: boolean;
+        pluginId?: string | null;
+      }[],
+      attribution: Omit<typeof evidence, "observedAtMs"> & { observedAtMs: number } = evidence,
+      errors: readonly unknown[] = []
+    ) {
+      return client.providers.sync(
+        {
+          ...channelRequest,
+          dryRun: true,
+          codexSkillObservation: { ...attribution, result: { data: [{ cwd, skills, errors }] } },
+        },
+        testInvocation
+      );
+    }
+
+    const foreign = {
+      ...managed,
+      name: "vendor:skill",
+      pluginId: "vendor@other",
+      path: `${target.home}/plugins/cache/other/vendor/skills/skill/SKILL.md`,
+    };
+    session.setForeignPlugin("vendor", "other", true, { enabled: true });
+    const independent = { ...loose, name: foreign.name, pluginId: null };
+    expect(await preview([managed, foreign, independent])).toMatchObject({
+      classification: "Overlap",
+      managedOperationCount: 0,
+      targets: [
+        {
+          plannedSteps: [],
+          codexSkillDiscovery: {
+            status: "Overlap",
+            overlaps: [{ qualifiedName: foreign.name, managed: [foreign], loose: [independent] }],
+          },
+        },
+      ],
+    });
+    expect(await preview([managed])).toMatchObject({
+      targets: [{ codexSkillDiscovery: { status: "NoOverlap", pluginEntries: [managed] } }],
+    });
+    const unidentified = { ...loose, name: foreign.name, path: foreign.path, scope: foreign.scope };
+    const nullId = { ...unidentified, pluginId: null };
+    const absentPlugin = { ...foreign, pluginId: "vendor@absent" };
+    const possibleLoose = { ...loose, name: foreign.name };
+    for (const [first, second, unresolved] of [
+      [unidentified, possibleLoose, [unidentified, possibleLoose]],
+      [possibleLoose, unidentified, [possibleLoose, unidentified]],
+      [nullId, possibleLoose, [nullId, possibleLoose]],
+      [absentPlugin, possibleLoose, [absentPlugin, possibleLoose]],
+      [foreign, possibleLoose, [possibleLoose]],
+      [unidentified, independent, [unidentified]],
+      [nullId, independent, [nullId]],
+      [absentPlugin, independent, [absentPlugin]],
+    ] as const) {
+      const result = await preview([managed, first, second]);
+      expect(result).toMatchObject({
+        classification: "Incomplete",
+        managedOperationCount: 0,
+        targets: [
+          {
+            plannedSteps: [],
+            codexSkillDiscovery: {
+              status: "Insufficient",
+              reason: "EntryIdentityUnobserved",
+              unattributedEntries: unresolved,
+              overlaps: [],
+            },
+          },
+        ],
+      });
+    }
+    for (const entry of [possibleLoose, independent]) {
+      const unrelated = { ...entry, name: "other:skill" };
+      expect(await preview([managed, unidentified, unrelated])).toMatchObject({
+        classification: "Converged",
+        targets: [{ codexSkillDiscovery: { status: "NoOverlap" } }],
+      });
+    }
+    const secondPlugin = { ...possibleLoose, pluginId: managed.pluginId };
+    expect(await preview([managed, foreign, secondPlugin])).toMatchObject({
+      classification: "Converged",
+      targets: [{ codexSkillDiscovery: { status: "NoOverlap", overlaps: [] } }],
+    });
+    const affected = "/fixture/broken/SKILL.md";
+    const contradictory = await preview(
+      [managed, { ...loose, path: managed.path, pluginId: null }],
+      evidence,
+      [{ path: affected, message: "private error" }, { path: "private payload" }]
+    );
+    expect(contradictory).toMatchObject({
+      classification: "Incomplete",
+      targets: [
+        {
+          codexSkillDiscovery: {
+            status: "Insufficient",
+            contradictoryPaths: [managed.path],
+            errorPaths: [affected],
+            overlaps: [],
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(contradictory)).not.toMatch(/private (error|payload)/);
+    expect(
+      await preview([managed, { ...loose, name: "other:cognition", pluginId: null }])
+    ).toMatchObject({
+      classification: "Converged",
+      targets: [{ codexSkillDiscovery: { status: "NoOverlap", overlaps: [] } }],
+    });
+    expect(await preview([managed, loose])).toMatchObject({
+      classification: "Incomplete",
+      targets: [
+        {
+          codexSkillDiscovery: {
+            status: "Insufficient",
+            reason: "EntryIdentityUnobserved",
+            unattributedEntries: [loose],
+            overlaps: [],
+          },
+        },
+      ],
+    });
+    expect(await preview([{ ...loose, pluginId: null }])).toMatchObject({
+      classification: "Incomplete",
+      targets: [
+        {
+          codexSkillDiscovery: {
+            status: "Insufficient",
+            reason: "ManagedInstallationUnverified",
+            unobservedInstallations: ["cognition@rawr-hq"],
+          },
+        },
+      ],
+    });
+    expect(
+      await preview([managed], {
+        ...evidence,
+        observedAtMs: evidence.observedAtMs - 301_000,
+      })
+    ).toMatchObject({
+      classification: "Incomplete",
+      targets: [{ codexSkillDiscovery: { status: "Insufficient", reason: "ObservationExpired" } }],
+    });
+    expect(
+      await preview([managed, { ...loose, pluginId: null }], evidence, [{ message: "failed" }])
+    ).toMatchObject({
+      classification: "Overlap",
+      targets: [
+        {
+          codexSkillDiscovery: {
+            status: "Insufficient",
+            reason: "NativeDiscoveryIncomplete",
+            overlaps: [{ qualifiedName: name }],
+          },
+        },
+      ],
+    });
+    expect(session.mutationCalls()).toEqual([]);
   });
 
   it("returns no plan when preview detects an exact remote tree change", async () => {
@@ -1519,7 +1769,11 @@ describe("provider sync", () => {
       ])
     );
     const repeat = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
-    expect(repeat.classification).toBe("Converged");
+    expect(repeat).toMatchObject({
+      classification: "Incomplete",
+      managedOperationCount: 0,
+      targets: [{ classification: "Converged" }],
+    });
   });
 
   it.each([
@@ -2185,8 +2439,9 @@ describe("provider sync", () => {
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
     const result = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
     expect(result).toMatchObject({
-      classification: "Converged",
-      targets: [{ plannedSteps: [], operations: [] }],
+      classification: "Incomplete",
+      managedOperationCount: 0,
+      targets: [{ classification: "Converged", plannedSteps: [], operations: [] }],
     });
     expect(session.mutationCalls()).toEqual([]);
     expect((await Effect.runPromise(session.inventory())).managedMcpServers).toEqual([]);

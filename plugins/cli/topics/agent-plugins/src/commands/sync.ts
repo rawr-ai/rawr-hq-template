@@ -1,6 +1,11 @@
+import {
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+} from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Flags } from "@oclif/core";
-import { channelFlags } from "../flags.js";
+import { Effect } from "effect";
+import { channelFlags, readCodexSkillObservation } from "../flags.js";
 import { channelTargets, locator } from "../input.js";
 import { present } from "../output.js";
 import type { services } from "../services.js";
@@ -8,6 +13,19 @@ import type { services } from "../services.js";
 const syncFlags = {
   ...channelFlags,
   "dry-run": Flags.boolean({ description: "Preview sync without applying changes" }),
+  [SSH_SYNC_APPLY_PREFLIGHT_FLAG]: Flags.boolean({
+    hidden: true,
+    dependsOn: ["selection-pin"],
+    exclusive: ["dry-run", SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG, "codex-skills-observation-stdin"],
+  }),
+  [SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG]: Flags.boolean({
+    hidden: true,
+    dependsOn: ["dry-run", "selection-pin"],
+  }),
+  "codex-skills-observation-stdin": Flags.boolean({
+    description: "Read a Codex skills/list observation as JSON from piped stdin",
+    dependsOn: ["dry-run"],
+  }),
 };
 
 /** Converges only the reviewed channel against caller-selected provider homes. */
@@ -21,6 +39,13 @@ export const syncCommand = createOclifCommand({
     clients,
   }: OclifCommandContext<{}, typeof syncFlags, typeof services>) {
     const targets = channelTargets(flags);
+    const applyPreflight = flags[SSH_SYNC_APPLY_PREFLIGHT_FLAG] === true;
+    const codexSkillObservation = flags["codex-skills-observation-stdin"]
+      ? yield* Effect.tryPromise({
+          try: () => readCodexSkillObservation(process.stdin, process.stdin.isTTY),
+          catch: (error) => error,
+        })
+      : undefined;
     return {
       operation: "providers.sync" as const,
       json: flags.json === true,
@@ -32,6 +57,8 @@ export const syncCommand = createOclifCommand({
           ? {}
           : { expectedSelectionPin: flags["selection-pin"] }),
         ...(flags["dry-run"] ? { dryRun: true as const } : {}),
+        ...(applyPreflight ? { applyPreflight: true as const } : {}),
+        ...(codexSkillObservation === undefined ? {} : { codexSkillObservation }),
       }),
     };
   },

@@ -2,12 +2,16 @@ import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
+  MAX_CODEX_SKILL_OBSERVATION_BYTES,
   MAX_CURRENT_MAIN_RECORD_BYTES,
   MAX_RELEASE_INPUT_ENVELOPE_BYTES,
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { checkCommand } from "../src/commands/check.js";
-import { readReleaseInput } from "../src/flags.js";
-import { parse } from "./support/fixture.js";
+import { syncCommand } from "../src/commands/sync.js";
+import { readCodexSkillObservation, readReleaseInput } from "../src/flags.js";
+import { locator, locatorArgv, parse, targetArgv, targets } from "./support/fixture.js";
 
 async function* chunks(...values: unknown[]) {
   yield* values;
@@ -100,15 +104,16 @@ test("current-main raw JSON is byte-bounded but content failures stay with gover
   ).rejects.toThrow("protocol byte limit");
 });
 
-async function nativeStdin(bytes: Uint8Array) {
+async function nativeStdin(
+  bytes: Uint8Array | undefined,
+  script: string,
+  argv: readonly string[],
+  env?: NodeJS.ProcessEnv
+) {
   const child = spawn(
     process.execPath,
-    [
-      fileURLToPath(new URL("./support/parse-stdin.ts", import.meta.url)),
-      "--mode",
-      "release-input-record",
-    ],
-    { stdio: ["pipe", "pipe", "pipe"] }
+    [fileURLToPath(new URL(script, import.meta.url)), ...argv],
+    { stdio: ["pipe", "pipe", "pipe"], env }
   );
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
@@ -124,7 +129,7 @@ async function nativeStdin(bytes: Uint8Array) {
     timedOut = true;
     child.kill("SIGKILL");
   }, 5_000);
-  child.stdin.end(bytes);
+  if (bytes !== undefined) child.stdin.end(bytes);
   try {
     const code = await closed;
     if (timedOut) throw new Error("Native stdin parser did not settle");
@@ -139,11 +144,13 @@ async function nativeStdin(bytes: Uint8Array) {
 }
 
 test("actual native mode parser reads piped bytes rather than Oclif trimming or cache", async () => {
+  const read = (bytes: Uint8Array) =>
+    nativeStdin(bytes, "./support/parse-stdin.ts", ["--mode", "release-input-record"]);
   for (const bytes of [
     encode(' \n{"body":{},"releaseInputDigest":"untrusted"}\n '),
     Uint8Array.from([0xff, 0x0a]),
   ]) {
-    const child = await nativeStdin(bytes);
+    const child = await read(bytes);
     expect(child.code).toBe(0);
     expect(child.stderr).toBe("");
     expect(JSON.parse(child.stdout)).toEqual({
@@ -151,14 +158,155 @@ test("actual native mode parser reads piped bytes rather than Oclif trimming or 
       cacheUnchanged: true,
     });
   }
-  const body = await nativeStdin(encode('{"unknownDomainField":true}'));
+  const body = await read(encode('{"unknownDomainField":true}'));
   expect(body.code).toBe(0);
   expect(JSON.parse(body.stdout)).toEqual({
     input: { kind: "encode-body", body: { unknownDomainField: true } },
     cacheUnchanged: true,
   });
-  const empty = await nativeStdin(new Uint8Array());
+  const empty = await read(new Uint8Array());
   expect(empty.code).toBe(2);
   expect(empty.stderr).toContain("nonempty stdin");
   expect(empty.stdout).toBe("");
 }, 15_000);
+
+const observationFlag = "--codex-skills-observation-stdin";
+const syncArgv = ["--channel", "current-main", ...locatorArgv, ...targetArgv];
+const observation = {
+  source: "codex.skills/list",
+  forceReload: true,
+  host: "test-host",
+  userHome: "/homes",
+  codexHome: "/homes/codex",
+  cwd: "/content",
+  codexVersion: "codex-cli 0.147.0",
+  observedAtMs: 1_800_000_000_000,
+  result: {
+    data: [
+      {
+        cwd: "/content",
+        skills: [
+          {
+            name: "sample",
+            path: "/homes/.agents/skills/sample/SKILL.md",
+            scope: "user",
+            enabled: true,
+            description: "Exemple accentué",
+          },
+        ],
+        errors: [],
+      },
+    ],
+  },
+};
+
+const syncStdin = (bytes: Uint8Array | undefined, flags: string[]) =>
+  nativeStdin(bytes, "./support/sync-stdin.ts", [...syncArgv, ...flags]);
+
+test("native sync requires --dry-run for the Codex observation flag", async () => {
+  await expect(parse(syncCommand, [...syncArgv, observationFlag])).rejects.toThrow("--dry-run");
+  await expect(
+    parse(syncCommand, [...syncArgv, "--dry-run=false", observationFlag])
+  ).rejects.toThrow();
+});
+
+test("native sync projects a piped Codex observation at the byte limit into one dry-run request", async () => {
+  const json = JSON.stringify(observation);
+  const bytes = encode(
+    json.padEnd(json.length + MAX_CODEX_SKILL_OBSERVATION_BYTES - encode(json).byteLength, " ")
+  );
+  expect(bytes.byteLength).toBe(MAX_CODEX_SKILL_OBSERVATION_BYTES);
+  const child = await syncStdin(bytes, ["--dry-run", observationFlag]);
+  expect(child.code).toBe(0);
+  expect(child.stderr).toBe("");
+  expect(JSON.parse(child.stdout)).toEqual({
+    calls: [
+      {
+        operation: "providers.sync",
+        input: {
+          channel: "current-main",
+          locator,
+          targets,
+          dryRun: true,
+          codexSkillObservation: observation,
+        },
+      },
+    ],
+    cacheUnchanged: true,
+  });
+});
+
+test("a public selection pin leaves protection enabled even when apply preparation is available", async () => {
+  const pin = `sp1_${"a".repeat(64)}`;
+  const argv = [...syncArgv, "--dry-run", "--selection-pin", pin];
+  const guard = `--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`;
+  const legacy = "HABITAT_AGENT_PLUGIN_SYNC_APPLY_PREFLIGHT";
+  const env = { ...process.env, [legacy]: "1" };
+  for (const [flags, environment] of [
+    [argv, { ...env, [legacy]: undefined }],
+    [argv, env],
+    [[...argv, guard], env],
+  ] as const) {
+    const child = await nativeStdin(undefined, "./support/sync-stdin.ts", flags, environment);
+    expect(child.code, child.stderr).toBe(0);
+    const input = JSON.parse(child.stdout).calls[0].input;
+    expect(input).toMatchObject({ dryRun: true, expectedSelectionPin: pin });
+    expect(input.applyPreflight).toBeUndefined();
+  }
+  const prepare = `--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`;
+  const pinned = [...syncArgv, "--selection-pin", pin, prepare];
+  for (const flags of [
+    [...syncArgv, prepare],
+    [...pinned, "--dry-run"],
+    [...pinned, observationFlag],
+  ]) {
+    const refused = await nativeStdin(undefined, "./support/sync-stdin.ts", flags, env);
+    expect(refused.code).toBe(2);
+  }
+  const prepared = await nativeStdin(undefined, "./support/sync-stdin.ts", pinned, env);
+  expect(prepared.code, prepared.stderr).toBe(0);
+  const request = JSON.parse(prepared.stdout).calls[0].input;
+  expect(request).toMatchObject({ expectedSelectionPin: pin, applyPreflight: true });
+  expect(request).not.toHaveProperty("dryRun");
+}, 15_000);
+
+test("native sync finishes with stdin still open unless the Codex observation flag is set", async () => {
+  const child = await syncStdin(undefined, ["--dry-run"]);
+  expect(child.code).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual({
+    calls: [
+      {
+        operation: "providers.sync",
+        input: { channel: "current-main", locator, targets, dryRun: true },
+      },
+    ],
+    cacheUnchanged: true,
+  });
+});
+
+test("native sync rejects invalid piped observations without reporting their contents", async () => {
+  const sentinel = "fixture-stdin-content";
+  for (const [bytes, message] of [
+    [new Uint8Array(), "requires nonempty stdin"],
+    [new Uint8Array(MAX_CODEX_SKILL_OBSERVATION_BYTES + 1), "exceeds the protocol byte limit"],
+    [Uint8Array.of(0xff), "requires valid UTF-8 JSON"],
+    [encode(sentinel), "requires valid UTF-8 JSON"],
+    [
+      encode(JSON.stringify({ source: sentinel })),
+      "requires a valid Codex skills/list observation",
+    ],
+  ] as const) {
+    const child = await syncStdin(bytes, ["--dry-run", observationFlag]);
+    expect(child.code).toBe(2);
+    expect(child.stdout).toBe("");
+    expect(child.stderr).toContain(message);
+    expect(child.stderr).not.toContain(sentinel);
+  }
+}, 15_000);
+
+test("Codex observation stdin requires piped bytes", async () => {
+  await expect(readCodexSkillObservation(chunks(), true)).rejects.toThrow("requires piped stdin");
+  await expect(readCodexSkillObservation(chunks("{}"), false)).rejects.toThrow(
+    "must contain bytes"
+  );
+});

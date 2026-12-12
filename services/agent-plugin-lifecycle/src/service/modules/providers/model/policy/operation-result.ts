@@ -13,6 +13,7 @@ import type {
 } from "../dto/provider-lifecycle";
 import { MAX_PROVIDER_ISSUES } from "../dto/provider-lifecycle";
 import type { SelectedContent } from "../dto/selected-content";
+import { type CodexSkillPreviewScope, codexSkillDiscovery } from "./codex-skill-discovery";
 import { providerIssue, selectedContentObservation } from "./selected-content";
 
 /** Projects one Provider selection refusal across every mutation target. */
@@ -158,7 +159,9 @@ export function statusClassification(
 export function syncPreflightResult(
   dryRun: boolean,
   selection: ProviderSyncResult["selection"],
-  targets: readonly ProviderSyncPreflightTarget[]
+  targets: readonly ProviderSyncPreflightTarget[],
+  scope?: CodexSkillPreviewScope,
+  content?: SelectedContent
 ): ProviderSyncResult {
   if (dryRun) {
     return syncPreviewResult(
@@ -167,7 +170,9 @@ export function syncPreflightResult(
         targets.map((target) =>
           Object.freeze({ ...target, operations: [] as const, plannedSteps: [] as const })
         )
-      )
+      ),
+      scope,
+      content
     );
   }
   return Object.freeze({
@@ -182,14 +187,30 @@ export function syncPreflightResult(
 /** Summarizes a preview without representing planned work as confirmed execution. */
 export function syncPreviewResult(
   selection: ProviderSyncPreviewResult["selection"],
-  targets: readonly ProviderSyncPreviewTarget[]
+  targets: readonly ProviderSyncPreviewTarget[],
+  scope?: CodexSkillPreviewScope,
+  content?: SelectedContent
 ): ProviderSyncPreviewResult {
+  const diagnosed = targets.map((target) =>
+    scope?.requireReadOnlyInventory === true && target.target.provider === "codex"
+      ? Object.freeze({
+          ...target,
+          ...(target.classification === "Converged" || target.classification === "Planned"
+            ? { readOnlyCodexInventory: true as const }
+            : {}),
+          codexSkillDiscovery: codexSkillDiscovery(target, scope, content),
+        })
+      : target
+  );
   return Object.freeze({
     operation: "sync",
-    dryRun: true,
-    classification: previewClassification(targets),
+    ...(scope?.requireReadOnlyInventory === false
+      ? { applyPreflight: true as const }
+      : { dryRun: true as const }),
+    classification: previewClassification(diagnosed),
+    managedOperationCount: managedPreviewOperationCount(diagnosed),
     selection,
-    targets,
+    targets: Object.freeze(diagnosed),
     issues: boundProviderIssues(targets.flatMap((target) => target.issues)),
   });
 }
@@ -205,8 +226,33 @@ export function previewClassification(
   )
     return "Failed";
   if (targets.some((target) => target.classification === "Blocked")) return "Blocked";
+  const discoveries = targets.flatMap((target) =>
+    target.codexSkillDiscovery === undefined ? [] : [target.codexSkillDiscovery]
+  );
+  if (discoveries.some((discovery) => discovery.overlaps.length > 0)) return "Overlap";
   if (targets.some((target) => target.classification === "Planned")) return "Planned";
+  if (
+    discoveries.some(
+      (discovery) => discovery.status === "Insufficient" || discovery.status === "Unavailable"
+    )
+  )
+    return "Incomplete";
   return "Converged";
+}
+
+/** Counts previewed native commands and currently observed retirement candidates. */
+export function managedPreviewOperationCount(
+  targets: readonly ProviderSyncPreviewTarget[]
+): number {
+  let count = 0;
+  for (const target of targets) {
+    for (const step of target.plannedSteps) {
+      if (step.kind === "command") count++;
+      if (step.kind === "retire-omitted")
+        count += step.observedPluginSelectors.length + step.observedMcpNames.length;
+    }
+  }
+  return count;
 }
 
 /** Projects one completed disposable Provider test from target-local results. */

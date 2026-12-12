@@ -1284,6 +1284,21 @@ export type NativeAgentProviderResource<Session, R = never> = Readonly<{
   ) => Effect.Effect<Session, NativeAgentProviderFailure, R>;
 }>;
 
+/** Local process identity used to attribute a separately collected Codex observation. */
+export type CodexSkillDiscoveryScope = Readonly<{ host: string; userHome: string }>;
+
+export type CodexNativeAgentProviderResource<R = never> = NativeAgentProviderResource<
+  CodexNativeAgentProviderSession,
+  R
+> &
+  Readonly<{
+    /** Observe the selected home using the host's qualified write guard. Mutations fail before starting. */
+    acquireReadOnly?: (
+      input: NativeProviderSessionInput
+    ) => Effect.Effect<CodexNativeAgentProviderSession, NativeAgentProviderFailure, R>;
+    readSkillDiscoveryScope?: () => Effect.Effect<CodexSkillDiscoveryScope>;
+  }>;
+
 /**
  * Closed app-supplied catalog of ready native provider resources.
  *
@@ -1293,7 +1308,7 @@ export type NativeAgentProviderResource<Session, R = never> = Readonly<{
  * partial map.
  */
 export type NativeAgentProviderResources = Readonly<{
-  codex: NativeAgentProviderResource<CodexNativeAgentProviderSession, never>;
+  codex: CodexNativeAgentProviderResource;
   claude: NativeAgentProviderResource<ClaudeNativeAgentProviderSession, never>;
   antigravity: NativeAgentProviderResource<AntigravityNativeAgentProviderSession, never>;
 }>;

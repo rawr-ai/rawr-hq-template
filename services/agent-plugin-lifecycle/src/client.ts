@@ -32,6 +32,7 @@ import {
   type CurrentMainRecordPolicyInput,
   type CurrentMainRecordPolicyResult,
 } from "./service/modules/governance/model/policy/current-main-record";
+import { CodexSkillObservationSchema } from "./service/modules/providers/model/dto/codex-skill-observation";
 import {
   ProviderSelectionPinSchema,
   ProviderSshDestinationSchema,
@@ -45,12 +46,16 @@ import { router } from "./service/router";
 
 export { type Contract, contract } from "./service/contract";
 export { MAX_CURRENT_MAIN_V3_RECORD_BYTES as MAX_CURRENT_MAIN_RECORD_BYTES } from "./service/model/dto/current-main-record";
-
 /** Public release-input byte and curated-member bounds admitted before dispatch. */
 export {
   MAX_RELEASE_INPUT_ENVELOPE_BYTES,
   MAX_RELEASE_MEMBERS,
 } from "./service/model/dto/release-input";
+export { MAX_CODEX_SKILL_OBSERVATION_BYTES } from "./service/modules/providers/model/dto/codex-skill-observation";
+export {
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+} from "./service/modules/providers/model/dto/provider-lifecycle";
 
 type RouterInitialContext = InferRouterInitialContext<typeof router>;
 type CallerContext = Partial<Pick<RouterInitialContext, "effect/context">>;
@@ -191,6 +196,9 @@ export const parseSelectionPin = inputParser(ProviderSelectionPinSchema);
 
 /** Admits one caller-supplied SSH destination without credentials or shell metacharacters. */
 export const parseSshDestination = inputParser(ProviderSshDestinationSchema);
+
+/** Admits the explicit caller-supplied Codex discovery carrier. */
+export const parseCodexSkillObservation = inputParser(CodexSkillObservationSchema);
 
 function inputParser<T extends TSchema>(schema: T): (value: unknown) => Static<T> | undefined {
   return (value) => (Value.Check(schema, value) ? value : undefined);

@@ -98,9 +98,22 @@ export type EffectPlatformNodeRequirements =
   | FileSystem.FileSystem
   | Path.Path;
 
-/** Optional host environment overrides accepted by concrete Node provider factories in tests. */
+type NativeCommandWrapper = Readonly<{
+  executable: string;
+  args: readonly string[];
+  env: Readonly<Record<string, string>>;
+}>;
+
+/** Host environment and launch configuration supplied by a concrete Node provider. */
 export interface EffectPlatformNodeProviderAcquireOptions {
   readonly hostUserHome?: string;
+  readonly acquireCommandWrapper?: (
+    home: string
+  ) => Effect.Effect<
+    NativeCommandWrapper,
+    NativeAgentProviderFailure,
+    EffectPlatformNodeRequirements
+  >;
 }
 
 type NativeCommandOutput = Readonly<{
@@ -282,6 +295,7 @@ export function acquireEffectPlatformNodeProvider(
       }
     }
 
+    const wrapper = yield* options.acquireCommandWrapper?.(home) ?? Effect.succeed(undefined);
     const semaphore = processSemaphore(provider, provider === "antigravity" ? geminiRoot : home);
 
     const serialized: EffectPlatformNodeProviderKernel["serialized"] = (operation, effect) =>
@@ -299,7 +313,18 @@ export function acquireEffectPlatformNodeProvider(
       );
 
     const run: EffectPlatformNodeProviderKernel["run"] = (operation, args) =>
-      runCommand({ provider, operation, command, home, claudeUserHome, args, fs, paths, spawner });
+      runCommand({
+        provider,
+        operation,
+        command,
+        home,
+        claudeUserHome,
+        args,
+        fs,
+        paths,
+        spawner,
+        wrapper,
+      });
 
     const runExternalCommand: EffectPlatformNodeProviderKernel["runExternalCommand"] = (
       operation,
@@ -873,6 +898,7 @@ export function requireGitMarketplaceSource(
 }
 
 interface CommandRunInput {
+  readonly wrapper: NativeCommandWrapper | undefined;
   readonly provider: NativeAgentProviderId;
   readonly operation: NativeAgentProviderOperation;
   readonly command: string;
@@ -938,10 +964,13 @@ function runCommand(
     return yield* spawnBoundedCommand({
       provider: input.provider,
       operation: input.operation,
-      command: input.command,
-      args: input.args,
+      command: input.wrapper?.executable ?? input.command,
+      args:
+        input.wrapper === undefined
+          ? input.args
+          : [...input.wrapper.args, input.command, ...input.args],
       cwd,
-      env,
+      env: { ...env, ...input.wrapper?.env },
       spawner: input.spawner,
       runTimeout: nativeCommandRunTimeout(input.provider, input.args),
     });

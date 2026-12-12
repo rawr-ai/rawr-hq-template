@@ -1,8 +1,10 @@
 import { posix } from "node:path";
 import {
   type Client,
+  MAX_CODEX_SKILL_OBSERVATION_BYTES,
   MAX_CURRENT_MAIN_RECORD_BYTES,
   MAX_RELEASE_INPUT_ENVELOPE_BYTES,
+  parseCodexSkillObservation,
   parseContentAuthority,
   parseCurrentMainRecordInput,
   parseGitCommitId,
@@ -428,23 +430,40 @@ function modeName(flags: Record<string, unknown>): ModeName {
   return (flags.mode as ParsedMode).kind;
 }
 
+async function readPipedBytes(
+  chunks: AsyncIterable<unknown>,
+  isTTY: boolean | undefined,
+  maximumBytes: number,
+  record: string,
+  input: string
+): Promise<Uint8Array> {
+  if (isTTY === true) throw new Error(`${record} requires piped stdin.`);
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of chunks) {
+    if (!(chunk instanceof Uint8Array)) throw new Error(`${input} stdin must contain bytes.`);
+    if (chunk.byteLength > maximumBytes - length)
+      throw new Error(`${input} stdin exceeds the protocol byte limit.`);
+    if (chunk.byteLength === 0) continue;
+    parts.push(new Uint8Array(chunk));
+    length += chunk.byteLength;
+  }
+  if (length === 0) throw new Error(`${record} requires nonempty stdin.`);
+  return Buffer.concat(parts, length);
+}
+
 /** Reads raw invocation-local bytes; malformed record contents remain typed service failures. */
 export async function readReleaseInput(
   chunks: AsyncIterable<unknown>,
   isTTY: boolean | undefined
 ): Promise<ReleaseRecordInput> {
-  if (isTTY === true) throw new Error("Release-input record requires piped stdin.");
-  const parts: Uint8Array[] = [];
-  let length = 0;
-  for await (const chunk of chunks) {
-    if (!(chunk instanceof Uint8Array)) throw new Error("Release-input stdin must contain bytes.");
-    if (chunk.byteLength > MAX_RELEASE_INPUT_ENVELOPE_BYTES - length)
-      throw new Error("Release-input stdin exceeds the protocol byte limit.");
-    parts.push(new Uint8Array(chunk));
-    length += chunk.byteLength;
-  }
-  if (length === 0) throw new Error("Release-input record requires nonempty stdin.");
-  const bytes = Buffer.concat(parts, length);
+  const bytes = await readPipedBytes(
+    chunks,
+    isTTY,
+    MAX_RELEASE_INPUT_ENVELOPE_BYTES,
+    "Release-input record",
+    "Release-input"
+  );
   let body: unknown;
   try {
     body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -457,6 +476,32 @@ export async function readReleaseInput(
     (Object.hasOwn(body, "body") || Object.hasOwn(body, "releaseInputDigest"))
     ? { kind: "validate-envelope", bytes }
     : { kind: "encode-body", body };
+}
+
+/** Reads one bounded JSON observation and admits it through the public lifecycle client. */
+export async function readCodexSkillObservation(
+  chunks: AsyncIterable<unknown>,
+  isTTY: boolean | undefined
+): Promise<NonNullable<ReturnType<typeof parseCodexSkillObservation>>> {
+  const bytes = await readPipedBytes(
+    chunks,
+    isTTY,
+    MAX_CODEX_SKILL_OBSERVATION_BYTES,
+    "--codex-skills-observation-stdin",
+    "Codex skills observation"
+  );
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error("--codex-skills-observation-stdin requires valid UTF-8 JSON.");
+  }
+  const observation = parseCodexSkillObservation(value);
+  if (observation === undefined)
+    throw new Error(
+      "--codex-skills-observation-stdin requires a valid Codex skills/list observation."
+    );
+  return observation;
 }
 
 function recordBytes(value: string): Uint8Array {

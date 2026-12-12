@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { homedir, hostname } from "node:os";
 import type { ChildProcessResource } from "@habitat-ai/resource-child-process";
 import type {
   ContentTreeEntry,
@@ -2108,30 +2109,39 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
           break;
       }
     }
-    this.codex = Object.freeze({
-      acquire: ({ home, disposableRoot }: Readonly<{ home: string; disposableRoot?: string }>) =>
-        Effect.suspend(() => {
-          const key = `codex:${home}`;
-          this.acquisitionCalls.push(key);
-          onAcquire?.({ provider: "codex", home });
-          if (disposableRoot !== undefined && !home.startsWith(`${disposableRoot}/`)) {
-            return Effect.fail(
-              failure(
-                "codex",
-                "acquire",
-                "not-started",
-                "OutsideDisposableRoot: Provider home escaped the explicit disposable root",
-                "InvalidInput"
-              )
-            );
-          }
-          return acquireFakeSession(
-            "codex",
-            codexSessions,
-            home,
-            this.acquisitionCalls.filter((call) => call === key).length - 1
+    const acquireCodex = ({
+      home,
+      disposableRoot,
+    }: Readonly<{
+      home: string;
+      disposableRoot?: string;
+    }>) =>
+      Effect.suspend(() => {
+        const key = `codex:${home}`;
+        this.acquisitionCalls.push(key);
+        onAcquire?.({ provider: "codex", home });
+        if (disposableRoot !== undefined && !home.startsWith(`${disposableRoot}/`)) {
+          return Effect.fail(
+            failure(
+              "codex",
+              "acquire",
+              "not-started",
+              "OutsideDisposableRoot: Provider home escaped the explicit disposable root",
+              "InvalidInput"
+            )
           );
-        }),
+        }
+        return acquireFakeSession(
+          "codex",
+          codexSessions,
+          home,
+          this.acquisitionCalls.filter((call) => call === key).length - 1
+        );
+      });
+    this.codex = Object.freeze({
+      readSkillDiscoveryScope: () => Effect.sync(() => ({ host: hostname(), userHome: homedir() })),
+      acquire: acquireCodex,
+      acquireReadOnly: acquireCodex,
     });
     this.claude = Object.freeze({
       acquire: ({ home, disposableRoot }: Readonly<{ home: string; disposableRoot?: string }>) =>
