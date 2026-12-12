@@ -403,6 +403,9 @@ that native agent/desktop support has shipped.
 
 ## D-5: Full Observability
 
+The [HAB-50 decision packet](OBSERVABILITY.md) compares the evidence and
+proposed qualification steps. D-5 remains open under the conditions below.
+
 The Habitat telemetry resource/provider and native host owners retain this
 work. Re-enter before enabling an external backend, claiming persisted/queryable
 telemetry, or adopting semantic product events. The source-backed inputs are
