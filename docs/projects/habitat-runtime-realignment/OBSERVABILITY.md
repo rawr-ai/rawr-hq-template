@@ -1,16 +1,15 @@
 # Observability and semantic events in Habitat
 
-**HAB-50 · Informative discovery record · 11 December 2026 · Director review pending**
+**HAB-50 · Informative discovery record · 11 December 2026 · Design direction accepted**
 
 [HAB-50](https://linear.app/mateic/issue/HAB-50) asks what a consumer may
 conclude when an operation finishes, an observation disappears or a reply is
-lost. This packet records the proposed architecture and the evidence for that
-decision. [D-5](deferred-capabilities.md#d-5-full-observability) remains open
-and owns re-entry. Acceptance by the Habitat Director would settle the design
-direction only. Source owners still decide meaning and service owners still
-decide access and action.
+lost. The Habitat Director accepted the architecture and qualification
+sequence on 11 December 2026. [D-5](deferred-capabilities.md#d-5-full-observability)
+remains open and owns re-entry. Source owners still decide meaning and
+service owners still decide access and action.
 
-**Recommendation** — Write down the last result owed to each consumer before
+**Decision** — Write down the last result owed to each consumer before
 choosing a transport. Keep one process-owned OpenTelemetry pipeline for
 diagnosis. Let the native operation owner decide its outcome and the product
 commit any fact that must survive loss of telemetry. Stop at durable admission
@@ -243,6 +242,9 @@ principal, target, action and current policy before asking Rex to start work.
 Record refusal, authorized request, observed start and completed effect
 separately. A wake alone settles none of them. [Host production](https://linear.app/mateic/issue/HAB-49)
 and [response policy](https://linear.app/mateic/issue/BUS-32) remain independent.
+The Director’s ordinary-load HAB-49 sample began and ended at normal pressure
+with no callbacks. It measured normal startup cost only. Pressure transitions,
+recovery and delivery remain unproved by that sample.
 
 For support, suppose the source recorded recovery at 10:02 and the store
 received it at 10:06. At the 10:04 store cut, report only what was visible
@@ -277,12 +279,12 @@ admission-only sender imposes a stronger and more expensive promise. Ask
 which owner takes the remaining obligation at the handoff. If no owner can
 recover it, the design fails there.
 
-## Smallest qualification sequence for review
+## Accepted qualification sequence
 
-These are proposed proofs. None has run as part of this packet. The first
-two settle independent questions and can use the same synthetic request.
-The third depends on an explicit product promise. No platform delivery
-project, backend activation or external export follows from accepting them.
+The Director accepted the order and scope of these proofs. None has run
+as part of this packet. The first two settle independent questions and can
+use the same synthetic request. The third depends on an explicit product
+promise. The provider fixture and backend work remain uncommissioned.
 
 ### 1. Establish one terminal outcome per native attempt
 
@@ -325,7 +327,7 @@ and the later step result belong to different keys.
 
 ### 2. Qualify export safety, then read the stored records
 
-**Blocked pending an owned fixture · Node provider owner and designated
+**Uncommissioned · proposed owners are the Node provider owner and a
 local operator.** First send a synthetic native exception to a captive local
 receiver. The provider owns sanitization before bytes leave the process.
 Plant distinct synthetic canaries in exception events, status text, stack,
@@ -392,13 +394,19 @@ If the selected native transport already supplies all required recovery and
 per-recipient evidence, use it. Otherwise add the smallest missing record
 at its owner. Do not make the telemetry provider responsible for replay.
 
-## Decision requested
+## Director’s decision
 
-The Habitat Director can accept the proposed boundaries and proofs, or
-identify a consumer whose minimum guarantee changes the comparison. Before commissioning the second proof, designate the provider
-and fixture owners and the authorized local environment. Before the third,
-obtain a source owner’s explicit discharge condition. Until then, keep the
-stronger delivery promise hypothetical.
+The Habitat Director accepted one process-owned OpenTelemetry path,
+source-owned durable facts and qualification through each recipient’s last
+owed result. Where a recipient is owed an effect, test both authorized
+recovery after an outage and refusal after revocation. An admission-only
+promise ends at durable admission.
+
+Keep EVLog as a comparison option. No shared event schema, broker, external
+export or backend activation is approved. Commissioning a provider fixture
+would require named owners and an authorized environment. Qualifying a
+stronger delivery guarantee depends on a source owner specifying exactly
+which result discharges the obligation.
 
 [D-5 reactivation](deferred-capabilities.md#reactivation-record) still requires
 the owners’ qualification receipts and accepted integration release. This
