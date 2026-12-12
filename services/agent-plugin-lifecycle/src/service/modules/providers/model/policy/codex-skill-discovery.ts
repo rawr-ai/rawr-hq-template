@@ -88,46 +88,61 @@ export function codexSkillDiscovery(
     for (const name of skills) expectedNames.add(name);
   }
 
-  const installedSkills = new Map<string, Set<string>>();
-  const byName = new Map<string, { managed: NativeSkill[]; loose: NativeSkill[] }>();
-  const pluginRoot = `${target.home}/plugins/`;
-  const unknownEntries: NativeSkill[] = [];
+  const byName = new Map<string, NativeSkill[]>();
   const paths = new Set<string>();
   const duplicatePaths = new Set<string>();
   for (const raw of discovered.skills) {
     const skill = projectSkill(raw);
-    if (!isCanonicalProviderHome(skill.path)) {
-      unknownEntries.push(skill);
-      continue;
-    }
+    const entries = byName.get(skill.name) ?? [];
+    entries.push(skill);
+    byName.set(skill.name, entries);
     if (paths.has(skill.path)) duplicatePaths.add(skill.path);
     paths.add(skill.path);
-
-    if (
-      skill.pluginId === undefined ||
-      (skill.pluginId === null && skill.path.startsWith(pluginRoot))
-    ) {
-      unknownEntries.push(skill);
-      continue;
-    }
-    if (skill.pluginId !== null) {
-      if (!installed.has(skill.pluginId)) {
-        unknownEntries.push(skill);
-        continue;
-      }
-      const names = installedSkills.get(skill.pluginId) ?? new Set<string>();
-      names.add(skill.name);
-      installedSkills.set(skill.pluginId, names);
-    }
-
-    const entries = byName.get(skill.name) ?? { managed: [], loose: [] };
-    (skill.pluginId === null ? entries.loose : entries.managed).push(skill);
-    byName.set(skill.name, entries);
   }
 
+  const pluginRoot = `${target.home}/plugins/`;
+  const installedSkills = new Map<string, Set<string>>();
   const pluginEntries: NativeSkill[] = [];
+  const unattributedEntries: NativeSkill[] = [];
   const overlaps: Overlap[] = [];
-  for (const [qualifiedName, { managed, loose }] of byName) {
+  for (const [qualifiedName, entries] of byName) {
+    // Paths can identify a potential pair. Only native IDs establish either side of an overlap.
+    const possiblePair =
+      entries.some((skill) => skill.pluginId != null || skill.path.startsWith(pluginRoot)) &&
+      entries.some((skill) => skill.pluginId == null && !skill.path.startsWith(pluginRoot));
+    const observedInstallation = entries.some(
+      (skill) => skill.pluginId != null && installed.has(skill.pluginId)
+    );
+    const managed: NativeSkill[] = [];
+    const loose: NativeSkill[] = [];
+    for (const skill of entries) {
+      if (
+        !isCanonicalProviderHome(skill.path) ||
+        skill.pluginId === undefined ||
+        (skill.pluginId === null
+          ? skill.path.startsWith(pluginRoot)
+          : !installed.has(skill.pluginId))
+      ) {
+        if (
+          possiblePair ||
+          observedInstallation ||
+          expectedNames.has(qualifiedName) ||
+          duplicatePaths.has(skill.path)
+        ) {
+          unattributedEntries.push(skill);
+        }
+        continue;
+      }
+      if (skill.pluginId === null) {
+        loose.push(skill);
+      } else {
+        managed.push(skill);
+        const names = installedSkills.get(skill.pluginId) ?? new Set<string>();
+        names.add(qualifiedName);
+        installedSkills.set(skill.pluginId, names);
+      }
+    }
+
     // A path with contradictory native ownership cannot supply either side of a pair.
     const distinctManaged = managed.filter((skill) => !duplicatePaths.has(skill.path));
     pluginEntries.push(...distinctManaged);
@@ -144,16 +159,6 @@ export function codexSkillDiscovery(
   const unobservedInstallations = [...expected]
     .filter(([id, names]) => names.some((name) => !installedSkills.get(id)?.has(name)))
     .map(([id]) => id);
-  const unattributedEntries = unknownEntries.filter(
-    (skill) =>
-      byName.get(skill.name)?.managed.length ||
-      ((skill.pluginId != null || skill.path.startsWith(pluginRoot)) &&
-        byName.get(skill.name)?.loose.length) ||
-      (skill.pluginId != null && installed.has(skill.pluginId)) ||
-      expectedNames.has(skill.name) ||
-      duplicatePaths.has(skill.path)
-  );
-
   const errorPaths = [...new Set(discovered.errors.flatMap(nativeErrorPath))];
   const findings = {
     evidence,

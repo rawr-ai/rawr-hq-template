@@ -561,31 +561,48 @@ describe("provider sync", () => {
       targets: [{ codexSkillDiscovery: { status: "NoOverlap", pluginEntries: [managed] } }],
     });
     const unidentified = { ...loose, name: foreign.name, path: foreign.path, scope: foreign.scope };
-    const unrelated = { ...independent, name: "other:skill" };
-    expect(await preview([managed, unidentified, unrelated])).toMatchObject({
-      classification: "Converged",
-      targets: [{ codexSkillDiscovery: { status: "NoOverlap" } }],
-    });
-    for (const unverified of [
-      { ...foreign, pluginId: "vendor@absent" },
-      unidentified,
-      { ...unidentified, pluginId: null },
-    ]) {
-      expect(await preview([managed, unverified, independent])).toMatchObject({
+    const nullId = { ...unidentified, pluginId: null };
+    const absentPlugin = { ...foreign, pluginId: "vendor@absent" };
+    const possibleLoose = { ...loose, name: foreign.name };
+    for (const [first, second, unresolved] of [
+      [unidentified, possibleLoose, [unidentified, possibleLoose]],
+      [possibleLoose, unidentified, [possibleLoose, unidentified]],
+      [nullId, possibleLoose, [nullId, possibleLoose]],
+      [absentPlugin, possibleLoose, [absentPlugin, possibleLoose]],
+      [foreign, possibleLoose, [possibleLoose]],
+      [unidentified, independent, [unidentified]],
+      [nullId, independent, [nullId]],
+      [absentPlugin, independent, [absentPlugin]],
+    ] as const) {
+      const result = await preview([managed, first, second]);
+      expect(result).toMatchObject({
         classification: "Incomplete",
         managedOperationCount: 0,
         targets: [
           {
+            plannedSteps: [],
             codexSkillDiscovery: {
               status: "Insufficient",
               reason: "EntryIdentityUnobserved",
-              unattributedEntries: [unverified],
+              unattributedEntries: unresolved,
               overlaps: [],
             },
           },
         ],
       });
     }
+    for (const entry of [possibleLoose, independent]) {
+      const unrelated = { ...entry, name: "other:skill" };
+      expect(await preview([managed, unidentified, unrelated])).toMatchObject({
+        classification: "Converged",
+        targets: [{ codexSkillDiscovery: { status: "NoOverlap" } }],
+      });
+    }
+    const secondPlugin = { ...possibleLoose, pluginId: managed.pluginId };
+    expect(await preview([managed, foreign, secondPlugin])).toMatchObject({
+      classification: "Converged",
+      targets: [{ codexSkillDiscovery: { status: "NoOverlap", overlaps: [] } }],
+    });
     const affected = "/fixture/broken/SKILL.md";
     const contradictory = await preview(
       [managed, { ...loose, path: managed.path, pluginId: null }],
