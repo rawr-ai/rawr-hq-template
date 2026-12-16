@@ -257,6 +257,66 @@ async function executeRemoteClientCli(
 }
 
 describe("multi-location SSH sync, selection pinning, and group admission (HAB-12)", () => {
+  it("starts no SSH apply after cancellation in the last local postcondition", async () => {
+    const controller = new AbortController();
+    const content = selectedContent();
+    const localTarget = { provider: "antigravity", home: "/tmp/local-antigravity" } as const;
+    const remoteTarget = { provider: "antigravity", home: "/tmp/remote-antigravity" } as const;
+    const localSession = fakeNativeSession({
+      target: localTarget,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+      onInventory: () => {
+        if (localSession.mutationCalls().at(-1) === "mutate:marketplace-add") controller.abort();
+      },
+    });
+    const remoteSession = fakeNativeSession({
+      target: remoteTarget,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+    });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
+    const { childProcess, calls } = makeFakeSshChildProcess((call) =>
+      executeRemoteClientCli(remote.client, call.remoteArgv)
+    );
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([localSession]),
+      {
+        childProcess,
+      }
+    );
+
+    await expect(
+      client.providers.sync(
+        {
+          ...channelRequest,
+          targets: [
+            localTarget,
+            {
+              ...remoteTarget,
+              location: { kind: "ssh", destination: "remote-a", contentWorkspace: "/srv/rawr-hq" },
+            },
+          ],
+        },
+        { ...testInvocation, signal: controller.signal }
+      )
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(localSession.mutationCalls()).toEqual([
+      "mutate:marketplace-remove",
+      "mutate:marketplace-add",
+    ]);
+    expect(calls.map((call) => ({ subcommand: call.subcommand, planOnly: call.planOnly }))).toEqual(
+      [
+        { subcommand: "sync", planOnly: true },
+        { subcommand: "sync", planOnly: true },
+      ]
+    );
+    expect(remoteSession.mutationCalls()).toEqual([]);
+  });
+
   it.each([
     { marketplace: "exact", classification: "Converged" },
     { marketplace: "unrelated", classification: "Blocked" },
