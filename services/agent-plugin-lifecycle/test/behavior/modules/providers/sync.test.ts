@@ -7,7 +7,7 @@ import { MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES } from "@habitat-ai/resource-na
 import { observePluginRuntime } from "@habitat-ai/resource-native-agent-provider/plugin-runtime";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CURRENT_MAIN_V3_CANONICAL_REF,
   CURRENT_MAIN_V3_RECORD_PATH,
@@ -33,6 +33,120 @@ import {
 import { testInvocation } from "../../../support/service/client";
 
 describe("provider sync", () => {
+  it("refuses an already canceled sync before selection or provider acquisition", async () => {
+    const content = selectedContent();
+    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+    const providers = new FakeNativeProviders([session]);
+    const { client, resourceCalls } = createProviderLifecycleClient(content, providers);
+
+    await expect(
+      client.providers.sync(channelRequest, { ...testInvocation, signal: AbortSignal.abort() })
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(resourceCalls).toEqual([]);
+    expect(providers.acquisitionCalls).toEqual([]);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it.each([
+    { abortAfter: undefined, outcome: "Changed", addCalls: 1 },
+    { abortAfter: "mutate:marketplace-remove", outcome: "AbortError", addCalls: 0 },
+    { abortAfter: "mutate:marketplace-add", outcome: "AbortError", addCalls: 1 },
+  ])("honors immediate cancellation during post-mutation inventory ($abortAfter)", async ({
+    abortAfter,
+    outcome,
+    addCalls,
+  }) => {
+    const controller = new AbortController();
+    const content = selectedContent();
+    const target = { provider: "antigravity" as const, home: "/tmp/antigravity-sync-cancel" };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+      onInventory: () => {
+        if (abortAfter !== undefined && session.mutationCalls().at(-1) === abortAfter) {
+          controller.abort();
+        }
+      },
+    });
+    const add = vi.spyOn(session, "addMarketplace");
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers
+      .sync(
+        { ...channelRequest, targets: [target] },
+        { ...testInvocation, signal: controller.signal }
+      )
+      .then(
+        (result) => result.classification,
+        (error: Error) => error.name
+      );
+    const aborted = controller.signal.aborted;
+    const observed = await Effect.runPromise(session.inventory());
+
+    expect({
+      result,
+      aborted,
+      addCalls: add.mock.calls.length,
+      mutations: session.mutationCalls(),
+      marketplaceCount: observed.marketplaces.length,
+    }).toEqual({
+      result: outcome,
+      aborted: abortAfter !== undefined,
+      addCalls,
+      mutations:
+        addCalls === 0
+          ? ["mutate:marketplace-remove"]
+          : ["mutate:marketplace-remove", "mutate:marketplace-add"],
+      marketplaceCount: addCalls,
+    });
+  });
+
+  it.each([
+    { removedBeforeCancellation: false },
+    { removedBeforeCancellation: true },
+  ])("uses fresh inventory to distinguish an interrupted removal ($removedBeforeCancellation)", async ({
+    removedBeforeCancellation,
+  }) => {
+    const controller = new AbortController();
+    const content = selectedContent();
+    const target = { provider: "antigravity" as const, home: "/tmp/antigravity-sync-cancel" };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+    });
+    const initial = await Effect.runPromise(session.inventory());
+    if (session.provider !== "antigravity") throw new Error("Expected the Antigravity session");
+    const remove = session.removeMarketplace.bind(session);
+    const started = Promise.withResolvers<void>();
+    const add = vi.spyOn(session, "addMarketplace");
+    vi.spyOn(session, "removeMarketplace").mockImplementation((request) =>
+      (removedBeforeCancellation ? remove(request).pipe(Effect.asVoid) : Effect.void).pipe(
+        Effect.andThen(Effect.sync(started.resolve)),
+        Effect.andThen(Effect.never)
+      )
+    );
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const outcome = client.providers.sync(
+      { ...channelRequest, targets: [target] },
+      { ...testInvocation, signal: controller.signal }
+    );
+    await started.promise;
+    controller.abort();
+    await expect(outcome).rejects.toMatchObject({ name: "AbortError" });
+    expect(add).not.toHaveBeenCalled();
+
+    const observed = await Effect.runPromise(session.inventory());
+    expect(observed.marketplaces).toEqual(removedBeforeCancellation ? [] : initial.marketplaces);
+    expect(session.mutationCalls()).toEqual(
+      removedBeforeCancellation ? ["mutate:marketplace-remove"] : []
+    );
+  });
+
   it("previews and applies only the Claude ref rotation admitted by the selected release's prior record", async () => {
     const content = selectedContent();
     const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };

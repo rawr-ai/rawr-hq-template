@@ -175,7 +175,12 @@ import { module } from "../module";
  * Authors canonical Provider convergence from a lazily repeated governed
  * channel selection.
  */
-export const sync = module.sync.effect(function* ({ context, errors, input }) {
+export const sync = module.sync.effect(function* ({ context, errors, input, signal }) {
+  // Effect can run a synchronous prefix before it attaches the caller's abort listener.
+  const checkCancellation = Effect.suspend(() =>
+    signal?.aborted ? Effect.interrupt : Effect.void
+  );
+  yield* checkCancellation;
   const canonicalRequest = Object.freeze({
     ...input,
     targets: canonicalProviderTargets(input.targets),
@@ -218,6 +223,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const attempt = yield* Effect.result(
         Effect.scoped(
           Effect.gen(function* () {
+            yield* checkCancellation;
             const child = yield* childProcess.spawn(
               ChildProcess.make("ssh", request.args, {
                 extendEnv: true,
@@ -796,11 +802,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     operation: ConfirmedNativeOperation
   ): Effect.Effect<NativeMutationStep> =>
     Effect.gen(function* () {
+      yield* checkCancellation;
       const dispatch = nativeCommand(content, observation, operation);
       if (dispatch.kind === "Refused") {
         return Object.freeze({ kind: "Failed", issue: dispatch.issue });
       }
       const commandAttempt = yield* Effect.result(dispatch.effect);
+      yield* checkCancellation;
       const command: NativeCommandAttempt = Result.isFailure(commandAttempt)
         ? Object.freeze({
             kind: "Failed",
@@ -1852,6 +1860,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     }
     return Object.freeze(results);
   });
+  yield* checkCancellation;
   return {
     operation: "sync",
     classification: mutationClassification(targets),
