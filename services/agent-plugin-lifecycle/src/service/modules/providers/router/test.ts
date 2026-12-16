@@ -74,6 +74,8 @@ import {
   assessNativeTarget,
   batchNativePluginFileReads,
   blockedTargetResults,
+  codexDisabledMutationIssue,
+  codexDisabledPreservationIssue,
   convergedMutationTargetResult,
   failedNativePluginFileBatch,
   failedNativePluginFiles,
@@ -82,6 +84,7 @@ import {
   type NativePluginFileAssessment,
   type NativePluginFileReadPlan,
   type NativeReconciliationPolicy,
+  type NativeTargetAssessment,
   type NativeUnavailableTargetAssessment,
   nativePluginFileBatchRequest,
   nativePluginFileReadRequest,
@@ -490,6 +493,9 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
           session.provider === "codex" &&
           observesCodexRuntimeMcp(content)),
       relevantOwnerPluginIds: content.members.map((member) => member.pluginId),
+      ...(session.provider === "codex"
+        ? { observePluginConfigForMarketplace: content.marketplace.identity }
+        : {}),
       ...runtimeInventoryOptions(content, session.provider, observeRuntimeCapabilities),
     });
 
@@ -571,12 +577,14 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
     content: SelectedContent,
     target: ProviderTarget,
     session: NativeAgentProviderSession,
-    inventory: NativeProviderInventory
+    inventory: NativeProviderInventory,
+    selectors?: ReadonlySet<string>
   ): Effect.Effect<readonly NativePluginFileAssessment[]> =>
     Effect.gen(function* () {
       const assessments: NativePluginFileAssessment[] = [];
+      const plans = planNativePluginFileReads(content, target, inventory);
       for (const batch of batchNativePluginFileReads(
-        planNativePluginFileReads(content, target, inventory)
+        selectors === undefined ? plans : plans.filter((plan) => selectors.has(plan.selector))
       )) {
         const attempt = yield* Effect.result(
           session.readPluginFileBatches(nativePluginFileBatchRequest(batch))
@@ -615,7 +623,8 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
     session: NativeAgentProviderSession,
     capabilities: NativeProviderCapabilities,
     inventory: NativeProviderInventory,
-    mutationIntent: boolean
+    mutationIntent: boolean,
+    previous?: NativeTargetAssessment
   ): Effect.Effect<NativeAvailableTargetAssessment> =>
     Effect.gen(function* () {
       const fileAssessments = yield* assessPluginFiles(content, target, session, inventory);
@@ -626,7 +635,8 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         inventory,
         fileAssessments,
         nativePolicy,
-        mutationIntent
+        mutationIntent,
+        previous
       );
     });
 
@@ -634,7 +644,8 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
   const observeTarget = (
     content: SelectedContent,
     admission: NativeTargetAdmission,
-    mutationIntent: boolean
+    mutationIntent: boolean,
+    previous?: NativeTargetAssessment
   ): Effect.Effect<NativeTargetObservation> =>
     Effect.gen(function* () {
       if (admission.kind === "Unavailable") return admission;
@@ -686,7 +697,8 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         session,
         capabilities,
         inventory,
-        mutationIntent
+        mutationIntent,
+        previous
       );
       return Object.freeze({ kind: "Available" as const, assessment, session });
     });
@@ -695,11 +707,14 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
   const observeTargets = (
     content: SelectedContent,
     admissions: readonly NativeTargetAdmission[],
-    mutationIntent: boolean
+    mutationIntent: boolean,
+    previous?: readonly NativeTargetAssessment[]
   ) =>
-    Effect.forEach(admissions, (admission) => observeTarget(content, admission, mutationIntent), {
-      concurrency: 1,
-    }).pipe(Effect.map((observations) => Object.freeze(observations)));
+    Effect.forEach(
+      admissions,
+      (admission, index) => observeTarget(content, admission, mutationIntent, previous?.[index]),
+      { concurrency: 1 }
+    ).pipe(Effect.map((observations) => Object.freeze(observations)));
 
   /** Best-effort terminal observation for public failure diagnostics. */
   const observeTerminalFacts = (
@@ -740,6 +755,23 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
       let inventory = assessment.inventory;
       const operations: ConfirmedNativeOperation[] = [];
       const issues: ProviderIssue[] = [];
+      const preservedSelectors = new Set(
+        assessment.members
+          .filter((member) => member.preservedDisabledVersion !== undefined)
+          .map((member) => member.selector)
+      );
+      const verifyDisabledMembers = () =>
+        Effect.gen(function* () {
+          if (preservedSelectors.size === 0) return undefined;
+          const files = yield* assessPluginFiles(
+            content,
+            assessment.target,
+            session,
+            inventory,
+            preservedSelectors
+          );
+          return codexDisabledPreservationIssue(content, assessment, inventory, files, false);
+        });
 
       const executeCommand = (
         operation: ConfirmedNativeOperation
@@ -842,6 +874,10 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
                 ownershipIssue,
               ]);
             }
+            const disabledIssue = yield* verifyDisabledMembers();
+            if (disabledIssue !== undefined) {
+              return failedMutationTarget(assessment, operations, [], [...issues, disabledIssue]);
+            }
             break;
           }
           case "VerifyMember": {
@@ -871,6 +907,15 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
             );
           case "Command": {
             if (!nativeCommandIsRequired(content, plan, inventory)) break;
+            const disabledIssue = codexDisabledMutationIssue(
+              content,
+              assessment,
+              inventory,
+              plan.operation
+            );
+            if (disabledIssue !== undefined) {
+              return failedMutationTarget(assessment, operations, [], [...issues, disabledIssue]);
+            }
             const step = yield* executeCommand(plan.operation);
             if (step.kind === "Failed") {
               return failedMutationTarget(
@@ -891,6 +936,17 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
             }
             inventory = step.inventory;
             if (step.kind === "Confirmed") operations.push(plan.operation);
+            if (plan.operation.kind === "marketplace-added") {
+              const preservationIssue = yield* verifyDisabledMembers();
+              if (preservationIssue !== undefined) {
+                return failedMutationTarget(
+                  assessment,
+                  operations,
+                  [],
+                  [...issues, preservationIssue]
+                );
+              }
+            }
             break;
           }
         }
@@ -921,7 +977,8 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         session,
         assessment.capabilities,
         finalInventory.inventory,
-        false
+        false,
+        assessment
       );
       const finalIssue = finalNativeAssessmentIssue(finalAssessment);
       const retiredFacts = retiredOmittedMcpFacts(content, operations, finalInventory.inventory);
@@ -1058,7 +1115,12 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
         );
       }
 
-      const finalPreflight = yield* observeTargets(revalidatedContent.content, admissions, true);
+      const finalPreflight = yield* observeTargets(
+        revalidatedContent.content,
+        admissions,
+        true,
+        initialAssessments
+      );
       const finalAssessments = Object.freeze(finalPreflight.map(({ assessment }) => assessment));
       if (hasBlockingAssessment(finalAssessments)) {
         return completedProviderTestResult(

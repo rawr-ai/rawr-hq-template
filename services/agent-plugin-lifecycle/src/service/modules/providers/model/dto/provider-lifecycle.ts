@@ -406,6 +406,7 @@ const SimpleVerificationFactSchema = ReadonlyObject(
       Type.Literal("marketplace-source"),
       Type.Literal("plugin-installed"),
       Type.Literal("plugin-enabled"),
+      Type.Literal("plugin-disabled"),
       Type.Literal("plugin-file"),
       Type.Literal("plugin-absent"),
       Type.Literal("mcp-configured"),

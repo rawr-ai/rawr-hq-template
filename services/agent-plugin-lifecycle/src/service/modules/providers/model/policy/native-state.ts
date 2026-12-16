@@ -18,6 +18,7 @@ import {
 import { decodeBase64 } from "../../../../model/policy/canonical-base64";
 import { contentDigest } from "../../../../model/policy/release-digest";
 import type {
+  ConfirmedNativeOperation,
   ProviderId,
   ProviderIssue,
   ProviderStatusTargetResult,
@@ -40,6 +41,7 @@ import { parseCanonicalLoopbackHttpUrl, providerIssue } from "./selected-content
 const MAX_OPERATIONS_PER_TARGET = MAX_CONFIRMED_NATIVE_OPERATIONS;
 
 const MAX_PROVIDER_VERIFICATION_FILES = MAX_NATIVE_PROVIDER_PLUGIN_FILES;
+const CODEX_DISABLED_REFRESH_VERSION = "codex-cli 0.177.1";
 
 /** Determines whether canonical sync may retire omitted managed plugins. */
 export interface NativeReconciliationPolicy {
@@ -76,6 +78,7 @@ interface NativeMemberAssessment {
   readonly installed: boolean;
   readonly enabled: boolean | null;
   readonly filesMatch: boolean;
+  readonly preservedDisabledVersion?: string;
 }
 
 interface NativeTargetAssessmentBase {
@@ -173,6 +176,143 @@ export function verificationFiles(
   return Object.freeze(
     [...member.manifest].sort((left, right) => compareText(left.path, right.path))
   );
+}
+
+function codexConfigDisables(
+  inventory: NativeProviderInventory,
+  marketplaceIdentity: string,
+  selector: string
+): boolean {
+  return (
+    inventory.pluginConfig?.marketplaceIdentity === marketplaceIdentity &&
+    inventory.pluginConfig.disabledSelectors?.includes(selector) === true
+  );
+}
+
+function codexDisablementRequiresPreservation(
+  inventory: NativeProviderInventory,
+  identity: string,
+  selector: string,
+  live: NativeProviderPluginObservation | undefined
+): boolean {
+  const config = inventory.pluginConfig;
+  return (
+    live?.enabled === false ||
+    codexConfigDisables(inventory, identity, selector) ||
+    (config?.marketplaceIdentity === identity &&
+      config.selectors.includes(selector) &&
+      config.disabledSelectors === undefined &&
+      live?.enabled !== true)
+  );
+}
+
+/** Refuses a command that would touch a selected member with unadmitted disablement evidence. */
+export function codexDisabledMutationIssue(
+  content: SelectedContent,
+  before: NativeAvailableTargetAssessment,
+  inventory: NativeProviderInventory,
+  operation: ConfirmedNativeOperation
+): ProviderIssue | undefined {
+  if (inventory.provider !== "codex") return undefined;
+  const marketplaceChange =
+    operation.kind === "marketplace-removed" || operation.kind === "marketplace-added";
+  const selector =
+    operation.kind === "plugin-removed" || operation.kind === "plugin-installed"
+      ? operation.selector
+      : undefined;
+  if (!marketplaceChange && selector === undefined) return undefined;
+
+  const identity = content.marketplace.identity;
+  for (const member of before.members) {
+    if (
+      marketplaceChange
+        ? member.preservedDisabledVersion !== undefined
+        : member.selector !== selector
+    ) {
+      continue;
+    }
+    const live = inventory.plugins.find(
+      (entry) => entry.selector === member.selector && entry.marketplaceIdentity === identity
+    );
+    if (codexDisablementRequiresPreservation(inventory, identity, member.selector, live)) {
+      return providerIssue(
+        "PluginDisabled",
+        `Codex disablement evidence for ${member.selector} was not admitted by preflight. Re-run from fresh provider state.`,
+        member.member.pluginId
+      );
+    }
+  }
+  return undefined;
+}
+
+function codexDisabledMemberVersion(
+  content: SelectedContent,
+  inventory: NativeProviderInventory,
+  selector: string,
+  verified: NativePluginFileAssessment | undefined,
+  requireExactMarketplace: boolean
+): string | undefined {
+  const { identity, source } = content.marketplace;
+  if (
+    !codexConfigDisables(inventory, identity, selector) ||
+    !verified?.matches ||
+    verified.failed
+  ) {
+    return undefined;
+  }
+  const marketplaces = inventory.marketplaces.filter((entry) => entry.identity === identity);
+  const marketplace = marketplaces[0];
+  if (
+    marketplaces.length !== 1 ||
+    marketplace === undefined ||
+    !marketplaceSourceIsRelated(marketplace, source) ||
+    (requireExactMarketplace &&
+      source.kind === "git" &&
+      (marketplace.source?.kind !== "git" || marketplace.source.revision !== source.revision))
+  ) {
+    return undefined;
+  }
+  const plugins = inventory.plugins.filter((entry) => entry.selector === selector);
+  const plugin = plugins[0];
+  return plugins.length === 1 &&
+    plugin?.marketplaceIdentity === identity &&
+    plugin.installed &&
+    plugin.enabled === false
+    ? (plugin.version ?? undefined)
+    : undefined;
+}
+
+function codexDisabledMemberIssue(member: SelectedContentMember, selector: string): ProviderIssue {
+  return providerIssue(
+    "PluginDisabled",
+    `Cannot verify preservation of disabled Codex plugin ${selector} with its selected files and installed version.`,
+    member.pluginId
+  );
+}
+
+/** Requires each disabled member admitted before mutation to retain the same native evidence. */
+export function codexDisabledPreservationIssue(
+  content: SelectedContent,
+  before: NativeAvailableTargetAssessment,
+  inventory: NativeProviderInventory,
+  fileAssessments: readonly NativePluginFileAssessment[],
+  requireExactMarketplace: boolean
+): ProviderIssue | undefined {
+  for (const member of before.members) {
+    if (member.preservedDisabledVersion === undefined) continue;
+    const verified = fileAssessments.find((entry) => entry.selector === member.selector);
+    const version = codexDisabledMemberVersion(
+      content,
+      inventory,
+      member.selector,
+      verified,
+      requireExactMarketplace
+    );
+    if (version !== member.preservedDisabledVersion) {
+      return codexDisabledMemberIssue(member.member, member.selector);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -448,10 +588,13 @@ export function assessNativeTarget(
   inventory: NativeProviderInventory,
   fileAssessments: readonly NativePluginFileAssessment[],
   policy: NativeReconciliationPolicy,
-  mutationIntent: boolean
+  mutationIntent: boolean,
+  previous?: NativeTargetAssessment,
+  requireExactDisabledMarketplace = false
 ): NativeAvailableTargetAssessment {
   const issues: ProviderIssue[] = [];
   const facts: VerificationFact[] = [];
+  const priorityFacts: VerificationFact[] = [];
   let collision = false;
   let failed = false;
   let needsMutation = false;
@@ -533,6 +676,39 @@ export function assessNativeTarget(
     const live = inventory.plugins.find(
       (plugin) => plugin.selector === selector && plugin.marketplaceIdentity === identity
     );
+    const verified = fileAssessments.find((assessment) => assessment.selector === selector);
+    const previousVersion = previous?.members.find(
+      (entry) => entry.selector === selector
+    )?.preservedDisabledVersion;
+    const protectDisabled =
+      target.provider === "codex" &&
+      (previousVersion !== undefined ||
+        codexDisablementRequiresPreservation(inventory, identity, selector, live));
+    const preservedDisabledVersion = protectDisabled
+      ? codexDisabledMemberVersion(
+          content,
+          inventory,
+          selector,
+          verified,
+          requireExactDisabledMarketplace
+        )
+      : undefined;
+    if (protectDisabled) {
+      if (
+        preservedDisabledVersion === undefined ||
+        (previousVersion !== undefined && preservedDisabledVersion !== previousVersion)
+      ) {
+        failed = true;
+        issues.push(codexDisabledMemberIssue(member, selector));
+      } else {
+        pushFact(
+          priorityFacts,
+          "plugin-disabled",
+          selector,
+          "Codex user configuration explicitly disables this installed, verified plugin."
+        );
+      }
+    }
     if (target.provider === "antigravity" && member.antigravityProjectionError !== undefined) {
       failed = true;
       issues.push(
@@ -568,10 +744,7 @@ export function assessNativeTarget(
       "Plugin is installed from the selected marketplace."
     );
     const enabled = live.enabled;
-    if (
-      enabled === false ||
-      ((target.provider === "claude" || target.provider === "antigravity") && enabled === null)
-    ) {
+    if (target.provider !== "codex" && enabled !== true) {
       needsMutation = true;
       issues.push(
         providerIssue(
@@ -582,7 +755,7 @@ export function assessNativeTarget(
           member.pluginId
         )
       );
-    } else if (enabled === true) {
+    } else if (enabled === true && !protectDisabled) {
       pushFact(facts, "plugin-enabled", selector, "Plugin is enabled for the provider.");
     }
     const files = verificationFiles(member, target.provider);
@@ -598,7 +771,6 @@ export function assessNativeTarget(
       members.push({ member, selector, installed: true, enabled, filesMatch: false });
       continue;
     }
-    const verified = fileAssessments.find((assessment) => assessment.selector === selector);
     if (verified === undefined) {
       failed = true;
       needsMutation = true;
@@ -624,6 +796,7 @@ export function assessNativeTarget(
       installed: true,
       enabled,
       filesMatch: verified.matches,
+      ...(preservedDisabledVersion === undefined ? {} : { preservedDisabledVersion }),
     });
   }
 
@@ -637,6 +810,21 @@ export function assessNativeTarget(
       providerIssue(
         "MarketplaceDrift",
         `Marketplace ${identity} must be refreshed before selected bytes can be repaired.`
+      )
+    );
+  }
+
+  if (
+    marketplaceRefreshRequired &&
+    capabilities.provider === "codex" &&
+    capabilities.version !== CODEX_DISABLED_REFRESH_VERSION &&
+    members.some((member) => member.preservedDisabledVersion !== undefined)
+  ) {
+    failed = true;
+    issues.push(
+      providerIssue(
+        "CapabilityMissing",
+        `Preserving an installed disabled plugin across marketplace refresh requires ${CODEX_DISABLED_REFRESH_VERSION}. Observed ${capabilities.version}.`
       )
     );
   }
@@ -856,9 +1044,17 @@ export function assessNativeTarget(
     marketplaceSourceIsRelated(marketplace, content.marketplace.source)
       ? candidateOmitted
       : [];
-  const runtime = assessRuntimeCapabilities(content, inventory, retiredPlugins, staleMcpRemovals);
+  const runtime = assessRuntimeCapabilities(
+    content,
+    inventory,
+    retiredPlugins,
+    staleMcpRemovals,
+    members
+      .filter((member) => member.preservedDisabledVersion !== undefined)
+      .map((member) => member.selector)
+  );
   collision ||= runtime.issues.some((issue) => issue.code === "RuntimeCapabilityConflict");
-  if (runtime.visibility !== undefined) facts.unshift(runtime.visibility);
+  if (runtime.visibility !== undefined) priorityFacts.unshift(runtime.visibility);
   issues.unshift(...runtime.issues);
 
   if (mutationIntent && !collision && !failed && needsMutation) {
@@ -921,7 +1117,7 @@ export function assessNativeTarget(
     mcpServers: Object.freeze(mcpServers),
     selectedStaleMcpServers,
     omittedMcpServers: candidateOmittedMcpServers,
-    facts: Object.freeze(facts.slice(0, MAX_PROVIDER_FACTS)),
+    facts: Object.freeze([...priorityFacts, ...facts].slice(0, MAX_PROVIDER_FACTS)),
     issues: boundedIssues,
     collision,
     failed,
@@ -1181,9 +1377,8 @@ function missingMutationCapabilities(
       required.add("plugin-remove");
     }
     if (
-      ((target.provider === "claude" || target.provider === "antigravity") &&
-        (member.enabled !== true || needsInstall)) ||
-      (target.provider === "codex" && member.enabled === false)
+      (target.provider === "claude" || target.provider === "antigravity") &&
+      (member.enabled !== true || needsInstall)
     ) {
       required.add("plugin-enable");
     }

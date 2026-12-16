@@ -723,6 +723,14 @@ export const NativeProviderInventorySchema = Refine(
                     maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
                   })
                 ),
+                disabledSelectors: Type.Optional(
+                  Type.Readonly(
+                    Type.Array(ObservedPluginSelectorSchema, {
+                      maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
+                      description: "Configured selectors with an explicit enabled = false.",
+                    })
+                  )
+                ),
               },
               { additionalProperties: false }
             )
@@ -781,7 +789,12 @@ export const NativeProviderInventorySchema = Refine(
           pluginConfig.selectors.every(
             (selector) =>
               selector.slice(selector.indexOf("@") + 1) === pluginConfig.marketplaceIdentity
-          ))) &&
+          ) &&
+          (pluginConfig.disabledSelectors === undefined ||
+            (isCanonicalDistinctOrder(pluginConfig.disabledSelectors) &&
+              pluginConfig.disabledSelectors.every((selector) =>
+                pluginConfig.selectors.includes(selector)
+              ))))) &&
       isCanonicalDistinctOrder(inventory.mcpServers.map((server) => server.name)) &&
       isCanonicalDistinctOrder(inventory.managedMcpServers.map((server) => server.name))
     );

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import { expect } from "vitest";
@@ -61,6 +62,13 @@ const CodexInventorySchema = Type.Object({
     })
   ),
 });
+const CodexMarketplaceInventorySchema = Type.Object({
+  marketplaces: Type.Array(Type.Object({ name: Type.String(), root: Type.String() })),
+});
+const CodexPinConfigSchema = Type.Object({
+  marketplaces: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  plugins: Type.Record(Type.String(), Type.Object({ enabled: Type.Boolean() })),
+});
 const ClaudeInventorySchema = Type.Array(
   Type.Object({
     id: Type.String(),
@@ -72,6 +80,142 @@ const ClaudeInventorySchema = Type.Array(
 );
 
 type ProviderResult = Static<typeof ProviderResultSchema>;
+
+/** Qualifies Codex's native marketplace transition with an installed disabled member. */
+export async function verifyCodexDisabledMarketplacePin(input: {
+  readonly root: string;
+  readonly binaries: Pick<AgentPluginNativeBinaries, "codex" | "git">;
+  readonly signal?: AbortSignal;
+}) {
+  const fixture = await createAgentPluginNativeFixture(input.root, input.binaries, input.signal);
+  const options = {
+    cwd: fixture.workspaceRoot,
+    env: fixture.env,
+    encoding: "utf8" as const,
+    timeout: 15_000,
+    maxBuffer: 1024 * 1024,
+    killSignal: "SIGKILL" as const,
+  };
+  const runNative = async (binary: keyof typeof input.binaries, ...args: string[]) => {
+    input.signal?.throwIfAborted();
+    const result = await execFileAsync(input.binaries[binary], args, options);
+    input.signal?.throwIfAborted();
+    return result.stdout.trim();
+  };
+  expect(await runNative("codex", "--version")).toBe("codex-cli 0.177.1");
+
+  const marker = ".agents/plugins/fixture-pin.txt";
+  const oldPin = "fixture-before";
+  const newPin = "fixture-after";
+  for (const pin of [oldPin, newPin]) {
+    await writeFile(join(fixture.workspaceRoot, marker), `${pin}\n`);
+    await runNative("git", "add", marker);
+    await runNative("git", "commit", "-m", `Record marketplace pin ${pin}`);
+    await runNative("git", "tag", pin);
+  }
+
+  const configPath = join(fixture.homes.codex, "config.toml");
+  const readConfig = async () =>
+    checked(CodexPinConfigSchema, parseToml(await readFile(configPath, "utf8")));
+  const marketplaces = async () =>
+    checked(
+      CodexMarketplaceInventorySchema,
+      JSON.parse(await runNative("codex", "plugin", "marketplace", "list", "--json"))
+    ).marketplaces.filter(({ name }) => name === fixture.marketplaceIdentity);
+  const addMarketplace = (pin: string) =>
+    runNative(
+      "codex",
+      "plugin",
+      "marketplace",
+      "add",
+      fixture.remoteUrl,
+      "--ref",
+      pin,
+      "--sparse",
+      ".agents/plugins",
+      "--sparse",
+      fixture.pluginRoot,
+      "--json"
+    );
+  const assertMarketplace = async (pin: string) => {
+    const registrations = await marketplaces();
+    expect(registrations).toHaveLength(1);
+    expect((await readConfig()).marketplaces?.[fixture.marketplaceIdentity]).toMatchObject({
+      source_type: "git",
+      source: fixture.remoteUrl,
+      ref: pin,
+    });
+    expect(await readFile(join(registrations[0]!.root, marker), "utf8")).toBe(`${pin}\n`);
+  };
+  const version = "0.0.1";
+  const cache = join(
+    fixture.homes.codex,
+    "plugins/cache",
+    fixture.marketplaceIdentity,
+    fixture.pluginName
+  );
+  const cachedMember = join(cache, version);
+  const assertDisabledMember = async () => {
+    const { installed } = checked(
+      CodexInventorySchema,
+      JSON.parse(
+        await runNative(
+          "codex",
+          "plugin",
+          "list",
+          "--json",
+          "--marketplace",
+          fixture.marketplaceIdentity
+        )
+      )
+    );
+    expect(installed.filter(({ pluginId }) => pluginId === fixture.selector)).toMatchObject([
+      { pluginId: fixture.selector, installed: true, enabled: false, version },
+    ]);
+  };
+
+  await addMarketplace(oldPin);
+  await runNative("codex", "plugin", "add", fixture.selector, "--json");
+  const config = await readConfig();
+  expect(config.plugins[fixture.selector]?.enabled).toBe(true);
+  const disabledEntry = { ...config.plugins[fixture.selector], enabled: false };
+  await writeFile(
+    configPath,
+    stringifyToml({ ...config, plugins: { ...config.plugins, [fixture.selector]: disabledEntry } })
+  );
+  await assertMarketplace(oldPin);
+  await assertDisabledMember();
+  expect((await readConfig()).plugins[fixture.selector]).toEqual(disabledEntry);
+  expect(await readdir(cache)).toEqual([version]);
+  for (const relative of pluginFiles) {
+    const source = join(fixture.workspaceRoot, fixture.pluginRoot, fixture.pluginName, relative);
+    expect(await readFile(join(cachedMember, relative))).toEqual(await readFile(source));
+  }
+  const cachedFiles = await snapshotFiles(cachedMember);
+
+  // The transition invokes only the two native marketplace mutations.
+  await runNative(
+    "codex",
+    "plugin",
+    "marketplace",
+    "remove",
+    fixture.marketplaceIdentity,
+    "--json"
+  );
+  expect(await marketplaces()).toEqual([]);
+  const removedConfig = await readConfig();
+  expect(removedConfig.marketplaces?.[fixture.marketplaceIdentity]).toBeUndefined();
+  expect(removedConfig.plugins[fixture.selector]).toEqual(disabledEntry);
+  expect(await readdir(cache)).toEqual([version]);
+  expect(await snapshotFiles(cachedMember)).toEqual(cachedFiles);
+
+  await addMarketplace(newPin);
+  await assertMarketplace(newPin);
+  await assertDisabledMember();
+  expect((await readConfig()).plugins[fixture.selector]).toEqual(disabledEntry);
+  expect(await readdir(cache)).toEqual([version]);
+  expect(await snapshotFiles(cachedMember)).toEqual(cachedFiles);
+}
 
 /** Exercises only the installed command boundary against owned Git and real native homes. */
 export async function verifyAgentPluginNativeLifecycle(input: {

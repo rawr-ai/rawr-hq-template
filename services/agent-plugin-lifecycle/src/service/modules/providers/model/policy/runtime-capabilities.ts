@@ -280,7 +280,8 @@ export function assessRuntimeCapabilities(
   content: SelectedContent,
   inventory: NativeProviderInventory,
   retiredSelectors: readonly string[],
-  retiredHostNames: readonly string[]
+  retiredHostNames: readonly string[],
+  preservedDisabledSelectors: readonly string[]
 ): RuntimeAssessment {
   const { provider } = inventory;
   if (provider === "antigravity") return { issues: [], omitted: 0 };
@@ -321,9 +322,11 @@ export function assessRuntimeCapabilities(
   };
 
   const identity = content.marketplace.identity;
+  const preservedDisabled = new Set(preservedDisabledSelectors);
   for (const member of content.members) {
     const selector = `${member.pluginId}@${identity}`;
     selectedSelectors.add(selector);
+    if (preservedDisabled.has(selector)) continue;
     const runtime = member.runtime?.[provider];
     for (const capability of runtime?.capabilities ?? []) {
       const key = capabilityKey(capability);

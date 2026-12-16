@@ -262,6 +262,7 @@ describe("provider disposable-home test", () => {
       observeMcpServers: false,
       observeRuntimeCapabilities: true,
       runtimeSelectedMarketplace: "rawr-hq",
+      observePluginConfigForMarketplace: "rawr-hq",
       relevantOwnerPluginIds: ["cognition"],
     };
     expect(session.inventoryOptionsCalls).toEqual([

@@ -2717,7 +2717,7 @@ describe("provider sync", () => {
     const result = await client.providers.sync(channelRequest, testInvocation);
 
     expect(result.classification).toBe("Failed");
-    expect(result.issues.some((issue) => issue.code === "CapabilityMissing")).toBe(true);
+    expect(result.issues.some((issue) => issue.code === "PluginDisabled")).toBe(true);
     expect(result.targets[0]?.facts.some((fact) => fact.kind === "plugin-enabled")).toBe(false);
     expect(resourceCalls.filter((call) => call === "read-tree")).toHaveLength(1);
     expect(session.mutationCalls()).toEqual([]);

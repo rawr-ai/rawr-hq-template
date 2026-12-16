@@ -903,6 +903,7 @@ function decodeCodexPluginConfig(
 
     const configuredPlugins = plugins ?? {};
     const selectors: string[] = [];
+    const disabledSelectors: string[] = [];
     for (const selector of Object.keys(configuredPlugins)) {
       const delimiter = selector.indexOf("@");
       if (
@@ -912,7 +913,8 @@ function decodeCodexPluginConfig(
       ) {
         continue;
       }
-      if (!Value.Check(CodexPluginConfigEntrySchema, configuredPlugins[selector])) {
+      const entry = configuredPlugins[selector];
+      if (!Value.Check(CodexPluginConfigEntrySchema, entry)) {
         return yield* Effect.fail(
           providerFailure(
             "inventory",
@@ -931,8 +933,13 @@ function decodeCodexPluginConfig(
         );
       }
       selectors.push(selector);
+      if (entry.enabled === false) disabledSelectors.push(selector);
     }
-    return Object.freeze({ marketplaceIdentity, selectors: selectors.sort(compareText) });
+    return Object.freeze({
+      marketplaceIdentity,
+      selectors: selectors.sort(compareText),
+      disabledSelectors: disabledSelectors.sort(compareText),
+    });
   });
 }
 
