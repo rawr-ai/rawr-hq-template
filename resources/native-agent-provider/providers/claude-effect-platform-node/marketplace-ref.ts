@@ -144,7 +144,8 @@ export function executeGuardedClaudeGitMarketplaceAdd(
           kernel,
           snapshot,
           rotatedText,
-          "not-started"
+          "not-started",
+          restore(Effect.void)
         );
         if (!replaced) {
           return yield* fail(
@@ -518,7 +519,8 @@ function compareAndReplaceSettings(
   kernel: EffectPlatformNodeProviderKernel,
   snapshot: SettingsSnapshot,
   nextText: string,
-  commandPhase: NativeProviderCommandPhase
+  commandPhase: NativeProviderCommandPhase,
+  beforeRename: Effect.Effect<void> = Effect.void
 ): Effect.Effect<boolean, NativeAgentProviderFailure> {
   const mode = snapshot.mode;
   const tempPath = kernel.homePath(
@@ -564,6 +566,8 @@ function compareAndReplaceSettings(
         ) {
           return false;
         }
+        // Observe any pending interruption before the masked forward rename.
+        yield* beforeRename;
         yield* kernel.fs
           .rename(tempPath, snapshot.path)
           .pipe(mapPlatform(snapshot.path, commandPhase));
