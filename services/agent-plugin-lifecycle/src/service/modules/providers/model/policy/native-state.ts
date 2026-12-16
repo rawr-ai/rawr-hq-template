@@ -21,6 +21,7 @@ import type {
   ConfirmedNativeOperation,
   ProviderId,
   ProviderIssue,
+  ProviderSelectionPin,
   ProviderStatusTargetResult,
   ProviderSyncPreflightTarget,
   ProviderTarget,
@@ -287,6 +288,23 @@ function codexDisabledMemberIssue(member: SelectedContentMember, selector: strin
     "PluginDisabled",
     `Cannot verify preservation of disabled Codex plugin ${selector} with its selected files and installed version.`,
     member.pluginId
+  );
+}
+
+/** Binds the member evidence for one Codex home to its existing SSH selection pin. */
+export function codexDisabledPreservationDigest(
+  assessment: NativeAvailableTargetAssessment,
+  selectionPin: ProviderSelectionPin
+): string {
+  const members = assessment.members
+    .flatMap(({ selector, preservedDisabledVersion }) =>
+      preservedDisabledVersion === undefined ? [] : [[selector, preservedDisabledVersion] as const]
+    )
+    .sort(([left], [right]) => compareText(left, right));
+  return contentDigest(
+    new TextEncoder().encode(
+      JSON.stringify(["codex-disabled-preservation", selectionPin, assessment.target.home, members])
+    )
   );
 }
 

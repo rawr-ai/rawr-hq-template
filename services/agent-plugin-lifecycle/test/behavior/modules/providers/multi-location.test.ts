@@ -13,6 +13,7 @@ import type {
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
@@ -188,6 +189,7 @@ async function executeRemoteClientCli(
   let expectedSelectionPin: string | undefined;
   let dryRun = false;
   const targets: ProviderTarget[] = [];
+  const expectedCodexDisabledPreservation: string[] = [];
 
   for (let index = 4; index < argv.length; index += 1) {
     const token = argv[index]!;
@@ -206,6 +208,8 @@ async function executeRemoteClientCli(
       repositoryIdentity = value;
     } else if (token === "--selection-pin") {
       expectedSelectionPin = value;
+    } else if (token === `--${SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG}`) {
+      expectedCodexDisabledPreservation.push(value);
     } else if (token === "--target") {
       const eq = value.indexOf("=");
       const provider = value.slice(0, eq) as ProviderTarget["provider"];
@@ -240,6 +244,9 @@ async function executeRemoteClientCli(
       ...requestBase,
       ...(dryRun ? { dryRun: true as const } : {}),
       ...(applyPreflight ? { applyPreflight: true as const } : {}),
+      ...(expectedCodexDisabledPreservation.length === 0
+        ? {}
+        : { expectedCodexDisabledPreservation }),
     },
     testInvocation
   );
@@ -336,6 +343,33 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
         testInvocation
       )
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(providers.acquisitionCalls).toEqual([]);
+  });
+
+  it("rejects invalid or incomplete SSH preservation digests before provider acquisition", async () => {
+    const content = selectedContent();
+    const target = channelRequest.targets[0];
+    const session = fakeNativeSession({ target, content, installed: ["cognition"] });
+    const providers = new FakeNativeProviders([session]);
+    const { client } = createProviderLifecycleClient(content, providers);
+    const expectedSelectionPin = selectedContentPin(content)!;
+    const digest = `sha256_${"a".repeat(64)}`;
+
+    for (const expectedCodexDisabledPreservation of [
+      ["invalid"],
+      [digest, `sha256_${"b".repeat(64)}`],
+    ]) {
+      await expect(
+        client.providers.sync(
+          {
+            ...channelRequest,
+            expectedSelectionPin,
+            expectedCodexDisabledPreservation,
+          },
+          testInvocation
+        )
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
     expect(providers.acquisitionCalls).toEqual([]);
   });
 
@@ -1501,5 +1535,294 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(local.remoteObservationCalls).toEqual([]);
     expect(localSession.mutationCalls()).toEqual([]);
     expect(remoteSession.mutationCalls()).toEqual([]);
+  });
+});
+
+describe("SSH Codex disabled-member preservation", () => {
+  const flag = `--${SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG}`;
+  const selector = "cognition@rawr-hq";
+  type EvidenceChange =
+    | "older peer"
+    | "missing sibling proof"
+    | "changed sibling version"
+    | "child enabled"
+    | "swapped homes";
+
+  function setup(change?: EvidenceChange) {
+    const content = selectedContent(["cognition", "docs"]);
+    const localTarget = channelRequest.targets[0];
+    const primary = { provider: "codex", home: "/Users/a-planned/.codex" } as const;
+    const sibling = { provider: "codex", home: "/Users/a-converged/.codex" } as const;
+    const later = { provider: "codex", home: "/Users/b-planned/.codex" } as const;
+    const settled = { provider: "codex", home: "/Users/c-converged/.codex" } as const;
+    const localSession = fakeNativeSession({ target: localTarget, content, marketplace: "absent" });
+    const primarySession = fakeNativeSession({
+      target: primary,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+      observeCodexMarketplaceRevision: true,
+      hideCodexCatalogDuringRefresh: true,
+      codexVersion: "codex-cli 0.177.1",
+    });
+    const siblingSession = fakeNativeSession({
+      target: sibling,
+      content,
+      marketplace: change === "swapped homes" ? "stale" : "exact",
+      installed: ["cognition", "docs"],
+      observeCodexMarketplaceRevision: true,
+      codexVersion: "codex-cli 0.177.1",
+    });
+    for (const session of [primarySession, siblingSession]) {
+      session.setPluginEnabled("cognition", false);
+      session.setCodexPluginConfiguredDisabled(selector);
+    }
+    const laterSession = fakeNativeSession({ target: later, content, marketplace: "absent" });
+    const settledSession = fakeNativeSession({
+      target: settled,
+      content,
+      installed: ["cognition", "docs"],
+    });
+    const remoteClients: Record<string, Client> = {
+      "host-a": createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([primarySession, siblingSession])
+      ).client,
+      "host-b": createProviderLifecycleClient(content, new FakeNativeProviders([laterSession]))
+        .client,
+      "host-c": createProviderLifecycleClient(content, new FakeNativeProviders([settledSession]))
+        .client,
+    };
+    let hostAPreflights = 0;
+    const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
+      const isHostA = call.destination === "host-a";
+      const finalPreflight = isHostA && call.planOnly && ++hostAPreflights === 2;
+      if (finalPreflight && change === "changed sibling version") {
+        siblingSession.setPluginVersion("cognition", "different-installed-version");
+      }
+      if (isHostA && !call.planOnly && change === "child enabled") {
+        primarySession.setCodexPluginConfigured(selector, false);
+        primarySession.setPluginEnabled("cognition", true);
+      }
+
+      const remoteArgv = [...call.remoteArgv];
+      if (isHostA && !call.planOnly && change === "swapped homes") {
+        const digestPositions = remoteArgv.flatMap((arg, index) =>
+          arg === flag ? [index + 1] : []
+        );
+        expect(digestPositions).toHaveLength(2);
+        const [first, second] = digestPositions as [number, number];
+        [remoteArgv[first], remoteArgv[second]] = [remoteArgv[second]!, remoteArgv[first]!];
+      }
+
+      const response = await executeRemoteClientCli(remoteClients[call.destination]!, remoteArgv);
+      if (isHostA && call.planOnly && change === "older peer") {
+        const envelope = JSON.parse(response.stdout!);
+        for (const target of envelope.result.targets) delete target.codexDisabledPreservation;
+        return { ...response, stdout: JSON.stringify(envelope) };
+      }
+      if (finalPreflight && change === "missing sibling proof") {
+        const envelope = JSON.parse(response.stdout!);
+        const target = envelope.result.targets.find(
+          (entry: { target: ProviderTarget }) => entry.target.home === sibling.home
+        );
+        expect(target.classification).toBe("Converged");
+        delete target.codexDisabledPreservation;
+        return { ...response, stdout: JSON.stringify(envelope) };
+      }
+      return response;
+    });
+    const { client } = createProviderLifecycleClient(
+      content,
+      new FakeNativeProviders([localSession]),
+      { childProcess }
+    );
+    const atHost = (target: ProviderTarget, destination: string): ProviderTarget => ({
+      ...target,
+      location: { kind: "ssh", destination, contentWorkspace: "/srv/rawr-hq" },
+    });
+    return {
+      client,
+      calls,
+      primary,
+      sibling,
+      localSession,
+      primarySession,
+      siblingSession,
+      laterSession,
+      settledSession,
+      request: {
+        ...channelRequest,
+        expectedSelectionPin: selectedContentPin(content)!,
+        targets: [
+          localTarget,
+          atHost(primary, "host-a"),
+          atHost(sibling, "host-a"),
+          atHost(later, "host-b"),
+          atHost(settled, "host-c"),
+        ],
+      },
+    };
+  }
+
+  it("refuses an older peer without preservation evidence before any target can write", async () => {
+    const fixture = setup("older peer");
+    const result = await fixture.client.providers.sync(fixture.request, testInvocation);
+
+    expect(result.classification).toBe("Failed");
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        code: "NativeObservationFailed",
+        detail: expect.stringContaining(
+          "Select a remote Habitat CLI that supports this SSH handoff."
+        ),
+      })
+    );
+    expect(fixture.calls.filter(({ destination }) => destination === "host-a")).toHaveLength(1);
+    expect(fixture.calls.every(({ planOnly }) => planOnly)).toBe(true);
+    for (const session of [
+      fixture.localSession,
+      fixture.primarySession,
+      fixture.siblingSession,
+      fixture.laterSession,
+      fixture.settledSession,
+    ]) {
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  });
+
+  it.each([
+    "missing sibling proof",
+    "changed sibling version",
+  ] as const)("refuses the whole group without writes after %s in final preflight", async (change) => {
+    const fixture = setup(change);
+    const result = await fixture.client.providers.sync(fixture.request, testInvocation);
+
+    expect(result.classification).toBe("Failed");
+    expect(result.targets.find(({ target }) => target.home === fixture.sibling.home)).toMatchObject(
+      {
+        classification: "Failed",
+        operations: [],
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: "NativeObservationFailed" }),
+        ]),
+      }
+    );
+    expect(
+      result.targets.filter(({ classification }) => classification === "NotAttempted")
+    ).toHaveLength(4);
+    expect(fixture.calls.filter(({ destination }) => destination === "host-a")).toHaveLength(2);
+    expect(fixture.calls.every(({ planOnly }) => planOnly)).toBe(true);
+    for (const session of [
+      fixture.localSession,
+      fixture.primarySession,
+      fixture.siblingSession,
+      fixture.laterSession,
+      fixture.settledSession,
+    ]) {
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  });
+
+  it("refuses fresh SSH child writes when disablement is lost and retains earlier confirmed work", async () => {
+    const fixture = setup("child enabled");
+    const result = await fixture.client.providers.sync(fixture.request, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.targets[0]).toMatchObject({
+      classification: "Changed",
+      operations: expect.arrayContaining([{ kind: "marketplace-added", identity: "rawr-hq" }]),
+    });
+    expect(result.targets.find(({ target }) => target.home === fixture.primary.home)).toMatchObject(
+      {
+        classification: "Failed",
+        operations: [],
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: "NativeObservationFailed" }),
+        ]),
+      }
+    );
+    expect(
+      result.targets.find(({ target }) => target.location?.destination === "host-b")
+    ).toMatchObject({
+      classification: "NotAttempted",
+      operations: [],
+    });
+    const appliedLocations = fixture.calls.filter(({ planOnly }) => !planOnly);
+    expect(appliedLocations.map(({ destination }) => destination)).toEqual(["host-a"]);
+    expect(appliedLocations[0]?.remoteArgv).toContain(flag);
+    for (const session of [
+      fixture.primarySession,
+      fixture.siblingSession,
+      fixture.laterSession,
+      fixture.settledSession,
+    ]) {
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  });
+
+  it("refuses two child homes whose preservation digests were swapped", async () => {
+    const fixture = setup("swapped homes");
+    const result = await fixture.client.providers.sync(fixture.request, testInvocation);
+
+    expect(result.classification).toBe("Partial");
+    expect(result.targets[0]?.classification).toBe("Changed");
+    const hostATargets = result.targets.filter(
+      ({ target }) => target.location?.destination === "host-a"
+    );
+    expect(hostATargets).toHaveLength(2);
+    for (const target of hostATargets) {
+      expect(target).toMatchObject({
+        classification: "Failed",
+        operations: [],
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: "NativeObservationFailed" }),
+        ]),
+      });
+    }
+    expect(
+      fixture.calls.filter(({ planOnly }) => !planOnly).map(({ destination }) => destination)
+    ).toEqual(["host-a"]);
+    expect(fixture.primarySession.mutationCalls()).toEqual([]);
+    expect(fixture.siblingSession.mutationCalls()).toEqual([]);
+    expect(fixture.laterSession.mutationCalls()).toEqual([]);
+  });
+
+  it("binds the planned Codex target and leaves converged siblings and locations out of apply", async () => {
+    const fixture = setup();
+    const result = await fixture.client.providers.sync(fixture.request, testInvocation);
+
+    expect(result.classification).toBe("Changed");
+    const primary = result.targets.find(({ target }) => target.home === fixture.primary.home);
+    expect(primary?.operations).toEqual([
+      { kind: "marketplace-removed", identity: "rawr-hq" },
+      { kind: "marketplace-added", identity: "rawr-hq" },
+      { kind: "plugin-installed", selector: "docs@rawr-hq" },
+    ]);
+    expect(primary?.facts).toContainEqual(
+      expect.objectContaining({ kind: "plugin-disabled", subject: selector })
+    );
+    expect(result.targets.find(({ target }) => target.home === fixture.sibling.home)).toMatchObject(
+      {
+        classification: "Converged",
+        operations: [],
+      }
+    );
+    const applies = fixture.calls.filter(({ planOnly }) => !planOnly);
+    expect(applies.map(({ destination }) => destination)).toEqual(["host-a", "host-b"]);
+    expect(applies[0]?.remoteArgv).toContain(`codex=${fixture.primary.home}`);
+    expect(applies[0]?.remoteArgv).not.toContain(`codex=${fixture.sibling.home}`);
+    expect(applies[0]?.remoteArgv.filter((arg) => arg === flag)).toHaveLength(1);
+    const emptySetApply = applies[1]!.remoteArgv;
+    expect(emptySetApply.filter((arg) => arg === flag)).toHaveLength(1);
+    expect(emptySetApply[emptySetApply.indexOf(flag) + 1]).toMatch(/^sha256_[0-9a-f]{64}$/u);
+    expect(
+      result.targets.find(({ target }) => target.location?.destination === "host-b")
+    ).toMatchObject({
+      classification: "Changed",
+      facts: expect.not.arrayContaining([expect.objectContaining({ kind: "plugin-disabled" })]),
+    });
+    expect(fixture.siblingSession.mutationCalls()).toEqual([]);
+    expect(fixture.settledSession.mutationCalls()).toEqual([]);
   });
 });

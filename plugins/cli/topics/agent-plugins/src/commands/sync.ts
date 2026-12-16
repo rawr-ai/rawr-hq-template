@@ -1,5 +1,6 @@
 import {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
@@ -22,6 +23,19 @@ const syncFlags = {
     hidden: true,
     dependsOn: ["dry-run", "selection-pin"],
   }),
+  [SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG]: Flags.string({
+    hidden: true,
+    allowStdin: false,
+    multiple: true,
+    multipleNonGreedy: true,
+    dependsOn: ["selection-pin"],
+    exclusive: [
+      "dry-run",
+      SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+      SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+      "codex-skills-observation-stdin",
+    ],
+  }),
   "codex-skills-observation-stdin": Flags.boolean({
     description: "Read a Codex skills/list observation as JSON from piped stdin",
     dependsOn: ["dry-run"],
@@ -40,6 +54,7 @@ export const syncCommand = createOclifCommand({
   }: OclifCommandContext<{}, typeof syncFlags, typeof services>) {
     const targets = channelTargets(flags);
     const applyPreflight = flags[SSH_SYNC_APPLY_PREFLIGHT_FLAG] === true;
+    const expectedCodexDisabledPreservation = flags[SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG];
     const codexSkillObservation = flags["codex-skills-observation-stdin"]
       ? yield* Effect.tryPromise({
           try: () => readCodexSkillObservation(process.stdin, process.stdin.isTTY),
@@ -56,6 +71,9 @@ export const syncCommand = createOclifCommand({
         ...(flags["selection-pin"] === undefined
           ? {}
           : { expectedSelectionPin: flags["selection-pin"] }),
+        ...(expectedCodexDisabledPreservation === undefined
+          ? {}
+          : { expectedCodexDisabledPreservation }),
         ...(flags["dry-run"] ? { dryRun: true as const } : {}),
         ...(applyPreflight ? { applyPreflight: true as const } : {}),
         ...(codexSkillObservation === undefined ? {} : { codexSkillObservation }),
