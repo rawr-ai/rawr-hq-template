@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { serviceRuntimeExport } from "@habitat-ai/agent-plugin-lifecycle-service/client";
+import {
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
+  SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+  serviceRuntimeExport,
+} from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { readOclifCommandSource } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Effect } from "effect";
 import { checkCommand } from "../src/commands/check.js";
@@ -824,6 +829,70 @@ test("status and sync project mixed local and SSH targets with explicit remote w
         },
       },
     ]);
+  }
+});
+
+test("pinned sync passes hidden SSH preservation digests to the service in flag order", async () => {
+  const flag = SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG;
+  const { flags } = readOclifCommandSource(syncCommand.source);
+  expect(flags[flag]?.hidden).toBe(true);
+  const pin = `sp1_${"a".repeat(64)}`;
+  const digests = [`sha256_${"b".repeat(64)}`, `sha256_${"a".repeat(64)}`];
+  const recording = recordingBoundary();
+  const parsed = await parse(syncCommand, [
+    "--channel",
+    "current-main",
+    ...locatorArgv,
+    "--selection-pin",
+    pin,
+    "--target",
+    "codex=/homes/a",
+    "--target",
+    "codex=/homes/b",
+    ...digests.flatMap((digest) => [`--${flag}`, digest]),
+    "--json",
+  ]);
+  expect(parsed.flags.json).toBe(true);
+  await Effect.runPromise(program(syncCommand, parsed, recording));
+  expect(recording.calls).toEqual([
+    {
+      operation: "providers.sync",
+      input: {
+        channel: "current-main",
+        locator,
+        targets: [
+          { provider: "codex", home: "/homes/a" },
+          { provider: "codex", home: "/homes/b" },
+        ],
+        expectedSelectionPin: pin,
+        expectedCodexDisabledPreservation: digests,
+      },
+    },
+  ]);
+});
+
+test("native sync refuses SSH preservation digests without a pin or with a preview mode", async () => {
+  const flag = `--${SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG}`;
+  const digest = `sha256_${"a".repeat(64)}`;
+  const base = ["--channel", "current-main", ...locatorArgv, ...targetArgv];
+  const pinned = [...base, "--selection-pin", `sp1_${"a".repeat(64)}`];
+  for (const argv of [
+    [...base, flag, digest],
+    [...pinned, flag, digest, "--dry-run"],
+    [...pinned, flag, digest, `--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`],
+    [...pinned, flag, digest, "--dry-run", `--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`],
+    [...pinned, flag, digest, "--dry-run", "--codex-skills-observation-stdin"],
+    [...pinned, flag, digest, digest],
+  ]) {
+    const recording = recordingBoundary();
+    await expect(
+      (async () => {
+        const parsed = await parse(syncCommand, argv);
+        await Effect.runPromise(program(syncCommand, parsed, recording));
+      })()
+    ).rejects.toThrow();
+    expect(recording.calls).toEqual([]);
+    expect(recording.invocations).toEqual([]);
   }
 });
 

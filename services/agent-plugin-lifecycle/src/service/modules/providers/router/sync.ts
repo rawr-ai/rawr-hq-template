@@ -87,6 +87,7 @@ import {
   batchNativePluginFileReads,
   blockedTargetResults,
   codexDisabledMutationIssue,
+  codexDisabledPreservationDigest,
   codexDisabledPreservationIssue,
   codexMarketplaceRefreshOmittedPluginIssue,
   convergedMutationTargetResult,
@@ -129,6 +130,7 @@ import {
   remoteOutputCapture,
   remotePreviewRequest,
   remotePreviewTargets,
+  revalidateRemoteCodexDisabledPreservation,
   SSH_FORCE_KILL_AFTER,
   unavailableRemoteProcessFacts,
 } from "../model/policy/remote-ssh";
@@ -278,6 +280,74 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       })
     );
   }
+  const expectedPreservation = canonicalRequest.expectedCodexDisabledPreservation;
+  const expectedPin = canonicalRequest.expectedSelectionPin;
+  const codexTargets = canonicalRequest.targets.filter(({ provider }) => provider === "codex");
+  if (
+    expectedPreservation !== undefined &&
+    (applyPreflight ||
+      dryRun ||
+      expectedPin === undefined ||
+      canonicalRequest.targets.some((target) => target.location !== undefined) ||
+      expectedPreservation.length !== codexTargets.length)
+  ) {
+    return yield* Effect.fail(
+      errors.BAD_REQUEST({
+        message: "SSH Codex apply requires one preservation digest per pinned local Codex target.",
+      })
+    );
+  }
+  const preservationByHome = new Map(
+    codexTargets.map(({ home }, index) => [home, expectedPreservation?.[index]] as const)
+  );
+  const checkPreservation = (
+    assessments: readonly NativeTargetAssessment[]
+  ): readonly NativeTargetAssessment[] => {
+    if (expectedPreservation === undefined || expectedPin === undefined) return assessments;
+    return Object.freeze(
+      assessments.map((assessment) => {
+        if (assessment.kind === "Unavailable" || assessment.target.provider !== "codex") {
+          return assessment;
+        }
+        const expected = preservationByHome.get(assessment.target.home);
+        if (
+          expected !== undefined &&
+          expected === codexDisabledPreservationDigest(assessment, expectedPin)
+        ) {
+          return assessment;
+        }
+        return Object.freeze({
+          ...assessment,
+          failed: true,
+          issues: Object.freeze(
+            [
+              providerIssue(
+                "NativeObservationFailed",
+                "Codex disabled-member preservation evidence changed before SSH apply."
+              ),
+              ...assessment.issues,
+            ].slice(0, MAX_PROVIDER_ISSUES)
+          ),
+        });
+      })
+    );
+  };
+
+  const withPreparedPreservation = (
+    preview: ProviderSyncPreviewTarget,
+    assessment: NativeTargetAssessment | undefined
+  ): ProviderSyncPreviewTarget =>
+    applyPreflight &&
+    expectedPin !== undefined &&
+    assessment?.kind === "Available" &&
+    assessment.target.provider === "codex" &&
+    (preview.classification === "Converged" || preview.classification === "Planned")
+      ? Object.freeze({
+          ...preview,
+          codexDisabledPreservation: codexDisabledPreservationDigest(assessment, expectedPin),
+        })
+      : preview;
+
   // Both modes stop before any plan is applied. Only public dry-run guards native startup.
   const planOnly = dryRun || applyPreflight;
   // One observation names one local home. Its full inventory is evidence for discovery only.
@@ -298,8 +368,22 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const finishPreflight = (
     selection: ProviderSyncResult["selection"],
     targets: readonly ProviderSyncPreflightTarget[],
-    content?: SelectedContent
-  ) => syncPreflightResult(planOnly, selection, targets, discoveryScope, content);
+    content?: SelectedContent,
+    preparedAssessments?: readonly NativeTargetAssessment[]
+  ) =>
+    applyPreflight && preparedAssessments !== undefined
+      ? syncPreviewResult(
+          selection,
+          targets.map((target, index) =>
+            withPreparedPreservation(
+              { ...target, operations: [], plannedSteps: [] },
+              preparedAssessments[index]
+            )
+          ),
+          discoveryScope,
+          content
+        )
+      : syncPreflightResult(planOnly, selection, targets, discoveryScope, content);
 
   const nativePolicy: NativeReconciliationPolicy = Object.freeze({ retireOmitted: true });
 
@@ -1519,8 +1603,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     localTargets.length === 0
       ? Object.freeze([])
       : yield* observeTargets(selected.content, localTargets, selected.priorMarketplaceRevision);
-  const initialAssessments = Object.freeze(
-    initialObservations.map((observation) => observation.assessment)
+  const initialAssessments = checkPreservation(
+    Object.freeze(initialObservations.map((observation) => observation.assessment))
   );
   const observedHome = discoveryScope?.observation?.codexHome;
   if (observedHome !== undefined) {
@@ -1562,7 +1646,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     return finishPreflight(
       selectedContentObservation(selected.content),
       groupConvergedTargets(initialAssessments, initialRemotePreviews),
-      selected.content
+      selected.content,
+      initialAssessments
     );
   }
 
@@ -1593,12 +1678,20 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
           revalidated.priorMarketplaceRevision,
           initialAssessments
         );
-  const finalAssessments = Object.freeze(
-    finalObservations.map((observation) => observation.assessment)
+  const finalAssessments = checkPreservation(
+    Object.freeze(finalObservations.map((observation) => observation.assessment))
   );
   const finalRemotePreviews = planOnly
     ? initialRemotePreviews
-    : yield* observeRemoteGroups(revalidated.content);
+    : (yield* observeRemoteGroups(revalidated.content)).map(({ group, previews }, index) =>
+        Object.freeze({
+          group,
+          previews: revalidateRemoteCodexDisabledPreservation(
+            initialRemotePreviews[index]?.previews ?? [],
+            previews
+          ),
+        })
+      );
   const finalGroupEntries = groupPreflightEntries(finalAssessments, finalRemotePreviews);
   const selection = selectedContentObservation(revalidated.content);
   if (
@@ -1628,7 +1721,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     return finishPreflight(
       selection,
       groupConvergedTargets(finalAssessments, finalRemotePreviews),
-      revalidated.content
+      revalidated.content,
+      finalAssessments
     );
   }
   const remoteAttempt = yield* Effect.result(
@@ -1666,7 +1760,10 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         ...plannedTargets.map(
           ({ observation, plan }): ProviderSyncPreviewTarget =>
             observation.kind === "Available"
-              ? previewNativeTargetPlan(revalidated.content, observation.assessment, plan)
+              ? withPreparedPreservation(
+                  previewNativeTargetPlan(revalidated.content, observation.assessment, plan),
+                  observation.assessment
+                )
               : {
                   target: observation.assessment.target,
                   classification: "Failed",

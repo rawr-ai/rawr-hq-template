@@ -40,6 +40,7 @@ function plannedPreview(
     classification: "Planned",
     operations: [],
     plannedSteps,
+    codexDisabledPreservation: `sha256_${"0".repeat(64)}`,
     facts: [],
     issues: [],
   } as ProviderSyncPreviewTarget;

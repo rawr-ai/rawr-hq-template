@@ -20,6 +20,7 @@ import {
   ProviderStatusResultSchema,
   ProviderSyncPreviewResultSchema,
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "../dto/provider-lifecycle";
 import {
@@ -126,6 +127,7 @@ export function buildRemoteCliCommand(input: {
   readonly targets: readonly ProviderTarget[];
   readonly dryRun?: boolean;
   readonly codexPreview?: "read-only" | "apply-preflight";
+  readonly expectedCodexDisabledPreservation?: readonly string[];
   readonly executableSearchPath?: readonly string[];
 }): string {
   const argv: string[] = [
@@ -146,6 +148,10 @@ export function buildRemoteCliCommand(input: {
     ...(input.codexPreview === "apply-preflight" ? [`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`] : []),
     ...(input.codexPreview === "read-only" ? [`--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`] : []),
     ...input.targets.flatMap((target) => ["--target", `${target.provider}=${target.home}`]),
+    ...(input.expectedCodexDisabledPreservation ?? []).flatMap((digest) => [
+      `--${SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG}`,
+      digest,
+    ]),
   ];
   const command = argv.map(quotePosixShellArg).join(" ");
   if (input.executableSearchPath === undefined || input.executableSearchPath.length === 0) {
@@ -353,7 +359,62 @@ export function remotePreviewTargets(
       `Remote host ${group.location.destination} did not confirm OS-enforced read-only Codex inventory.`
     );
   }
-  return validated.targets;
+  return preparing
+    ? Object.freeze(
+        validated.targets.map((preview) =>
+          requiresCodexDisabledPreservation(preview) &&
+          preview.codexDisabledPreservation === undefined
+            ? refusedCodexDisabledPreservation(
+                preview,
+                "Remote Codex preparation omitted disabled-member preservation evidence. Select a remote Habitat CLI that supports this SSH handoff."
+              )
+            : preview
+        )
+      )
+    : validated.targets;
+}
+
+function requiresCodexDisabledPreservation(preview: ProviderSyncPreviewTarget): boolean {
+  return (
+    preview.target.provider === "codex" &&
+    (preview.classification === "Converged" || preview.classification === "Planned")
+  );
+}
+
+function refusedCodexDisabledPreservation(
+  preview: ProviderSyncPreviewTarget,
+  detail: string
+): ProviderSyncPreviewTarget {
+  return Object.freeze({
+    ...preview,
+    classification: "Failed",
+    plannedSteps: Object.freeze([]),
+    issues: Object.freeze(
+      [providerIssue("NativeObservationFailed", detail), ...preview.issues].slice(
+        0,
+        MAX_PROVIDER_ISSUES
+      )
+    ),
+  });
+}
+
+/** Requires the final SSH preparation to retain the opening evidence for every Codex target. */
+export function revalidateRemoteCodexDisabledPreservation(
+  opening: readonly ProviderSyncPreviewTarget[],
+  final: readonly ProviderSyncPreviewTarget[]
+): readonly ProviderSyncPreviewTarget[] {
+  return Object.freeze(
+    final.map((preview, index) =>
+      requiresCodexDisabledPreservation(preview) &&
+      (preview.codexDisabledPreservation === undefined ||
+        preview.codexDisabledPreservation !== opening[index]?.codexDisabledPreservation)
+        ? refusedCodexDisabledPreservation(
+            preview,
+            "Remote Codex disabled-member preservation evidence changed during group preflight."
+          )
+        : preview
+    )
+  );
 }
 
 /**
@@ -368,6 +429,16 @@ export function remoteApplyRequest(
 ): RemoteSshRequest | undefined {
   const planned = finalPreviewTargets.filter((preview) => preview.classification === "Planned");
   if (planned.length === 0) return undefined;
+  const expectedCodexDisabledPreservation: string[] = [];
+  for (const preview of planned) {
+    if (preview.target.provider !== "codex") continue;
+    if (preview.codexDisabledPreservation === undefined) {
+      throw new Error(
+        "Remote Codex apply requires admitted disabled-member preservation evidence."
+      );
+    }
+    expectedCodexDisabledPreservation.push(preview.codexDisabledPreservation);
+  }
   return remoteRequest(
     group.location,
     buildRemoteCliCommand({
@@ -376,6 +447,7 @@ export function remoteApplyRequest(
       repositoryIdentity: selection.repositoryIdentity,
       expectedSelectionPin,
       targets: planned.map((preview) => preview.target),
+      expectedCodexDisabledPreservation,
       executableSearchPath: group.location.executableSearchPath,
     })
   );

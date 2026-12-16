@@ -8,6 +8,7 @@ import { ReadonlyObject, type Static, Type } from "typebox";
 import { ContentWorkspacePolicySchema } from "../../../../model/dto/content-workspace";
 import { CurrentMainSelectionLocatorSchema } from "../../../../model/dto/current-main-selection";
 import {
+  ContentDigestSchema,
   ReleaseInputDigestSchema,
   ReleaseSetDigestSchema,
 } from "../../../../model/dto/release-digest";
@@ -34,6 +35,7 @@ const MAX_TARGETS = 64;
 /** SSH wire markers bind guarded preview and pinned apply preparation to distinct requests. */
 export const SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG = "require-read-only-codex-preview";
 export const SSH_SYNC_APPLY_PREFLIGHT_FLAG = "ssh-apply-preflight";
+export const SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG = "ssh-codex-disabled-preservation";
 export const MAX_CONFIRMED_NATIVE_OPERATIONS =
   MAX_NATIVE_PROVIDER_PLUGINS +
   MAX_NATIVE_PROVIDER_MCP_SERVERS +
@@ -190,6 +192,9 @@ export const ProviderSyncRequestSchema = ReadonlyObject(
     ),
     codexSkillObservation: Type.Optional(CodexSkillObservationSchema),
     applyPreflight: Type.Optional(Type.Literal(true)),
+    expectedCodexDisabledPreservation: Type.Optional(
+      NonEmptyReadonlyArray(ContentDigestSchema, { maxItems: MAX_TARGETS })
+    ),
   }),
   { additionalProperties: false }
 );
@@ -666,6 +671,7 @@ const previewTargetProperties = {
   ...targetObservationProperties,
   codexSkillDiscovery: Type.Optional(CodexSkillDiscoverySchema),
   readOnlyCodexInventory: Type.Optional(Type.Literal(true)),
+  codexDisabledPreservation: Type.Optional(ContentDigestSchema),
   operations: EmptyReadonlyArray(ConfirmedNativeOperationSchema),
 } as const;
 

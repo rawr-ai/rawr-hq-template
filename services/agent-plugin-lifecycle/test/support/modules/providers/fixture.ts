@@ -1802,6 +1802,12 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     this.upsertPlugin({ ...live, enabled });
   }
 
+  setPluginVersion(name: string, version: string): void {
+    const live = this.inventoryValue.plugins.find((entry) => entry.name === name);
+    if (live === undefined) throw new Error(`Cannot set version for absent fixture plugin ${name}`);
+    this.upsertPlugin({ ...live, version });
+  }
+
   setMarketplace(kind: NonNullable<FakeNativeSessionInput["marketplace"]>): void {
     this.inventoryValue = {
       ...this.inventoryValue,

@@ -54,6 +54,7 @@ export {
 export { MAX_CODEX_SKILL_OBSERVATION_BYTES } from "./service/modules/providers/model/dto/codex-skill-observation";
 export {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
+  SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
 } from "./service/modules/providers/model/dto/provider-lifecycle";
 
