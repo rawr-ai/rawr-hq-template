@@ -4,7 +4,7 @@ import { cleanWorkspace, locator, releaseMode, required, stagedWorkspace } from 
 import { present } from "../output.js";
 import type { services } from "../services.js";
 
-/** Projects the seven closed native check modes into one owning lifecycle procedure each. */
+/** Projects each closed native check mode into its owning lifecycle procedure. */
 export const checkCommand = createOclifCommand({
   id: "agent:plugins:check",
   description: "Check explicit agent-plugin release, repository or channel data",
@@ -74,6 +74,25 @@ export const checkCommand = createOclifCommand({
           json,
           result: yield* client.governance.currentMainSelection({ locator: locator(flags) }),
         };
+      case "current-main-transition": {
+        const kind = required(flags.event);
+        const commits = {
+          eventBaseCommit: required(flags["event-base-commit"]),
+          testedCommit: required(flags["tested-commit"]),
+          currentMainCommit: required(flags["current-main-commit"]),
+        };
+        return {
+          operation: "governance.currentMainTransition" as const,
+          json,
+          result: yield* client.governance.currentMainTransition({
+            locator: locator(flags),
+            event:
+              kind === "pull_request"
+                ? { kind, ...commits, prHeadCommit: required(flags["pr-head-commit"]) }
+                : { kind, ...commits },
+          }),
+        };
+      }
     }
   },
   async present(outcome, command) {

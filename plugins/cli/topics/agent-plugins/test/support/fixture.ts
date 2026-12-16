@@ -113,6 +113,7 @@ export function recordingBoundary(failure?: Error) {
     governance: {
       currentMainRecord: procedure("governance.currentMainRecord"),
       currentMainSelection: procedure("governance.currentMainSelection"),
+      currentMainTransition: procedure("governance.currentMainTransition"),
     },
     packaging: { package: procedure("packaging.package") },
     providers: {

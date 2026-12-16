@@ -2109,6 +2109,64 @@ describe("Git Effect Platform content workspace provider", () => {
     expect(parallel).toEqual(Array.from({ length: 24 }, () => [mainCommit, "main payload\n"]));
   });
 
+  test("observes ordered parents and the original tree of an exact commit despite replacements", async () => {
+    const root = await createRepository();
+    const firstParent = gitOutput(root, "rev-parse", "HEAD");
+    const originalTree = gitOutput(root, "rev-parse", "HEAD^{tree}");
+    await writeFile(path.join(root, "side.txt"), "side payload\n");
+    await git(root, "add", "side.txt");
+    await git(root, "commit", "-m", "side content");
+    const secondParent = gitOutput(root, "rev-parse", "HEAD");
+    const merge = gitOutput(
+      root,
+      "commit-tree",
+      originalTree,
+      "-p",
+      firstParent,
+      "-p",
+      secondParent,
+      "-m",
+      "synthetic merge"
+    );
+    await git(root, "replace", merge, secondParent);
+    await git(root, "checkout", "--detach", secondParent);
+    await git(root, "branch", "-D", "main");
+
+    const resource = makeContentWorkspaceResource({ gitExecutable: await realpath(gitExecutable) });
+    const request = { locator: root, remoteSelection: { kind: "All" } as const };
+    const observed = unwrap(
+      await runNodeContentWorkspace(resource.inspectGitCommit({ ...request, commit: merge }))
+    );
+    expect(observed).toEqual({
+      root,
+      commit: merge,
+      tree: originalTree,
+      parents: [firstParent, secondParent],
+      objectFormat: "sha1",
+      remoteUrls: [],
+    });
+
+    const invalid = await runNodeContentWorkspace(
+      resource.inspectGitCommit({ ...request, commit: "HEAD" })
+    );
+    expect(invalid).toMatchObject({ ok: false, failure: { reason: "InvalidInput" } });
+    const missing = await runNodeContentWorkspace(
+      resource.inspectGitCommit({ ...request, commit: "f".repeat(40) })
+    );
+    expect(missing).toMatchObject({ ok: false, failure: { reason: "GitFailed" } });
+  });
+
+  test("an exact tag inspection refuses a similarly named branch", async () => {
+    const root = await createRepository();
+    const tag = "refs/tags/expected";
+    await git(root, "branch", tag);
+    const resource = makeContentWorkspaceResource({ gitExecutable: await realpath(gitExecutable) });
+    const result = await runNodeContentWorkspace(
+      resource.inspectGitRef({ locator: root, remoteSelection: { kind: "All" }, refName: tag })
+    );
+    expect(result).toMatchObject({ ok: false, failure: { reason: "GitFailed" } });
+  });
+
   test("rejects invalid native Git tree records at the public resource boundary", async () => {
     const root = await createRepository();
     await writeFile(path.join(root, "payload.txt"), "payload\n");

@@ -50,6 +50,23 @@ test("cold topic exposes exactly six commands sharing one managed lifecycle use"
 });
 
 const currentMainText = `${JSON.stringify(currentMainBody, null, 2)}\n`;
+const transitionCommits = {
+  eventBaseCommit: "a".repeat(40),
+  currentMainCommit: "a".repeat(40),
+  testedCommit: "b".repeat(40),
+};
+const transitionArgv = [
+  "--mode",
+  "current-main-transition",
+  ...locatorArgv,
+  "--event-base-commit",
+  transitionCommits.eventBaseCommit,
+  "--tested-commit",
+  transitionCommits.testedCommit,
+  "--current-main-commit",
+  transitionCommits.currentMainCommit,
+];
+const prHeadCommit = "c".repeat(40);
 const cases = [
   {
     name: "release targeted",
@@ -119,6 +136,20 @@ const cases = [
     argv: ["--mode", "current-main-selection", ...locatorArgv],
     operation: "governance.currentMainSelection",
     input: { locator },
+  },
+  {
+    name: "current-main pull request transition",
+    command: checkCommand,
+    argv: [...transitionArgv, "--event", "pull_request", "--pr-head-commit", prHeadCommit],
+    operation: "governance.currentMainTransition",
+    input: { locator, event: { kind: "pull_request", ...transitionCommits, prHeadCommit } },
+  },
+  {
+    name: "current-main merge group transition",
+    command: checkCommand,
+    argv: [...transitionArgv, "--event", "merge_group"],
+    operation: "governance.currentMainTransition",
+    input: { locator, event: { kind: "merge_group", ...transitionCommits } },
   },
   {
     name: "package targeted",
@@ -404,6 +435,36 @@ const refusals = [
     name: "unowned selection field",
     command: checkCommand,
     argv: ["--mode", "current-main-selection", ...locatorArgv, "--plugin", "alpha"],
+  },
+  {
+    name: "current-main pull request transition without PR head",
+    command: checkCommand,
+    argv: [...transitionArgv, "--event", "pull_request"],
+  },
+  {
+    name: "current-main merge group transition with a PR head",
+    command: checkCommand,
+    argv: [...transitionArgv, "--event", "merge_group", "--pr-head-commit", prHeadCommit],
+  },
+  {
+    name: "current-main transition without independent current main",
+    command: checkCommand,
+    argv: [...transitionArgv.slice(0, -2), "--event", "merge_group"],
+  },
+  {
+    name: "current-main transition with a nonexact commit",
+    command: checkCommand,
+    argv: [...transitionArgv.slice(0, -1), "refs/heads/main", "--event", "merge_group"],
+  },
+  {
+    name: "current-main transition without a supported event",
+    command: checkCommand,
+    argv: [...transitionArgv, "--event", "push"],
+  },
+  {
+    name: "current-main selection with transition evidence",
+    command: checkCommand,
+    argv: ["--mode", "current-main-selection", ...locatorArgv, "--event", "pull_request"],
   },
   {
     name: "missing refresh members",

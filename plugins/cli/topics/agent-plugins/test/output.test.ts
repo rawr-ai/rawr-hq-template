@@ -209,6 +209,32 @@ const classifications: readonly { outcome: LifecycleOutcome; code: 0 | 1 | 2 }[]
       code: 2 as const,
     })
   ),
+  ...(["TRANSITION_FORWARD", "TRANSITION_UNCHANGED"] as const).map((kind) => ({
+    outcome: {
+      operation: "governance.currentMainTransition" as const,
+      json: true,
+      result: {
+        kind,
+        eventBaseCommit: "a".repeat(40),
+        testedCommit: "b".repeat(40),
+        selection: currentMainBody,
+      },
+    },
+    code: 0 as const,
+  })),
+  {
+    outcome: {
+      operation: "governance.currentMainTransition",
+      json: true,
+      result: {
+        kind: "TRANSITION_REFUSED",
+        code: "PREDECESSOR_MISMATCH",
+        reason: "original transition refusal",
+        differences: [{ field: "sourceRef", expected: "refs/tags/v18", observed: "refs/tags/v17" }],
+      },
+    },
+    code: 2,
+  },
   {
     outcome: {
       operation: "packaging.package",

@@ -45,6 +45,10 @@ import {
   CurrentMainSelectionInputSchema,
   CurrentMainSelectionResultSchema,
 } from "../../../src/service/modules/governance/model/dto/current-main-selection";
+import {
+  CurrentMainTransitionInputSchema,
+  CurrentMainTransitionResultSchema,
+} from "../../../src/service/modules/governance/model/dto/current-main-transition";
 import { encodeCurrentMainBodyV3 } from "../../../src/service/modules/governance/model/policy/current-main-record";
 
 describe("governance procedure schema boundary", () => {
@@ -174,10 +178,42 @@ describe("governance procedure schema boundary", () => {
     expectTypeOf<ContractOutputs["currentMainSelection"]>().toEqualTypeOf<
       Static<typeof CurrentMainSelectionResultSchema>
     >();
+    expectTypeOf<ContractInputs["currentMainTransition"]>().toEqualTypeOf<
+      Static<typeof CurrentMainTransitionInputSchema>
+    >();
+    expectTypeOf<ContractOutputs["currentMainTransition"]>().toEqualTypeOf<
+      Static<typeof CurrentMainTransitionResultSchema>
+    >();
   });
 
-  it("exposes only the v3 record codec and current-main selector", () => {
-    expect(Object.keys(contract).sort()).toEqual(["currentMainRecord", "currentMainSelection"]);
+  it("exposes the v3 record codec, selector and transition", () => {
+    expect(Object.keys(contract).sort()).toEqual([
+      "currentMainRecord",
+      "currentMainSelection",
+      "currentMainTransition",
+    ]);
+  });
+
+  it("requires closed, event-specific exact transition evidence", () => {
+    const locator = {
+      workspacePath: "/tmp/marketplace",
+      expectedRepositoryIdentity: "git:github.com/example/marketplace",
+    };
+    const evidence = {
+      eventBaseCommit: "a".repeat(40),
+      currentMainCommit: "a".repeat(40),
+      testedCommit: "b".repeat(40),
+    };
+    const prHeadCommit = "c".repeat(40);
+    const check = (event: unknown) =>
+      Value.Check(CurrentMainTransitionInputSchema, { locator, event });
+    expect(check({ kind: "pull_request", ...evidence, prHeadCommit })).toBe(true);
+    expect(check({ kind: "merge_group", ...evidence })).toBe(true);
+    expect(check({ kind: "pull_request", ...evidence })).toBe(false);
+    expect(check({ kind: "merge_group", ...evidence, prHeadCommit })).toBe(false);
+    expect(check({ kind: "merge_group", ...evidence, currentMainCommit: undefined })).toBe(false);
+    expect(check({ kind: "merge_group", ...evidence, testedCommit: "HEAD" })).toBe(false);
+    expect(check({ kind: "push", ...evidence })).toBe(false);
   });
 
   it("inherits service metadata and keeps governance overrides local", () => {
@@ -189,7 +225,11 @@ describe("governance procedure schema boundary", () => {
       entity: "governance",
     };
 
-    for (const operation of ["currentMainRecord", "currentMainSelection"] as const) {
+    for (const operation of [
+      "currentMainRecord",
+      "currentMainSelection",
+      "currentMainTransition",
+    ] as const) {
       expect(getProcedureMetadata(contract[operation])).toEqual({
         idempotent: true,
         audit: "full",

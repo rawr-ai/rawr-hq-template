@@ -77,3 +77,8 @@ export type CurrentMainSelectionFailureKind = Exclude<
   CurrentMainSelectionResult["kind"],
   "CURRENT_ELIGIBLE"
 >;
+
+export type CurrentMainSelectionFailure = Exclude<
+  CurrentMainSelectionResult,
+  { readonly kind: "CURRENT_ELIGIBLE" }
+>;

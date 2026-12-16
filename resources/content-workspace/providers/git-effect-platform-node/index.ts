@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { devNull } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
@@ -14,6 +15,7 @@ import type {
   ContentWorkspaceWriteReceipt,
   GitBlobAtPathObservation,
   GitBlobObservation,
+  GitCommitObservation,
   GitObjectFormat,
   GitRefObservation,
   GitRemoteSelection,
@@ -223,7 +225,24 @@ export function makeContentWorkspaceResource(
     });
     const root = yield* requireExactGitRoot(fs, executable, input.locator, operation);
     const objectFormat = yield* gitObjectFormat(executable, root, operation);
-    const commit = yield* requireExactCommit(executable, root, input.refName, operation);
+    const refObject = yield* gitText(
+      executable,
+      root,
+      ["show-ref", "--hash", "--verify", "--", input.refName],
+      operation
+    );
+    yield* checked(operation, () =>
+      validateObjectForFormat(refObject, objectFormat, "ref object", operation)
+    );
+    const commit = yield* gitText(
+      executable,
+      root,
+      ["rev-parse", "--verify", "--end-of-options", `${refObject}^{commit}`],
+      operation
+    );
+    yield* checked(operation, () =>
+      validateObjectForFormat(commit, objectFormat, "commit", operation)
+    );
     const tree = yield* gitText(
       executable,
       root,
@@ -245,6 +264,47 @@ export function makeContentWorkspaceResource(
       objectFormat,
       remoteUrls,
     }) satisfies GitRefObservation;
+  });
+
+  const inspectGitCommit = Effect.fn("contentWorkspace.inspectGitCommit")(function* (
+    input: Parameters<ContentWorkspaceResource["inspectGitCommit"]>[0]
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const operation = "inspect-git-commit" as const;
+    yield* checked(operation, () => {
+      validateObject(input.commit, "commit", operation);
+      validateRemoteSelection(input.remoteSelection, operation);
+    });
+    const root = yield* requireExactGitRoot(fs, gitExecutable, input.locator, operation);
+    const objectFormat = yield* gitObjectFormat(gitExecutable, root, operation);
+    yield* checked(operation, () => {
+      validateObjectForFormat(input.commit, objectFormat, "commit", operation);
+    });
+    const commit = yield* requireExactCommit(gitExecutable, root, input.commit, operation);
+    const rawCommit = yield* gitBytes(
+      gitExecutable,
+      root,
+      ["cat-file", "commit", commit],
+      operation,
+      1024 * 1024
+    );
+    const { tree, parents } = yield* checked(operation, () =>
+      parseGitCommitObjects(rawCommit, objectFormat)
+    );
+    const remoteUrls = yield* readSelectedRemoteUrls(
+      gitExecutable,
+      root,
+      input.remoteSelection,
+      operation
+    );
+    return Object.freeze({
+      root,
+      commit,
+      tree,
+      parents,
+      objectFormat,
+      remoteUrls,
+    }) satisfies GitCommitObservation;
   });
 
   const readGitTree = Effect.fn("contentWorkspace.readGitTree")(function* (
@@ -1122,6 +1182,7 @@ export function makeContentWorkspaceResource(
   return Object.freeze({
     inspectWorkspace,
     inspectGitRef,
+    inspectGitCommit,
     inspectGitWorkspace,
     readGitTree,
     readGitBlob,
@@ -1158,6 +1219,8 @@ export function makeNodeContentWorkspaceResource(
       provideNodeServices(resource.inspectWorkspace(input)),
     inspectGitRef: (input: Parameters<typeof resource.inspectGitRef>[0]) =>
       provideNodeServices(resource.inspectGitRef(input)),
+    inspectGitCommit: (input: Parameters<typeof resource.inspectGitCommit>[0]) =>
+      provideNodeServices(resource.inspectGitCommit(input)),
     inspectGitWorkspace: (input: Parameters<typeof resource.inspectGitWorkspace>[0]) =>
       provideNodeServices(resource.inspectGitWorkspace(input)),
     readGitTree: (input: Parameters<typeof resource.readGitTree>[0]) =>
@@ -2598,6 +2661,26 @@ function readGitTrackedFlags(
   });
 }
 
+function parseGitCommitObjects(bytes: Uint8Array, objectFormat: GitObjectFormat) {
+  const operation = "inspect-git-commit";
+  // Only the leading tree and parent headers have object IDs. Commit text can use any encoding.
+  const lines = new TextDecoder().decode(bytes).split("\n");
+  const tree = lines[0]?.startsWith("tree ") ? lines[0].slice("tree ".length) : "";
+  validateObjectForFormat(tree, objectFormat, "tree", operation);
+  const parents: string[] = [];
+  let index = 1;
+  while (lines[index]?.startsWith("parent ")) {
+    const parent = lines[index]!.slice("parent ".length);
+    validateObjectForFormat(parent, objectFormat, "parent", operation);
+    parents.push(parent);
+    index += 1;
+  }
+  if (!lines[index]?.startsWith("author ") || !lines[index + 1]?.startsWith("committer ")) {
+    throw failure(operation, "GitFailed", undefined, "Git commit object headers are malformed");
+  }
+  return Object.freeze({ tree, parents: Object.freeze(parents) });
+}
+
 function requireGitObjectType(
   executable: string,
   root: string,
@@ -3559,6 +3642,15 @@ function gitExitCode(
   );
 }
 
+const exactLocalGitOperations = new Set<ContentWorkspaceFailure["operation"]>([
+  "inspect-git-commit",
+  "inspect-git-ref",
+  "read-git-tree",
+  "read-git-blob",
+  "read-git-blob-at-path",
+  "local-git-ancestry",
+]);
+
 function runGitCommand(
   executable: string,
   root: string,
@@ -3571,6 +3663,9 @@ function runGitCommand(
   const command = ChildProcess.make(executable, args, {
     cwd: root,
     extendEnv: true,
+    ...(exactLocalGitOperations.has(operation)
+      ? { env: { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: devNull, GIT_NO_LAZY_FETCH: "1" } }
+      : {}),
     stdin: stdin === undefined ? Stream.empty : Stream.make(encoder.encode(stdin)),
     forceKillAfter: "5 seconds",
   });

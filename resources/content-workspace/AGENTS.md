@@ -31,7 +31,7 @@
 
 ## Behavior
 
-- The resource observes caller-selected refs, trees, blobs, indexes, and paths,
+- The resource observes caller-selected refs, commits, trees, blobs, indexes, and paths,
   performs a specifically requested workspace transition, or creates a bounded
   stable disposable tree from exact bytes. Tree and staged-index observations
   return closed typed facts; providers own native Git protocol decoding and

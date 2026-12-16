@@ -10,6 +10,7 @@ type ByOperation = {
   "releases.refreshReleaseInput": Results["releases"]["refreshReleaseInput"];
   "governance.currentMainRecord": Results["governance"]["currentMainRecord"];
   "governance.currentMainSelection": Results["governance"]["currentMainSelection"];
+  "governance.currentMainTransition": Results["governance"]["currentMainTransition"];
   "packaging.package": Results["packaging"]["package"];
   "providers.status": Results["providers"]["status"];
   "providers.sync": Results["providers"]["sync"];
@@ -46,6 +47,8 @@ export function exitCode(outcome: LifecycleOutcome): 0 | 1 | 2 {
         : 1;
     case "governance.currentMainSelection":
       return outcome.result.kind === "CURRENT_ELIGIBLE" ? 0 : 2;
+    case "governance.currentMainTransition":
+      return outcome.result.kind === "TRANSITION_REFUSED" ? 2 : 0;
     case "packaging.package":
       return outcome.result.kind === "ReadOnlyConverged" ||
         outcome.result.kind === "OutputReplacedVerified"
