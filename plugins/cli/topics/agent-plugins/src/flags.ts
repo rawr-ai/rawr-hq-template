@@ -392,6 +392,7 @@ export const CHECK_MODES = [
   "release-input-refresh",
   "current-main-record",
   "current-main-selection",
+  "current-main-transition",
 ] as const;
 type ModeName = (typeof CHECK_MODES)[number];
 type ReleaseRecordInput = Parameters<Client["releases"]["releaseInputRecord"]>[0];
@@ -418,11 +419,20 @@ const requiredByMode: Record<ModeName, readonly string[]> = {
   "release-input-refresh": [...stagedFields, "member"],
   "current-main-record": [],
   "current-main-selection": ["content-workspace", "repository-identity"],
+  "current-main-transition": [
+    "content-workspace",
+    "repository-identity",
+    "event",
+    "event-base-commit",
+    "tested-commit",
+    "current-main-commit",
+  ],
 };
 const allowedByMode: Record<ModeName, readonly string[]> = {
   ...requiredByMode,
   release: [...cleanFields, "plugin", "complete-set"],
   "current-main-record": ["current-main-body-json", "current-main-record-json"],
+  "current-main-transition": [...requiredByMode["current-main-transition"], "pr-head-commit"],
 };
 const domainFields = [...new Set(Object.values(allowedByMode).flat())];
 function modeName(flags: Record<string, unknown>): ModeName {
@@ -515,6 +525,23 @@ function recordBytes(value: string): Uint8Array {
 export const checkFlags = {
   json: Flags.boolean(),
   ...workspaceFlags,
+  event: Flags.custom<"pull_request" | "merge_group">({
+    allowStdin: false,
+    options: ["pull_request", "merge_group"],
+    description: "Trusted CI event that supplied the tested result",
+    async parse(value) {
+      if (value === "pull_request" || value === "merge_group") return value;
+      throw new Error("Expected pull_request or merge_group.");
+    },
+  })(),
+  "event-base-commit": scalar(parseGitCommitId)({
+    description: "Exact base commit from the CI event",
+  }),
+  "tested-commit": scalar(parseGitCommitId)({ description: "Exact tested result commit from CI" }),
+  "current-main-commit": scalar(parseGitCommitId)({
+    description: "Current main commit independently observed by trusted CI",
+  }),
+  "pr-head-commit": scalar(parseGitCommitId)({ description: "Exact pull request head commit" }),
   plugin: pluginFlag({ exclusive: ["complete-set"] }),
   "complete-set": Flags.boolean({ exclusive: ["plugin"] }),
   member: pluginFlag({ multiple: true, multipleNonGreedy: true }),
@@ -552,14 +579,20 @@ export const checkFlags = {
         type: "all",
         flags: domainFields.map((name) => ({
           name,
-          when: async (flags) => requiredByMode[modeName(flags)].includes(name),
+          when: async (flags) =>
+            requiredByMode[modeName(flags)].includes(name) ||
+            (name === "pr-head-commit" &&
+              modeName(flags) === "current-main-transition" &&
+              flags.event === "pull_request"),
         })),
       },
       {
         type: "none",
         flags: domainFields.map((name) => ({
           name,
-          when: async (flags) => !allowedByMode[modeName(flags)].includes(name),
+          when: async (flags) =>
+            !allowedByMode[modeName(flags)].includes(name) ||
+            (name === "pr-head-commit" && flags.event === "merge_group"),
         })),
       },
       {

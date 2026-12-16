@@ -2,7 +2,7 @@
 
 ## Purpose
 
-- Expose current-main record and selection operations without relocating the
+- Expose current-main record, selection, and transition operations without relocating the
   authorities or shared model that those operations use.
 
 ## Scope
@@ -35,15 +35,16 @@
 
 ## Flow
 
-- A caller submits record bytes, a record body, or a locator; the handler
-  applies shared pure policy to typed content-workspace observations; the typed
-  result returns through the service contract.
+- A caller submits record bytes, a record body, a locator, or a locator with
+  trusted CI event evidence. The handler applies policy to typed
+  content-workspace observations and returns the result through its contract.
 
 ## Interfaces
 
-- `currentMainRecord` and `currentMainSelection` are the operation boundaries.
-  `module.ts` curates only the ready content-workspace resource for its routes;
-  the selection handler owns observation order and policy application.
+- The operation boundaries are `currentMainRecord`, `currentMainSelection`,
+  and `currentMainTransition`. `module.ts` curates the ready content-workspace
+  resource for its routes. Each handler owns its observation order and policy
+  application.
 
 ## Routing
 

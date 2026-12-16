@@ -18,6 +18,7 @@ import {
 } from "../dto/current-main-record";
 import {
   type CanonicalChannelSelection,
+  type CurrentMainSelectionFailure,
   type CurrentMainSelectionFailureKind,
   type CurrentMainSelectionResult,
   MAX_CURRENT_MAIN_SELECTION_REASON_LENGTH,
@@ -54,7 +55,7 @@ const TRUNCATED_SELECTION_REASON_SUFFIX = "...[truncated]";
 
 export type CurrentMainDecision<T> =
   | Readonly<{ ok: true; value: T }>
-  | Readonly<{ ok: false; result: CurrentMainSelectionResult }>;
+  | Readonly<{ ok: false; result: CurrentMainSelectionFailure }>;
 
 /** Exact canonical-main observation admitted for the remaining selection phases. */
 export interface CurrentMainInspection {
@@ -183,7 +184,19 @@ export function classifyCurrentMainRecord(
   opening: CurrentMainInspection,
   observation: ExactGitBlobObservation
 ): CurrentMainDecision<CurrentMainRecordBinding> {
-  const currentMain = decodeCurrentMainRecord(observation.bytes);
+  return classifyCurrentMainRecordBytes(locator, opening, observation.bytes);
+}
+
+/** Applies the same canonical selector validation to bytes from a verified exact commit tree. */
+export function classifyCurrentMainRecordBytes(
+  locator: GitLocator,
+  opening: Readonly<{
+    repositoryIdentity: GitLocator["expectedRepositoryIdentity"];
+    headCommit: string;
+  }>,
+  bytes: Uint8Array
+): CurrentMainDecision<CurrentMainRecordBinding> {
+  const currentMain = decodeCurrentMainRecord(bytes);
   if (typeof currentMain === "string") {
     return rejected(
       "FORGED_RECORD",
@@ -221,7 +234,7 @@ export function classifyCurrentMainRecord(
 /** Classifies the selected commit's reachability from the containing main commit. */
 export function classifyCurrentMainAncestry(
   attempt: Result.Result<boolean, ContentWorkspaceFailure>
-): CurrentMainSelectionResult | undefined {
+): CurrentMainSelectionFailure | undefined {
   if (attempt._tag === "Failure") {
     return refused(
       "UNREACHABLE_REPOSITORY",
@@ -251,8 +264,16 @@ export function currentMainReleaseInputSelection(
 export function classifyCurrentMainReleaseInput(
   binding: CurrentMainRecordBinding,
   observation: ExactGitBlobObservation
-): CurrentMainSelectionResult | undefined {
-  const releaseInput = decodeAgentPluginReleaseInput(observation.bytes);
+): CurrentMainSelectionFailure | undefined {
+  return classifyCurrentMainReleaseInputBytes(binding, observation.bytes);
+}
+
+/** Checks release-input bytes from the exact content tree against its selector. */
+export function classifyCurrentMainReleaseInputBytes(
+  binding: CurrentMainRecordBinding,
+  bytes: Uint8Array
+): CurrentMainSelectionFailure | undefined {
+  const releaseInput = decodeAgentPluginReleaseInput(bytes);
   if (!releaseInput.ok) {
     return refused("FORGED_RECORD", "Selected release input is invalid or noncanonical");
   }
@@ -294,7 +315,8 @@ function sameInspection(left: CurrentMainInspection, right: CurrentMainInspectio
   );
 }
 
-function exactRepositoryIdentity(remoteUrls: readonly string[], expected: string): string {
+/** Resolves an explicitly expected repository identity from configured remotes. */
+export function exactRepositoryIdentity(remoteUrls: readonly string[], expected: string): string {
   const observed = remoteUrls.map(
     (remoteUrl) => repositoryIdentityFromRemote(remoteUrl) ?? remoteUrl
   );
@@ -352,7 +374,7 @@ function rejected(
 function refused(
   kind: CurrentMainSelectionFailureKind,
   reason: string
-): CurrentMainSelectionResult {
+): CurrentMainSelectionFailure {
   return Object.freeze({ kind, reason: boundedReason(reason) });
 }
 

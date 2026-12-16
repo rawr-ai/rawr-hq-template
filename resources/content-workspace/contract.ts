@@ -225,6 +225,16 @@ export interface GitWorkspaceAnchor extends ContentWorkspaceIdentity {
 /** Exact full-ref observation, independent of the checked-out branch and worktree bytes. */
 export interface GitRefObservation extends ContentWorkspaceIdentity {}
 
+/** Exact commit and ordered parent IDs, independent of refs and worktree bytes. */
+export interface GitCommitObservation {
+  readonly root: string;
+  readonly commit: string;
+  readonly tree: string;
+  readonly parents: readonly string[];
+  readonly objectFormat: GitObjectFormat;
+  readonly remoteUrls: readonly string[];
+}
+
 export interface GitWorktreeObjectId {
   readonly path: string;
   readonly objectId: string;
@@ -363,6 +373,7 @@ export interface ContentWorkspaceFailure {
   readonly operation:
     | "inspect"
     | "inspect-git-ref"
+    | "inspect-git-commit"
     | "inspect-git-workspace"
     | "read-git-tree"
     | "read-git-blob"
@@ -407,6 +418,14 @@ export interface ContentWorkspaceResource<R = never> {
       refName: string;
     }>
   ) => Effect.Effect<GitRefObservation, ContentWorkspaceFailure, R>;
+
+  readonly inspectGitCommit: (
+    input: Readonly<{
+      locator: string;
+      remoteSelection: GitRemoteSelection;
+      commit: string;
+    }>
+  ) => Effect.Effect<GitCommitObservation, ContentWorkspaceFailure, R>;
 
   readonly readGitTree: (
     input: Readonly<{

@@ -46,6 +46,7 @@ export function createLifecycleTestClient(overrides: Partial<LifecycleTestDeps> 
 export function unavailableContentWorkspace(): ContentWorkspaceResource<never> {
   return Object.freeze({
     inspectGitRef: () => unavailableEffect("release Git ref inspection"),
+    inspectGitCommit: () => unavailableEffect("exact Git commit inspection"),
     inspectGitWorkspace: () => unavailableEffect("release Git workspace inspection"),
     readGitTree: () => unavailableEffect("release Git tree read"),
     readGitBlob: () => unavailableEffect("release Git blob read"),

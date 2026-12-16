@@ -106,17 +106,49 @@ selector before native mutation. No local artifact lookup participates.
 
 ### Requirement: Current-main requests are closed and owner-local
 
-The governance module MUST expose exactly two closed request families: one
-`current-main-record` request discriminated as `encode-body` with `body` or
-`validate-record` with `bytes`, and one `current-main-selection` request with
-`locator`. Fields from one family MUST NOT appear in another, and pure codec
-  operations MUST NOT call, read, or write any Git, provider, output,
-or lifecycle port. The pure codec itself takes no dependency argument.
+The governance module MUST expose three closed request families.
+`current-main-record` takes `encode-body` with `body` or `validate-record` with
+`bytes`. `current-main-selection` takes `locator`. `current-main-transition`
+takes `locator` and event-specific commit evidence. Each request MUST reject
+fields outside its own schema. Pure codec operations MUST take no dependency
+argument and MUST NOT call, read, or write Git, provider, output, or lifecycle
+ports.
 
 #### Scenario: Mixed current-main request is supplied
 - **WHEN** a request combines body, bytes, locator, an unknown action, or a
   retired v1/promotion field
 - **THEN** TypeBox validation rejects before any router handler or port call
+
+### Requirement: Current-main transition proves continuity at the tested result
+
+Trusted CI MUST supply the exact event base and tested result commit IDs and
+the independently observed current main commit ID. The event base MUST equal
+the observed current main commit. A `pull_request` tested result MUST have
+exactly two ordered parents, the event base and the supplied PR head commit.
+A `merge_group` tested result MUST reach the event base within 256 first-parent
+steps. Required missing objects, malformed evidence, and
+mismatched workspace or repository identity MUST refuse the transition.
+
+The check MUST validate the canonical selectors in the exact event base and
+tested result trees against their tag, commit, tree, release-input, and
+repository bindings. An unchanged selector MUST pass. A changed selector
+MUST retain the content authority and select a distinct tag and content commit.
+The new tag's exact tree MUST embed the full canonical selector from the event
+base. A mismatch MUST report each differing field and its expected and observed
+values. The check MUST be read-only. Recovery from a stale embedded selector
+requires a new content publication with the current predecessor.
+
+#### Scenario: A previously published candidate embeds a stale predecessor
+
+- **WHEN** the base selects v18 and the tested result selects v19 whose tag
+  embeds the v17 selector
+- **THEN** the check returns `PREDECESSOR_MISMATCH`
+
+#### Scenario: A new publication embeds the exact predecessor
+
+- **WHEN** the base selects v18 and the tested result selects v20 whose tag
+  embeds its complete canonical selector
+- **THEN** the check returns `TRANSITION_FORWARD`
 
 ### Requirement: Retired promotion authority is unreachable
 

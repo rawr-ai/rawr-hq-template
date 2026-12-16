@@ -19,6 +19,7 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 | Contain migration-doc drift with quarantine-first topology | [[docs/process/runbooks/QUARANTINE_FIRST_MIGRATION_DOCS_WORKFLOW]] |
 | Drain Graphite stacks safely (publish/merge/prune loop) | [[docs/process/runbooks/STACK_DRAIN_LOOP]] |
 | Validate Habitat/Rawr/Marketplace separation and released interfaces | [[docs/process/CROSS_REPO_WORKFLOWS]] |
+| Verify a tested current-main transition in CI | [Check current-main continuity](#check-current-main-continuity) |
 | Sync curated agent plugins to several local or SSH locations | [Sync several locations](#sync-agent-plugins-to-several-locations) |
 
 ## Command Surface Invariant
@@ -45,6 +46,41 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 
 Do not mix command families. App, web, and runtime composition are not lifecycle
 fallbacks.
+
+## Check current-main continuity
+
+Run this check from trusted CI for the repository that owns the canonical
+current-main selector. Use the event's exact base SHA and the tested result SHA.
+Resolve the current SHA of that repository's main branch independently immediately
+before invoking Habitat. Use a local checkout of the expected repository with the
+required commit history, trees, blobs, and source tags available. A detached
+checkout works.
+
+```sh
+habitat agent plugins check --mode current-main-transition \
+  --content-workspace "$content_workspace" \
+  --repository-identity "$repository_identity" \
+  --event pull_request \
+  --event-base-commit "$event_base_sha" \
+  --tested-commit "$tested_merge_sha" \
+  --current-main-commit "$observed_main_sha" \
+  --pr-head-commit "$pr_head_sha" \
+  --json
+```
+
+For a merge queue check, pass `--event merge_group` and use the event's
+`head_sha` for `--tested-commit`. Supply `--pr-head-commit` only for a
+`pull_request` event. Habitat checks the PR's two ordered parents or the merge
+group's first-parent chain against the event base. CI owns the provenance and
+freshness of those inputs and the decision to require a successful result.
+
+`TRANSITION_UNCHANGED` and `TRANSITION_FORWARD` exit 0. A forward selection
+requires a new tag and content commit under the same authority. The new tag's
+tree must contain the complete canonical selector from the event base.
+`TRANSITION_REFUSED` exits 2. Predecessor mismatches include the expected and
+observed values of each differing selector field. If a published tag embeds a stale selector, publish
+new content under a new tag with the current base selector and propose that
+selection for review.
 
 ## Sync agent plugins to several locations
 

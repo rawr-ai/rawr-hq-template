@@ -21,6 +21,9 @@
 - Decode Git tree serialization here and return only provider-neutral regular
   entry facts; release path branding, portable collision policy, and content
   meaning remain with lifecycle consumers.
+- Read exact commit objects and preserve their parent order. Exact object
+  reads use local Git objects with replacements, grafts, and lazy fetching
+  disabled.
 - Decode staged-index serialization here and return provider-neutral mode,
   object ID, stage, and path facts. Preserve conflict and nonregular entries
   for the consuming domain to classify.
