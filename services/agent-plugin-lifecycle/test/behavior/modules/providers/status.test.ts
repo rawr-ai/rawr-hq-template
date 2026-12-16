@@ -471,7 +471,7 @@ describe("provider status and preflight", () => {
       "NotAttempted",
       "Failed",
     ]);
-    expect(result.issues.some((issue) => issue.code === "CapabilityMissing")).toBe(true);
+    expect(result.issues.some((issue) => issue.code === "PluginDisabled")).toBe(true);
     expect(codex.mutationCalls()).toEqual([]);
     expect(claude.mutationCalls()).toEqual([]);
   });

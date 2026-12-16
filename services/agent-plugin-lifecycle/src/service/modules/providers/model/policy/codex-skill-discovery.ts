@@ -75,11 +75,15 @@ export function codexSkillDiscovery(
     return insufficient("ManagedInstallationUnverified");
 
   const installed = scope.installedPluginIds;
+  // Native assessment reserves verified disablement facts before optional payload evidence.
+  const preservedDisabled = new Set(
+    preview.facts.filter((fact) => fact.kind === "plugin-disabled").map((fact) => fact.subject)
+  );
   const expected = new Map<string, readonly string[]>();
   const expectedNames = new Set<string>();
   for (const member of content.members) {
     const id = `${member.pluginId}@${content.marketplace.identity}`;
-    if (!installed.has(id)) continue;
+    if (!installed.has(id) || preservedDisabled.has(id)) continue;
     const skills = member.runtime?.codex.capabilities
       .filter((capability) => capability.surface === "skill")
       .map((capability) => capability.name);

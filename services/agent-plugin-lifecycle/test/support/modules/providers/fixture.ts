@@ -1001,6 +1001,8 @@ interface FakeNativeSessionInput {
   readonly omitted?: readonly string[];
   readonly codexConfiguredPluginSelectors?: readonly string[];
   readonly hideCodexPluginOnMarketplaceAdd?: string;
+  readonly hideCodexCatalogDuringRefresh?: boolean;
+  readonly codexVersion?: string;
   readonly staleFiles?: readonly string[];
   readonly mcpServers?: readonly NativeProviderMcpServerObservation[];
   readonly managedMcpServers?: readonly NativeManagedMcpServerRecord[];
@@ -1046,6 +1048,9 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   protected inventoryValue: NativeProviderInventory;
   private readonly content: SelectedContent;
   private readonly codexConfiguredPluginSelectors: Set<string>;
+  private readonly codexDisabledPluginSelectors = new Set<string>();
+  private readonly hideCodexCatalogDuringRefresh: boolean;
+  private readonly codexVersion: string;
   private readonly hideCodexPluginOnMarketplaceAdd: string | undefined;
   private readonly files = new Map<string, Uint8Array>();
   private readonly fileModes = new Map<string, 0o644 | 0o755>();
@@ -1070,6 +1075,8 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     this.content = input.content;
     this.codexConfiguredPluginSelectors = new Set(input.codexConfiguredPluginSelectors);
     this.hideCodexPluginOnMarketplaceAdd = input.hideCodexPluginOnMarketplaceAdd;
+    this.hideCodexCatalogDuringRefresh = input.hideCodexCatalogDuringRefresh ?? false;
+    this.codexVersion = input.codexVersion ?? "fixture-1";
     this.probeOverride = input.probeOverride;
     this.onMutation = input.onMutation;
     this.onInventory = input.onInventory;
@@ -1135,7 +1142,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
         ? ({
             provider: "codex",
             home: this.home,
-            version: "fixture-1",
+            version: this.codexVersion,
             capabilities: [
               "marketplace-list",
               "marketplace-add",
@@ -1277,10 +1284,26 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
                   (selector) => selector.slice(selector.indexOf("@") + 1) === marketplaceIdentity
                 )
                 .sort(compareText),
+              disabledSelectors: [...this.codexDisabledPluginSelectors]
+                .filter(
+                  (selector) => selector.slice(selector.indexOf("@") + 1) === marketplaceIdentity
+                )
+                .sort(compareText),
             }
           : undefined;
+      const plugins =
+        this.provider === "codex" &&
+        this.hideCodexCatalogDuringRefresh &&
+        !this.inventoryValue.marketplaces.some(
+          (entry) => entry.identity === this.content.marketplace.identity
+        )
+          ? this.inventoryValue.plugins.filter(
+              (entry) => entry.marketplaceIdentity !== this.content.marketplace.identity
+            )
+          : this.inventoryValue.plugins;
       return Effect.succeed({
         ...this.inventoryValue,
+        plugins,
         ...(pluginConfig === undefined ? {} : { pluginConfig }),
         ...(this.provider === "codex" && options?.observeRuntimeCapabilities
           ? {
@@ -1535,7 +1558,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       const removedName = input.selector.slice(0, input.selector.indexOf("@"));
       this.antigravityLedger.delete(removedName);
       if (!this.retainCodexPluginConfigOnRemoval) {
-        this.codexConfiguredPluginSelectors.delete(input.selector);
+        this.setCodexPluginConfigured(input.selector, false);
       }
       this.inventoryValue = {
         ...this.inventoryValue,
@@ -1801,7 +1824,13 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
       this.codexConfiguredPluginSelectors.add(selector);
     } else {
       this.codexConfiguredPluginSelectors.delete(selector);
+      this.codexDisabledPluginSelectors.delete(selector);
     }
+  }
+
+  setCodexPluginConfiguredDisabled(selector: string): void {
+    this.setCodexPluginConfigured(selector, true);
+    this.codexDisabledPluginSelectors.add(selector);
   }
 
   setPluginInstalled(name: string, installed: boolean): void {

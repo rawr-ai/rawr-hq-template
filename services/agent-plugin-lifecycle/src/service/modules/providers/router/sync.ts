@@ -86,6 +86,8 @@ import {
   assessNativeTarget,
   batchNativePluginFileReads,
   blockedTargetResults,
+  codexDisabledMutationIssue,
+  codexDisabledPreservationIssue,
   codexMarketplaceRefreshOmittedPluginIssue,
   convergedMutationTargetResult,
   failedNativePluginFileBatch,
@@ -96,6 +98,7 @@ import {
   type NativePluginFileAssessment,
   type NativePluginFileReadPlan,
   type NativeReconciliationPolicy,
+  type NativeTargetAssessment,
   type NativeUnavailableTargetAssessment,
   nativePluginFileBatchRequest,
   nativePluginFileReadRequest,
@@ -385,7 +388,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
     session: NativeAgentProviderSession,
     capabilities: NativeProviderCapabilities,
     inventory: NativeProviderInventory,
-    mutationIntent: boolean
+    mutationIntent: boolean,
+    previous?: NativeTargetAssessment,
+    requireExactDisabledMarketplace = false
   ): Effect.Effect<NativeAvailableTargetAssessment> =>
     Effect.gen(function* () {
       const fileAssessments = yield* readSelectedFiles(
@@ -399,7 +404,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         inventory,
         fileAssessments,
         nativePolicy,
-        mutationIntent
+        mutationIntent,
+        previous,
+        requireExactDisabledMarketplace
       );
       const sources = dryRun ? inventory.codexMissingLocalCatalogSources : undefined;
       if (sources === undefined) return assessment;
@@ -427,7 +434,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const observeTarget = (
     content: SelectedContent,
     target: ProviderTarget,
-    priorMarketplaceRevision: Effect.Effect<string | undefined>
+    priorMarketplaceRevision: Effect.Effect<string | undefined>,
+    previous?: NativeTargetAssessment
   ): Effect.Effect<NativeTargetObservation> =>
     Effect.gen(function* () {
       const { codex, claude, antigravity } = context.nativeProviders;
@@ -515,7 +523,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         session,
         capabilities,
         inventory,
-        true
+        true,
+        previous
       );
       const available = { kind: "Available" as const, session, assessment };
       const { identity, source } = content.marketplace;
@@ -589,11 +598,15 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
   const observeTargets = (
     content: SelectedContent,
     targets: readonly ProviderTarget[],
-    priorMarketplaceRevision: Effect.Effect<string | undefined>
+    priorMarketplaceRevision: Effect.Effect<string | undefined>,
+    previous?: readonly NativeTargetAssessment[]
   ): Effect.Effect<readonly NativeTargetObservation[]> =>
-    Effect.forEach(targets, (target) => observeTarget(content, target, priorMarketplaceRevision), {
-      concurrency: 1,
-    }).pipe(Effect.map((observations) => Object.freeze(observations)));
+    Effect.forEach(
+      targets,
+      (target, index) =>
+        observeTarget(content, target, priorMarketplaceRevision, previous?.[index]),
+      { concurrency: 1 }
+    ).pipe(Effect.map((observations) => Object.freeze(observations)));
 
   /** Recovers best-effort terminal facts without turning evidence into authority. */
   const observeTerminalFacts = (
@@ -752,6 +765,27 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       const failGuard = (issue: ProviderIssue): ProviderMutationTargetResult =>
         failedMutationTarget(assessment, operations, Object.freeze([]), [...issues, issue]);
 
+      const preservedSelectors = new Set(
+        assessment.members
+          .filter((member) => member.preservedDisabledVersion !== undefined)
+          .map((member) => member.selector)
+      );
+      const verifyDisabledMembers = (requireExactMarketplace: boolean) =>
+        Effect.gen(function* () {
+          if (preservedSelectors.size === 0) return undefined;
+          const plans = planNativePluginFileReads(content, assessment.target, inventory).filter(
+            (plan) => preservedSelectors.has(plan.selector)
+          );
+          const files = yield* readSelectedFiles(session, plans);
+          return codexDisabledPreservationIssue(
+            content,
+            assessment,
+            inventory,
+            files,
+            requireExactMarketplace
+          );
+        });
+
       const terminalResult = (
         step: NativeMutationStep
       ): Effect.Effect<ProviderMutationTargetResult | undefined> =>
@@ -836,6 +870,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
               guardIssue,
             ]);
           }
+          const disabledIssue = yield* verifyDisabledMembers(false);
+          if (disabledIssue !== undefined) return failGuard(disabledIssue);
           beforeRefresh = inventory;
           continue;
         }
@@ -968,6 +1004,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
 
         if (!nativeCommandIsRequired(content, plan, inventory)) continue;
         const { operation } = plan;
+        const disabledIssue = codexDisabledMutationIssue(content, assessment, inventory, operation);
+        if (disabledIssue !== undefined) return failGuard(disabledIssue);
         if (
           session.provider === "codex" &&
           "selector" in operation &&
@@ -984,6 +1022,10 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         const terminal = yield* terminalResult(step);
         if (terminal !== undefined) return terminal;
         acceptCompletedStep(step, operation);
+        if (operation.kind === "marketplace-added") {
+          const preservationIssue = yield* verifyDisabledMembers(true);
+          if (preservationIssue !== undefined) return failGuard(preservationIssue);
+        }
       }
 
       const finalInventoryAttempt = yield* Effect.result(
@@ -1024,7 +1066,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
         session,
         assessment.capabilities,
         finalInventoryAttempt.success,
-        false
+        false,
+        assessment,
+        assessment.marketplaceRefreshRequired
       );
       const finalIssue = finalNativeAssessmentIssue(finalAssessment);
       if (finalIssue !== undefined) {
@@ -1546,7 +1590,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input }) {
       : yield* observeTargets(
           revalidated.content,
           localTargets,
-          revalidated.priorMarketplaceRevision
+          revalidated.priorMarketplaceRevision,
+          initialAssessments
         );
   const finalAssessments = Object.freeze(
     finalObservations.map((observation) => observation.assessment)

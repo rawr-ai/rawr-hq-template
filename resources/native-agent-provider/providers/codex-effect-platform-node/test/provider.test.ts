@@ -17,9 +17,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
-import { MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES } from "@habitat-ai/resource-native-agent-provider";
+import {
+  MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
+  NativeProviderInventorySchema,
+} from "@habitat-ai/resource-native-agent-provider";
 import { ByteSize, Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { Value } from "typebox/value";
 
 import {
   makeCodexEffectPlatformNodeProvider,
@@ -430,7 +434,7 @@ esac
     const foreignConfig = [
       'mcp_servers = "not a table"',
       '[plugins."docs@foreign"]',
-      "enabled = true",
+      "enabled = false",
       "",
     ].join("\n");
     await writeFile(
@@ -441,6 +445,7 @@ esac
           "enabled = true",
           '[plugins."docs@rawr-hq"]',
           "enabled = true",
+          '[plugins."implicit@rawr-hq"]',
           '[plugins."archived@rawr-hq"]',
           "enabled = false",
           "",
@@ -450,19 +455,43 @@ esac
     const managed = { observeMcpServers: false, observePluginConfigForMarketplace: "rawr-hq" };
     const inventory = await Effect.runPromise(session.inventory(managed));
     expect(inventory.plugins).toEqual([]);
-    expect(inventory.pluginConfig).toEqual({
+    const selector = "archived@rawr-hq";
+    const configured = {
       marketplaceIdentity: "rawr-hq",
-      selectors: ["archived@rawr-hq", "docs@rawr-hq"],
+      selectors: [selector, "docs@rawr-hq", "implicit@rawr-hq"],
+    };
+    expect(inventory.pluginConfig).toEqual({
+      ...configured,
+      disabledSelectors: [selector],
     });
     expect(inventory.mcpServers).toEqual([]);
+    expect(
+      Value.Check(NativeProviderInventorySchema, { ...inventory, pluginConfig: configured })
+    ).toBe(true);
+    for (const disabledSelectors of [[selector, selector], ["missing@rawr-hq"]]) {
+      expect(
+        Value.Check(NativeProviderInventorySchema, {
+          ...inventory,
+          pluginConfig: { ...configured, disabledSelectors },
+        })
+      ).toBe(false);
+    }
 
     await writeFile(configPath, foreignConfig);
     const after = await Effect.runPromise(session.inventory(managed));
-    expect(after.pluginConfig).toEqual({ marketplaceIdentity: "rawr-hq", selectors: [] });
+    expect(after.pluginConfig).toEqual({
+      marketplaceIdentity: "rawr-hq",
+      selectors: [],
+      disabledSelectors: [],
+    });
     const foreign = await Effect.runPromise(
       session.inventory({ ...managed, observePluginConfigForMarketplace: "foreign" })
     );
-    expect(foreign.pluginConfig?.selectors).toEqual(["docs@foreign"]);
+    expect(foreign.pluginConfig).toEqual({
+      marketplaceIdentity: "foreign",
+      selectors: ["docs@foreign"],
+      disabledSelectors: ["docs@foreign"],
+    });
     expect(await commandLines(fixture.home)).toEqual([
       "plugin marketplace list --json",
       "plugin list --json",
