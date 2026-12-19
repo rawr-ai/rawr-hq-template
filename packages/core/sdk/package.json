@@ -202,7 +202,7 @@
   },
   "scripts": {
     "build": "tsdown",
-    "test": "vitest run --project habitat-sdk",
+    "test": "vitest run --config ../../../vitest.config.ts --project habitat-sdk",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

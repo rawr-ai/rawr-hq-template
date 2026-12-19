@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   cp,
   lstat,
@@ -21,7 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import * as ts from "typescript";
-import { runServer } from "verdaccio";
+import runServer from "verdaccio";
 import { afterAll, aroundEach, beforeAll, describe, expect, it } from "vitest";
 import { globalCliInstallArgs } from "../src/lib/version-check.js";
 import { verifyAgentPluginNativeLifecycle } from "./support/agent-plugin-native-matrix.js";
@@ -6372,24 +6372,26 @@ async function packPublicProducts(): Promise<
 }
 
 async function startCandidateRegistry(): Promise<string> {
-  const registry = (await runServer(
-    {
-      configPath: path.join(acceptanceRoot, "registry.config.yml"),
+  const config = path.join(acceptanceRoot, "registry.config.yml");
+  await writeFile(
+    config,
+    JSON.stringify({
       storage: path.join(acceptanceRoot, "registry"),
       uplinks: {},
       packages: {
         // Candidate artifacts enter Verdaccio; public dependency traffic bypasses it.
         "@habitat-ai/*": {
           access: "$all",
-          publish: "$all",
-          unpublish: "$all",
+          publish: "$authenticated",
+          unpublish: "$authenticated",
         },
       },
       log: { format: "pretty", level: "warn", type: "stdout" },
       publish: { allow_offline: true },
-    },
-    { listenArg: "http://127.0.0.1:0" }
-  )) as Server;
+    }),
+    { flag: "wx" }
+  );
+  const registry: Server = await runServer(config);
   localRegistry = registry;
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => reject(error);
@@ -6407,12 +6409,7 @@ async function startCandidateRegistry(): Promise<string> {
   const npmConfig = path.join(acceptanceRoot, "runtime", "config", ".npmrc");
   await writeFile(
     npmConfig,
-    [
-      `registry=${PUBLIC_NPM_REGISTRY}/`,
-      `@habitat-ai:registry=${registryUrl}/`,
-      `//127.0.0.1:${address.port}/:_authToken=habitat-acceptance`,
-      "",
-    ].join("\n")
+    [`registry=${PUBLIC_NPM_REGISTRY}/`, `@habitat-ai:registry=${registryUrl}/`, ""].join("\n")
   );
   process.env.NPM_CONFIG_USERCONFIG = npmConfig;
   delete process.env.NPM_CONFIG_REGISTRY;
@@ -6517,6 +6514,28 @@ async function publishCandidateProducts(
 ): Promise<void> {
   const loopbackRegistryUrl = assertLoopbackPublishRegistry(registryUrl);
   const loopbackHost = new URL(loopbackRegistryUrl).host;
+  // Verdaccio 7 validates bearer tokens. Only the private publisher needs one.
+  const name = "habitat-" + randomUUID();
+  const registration = await fetch(`${loopbackRegistryUrl}/-/user/org.couchdb.user:${name}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name, password: randomUUID() }),
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!registration.ok)
+    throw new Error(`Local registry user creation failed (${registration.status}).`);
+  const user: unknown = await registration.json();
+  if (
+    !user ||
+    typeof user !== "object" ||
+    !("token" in user) ||
+    typeof user.token !== "string" ||
+    !user.token ||
+    /\s/.test(user.token)
+  ) {
+    throw new Error("Expected a token from the local registry.");
+  }
   const publishRoot = path.join(acceptanceRoot, "runtime", "publish");
   const publishNpmrc = path.join(publishRoot, ".npmrc");
   await mkdir(path.join(publishRoot, "bin"), { recursive: true });
@@ -6529,9 +6548,10 @@ async function publishCandidateProducts(
     [
       `registry=${loopbackRegistryUrl}/`,
       `@habitat-ai:registry=${loopbackRegistryUrl}/`,
-      `//${loopbackHost}/:_authToken=habitat-acceptance`,
+      `//${loopbackHost}/:_authToken=${user.token}`,
       "",
-    ].join("\n")
+    ].join("\n"),
+    { mode: 0o600 }
   );
   // Copy only the reviewed CLI bin entrypoint so Bun's cwd bin check stays silent; upload uses artifact.path.
   await cp(
