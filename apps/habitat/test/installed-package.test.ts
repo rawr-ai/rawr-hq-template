@@ -2236,7 +2236,6 @@ describe("installed Habitat products", () => {
     await assertInstalledWebProjection(generatedServiceRoot);
     await assertInstalledRuntimeDerivation(generatedServiceRoot);
     await assertInstalledProjectionTypes(generatedServiceRoot);
-    await assertInstalledOptionalHostIsolation(generatedServiceRoot);
     await assertInstalledProviderAuthoring(generatedServiceRoot);
     await assertInstalledRuntimeStart(generatedServiceRoot);
 
@@ -5308,6 +5307,10 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
     );
     expect(await realpath(owner.resolve("effect/package.json"))).toBe(installedEffectManifestPath);
   }
+
+  // This strict caller imports Effect directly. Compile it while the fixture
+  // declares Effect, before restoring the generated service's smaller manifest.
+  await assertInstalledOptionalHostIsolation(serviceRoot);
 
   const telemetryTypeConsumerPath = path.join(serviceRoot, "src/telemetry-type-consumer.ts");
   const runtimeTypeConsumerPath = path.join(serviceRoot, "src/runtime-type-consumer.ts");
