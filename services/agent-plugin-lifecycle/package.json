@@ -43,7 +43,7 @@
     "@types/bun": "1.5.0",
     "@types/node": "^24.19.5",
     "typescript": "^5.9.3",
-    "vitest": "^4.0.18"
+    "vitest": "5.1.2"
   },
   "nx": {
     "tags": [
