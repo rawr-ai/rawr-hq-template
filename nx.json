@@ -122,16 +122,10 @@
     ],
     "typecheck": {
       "cache": true,
-      "dependsOn": ["check:test", "check:tools", "^build"],
+      "dependsOn": ["check:test", "^build"],
       "inputs": ["default", "^default", "typescriptRuntime"]
     },
     "check:test": {
-      "cache": true,
-      "dependsOn": ["^build"],
-      "inputs": ["default", "^default", "typescriptRuntime"],
-      "outputs": []
-    },
-    "check:tools": {
       "cache": true,
       "dependsOn": ["^build"],
       "inputs": ["default", "^default", "typescriptRuntime"],
@@ -148,5 +142,8 @@
       "dependsOn": ["build", "^build"]
     }
   },
-  "analytics": false
+  "analytics": false,
+  "affected": {
+    "legacy": true
+  }
 }

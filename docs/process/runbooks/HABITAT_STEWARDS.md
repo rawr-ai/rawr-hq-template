@@ -88,9 +88,9 @@ and results needed to evaluate the claim.
 
 ### Render and activate
 
-Use Bun **1.3.14**, the pin in [package.json](../../../package.json). Bun 1.4.x
-parses the leading newline of these multiline TOML strings differently and
-changes projection bytes. From the repository root run:
+Use Bun **1.5.0**, the pin in [package.json](../../../package.json). The renderer
+keeps a blank line between the YAML header and the role instructions across
+TOML parser versions. Run these commands from the repository root.
 
 ```sh
 bun --version

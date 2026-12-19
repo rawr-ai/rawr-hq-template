@@ -125,7 +125,8 @@ describe("Habitat Nx consumer initialization", () => {
     {
       label: "a non-Bun package-manager declaration",
       tree: () => consumerTree({ packageManager: "npm@11.7.0" }),
-      message: "requires packageManager 'bun@1.3.14'; received 'npm@11.7.0'",
+      message:
+        "requires packageManager 'bun@1.3.14', 'bun@1.4.5', 'bun@1.5.0'; received 'npm@11.7.0'",
     },
     {
       label: "an alternate package-manager artifact",
@@ -147,6 +148,25 @@ describe("Habitat Nx consumer initialization", () => {
 
     expect(() => initializeHabitat(tree)).toThrow(message);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "1.3.14",
+    "1.4.5",
+    "1.5.0",
+  ])("initializes a consumer pinned to Bun %s without changing the pin", (version) => {
+    const tree = consumerTree({
+      packageManager: `bun@${version}`,
+      devDependencies: { "bun-types": version },
+    });
+    expect(initializeHabitat(tree)).toEqual(expect.any(Function));
+    expect(readJson(tree, "package.json")).toMatchObject({
+      packageManager: `bun@${version}`,
+      devDependencies: { "bun-types": version },
+    });
+    const before = tree.listChanges();
+    initializeHabitat(tree);
+    expect(tree.listChanges()).toEqual(before);
   });
 
   it("adds exact package-owned contributions while preserving consumer configuration", () => {

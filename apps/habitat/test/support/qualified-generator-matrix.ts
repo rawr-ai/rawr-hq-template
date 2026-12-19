@@ -44,6 +44,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       name: "habitat-workspace",
       private: true,
       type: "module",
+      packageManager: "bun@1.5.0",
       workspaces: ["plugins/cli/topics/*"],
       nx: {},
       dependencies: {
@@ -53,10 +54,10 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
         effect: "4.1.4",
       },
       devDependencies: {
-        nx: "23.1.1",
+        nx: "24.1.1",
         typescript: "5.9.3",
         "@types/node": "24.13.3",
-        "bun-types": "1.3.14",
+        "bun-types": "1.5.0",
       },
       oclif: {
         bin: "generator-fixture",
@@ -139,6 +140,9 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   expect(await snapshot(root)).toEqual(dryBefore);
   await succeeds(nx, echo);
   await succeeds(nx, extension);
+  expect(JSON.parse(await readFile(path.join(root, topic, "package.json"), "utf8"))).toMatchObject({
+    devDependencies: { "bun-types": "1.5.0" },
+  });
   const commandSource = await readFile(path.join(root, topic, "src/commands/echo.ts"), "utf8");
   expect(commandSource).toContain('id: "foundation:echo"');
   expect(commandSource).toContain("@habitat-ai/sdk/plugins/cli/oclif");

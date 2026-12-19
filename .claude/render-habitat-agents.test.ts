@@ -102,7 +102,7 @@ test("renders the exact source identity and body with each native route and tool
             ? ["Read", "Grep", "Glob", "WebFetch"]
             : ["Read", "Grep", "Glob"],
     });
-    expect(projection.body).toBe(body);
+    expect(projection.body).toBe(`\n${body}`);
   }
   expect(renderHabitatAgents(root, true)).toEqual({
     missing: [],

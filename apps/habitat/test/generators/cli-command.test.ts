@@ -66,6 +66,66 @@ describe("official CLI command generator", () => {
     });
     expect(tree.read(`${root}/test/commands/echo.test.ts`, "utf8")).toContain('from "vitest"');
   });
+  it.each([
+    "1.3.14",
+    "^1.3.14",
+  ])("uses the root's existing Bun types %s when the topic has no pin", (pin) => {
+    const tree = fixture();
+    writeJson(tree, "package.json", {
+      name: "habitat-workspace",
+      private: true,
+      packageManager: "bun@1.3.14",
+      devDependencies: { "bun-types": pin },
+    });
+    createCliCommand(tree, { topic: "foundation", name: "echo" });
+    expect(readJson(tree, `${root}/package.json`)).toMatchObject({
+      devDependencies: { "bun-types": pin },
+    });
+  });
+
+  it.each([
+    "1.3.14",
+    "1.4.5",
+    "1.5.0",
+  ])("uses the root's admitted Bun %s when neither package has a type pin", (version) => {
+    const tree = fixture();
+    writeJson(tree, "package.json", {
+      name: "habitat-workspace",
+      private: true,
+      packageManager: `bun@${version}`,
+    });
+    createCliCommand(tree, { topic: "foundation", name: "echo" });
+    expect(readJson(tree, `${root}/package.json`)).toMatchObject({
+      devDependencies: { "bun-types": version },
+    });
+    const before = snapshot(tree);
+    createCliCommand(tree, { topic: "foundation", name: "echo" });
+    expect(snapshot(tree)).toEqual(before);
+  });
+
+  it.each([
+    null,
+    123,
+    { version: "1.3.14" },
+    "",
+    "  ",
+  ])("refuses to inherit a malformed root Bun type pin %j without writes", (pin) => {
+    const tree = fixture();
+    writeJson(tree, "package.json", {
+      name: "habitat-workspace",
+      private: true,
+      packageManager: "bun@1.3.14",
+      devDependencies: { "bun-types": pin },
+    });
+    const before = snapshot(tree);
+    const write = vi.spyOn(tree, "write");
+    expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
+      "Root package bun-types pin must be a nonempty string."
+    );
+    expect(write).not.toHaveBeenCalled();
+    expect(snapshot(tree)).toEqual(before);
+  });
+
   it("emits a compilable command and an executable native Effect behavior test", async () => {
     const tree = fixture();
     createCliCommand(tree, { topic: "foundation", name: "echo" });
@@ -126,6 +186,9 @@ describe("official CLI command generator", () => {
     const services = tree.read(`${root}/src/services.ts`, "utf8");
     const project = tree.read(`${root}/project.json`, "utf8");
     expect(createCliCommand(tree, { topic: "foundation", name: "echo" })).toBeUndefined();
+    expect(readJson(tree, `${root}/package.json`)).toMatchObject({
+      devDependencies: { "bun-types": "1.5.0" },
+    });
     expect(tree.read(`${root}/src/commands/echo.ts`, "utf8")).toContain('id: "foundation:echo"');
     expect(tree.read(`${root}/src/commands/echo.ts`, "utf8")).toContain("Args.string");
     expect(tree.read(`${root}/test/commands/echo.test.ts`, "utf8")).toContain("Effect.runPromise");

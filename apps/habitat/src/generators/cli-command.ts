@@ -3,6 +3,7 @@ import { parse as parseToml } from "smol-toml";
 import { Type } from "typebox";
 import { Validator } from "typebox/schema";
 import ts from "typescript";
+import { admittedBunVersion, DEFAULT_BUN_VERSION } from "../nx/repository-preset.js";
 import { stageVerifiedWrites } from "./verified-writes.js";
 
 const optionsValidator = new Validator(
@@ -72,7 +73,7 @@ export default function createCliCommand(tree: Tree, options: CliCommandGenerato
     if (declaresCommandId(source, id)) throw new Error(`Command ID '${id}' already exists.`);
   }
   const packageBefore = requiredText(tree, `${root}/package.json`);
-  const packageAfter = packageWithTestContract(packageBefore);
+  const packageAfter = packageWithTestContract(packageBefore, rootPackage);
   const testRunner = usesVitest(JSON.parse(packageBefore)) ? "vitest" : "bun:test";
   stageVerifiedWrites(tree, { root }, [
     { path: sourcePath, contents: commandSource(symbol, id) },
@@ -91,7 +92,23 @@ function usesVitest(manifest: Record<string, any>): boolean {
   );
 }
 
-function packageWithTestContract(contents: string): string {
+function rootBunTypesVersion(rootPackage: Record<string, any>): string {
+  const dependency = rootPackage.dependencies?.["bun-types"];
+  const devDependency = rootPackage.devDependencies?.["bun-types"];
+  for (const pin of [dependency, devDependency]) {
+    if (pin !== undefined && (typeof pin !== "string" || pin.trim().length === 0)) {
+      throw new Error("Root package bun-types pin must be a nonempty string.");
+    }
+  }
+  return (
+    dependency ??
+    devDependency ??
+    admittedBunVersion(rootPackage.packageManager) ??
+    DEFAULT_BUN_VERSION
+  );
+}
+
+function packageWithTestContract(contents: string, rootPackage: Record<string, any>): string {
   const manifest = JSON.parse(contents);
   for (const field of ["scripts", "dependencies", "devDependencies"]) {
     if (
@@ -112,12 +129,12 @@ function packageWithTestContract(contents: string): string {
   }
   manifest.scripts = { ...manifest.scripts, "test:cli-commands": command };
   manifest.devDependencies = { ...manifest.devDependencies };
-  for (const [name, version] of Object.entries({
-    effect: "4.1.4",
-    "bun-types": "1.3.14",
-  })) {
+  for (const name of ["effect", "bun-types"]) {
     const existing = manifest.dependencies?.[name] ?? manifest.devDependencies[name];
-    if (existing === undefined) manifest.devDependencies[name] = version;
+    if (existing === undefined) {
+      manifest.devDependencies[name] =
+        name === "effect" ? "4.1.4" : rootBunTypesVersion(rootPackage);
+    }
   }
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }

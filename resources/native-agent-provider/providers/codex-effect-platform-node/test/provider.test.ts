@@ -2315,6 +2315,8 @@ function isErrnoException(cause: unknown): cause is NodeJS.ErrnoException {
 function fakeCodexScript(): string {
   return `#!/bin/sh
 set -eu
+# The fixture’s Bun helpers must leave the caller home empty, including on macOS.
+export BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 provider_home="$CODEX_HOME"
 test "$provider_home" = "$PWD" || exit 65
 printf '%s\\n' "$*" >> "$provider_home/commands.log"

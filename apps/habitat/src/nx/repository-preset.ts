@@ -25,10 +25,13 @@ const ALTERNATE_PACKAGE_MANAGER_PATHS = [
   "pnpm-workspace.yaml",
   "yarn.lock",
 ] as const;
-const BUN_VERSION = "1.3.14";
+export const DEFAULT_BUN_VERSION = "1.5.0";
+const LEGACY_BUN_VERSION = "1.3.14";
+const ADMITTED_BUN_VERSIONS = [LEGACY_BUN_VERSION, "1.4.5", DEFAULT_BUN_VERSION];
 const BIOME_VERSION = "2.5.3";
 const ESLINT_VERSION = "10.0.3";
-const NX_VERSION = "23.1.1";
+const NX_VERSION = "24.1.1";
+const PREVIOUS_NX_VERSION = "23.1.1";
 const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
 
 const RootPackageSchema = Type.Object(
@@ -182,17 +185,22 @@ const standardScripts = {
   typecheck: "nx run-many -t typecheck",
 } as const;
 
-const standardDevDependencies = {
-  "@biomejs/biome": BIOME_VERSION,
-  "@nx/eslint": NX_VERSION,
-  "@nx/eslint-plugin": NX_VERSION,
-  "@typescript-eslint/parser": TYPESCRIPT_ESLINT_PARSER_VERSION,
-  "@types/node": "24.13.3",
-  "bun-types": BUN_VERSION,
-  eslint: ESLINT_VERSION,
-  nx: NX_VERSION,
-  typescript: "5.9.3",
-} as const;
+function standardDevDependencies(
+  bunVersion: string,
+  nxVersion: string
+): Readonly<Record<string, string>> {
+  return {
+    "@biomejs/biome": BIOME_VERSION,
+    "@nx/eslint": nxVersion,
+    "@nx/eslint-plugin": nxVersion,
+    "@typescript-eslint/parser": TYPESCRIPT_ESLINT_PARSER_VERSION,
+    "@types/node": "24.13.3",
+    "bun-types": bunVersion,
+    eslint: ESLINT_VERSION,
+    nx: nxVersion,
+    typescript: "5.9.3",
+  };
+}
 
 const standardNamedInputs: NonNullable<NxJsonConfiguration["namedInputs"]> = {
   default: ["{projectRoot}/**/*", "!{projectRoot}/dist/**", "!{projectRoot}/coverage/**"],
@@ -320,21 +328,20 @@ const standardTypeScriptCompilerOptions = {
  * Admits package-owned initialization only for the canonical Bun consumer shape.
  * The check runs before the generator plans package, Nx, hook, or policy changes.
  */
-export function assertHabitatBunConsumer(tree: Tree): void {
+export function assertHabitatBunConsumer(tree: Tree): string {
   assertBunRepositoryArtifacts(tree);
   const packageJson = readRootPackage(tree);
-  const requiredManager = `bun@${BUN_VERSION}`;
-  if (packageJson.packageManager !== requiredManager) {
-    throw new Error(
-      `Habitat initialization requires packageManager '${requiredManager}'; received '${packageJson.packageManager}'.`
-    );
-  }
+  const packageManager = requireBunPackageManager(
+    packageJson.packageManager,
+    "Habitat initialization"
+  );
   const nxPackageManager = requireNxJson(tree).cli?.packageManager;
   if (nxPackageManager !== undefined && nxPackageManager !== "bun") {
     throw new Error(
       `Habitat initialization requires Nx package manager 'bun'; received '${nxPackageManager}'.`
     );
   }
+  return packageManager;
 }
 
 const biomeConfig = jsonDocument({
@@ -471,13 +478,38 @@ export function initializeHabitatBunRepository(
   assertBunManager(options.packageManager);
   assertBunRepositoryArtifacts(tree);
   const packageJson = readRootPackage(tree);
-  assertBunPackage(packageJson);
+  const selectedTypes =
+    packageJson.devDependencies?.["bun-types"] ??
+    packageJson.overrides?.["bun-types"] ??
+    packageJson.resolutions?.["bun-types"];
+  const legacyNx = packageJson.devDependencies?.nx === PREVIOUS_NX_VERSION;
+  const inferredBunVersion =
+    ADMITTED_BUN_VERSIONS.find((version) => version === selectedTypes) ??
+    (legacyNx ? LEGACY_BUN_VERSION : DEFAULT_BUN_VERSION);
+  const packageManager = requireBunPackageManager(
+    packageJson.packageManager ?? `bun@${inferredBunVersion}`,
+    "Habitat repository preset"
+  );
+  const nxVersion = legacyNx ? PREVIOUS_NX_VERSION : NX_VERSION;
+  const toolDependencies = standardDevDependencies(packageManager.slice("bun@".length), nxVersion);
+  assertBunPackage(packageJson, toolDependencies);
+  // Bun 1.4+ retains v1 locks but emits v2 on a fresh install. Nx 23.1.1 only reads v1.
+  if (legacyNx) {
+    const compatibleLock = tree.exists("bun.lock")
+      ? readJson<{ lockfileVersion?: unknown }>(tree, "bun.lock")?.lockfileVersion === 1
+      : packageManager === `bun@${LEGACY_BUN_VERSION}`;
+    if (!compatibleLock) {
+      throw new Error(
+        `Nx ${PREVIOUS_NX_VERSION} requires a version 1 bun.lock with ${packageManager}. Upgrade Nx before regenerating the lockfile.`
+      );
+    }
+  }
   assertCanonicalTextFoundation(tree);
   assertHabitatProjectAuthority(tree);
   const typescriptConfig = readTypeScriptConfig(tree);
   const nxJson = requireNxJson(tree);
   const nxRegistration = planHabitatNxRegistration(nxJson, binding);
-  const nextPackage = planRootPackage(packageJson);
+  const nextPackage = planRootPackage(packageJson, packageManager, toolDependencies);
   const nextNx = planNxJson(nxRegistration.value);
   const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig);
   const files = plannedTextFiles(tree);
@@ -528,6 +560,18 @@ function assertBunManager(packageManager: string | undefined): void {
   }
 }
 
+export function admittedBunVersion(packageManager: unknown): string | undefined {
+  return ADMITTED_BUN_VERSIONS.find((version) => packageManager === `bun@${version}`);
+}
+
+function requireBunPackageManager(packageManager: string | undefined, owner: string): string {
+  if (packageManager === undefined || admittedBunVersion(packageManager) === undefined) {
+    const admitted = ADMITTED_BUN_VERSIONS.map((version) => `'bun@${version}'`).join(", ");
+    throw new Error(`${owner} requires packageManager ${admitted}; received '${packageManager}'.`);
+  }
+  return packageManager;
+}
+
 function assertBunRepositoryArtifacts(tree: Tree): void {
   const alternate = ALTERNATE_PACKAGE_MANAGER_PATHS.find((path) => tree.exists(path));
   if (alternate !== undefined) {
@@ -549,13 +593,10 @@ function assertCanonicalTextFoundation(tree: Tree): void {
   }
 }
 
-function assertBunPackage(packageJson: RootPackage): void {
-  const requiredManager = `bun@${BUN_VERSION}`;
-  if (packageJson.packageManager !== undefined && packageJson.packageManager !== requiredManager) {
-    throw new Error(
-      `Habitat repository preset requires packageManager '${requiredManager}'; received '${packageJson.packageManager}'.`
-    );
-  }
+function assertBunPackage(
+  packageJson: RootPackage,
+  toolDependencies: Readonly<Record<string, string>>
+): void {
   if (packageJson.private === false) {
     throw new Error("Habitat repository preset requires a private workspace root.");
   }
@@ -578,7 +619,7 @@ function assertBunPackage(packageJson: RootPackage): void {
       );
     }
   }
-  for (const [name, version] of Object.entries(standardDevDependencies)) {
+  for (const [name, version] of Object.entries(toolDependencies)) {
     for (const bucket of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
       if (packageJson[bucket]?.[name] !== undefined) {
         throw new Error(
@@ -642,16 +683,20 @@ function assertHabitatProjectAuthority(tree: Tree): void {
   }
 }
 
-function planRootPackage(packageJson: RootPackage): RootPackage {
+function planRootPackage(
+  packageJson: RootPackage,
+  packageManager: string,
+  toolDependencies: Readonly<Record<string, string>>
+): RootPackage {
   return {
     ...packageJson,
     private: true,
     type: "module",
-    packageManager: packageJson.packageManager ?? `bun@${BUN_VERSION}`,
+    packageManager,
     workspaces: [...new Set([...standardWorkspaces, ...(packageJson.workspaces ?? [])])],
     scripts: { ...standardScripts, ...packageJson.scripts },
     nx: { ...packageJson.nx, includedScripts: [...(packageJson.nx?.includedScripts ?? [])] },
-    devDependencies: { ...packageJson.devDependencies, ...standardDevDependencies },
+    devDependencies: { ...packageJson.devDependencies, ...toolDependencies },
   };
 }
 

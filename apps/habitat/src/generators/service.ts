@@ -110,7 +110,7 @@ export default async function createService(
 ): Promise<GeneratorCallback> {
   assertOptions(options);
   assertPortableDirectory(options.directory);
-  assertHabitatBunConsumer(tree);
+  const packageManager = assertHabitatBunConsumer(tree);
   assertWorkspaceDestination(tree, options.directory);
 
   const moduleNames = names(options.module);
@@ -164,6 +164,7 @@ export default async function createService(
       nameLiteral: JSON.stringify(options.name),
       operationFileName: operationNames.fileName,
       operationName: operationNames.propertyName,
+      packageManager,
       tsconfigBasePath,
     },
     { overwriteStrategy: OverwriteStrategy.ThrowIfExisting }
