@@ -30,11 +30,11 @@
     "@habitat-ai/sdk": "workspace:*",
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "typebox": "1.4.9"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.1.7",
+    "@effect/platform-node": "4.2.1",
     "@orpc/effect": "2.0.0-beta.54",
     "@types/bun": "1.5.0",
     "@types/node": "^24.19.5",

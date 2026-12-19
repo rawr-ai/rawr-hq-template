@@ -86,7 +86,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
         "@habitat-ai/cli": input.version,
         "@habitat-ai/sdk": input.version,
         "@oclif/core": oclifVersion,
-        effect: "4.1.7",
+        effect: "4.2.1",
       },
       devDependencies: {
         nx: "24.1.1",
@@ -317,7 +317,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     const appPackage = path.join(ownerRoot, "package.json");
     const topicPackage = path.join(topicRoot, "package.json");
     expect(JSON.parse(await readFile(topicPackage, "utf8"))).toMatchObject({
-      devDependencies: { "bun-types": "1.5.0", effect: "4.1.7" },
+      devDependencies: { "bun-types": "1.5.0", effect: "4.2.1" },
     });
     const fixtureCore = await assertInstalledVersion(
       ownerRoot,
@@ -364,7 +364,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     await assertInstalledVersion(ownerRoot, hostEntry, "@oclif/core", "5.1.18");
 
     // Generated Bun tests and SDK command bodies must use the same physical Effect package.
-    const topicEffect = await assertInstalledVersion(ownerRoot, topicPackage, "effect", "4.1.7");
+    const topicEffect = await assertInstalledVersion(ownerRoot, topicPackage, "effect", "4.2.1");
     for (const caller of [
       sourceFile,
       testFile,
@@ -374,7 +374,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       sdkOclifEntry,
       sdkEffectEntry,
     ]) {
-      expect(await assertInstalledVersion(ownerRoot, caller, "effect", "4.1.7")).toBe(topicEffect);
+      expect(await assertInstalledVersion(ownerRoot, caller, "effect", "4.2.1")).toBe(topicEffect);
     }
 
     const compiler = path.join(compilerRoot, "bin/tsc");

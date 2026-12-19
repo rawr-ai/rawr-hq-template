@@ -2283,7 +2283,7 @@ describe("installed Habitat products", () => {
       "@orpc/contract": "2.0.0-beta.54",
       "@orpc/effect": "2.0.0-beta.54",
       "@orpc/server": "2.0.0-beta.54",
-      effect: "4.1.7",
+      effect: "4.2.1",
       typebox: "1.4.9",
     });
     expect(Object.values(sdkManifest.dependencies ?? {})).not.toContain("2.0.0-beta.20");
@@ -2295,7 +2295,7 @@ describe("installed Habitat products", () => {
       "smol-toml",
     ])
       expect(sdkManifest.dependencies).not.toHaveProperty(concrete);
-    expect(cliManifest.dependencies?.["@effect/platform-node"]).toBe("4.1.7");
+    expect(cliManifest.dependencies?.["@effect/platform-node"]).toBe("4.2.1");
     expect(
       Object.keys(sdkManifest.dependencies ?? {}).filter((name) => name.startsWith("@habitat-ai/"))
     ).toEqual([]);
@@ -5401,7 +5401,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
         dependencies: {
           ...servicePackage.dependencies,
           "@orpc/effect": "2.0.0-beta.54",
-          effect: "4.1.7",
+          effect: "4.2.1",
         },
       },
       null,
@@ -5449,6 +5449,27 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       installedServerManifestPath
     );
     expect(await realpath(owner.resolve("effect/package.json"))).toBe(installedEffectManifestPath);
+  }
+
+  expect(JSON.parse(await readFile(installedEffectManifestPath, "utf8"))).toMatchObject({
+    name: "effect",
+    version: "4.2.1",
+  });
+  const platformNodeRequire = createRequire(
+    await realpath(cliHostRequire.resolve("@effect/platform-node"))
+  );
+  const telemetryRequire = createRequire(
+    await realpath(installedSdkRequire.resolve("@effect/opentelemetry/OtelTracer"))
+  );
+  for (const [name, version, owner] of [
+    ["@effect/platform-node", "4.2.1", platformNodeRequire],
+    ["@effect/opentelemetry", "4.1.7", telemetryRequire],
+  ] as const) {
+    const manifest = owner.resolve(`${name}/package.json`);
+    expect(JSON.parse(await readFile(manifest, "utf8"))).toMatchObject({ name, version });
+    expect(await realpath(owner.resolve("effect/package.json")), name).toBe(
+      installedEffectManifestPath
+    );
   }
 
   // This strict caller imports Effect directly. Compile it while the fixture

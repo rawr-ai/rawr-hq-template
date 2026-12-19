@@ -229,7 +229,7 @@
     "@orpc/server": "2.0.0-beta.54",
     "@orpc/shared": "2.0.0-beta.54",
     "@standard-schema/spec": "1.1.0",
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "dotenv": "18.0.10",
     "typebox": "1.4.9"
   },

@@ -133,7 +133,7 @@ function packageWithTestContract(contents: string, rootPackage: Record<string, a
     const existing = manifest.dependencies?.[name] ?? manifest.devDependencies[name];
     if (existing === undefined) {
       manifest.devDependencies[name] =
-        name === "effect" ? "4.1.7" : rootBunTypesVersion(rootPackage);
+        name === "effect" ? "4.2.1" : rootBunTypesVersion(rootPackage);
     }
   }
   return `${JSON.stringify(manifest, null, 2)}\n`;

@@ -1051,29 +1051,46 @@ describe("Habitat catalog check", () => {
     }
   });
 
-  test("never calls filesystem glob for compatibility Grit acquisition", async () => {
+  test("limits filesystem globs to authority discovery during compatibility Grit acquisition", async () => {
     const fixture = compatibilityFixture();
-    let compatibilityGlobCalls = 0;
+    const unexpectedGlobs: unknown[] = [];
+    let authorityGlobCalls = 0;
     const checked = await checkFixture(
       {
         ...fixture,
+        files: {
+          ...fixture.files,
+          ".habitat/vendor/predecessor/rule.json": "invalid JSON",
+        },
         clientFileSystem: (fileSystem, _path, workspaceRoot) =>
           FileSystem.makeNoop({
             ...fileSystem,
-            glob: (pattern, options) => {
-              if (pattern.startsWith(`${workspaceRoot}/scripts/habitat/`)) {
-                compatibilityGlobCalls += 1;
+            glob: (input, options) => {
+              if (
+                options?.root === workspaceRoot &&
+                Array.isArray(input) &&
+                input.length > 0 &&
+                input.every(
+                  (part: unknown, index) =>
+                    typeof part === "string" && part.startsWith(index === 0 ? ".habitat/" : "!")
+                )
+              ) {
+                authorityGlobCalls += 1;
+              } else {
+                unexpectedGlobs.push({ input, options });
               }
-              return fileSystem.glob(pattern, options);
+              return fileSystem.glob(input, options);
             },
           }),
       },
       { selectors: { rule: "legacy_grit" } }
     );
 
-    expect(compatibilityGlobCalls).toBe(0);
+    expect(unexpectedGlobs).toEqual([]);
+    expect(authorityGlobCalls).toBe(3);
     expect(checked.inventoryCalls).toHaveLength(1);
     expect(checked.calls).toHaveLength(1);
+    expect(checked.result).toMatchObject({ _tag: "Completed" });
   });
 
   test("excludes ignored repository directories from compatibility Grit subjects and findings", async () => {

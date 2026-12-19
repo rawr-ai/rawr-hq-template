@@ -70,7 +70,7 @@
     "test": "vitest run --config ../../vitest.config.ts --project habitat-cli"
   },
   "dependencies": {
-    "@effect/platform-node": "4.1.7",
+    "@effect/platform-node": "4.2.1",
     "@getgrit/cli": "0.1.0-alpha.1743007075",
     "@habitat-ai/sdk": "0.13.0",
     "@nx/devkit": "24.1.1",
@@ -80,7 +80,7 @@
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/effect": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
-    "effect": "4.1.7",
+    "effect": "4.2.1",
     "nx": "24.1.1",
     "picomatch": "4.0.7",
     "smol-toml": "1.9.1",

@@ -37,7 +37,7 @@ const authorityGlobs = [
 const compatibilityIndexAuthorityPath = ".habitat/index.json";
 
 const excludedRepositoryGlobs = [...excludedRepositoryDirectorySegments].map(
-  (segment) => `**/${segment}/**`
+  (segment) => `!**/${segment}/**`
 );
 const MAX_MANIFEST_DIRECTORIES = 50_000;
 
@@ -248,7 +248,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
     const globResults = yield* Effect.all(
       authorityGlobs.map(({ kind, pattern }) =>
         Effect.result(
-          fileSystem.glob(pattern, { root: workspaceRoot, exclude: excludedRepositoryGlobs })
+          fileSystem.glob([pattern, ...excludedRepositoryGlobs], { root: workspaceRoot })
         ).pipe(Effect.map((result) => ({ kind, result })))
       )
     );

@@ -20,7 +20,7 @@
   "dependencies": {
     "@habitat-ai/sdk": "workspace:*",
     "@oclif/core": "5.1.18",
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
