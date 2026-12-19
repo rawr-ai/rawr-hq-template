@@ -7,6 +7,7 @@ import {
   MAX_RELEASE_INPUT_ENVELOPE_BYTES,
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+  SSH_SYNC_STDIN_FLAG,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { checkCommand } from "../src/commands/check.js";
 import { syncCommand } from "../src/commands/sync.js";
@@ -108,7 +109,8 @@ async function nativeStdin(
   bytes: Uint8Array | undefined,
   script: string,
   argv: readonly string[],
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  keepOpen = false
 ) {
   const child = spawn(
     process.execPath,
@@ -129,7 +131,10 @@ async function nativeStdin(
     timedOut = true;
     child.kill("SIGKILL");
   }, 5_000);
-  if (bytes !== undefined) child.stdin.end(bytes);
+  if (bytes !== undefined) {
+    if (keepOpen) child.stdin.write(bytes);
+    else child.stdin.end(bytes);
+  }
   try {
     const code = await closed;
     if (timedOut) throw new Error("Native stdin parser did not settle");
@@ -283,6 +288,55 @@ test("native sync finishes with stdin still open unless the Codex observation fl
     cacheUnchanged: true,
   });
 });
+
+test("SSH sync uses an open one-byte stdin handshake in each remote sync mode", async () => {
+  const pin = `sp1_${"a".repeat(64)}`;
+  const argv = [...syncArgv, "--selection-pin", pin, `--${SSH_SYNC_STDIN_FLAG}`];
+  for (const [mode, input] of [
+    [[], {}],
+    [["--dry-run"], { dryRun: true }],
+    [[`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`], { applyPreflight: true }],
+  ] as const) {
+    const child = await nativeStdin(
+      Uint8Array.of(1),
+      "./support/sync-stdin.ts",
+      [...argv, ...mode],
+      undefined,
+      true
+    );
+    expect(child.code, child.stderr).toBe(0);
+    expect(child.stderr).toBe("");
+    expect(JSON.parse(child.stdout)).toEqual({
+      calls: [
+        {
+          operation: "providers.sync",
+          input: { channel: "current-main", locator, targets, expectedSelectionPin: pin, ...input },
+        },
+      ],
+      cacheUnchanged: true,
+    });
+  }
+}, 15_000);
+
+test("SSH sync refuses a missing, malformed, or already closed handshake before dispatch", async () => {
+  const argv = [
+    ...syncArgv,
+    "--selection-pin",
+    `sp1_${"a".repeat(64)}`,
+    `--${SSH_SYNC_STDIN_FLAG}`,
+  ];
+  for (const bytes of [
+    new Uint8Array(),
+    Uint8Array.of(1),
+    Uint8Array.of(49),
+    Uint8Array.of(1, 1),
+  ]) {
+    const child = await nativeStdin(bytes, "./support/sync-stdin.ts", argv);
+    expect(child.code, child.stderr).toBe(2);
+    expect(child.stdout).toBe("");
+    expect(child.stderr).toMatch(/SSH sync stdin/);
+  }
+}, 15_000);
 
 test("native sync rejects invalid piped observations without reporting their contents", async () => {
   const sentinel = "fixture-stdin-content";

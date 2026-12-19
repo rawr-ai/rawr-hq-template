@@ -64,6 +64,7 @@ describe("remote Habitat command string through a real POSIX shell", () => {
       "--selection-pin",
       PIN,
       "--json",
+      "--ssh-sync-stdin-v1",
       "--dry-run",
       "--target",
       `claude=${claudeHome}`,

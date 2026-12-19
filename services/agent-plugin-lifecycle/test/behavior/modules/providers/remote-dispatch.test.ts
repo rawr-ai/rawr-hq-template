@@ -3,6 +3,7 @@ import type {
   ProviderSyncPreviewTarget,
   ProviderTarget,
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
+import { SSH_SYNC_STDIN_FLAG } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
   appendRemoteOutput,
   type RemoteProcessFacts,
@@ -83,6 +84,24 @@ describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
     }
   });
 
+  it("requires the stdin protocol for every remote sync phase while leaving status unchanged", () => {
+    const selection = selectedContentObservation(selectedContent());
+    const pin = selection.selectionPin!;
+    const marker = `--${SSH_SYNC_STDIN_FLAG}`;
+    const preview = plannedPreview(remoteTarget, [
+      { kind: "command", condition: "Always", action: "plugin-install", selector: "a@rawr" },
+    ] as ProviderSyncPreviewTarget["plannedSteps"]);
+
+    expect(remoteStatusRequest(group, selection, pin).args.at(-1)).not.toContain(marker);
+    for (const request of [
+      remotePreviewRequest(group, selection, pin, true),
+      remotePreviewRequest(group, selection, pin, false),
+      remoteApplyRequest(group, [preview], selection, pin)!,
+    ]) {
+      expect(request.args.at(-1)).toContain(`--json ${marker} `);
+    }
+  });
+
   it.each([
     ["[2001:db8::8]", "2001:db8::8"],
     ["operator@[2001:db8::8]", "operator@2001:db8::8"],
@@ -113,7 +132,7 @@ describe("remote SSH dispatch bounds and outcomes (HAB-12)", () => {
       const result = project(facts);
       expect(result.classification).toBe("Uncertain");
       expect(result.issues.map((issue) => issue.detail).join(" ")).toContain(
-        "may still be running and was not stopped"
+        "may still be running and was not confirmed stopped"
       );
     }
 

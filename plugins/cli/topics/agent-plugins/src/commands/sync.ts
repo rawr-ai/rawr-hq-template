@@ -2,11 +2,12 @@ import {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+  SSH_SYNC_STDIN_FLAG,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Flags } from "@oclif/core";
 import { Effect } from "effect";
-import { channelFlags, readCodexSkillObservation } from "../flags.js";
+import { channelFlags, readCodexSkillObservation, withSshSyncStdin } from "../flags.js";
 import { channelTargets, locator } from "../input.js";
 import { present } from "../output.js";
 import type { services } from "../services.js";
@@ -36,6 +37,11 @@ const syncFlags = {
       "codex-skills-observation-stdin",
     ],
   }),
+  [SSH_SYNC_STDIN_FLAG]: Flags.boolean({
+    hidden: true,
+    dependsOn: ["selection-pin"],
+    exclusive: ["codex-skills-observation-stdin"],
+  }),
   "codex-skills-observation-stdin": Flags.boolean({
     description: "Read a Codex skills/list observation as JSON from piped stdin",
     dependsOn: ["dry-run"],
@@ -52,6 +58,10 @@ export const syncCommand = createOclifCommand({
     flags,
     clients,
   }: OclifCommandContext<{}, typeof syncFlags, typeof services>) {
+    const sshStdin = flags[SSH_SYNC_STDIN_FLAG] === true;
+    if (sshStdin && flags.target.some((target) => "ssh" in target)) {
+      return yield* Effect.fail(new Error("SSH sync stdin requires local targets."));
+    }
     const targets = channelTargets(flags);
     const applyPreflight = flags[SSH_SYNC_APPLY_PREFLIGHT_FLAG] === true;
     const expectedCodexDisabledPreservation = flags[SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG];
@@ -61,10 +71,8 @@ export const syncCommand = createOclifCommand({
           catch: (error) => error,
         })
       : undefined;
-    return {
-      operation: "providers.sync" as const,
-      json: flags.json === true,
-      result: yield* clients.lifecycle.withInvocation({ invocation: undefined }).providers.sync({
+    const sync = Effect.suspend(() =>
+      clients.lifecycle.withInvocation({ invocation: undefined }).providers.sync({
         channel: flags.channel,
         locator: locator(flags),
         targets,
@@ -77,7 +85,12 @@ export const syncCommand = createOclifCommand({
         ...(flags["dry-run"] ? { dryRun: true as const } : {}),
         ...(applyPreflight ? { applyPreflight: true as const } : {}),
         ...(codexSkillObservation === undefined ? {} : { codexSkillObservation }),
-      }),
+      })
+    );
+    return {
+      operation: "providers.sync" as const,
+      json: flags.json === true,
+      result: yield* sshStdin ? withSshSyncStdin(process.stdin, process.stdin.isTTY, sync) : sync,
     };
   },
   async present(outcome, command) {

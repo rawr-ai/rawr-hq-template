@@ -128,17 +128,23 @@ Each SSH destination needs:
 - a POSIX-compatible login shell and a `habitat` that supports
   `--selection-pin` on its non-interactive `PATH`, with the provider CLIs it
   manages (or an explicit optional `--remote-path` prefix for that host).
-  During a staggered update, use the new preview format on the controlling
-  CLI before introducing it on an SSH destination. Older controllers can
-  refuse the expanded preview result.
+  Use matching versions on the controller and destination. A controller
+  that requests cancellation support will stop during preview if an older
+  destination rejects the request. An older controller cannot request it.
 - a Marketplace checkout at the remote workspace with the same repository
   identity and the reviewed `current-main` record.
 
 The dry run makes zero provider mutations. SSH uses a 15-second connection
 timeout, probes the connection after 15 seconds without data from the server,
 and disconnects after three unanswered probes. The remote lifecycle applies
-its own operation limits. If you interrupt the local invocation during apply,
-confirm the remote sync has exited and run status before retrying.
+its own operation limits. During sync the controller keeps the SSH input
+stream open. When the destination detects that the stream closed, it cancels
+the sync. A network failure can delay detection, and a write already in
+progress may have taken effect.
+
+After an interruption, confirm the worker has exited on each host. Run
+status and inspect the affected registrations, settings and files before
+retrying. Start with a fresh preview. Cancellation does not undo writes.
 
 When a host's non-interactive SSH `PATH` omits the released `habitat` bin
 directory, its runtime (for example Bun), or its native provider CLIs, prepend
