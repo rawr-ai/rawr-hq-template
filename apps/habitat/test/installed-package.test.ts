@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFile,
+  constants,
+  copyFile,
   cp,
   lstat,
   mkdir,
@@ -9,6 +12,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -705,6 +709,105 @@ describe("installed Habitat products", () => {
     await assertBunLockVersion(consumerRoot, 2);
     await assertCandidateLockfile(consumerRoot);
   }, 360_000);
+
+  it("fails closed for missing and mismatched installed Grit binaries", async () => {
+    const cliRoot = await realpath(path.join(consumerRoot, "node_modules/@habitat-ai/cli"));
+    const cliRequire = createRequire(path.join(cliRoot, "package.json"));
+    const gritRoot = await realpath(path.dirname(cliRequire.resolve("@getgrit/cli/package.json")));
+    const packageRelative = path.relative(path.join(consumerRoot, "node_modules"), gritRoot);
+    expect(packageRelative).not.toBe("");
+    expect(path.isAbsolute(packageRelative)).toBe(false);
+    expect(packageRelative).not.toBe("..");
+    expect(packageRelative.startsWith(`..${path.sep}`)).toBe(false);
+
+    const nativeDirectory = path.join(gritRoot, "node_modules/.bin_real");
+    const native = path.join(nativeDirectory, process.platform === "win32" ? "grit.exe" : "grit");
+    const wrapper = path.join(gritRoot, "run-grit.js");
+    expect(await realpath(nativeDirectory)).toBe(nativeDirectory);
+    expect((await lstat(native)).isFile()).toBe(true);
+    expect((await lstat(wrapper)).isFile()).toBe(true);
+
+    const backupRoot = await mkdtemp(path.join(acceptanceRoot, "grit-offline-"));
+    const savedNative = path.join(backupRoot, path.basename(native));
+    const savedWrapper = path.join(backupRoot, "run-grit.js");
+    const marker = path.join(backupRoot, "unexpected-execution");
+    const executionTrap = [
+      "#!/usr/bin/env node",
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "invoked");`,
+      "process.exit(97);",
+      "",
+    ].join("\n");
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const assertSetupFailure = async () => {
+      const checked = await run(habitat, ["check", "--instance", "grit-acceptance"], {
+        cwd: consumerRoot,
+      });
+      expect(checked, checked.stderr || checked.stdout).toMatchObject({
+        exitCode: 1,
+        stderr: "",
+      });
+      expect(JSON.parse(checked.stdout)).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        applications: [
+          {
+            instanceId: "grit-acceptance",
+            ruleId: "grit_acceptance_no_forbidden",
+            runner: "grit",
+            status: "error",
+            disposition: {
+              kind: "failed",
+              reason: "SetupFailed",
+              detail: expect.stringContaining("@getgrit/cli"),
+            },
+            findings: [],
+          },
+        ],
+      });
+      await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    };
+
+    // Replace entries in the owned consumer, never write through Bun's package hardlinks.
+    // The wrapper trap prevents a regression from triggering the vendor's download path.
+    await rename(wrapper, savedWrapper);
+    try {
+      await writeFile(wrapper, executionTrap, { flag: "wx", mode: 0o755 });
+      await rename(native, savedNative);
+      try {
+        await assertSetupFailure();
+
+        const structure = await run(
+          habitat,
+          ["check", "--instance", "installed-package", "--rule", "package_v1_structure"],
+          { cwd: consumerRoot }
+        );
+        expect(structure, structure.stderr || structure.stdout).toMatchObject({
+          exitCode: 0,
+          stderr: "",
+        });
+        expect(JSON.parse(structure.stdout)).toMatchObject({
+          _tag: "Completed",
+          ok: true,
+          applications: [{ runner: "habitat", status: "pass", findings: [] }],
+        });
+
+        if (process.platform === "win32") {
+          // The PE image remains runnable, but its digest can no longer match.
+          await copyFile(savedNative, native, constants.COPYFILE_EXCL);
+          await appendFile(native, "\n");
+        } else {
+          await writeFile(native, executionTrap, { flag: "wx", mode: 0o755 });
+        }
+        await assertSetupFailure();
+      } finally {
+        await rm(native, { force: true });
+        await rename(savedNative, native);
+      }
+    } finally {
+      await rm(wrapper, { force: true });
+      await rename(savedWrapper, wrapper);
+    }
+  }, 120_000);
 
   it("distinguishes directory and file subjects for the packed service client-lineage law", async () => {
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");

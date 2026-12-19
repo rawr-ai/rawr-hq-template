@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -483,6 +484,43 @@ describe("grit-effect-platform-node rule evaluation", () => {
         reason: "InvalidOutput",
       });
     }
+  });
+
+  test("checks the selected executable before starting a pinned evaluator", async () => {
+    const root = await makeFixture();
+    const command = path.join(root, "grit");
+    const marker = path.join(root, "started");
+    const source = `#!/bin/sh\necho a >> "${marker}"\necho '{"paths":[],"results":[]}' >&2\n`;
+    const request = evaluationRequest("pinned", "language js(typescript)\n`forbidden()`", [
+      path.join(root, "subject.ts"),
+    ]);
+    const config = {
+      command,
+      args: [],
+      timeoutMs: 5_000,
+      binary: {
+        expected: {
+          bytes: Buffer.byteLength(source),
+          sha256: createHash("sha256").update(source).digest("hex"),
+        },
+        repair: "Provision the pinned binary.",
+      },
+    };
+    const evaluator = makeNodeGritRuleEvaluationResource(config);
+    const rejected = { reason: "SetupFailed", detail: expect.stringContaining(config.binary.repair) };
+    expect(await evaluationFailure(evaluator.evaluate(request))).toMatchObject(rejected);
+    await writeExecutable(root, "grit", source);
+    await Effect.runPromise(evaluator.evaluate(request));
+    await writeExecutable(root, "grit", source.replace("echo a", "echo b"));
+    expect(await evaluationFailure(evaluator.evaluate(request))).toMatchObject(rejected);
+    expect(await readFile(marker, "utf8")).toBe("a\n");
+
+    const unsupported = makeNodeGritRuleEvaluationResource({
+      ...config,
+      binary: { ...config.binary, expected: null },
+    });
+    expect(await evaluationFailure(unsupported.evaluate(request))).toMatchObject(rejected);
+    expect(await readFile(marker, "utf8")).toBe("a\n");
   });
 
   test("maps launch, nonzero exit, and malformed output failures", async () => {
