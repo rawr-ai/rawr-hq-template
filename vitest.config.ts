@@ -13,12 +13,7 @@ const includes = [
 export default defineConfig({
   test: {
     exclude: ["**/dist/**", "**/node_modules/**"],
-    // Temporary alignment note:
-    // Project package.json test scripts currently pin `vitest run --project <name>`
-    // so `nx run <project>:test` stays project-scoped when Vitest resolves this
-    // root multi-project config. This duplication should be replaced later by a
-    // single-source-of-truth Nx/Vitest integration instead of per-package script
-    // pinning.
+    // Package scripts select this file explicitly and run only their own project.
     projects: [
       {
         extends: true,

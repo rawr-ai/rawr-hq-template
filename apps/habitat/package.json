@@ -59,15 +59,15 @@
     "habitat": "bun src/index.ts",
     "build": "tsdown",
     "manifest": "NODE_ENV=production bun --bun oclif manifest",
-    "acceptance:oclif-installed-package": "vitest run --project habitat-cli-installed-package-acceptance",
-    "acceptance:oclif-native-plugins": "vitest run --project habitat-cli-native-plugins-acceptance",
-    "acceptance:oclif-native-runtime": "vitest run --project habitat-cli-native-runtime-acceptance",
-    "acceptance:oclif-native-telemetry": "HABITAT_NATIVE_AGENT_ACCEPTANCE=1 vitest run --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|connected agent-plugin native telemetry|real native agent-plugin lifecycle|qualifies Codex skill overlap preview\"",
-    "acceptance:dev-native": "HABITAT_NATIVE_DEV_ACCEPTANCE=1 vitest run --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|installed developer\"",
-    "acceptance:generators-installed-package": "vitest run --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI\"",
+    "acceptance:oclif-installed-package": "vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance",
+    "acceptance:oclif-native-plugins": "vitest run --config ../../vitest.config.ts --project habitat-cli-native-plugins-acceptance",
+    "acceptance:oclif-native-runtime": "vitest run --config ../../vitest.config.ts --project habitat-cli-native-runtime-acceptance",
+    "acceptance:oclif-native-telemetry": "HABITAT_NATIVE_AGENT_ACCEPTANCE=1 vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|connected agent-plugin native telemetry|real native agent-plugin lifecycle|qualifies Codex skill overlap preview\"",
+    "acceptance:dev-native": "HABITAT_NATIVE_DEV_ACCEPTANCE=1 vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|installed developer\"",
+    "acceptance:generators-installed-package": "vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:test": "tsc -p test/tsconfig.json --noEmit",
-    "test": "vitest run --project habitat-cli"
+    "test": "vitest run --config ../../vitest.config.ts --project habitat-cli"
   },
   "dependencies": {
     "@effect/platform-node": "4.1.7",
@@ -92,7 +92,7 @@
     "bun-types": "1.5.0",
     "oclif": "6.0.20",
     "tsdown": "0.23.10",
-    "vitest": "^4.0.18"
+    "vitest": "5.1.2"
   },
   "oclif": {
     "bin": "habitat",
