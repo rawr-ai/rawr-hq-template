@@ -123,6 +123,18 @@ function consumerTree(input?: {
 describe("Habitat Nx consumer initialization", () => {
   it.each([
     {
+      label: "a versioned Bun resolution that replaces the compiler",
+      tree: () => {
+        const tree = consumerTree({ packageManager: "bun@1.5.0" });
+        writeJson(tree, "package.json", {
+          ...readJson(tree, "package.json"),
+          resolutions: { "typescript@^5": "6.0.3" },
+        });
+        return tree;
+      },
+      message: "incompatible resolutions selection for tool 'typescript'",
+    },
+    {
       label: "a non-Bun package-manager declaration",
       tree: () => consumerTree({ packageManager: "npm@11.7.0" }),
       message:

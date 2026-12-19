@@ -2255,6 +2255,11 @@ describe("installed Habitat products", () => {
       .sort();
     expect(habitatDependencies).toEqual(["@habitat-ai/sdk"]);
     expect(cliManifest.dependencies?.["@habitat-ai/sdk"]).toBe(productVersion("@habitat-ai/sdk"));
+    expect(cliManifest.dependencies?.semver).toBe("7.8.6");
+    expect(installedCliRequire("semver/package.json")).toMatchObject({
+      name: "semver",
+      version: cliManifest.dependencies?.semver,
+    });
 
     const installedSdkRoot = installedProductRoots.get("@habitat-ai/sdk");
     if (installedSdkRoot === undefined) throw new Error("Missing installed SDK root.");

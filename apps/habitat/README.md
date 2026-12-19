@@ -203,10 +203,15 @@ Habitat does not implement a polling, resubmission or automatic cleanup loop.
 
 ## Create A Repository
 
-Fresh repositories use Bun 1.5.0 and Nx 24.1.1. Bun 1.4 and later create
-version 2 lockfiles that Nx 23.1.1 cannot read. Existing workspaces on Nx
-23.1.1 can keep their version 1 lockfiles. Upgrade Nx before regenerating
-a lockfile with a newer Bun version.
+Fresh repositories use Bun 1.5.0 and Nx 24.1.1. The preset rejects Bun
+overrides and resolutions that replace a pinned root tool, including rules
+that select its exact version through a range. Rules for other parents or
+disjoint versions can stay in place.
+
+Nx 23.1.1 requires a version 1 lockfile. Bun 1.4 and later normally retain
+that file, but a new install creates version 2 and nested or versioned
+rules require version 3. Upgrade Nx before adding these rules or rebuilding
+a legacy lockfile.
 
 Nx invokes the package's Bun-only `preset` generator while creating the workspace:
 

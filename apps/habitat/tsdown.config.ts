@@ -47,6 +47,7 @@ export default defineConfig({
       "effect",
       "nx",
       "picomatch",
+      "semver",
       "smol-toml",
       "typebox",
       "typescript",
