@@ -25,8 +25,8 @@ export type TypeBoxStandardSchema<TypeSchema extends TSchema> = StandardSchemaV1
  *
  * @remarks
  * Construction captures one detached schema for validation and projection.
- * TypeBox 1.3.8 does not expose reconstructable issue paths, so validation
- * failures deliberately contain messages only.
+ * TypeBox uses the same path for numeric object keys and array indices.
+ * Report the native messages without guessing the path segment type.
  */
 export function standard<const TypeSchema extends TSchema>(
   schema: TypeSchema

@@ -3317,7 +3317,7 @@ imitation. Application/process composition supplies a native
 
 File: `node_modules/@orpc/effect/dist/handler.js` and `dist/runtime.js`  
 Layer: exact published native Effect-oRPC bridge mechanics  
-Exactness: normative for the selected beta.51 bridge's context/wrap order,
+Exactness: normative for the selected beta.54 bridge's context/wrap order,
 signal forwarding, Cause mapping, and Promise ownership; not an authoring import.
 
 The process's observer wraps only the vendor's `handler` kind. Other kinds
@@ -4155,7 +4155,7 @@ must be recovered and observed inside that infallible release Effect; the
 substrate still continues reverse release after a release defect. Raw runtime
 construction, finalizer registration, rollback, and reverse-release mechanics
 stay substrate-only. Native program values remain composable as specified in
-section 9.1. The substrate constructs and uses the real `effect@4.1.4`
+section 9.1. The substrate constructs and uses the real `effect@4.1.7`
 `Effect.acquireRelease(acquire, release)` adapter; native default masking keeps
 acquisition and immediate post-success finalizer registration of that same
 release indivisible. Explicit authored interruption retains native meaning and
@@ -6703,7 +6703,7 @@ only after config preflight and that provider's declared dependency resources
 exist. It treats a thrown build or a plan without the private witness as a
 defect. Its one substrate-owned `Layer.effectContext(...)` lifecycle adapter
 reads the exact acquire Effect and release callback behind the plan witness and
-adapts them through the real `effect@4.1.4`
+adapts them through the real `effect@4.1.7`
 `Effect.acquireRelease(acquire, release)` operation; it does not reconstruct,
 copy, or expose either body. The adapter executes provider plans in
 bootgraph order and produces the resource Context. Because
@@ -7581,7 +7581,7 @@ Layer: native bridge import law
 Exactness: normative for the exact selected package.
 
 ```text
-@orpc/effect@2.0.0-beta.51 extensions/effect
+@orpc/effect@2.0.0-beta.54 extensions/effect
 vendor-internal handlerGen mechanism (source proof only)
 ```
 
@@ -7768,7 +7768,7 @@ Placement: `packages/core/runtime/harnesses/elysia`.
 The native companion face `@habitat-ai/sdk/runtime/harnesses/elysia` exposes
 `createElysiaHarness` and its exact configuration/payload types. The generic
 `runtime/harnesses` face remains type-only. Factory creation is cold: Elysia
-1.4.30 is an optional peer of the distributing SDK, conditionally imported
+1.4.32 is an optional peer of the distributing SDK, conditionally imported
 inside the selected native mount. The SDK delegates this factory and defines
 no host-selection enum, registry, native implementation or live-handle accessor.
 
@@ -9200,7 +9200,7 @@ handoff. Runtime behavior is not proved by source-string or AST assertions.
 plan/map/context schema is created. `runtime-substrate-effect` owns native Effect
 execution, single managed-runtime construction, config preflight, private
 concrete frozen map assembly and lookup, and construction and use of the real
-`effect@4.1.4` `Effect.acquireRelease(acquire, release)` adapter.
+`effect@4.1.7` `Effect.acquireRelease(acquire, release)` adapter.
 Native default masking keeps acquisition and immediate post-success registration
 of the same finalizer indivisible. Explicit authored interruption retains native
 meaning and leaves partial/unreturned work provider-owned. The substrate proves

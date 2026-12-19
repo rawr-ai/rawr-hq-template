@@ -1136,6 +1136,29 @@ describe("Habitat catalog resolve", () => {
     });
   });
 
+  test("reports unknown keys even when TypeBox truncates its diagnostics", async () => {
+    const extra = Array.from({ length: 110 }, (_, i) => `extra${i} = true`).join("\n");
+    const result = await resolveFixture({
+      files: {
+        ".habitat/blueprints/package/blueprint.toml": blueprintToml().replace(
+          "version = 1",
+          `version = 1\n${extra}`
+        ),
+        ".habitat/blueprints/package/structure.toml": structureToml(),
+      },
+    });
+    expect(result).toMatchObject({
+      _tag: "Rejected",
+      issues: [
+        {
+          code: "authority-schema-invalid",
+          path: ".habitat/blueprints/package/blueprint.toml",
+          message: "must not have additional properties",
+        },
+      ],
+    });
+  });
+
   test("rejects authority documents that escape through symbolic links before reading", async () => {
     const reads = new Map<string, number>();
     const result = await resolveFixture({

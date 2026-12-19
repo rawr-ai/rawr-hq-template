@@ -224,24 +224,49 @@ bunx nx add @habitat-ai/cli --no-interactive
 configuration remain consumer-owned. A Bun repository may additionally invoke the
 `preset` generator to adopt the portable repository spine.
 
-Later package releases use ordinary Nx migrations:
+Keep `node_modules/`, `dist/`, `.nx/` and `.habitat/cache/` out of Git.
+Habitat checks the files Git can see. Unignored installation directories can
+appear as unexpected children of a generated service.
+
+Start an upgrade by selecting the paired CLI and SDK with Nx.
 
 ```sh
 bunx nx migrate @habitat-ai/cli@latest
-bun install
 ```
 
-The first command updates the fixed CLI/SDK pair and writes any applicable
-Habitat migrations. If Nx generated a nonempty migration plan, review it and
-apply those package-owned repository changes:
+Before installing, check the selected SDK's dependencies and optional peers
+against the manifests of every participating host, topic and service. For
+this release, set each generated service's `@habitat-ai/sdk` to the selected
+version, `@orpc/contract` and `@orpc/server` to `2.0.0-beta.54`, and `typebox`
+to `1.4.9`. Align any existing direct oRPC pins on the same beta and Effect
+packages on `4.1.7`. Use `elysia@1.4.32` or `inngest@4.28.0` where the
+corresponding optional harness is used. Check overrides and resolutions too.
+
+The root migration leaves service manifests alone. Keep generated source and
+any current service@5 or service@6 policy selection. Plain generated services
+need no new Effect dependency. In custom code importing `AugmentedContractRouter`
+from `@orpc/contract`, use its new name, `AugmentedRouterContract`. If an Effect
+service and its host load different copies of the server, the implementation
+can lose its `.effect()` method.
+
+```sh
+bun install
+bun install --frozen-lockfile
+```
+
+If Nx generated a nonempty migration plan, review it and apply the
+package-owned changes.
 
 ```sh
 bunx nx migrate --run-migrations=migrations.json
 ```
 
-A package-only upgrade may correctly generate no migration file. Do not replay
-an older plan or synthesize one. No consumer copies or independently maintains
-the preset wiring.
+For a package-only upgrade Nx may generate no migration file. Run
+`bun run check`, build the participating services and exercise an operation
+through the host. Confirm the service and the SDK facade resolve the same
+`@orpc/server` and, for Effect handlers, the same extension and Effect runtime.
+Commit the participating manifests and `bun.lock` together. To roll back,
+restore the previous set and run the frozen install.
 
 **Windows is not supported in 0.12.2.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
@@ -270,8 +295,9 @@ Habitat's inferred Nx policy targets distinguish host platforms when they
 run Grit, even for explicit files. Custom cacheable targets that wrap `habitat check`
 must do the same or run uncached; a cached POSIX pass is not a Windows result.
 
-**Existing services on the beta.51 oRPC cohort:** updating the CLI/SDK pair
-does not change which service policy a repository selected. For the bundled
+**Older service policies**
+
+The CLI/SDK upgrade preserves the selected service policy. For the bundled
 service blueprint, change the service's own `habitat.toml` from version 3
 to 5, or from 4 to 6, preserving its existing base policy. Do not infer the
 selection from the installed package version. From the workspace root, run

@@ -50,6 +50,15 @@ function accountingLogExporter(
         exporter.export(records, complete)
       );
     },
+    forceFlush: async () => {
+      try {
+        await exporter.forceFlush();
+      } catch {
+        // Native log batching can contain the rejection internally. Retain its neutral diagnostic
+        // while allowing pending callbacks and shutdown to settle.
+        retainDiagnostic(state, recordDiagnostic("flush", "LOG_FLUSH_FAILED"));
+      }
+    },
     shutdown: () => exporter.shutdown(),
   };
 }

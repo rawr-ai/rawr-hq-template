@@ -17,8 +17,8 @@
   its input and does not implement a second validation grammar.
 - `RuntimeSchema.fromTypeBox(...)` owns runtime decoding, validation, and
   redaction-shape metadata without changing semantic schema ownership.
-- TypeBox 1.3.8 error paths are not reconstructable without ambiguity. Issues
-  retain native messages and deliberately omit paths.
+- TypeBox 1.4.9 escapes slashes in error paths. A numeric object key and an
+  array index can still share a path. Preserve native messages and omit paths.
 - The owner has zero private project dependencies and must not import the
   terminal SDK facade.
 - Semantic schemas remain with their service, plugin, resource, provider, or

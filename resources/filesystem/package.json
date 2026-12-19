@@ -28,9 +28,9 @@
     "test": "bun test test"
   },
   "dependencies": {
-    "@effect/platform-node": "4.1.4",
+    "@effect/platform-node": "4.1.7",
     "@habitat-ai/sdk": "workspace:*",
-    "effect": "4.1.4"
+    "effect": "4.1.7"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

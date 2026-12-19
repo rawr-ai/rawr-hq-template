@@ -1588,9 +1588,18 @@ function admit<T extends TSchema>(
   const [, errors] = validator.Errors(value);
   return {
     ok: false,
-    issues: errors
-      .slice(0, MAX_CATALOG_ISSUES)
-      .map((error) => issue("authority-schema-invalid", sourcePath, error.message)),
+    issues: errors.slice(0, MAX_CATALOG_ISSUES).map((error) => {
+      // TypeBox can exhaust its error limit on per-key false schemas before
+      // the object summary. Give stableIssues one diagnostic in either case.
+      const extra =
+        error.keyword === "additionalProperties" ||
+        (error.keyword === "boolean" && error.schemaPath.endsWith("/additionalProperties"));
+      return issue(
+        "authority-schema-invalid",
+        sourcePath,
+        extra ? "must not have additional properties" : error.message
+      );
+    }),
   };
 }
 

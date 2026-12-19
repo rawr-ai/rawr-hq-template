@@ -132,7 +132,7 @@ but keeping policy 3 or 4 can also get a green result on a direct import of
 the new vendor bridge. Neither is a current-cohort authority.
 
 The successor pair routes authors through their selected service and the
-[SDK guide](../../../packages/core/sdk/README.md#service-authoring-on-the-beta51-orpc-cohort).
+[SDK guide](../../../packages/core/sdk/README.md#service-authoring-and-orpc-upgrades).
 Owners upgrading this cohort choose 3 to 5 or 4 to 6 explicitly, then use
 the installed `habitat resolve` and `habitat check` commands. Package install
 does not rewrite a downstream manifest. Old definitions remain replayable;

@@ -136,7 +136,11 @@ export interface OpenTelemetryNodeLease {
 
 /** Decodes unknown application input through the provider-owned TypeBox schema. */
 export function decodeOpenTelemetryNodeConfig(input: unknown): OpenTelemetryNodeConfig {
-  return Value.Decode(OpenTelemetryNodeConfigSchema, input);
+  // Value.Decode cleans away unknown keys before checking the closed schema.
+  // Preserve native conversion while validating every supplied property.
+  const config = Value.Convert(OpenTelemetryNodeConfigSchema, Value.Clone(input));
+  Value.Assert(OpenTelemetryNodeConfigSchema, config);
+  return config;
 }
 
 export { makeDisabledOpenTelemetryNodeResource };
