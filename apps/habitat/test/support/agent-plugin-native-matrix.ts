@@ -86,12 +86,13 @@ const ClaudeInventorySchema = Type.Array(
     scope: Type.String(),
     enabled: Type.Boolean(),
     version: Type.String(),
-    installPath: Type.String(),
+    installPath: Type.Optional(Type.String()),
     readFromFolder: Type.Optional(Type.Unknown()),
   })
 );
 
 type ProviderResult = Static<typeof ProviderResultSchema>;
+type ClaudeInventory = Static<typeof ClaudeInventorySchema>;
 
 /** Qualifies Codex's native marketplace transition with an installed disabled member. */
 export async function verifyCodexDisabledMarketplacePin(input: {
@@ -374,7 +375,10 @@ export async function verifyAgentPluginNativeLifecycle(input: {
       claude: checked(ClaudeInventorySchema, JSON.parse(claude.stdout)),
     };
   };
-  const assertInstalled = async (homes: Readonly<{ codex: string; claude: string }>) => {
+  const assertInstalled = async (
+    homes: Readonly<{ codex: string; claude: string }>,
+    builtins: ClaudeInventory
+  ) => {
     const observed = await inventory(homes);
     expect(observed.codex.installed).toHaveLength(1);
     expect(observed.codex.installed[0]).toMatchObject({
@@ -383,13 +387,16 @@ export async function verifyAgentPluginNativeLifecycle(input: {
       enabled: true,
       version: "0.0.1",
     });
-    expect(observed.claude).toHaveLength(1);
-    expect(observed.claude[0]).toMatchObject({
-      id: fixture.selector,
-      enabled: true,
-      scope: "user",
-      version: "0.0.1",
-    });
+    expect(observed.claude.filter(({ id }) => id !== fixture.selector)).toEqual(builtins);
+    expect(observed.claude.filter(({ id }) => id === fixture.selector)).toMatchObject([
+      {
+        id: fixture.selector,
+        installPath: expect.any(String),
+        enabled: true,
+        scope: "user",
+        version: "0.0.1",
+      },
+    ]);
     for (const home of Object.values(homes)) {
       for (const relative of pluginFiles) {
         const cached = join(
@@ -415,7 +422,9 @@ export async function verifyAgentPluginNativeLifecycle(input: {
   try {
     const empty = await inventory(fixture.homes);
     expect(empty.codex.installed).toEqual([]);
-    expect(empty.claude).toEqual([]);
+    // Native Claude can list built-in plugins even before the first install.
+    const builtins = empty.claude;
+    expect(builtins.every(({ id }) => id.endsWith("@builtin"))).toBe(true);
     const blocked = await json("status", "providers.status", channelFlags, 2);
     expect(blocked).toMatchObject({
       operation: "status",
@@ -608,16 +617,17 @@ export async function verifyAgentPluginNativeLifecycle(input: {
       "test",
       "Changed",
       fixture.disposableHomes,
+      builtins,
       initialNativeOperations
     );
-    await assertInstalled(fixture.disposableHomes);
+    await assertInstalled(fixture.disposableHomes, builtins);
     const testedAgain = checked(
       ProviderResultSchema,
       await json("test", "providers.test", testFlags)
     );
-    assertProviderResult(testedAgain, "test", "Converged", fixture.disposableHomes);
+    assertProviderResult(testedAgain, "test", "Converged", fixture.disposableHomes, builtins);
     expect(testedAgain.targets.flatMap((target) => target.operations)).toEqual([]);
-    await assertInstalled(fixture.disposableHomes);
+    await assertInstalled(fixture.disposableHomes, builtins);
     expect(await inventory(fixture.homes)).toEqual(empty);
 
     const sourceRef = "refs/tags/native-fixture-v1";
@@ -661,6 +671,7 @@ export async function verifyAgentPluginNativeLifecycle(input: {
 
     await verifyClaudeRegistrationPreview({
       fixture,
+      builtins,
       claude: input.binaries.claude,
       signal: input.signal,
       preview: (home) =>
@@ -685,27 +696,34 @@ export async function verifyAgentPluginNativeLifecycle(input: {
       ProviderResultSchema,
       await json("sync", "providers.sync", channelFlags)
     );
-    assertProviderResult(synced, "sync", "Changed", fixture.homes, initialNativeOperations);
+    assertProviderResult(
+      synced,
+      "sync",
+      "Changed",
+      fixture.homes,
+      builtins,
+      initialNativeOperations
+    );
     expect(synced.selection).toMatchObject({
       sourceCommit,
       sourceTree,
       releaseInputDigest: releaseInput.releaseInputDigest,
       pluginIds: [fixture.pluginName],
     });
-    const installed = await assertInstalled(fixture.homes);
+    const installed = await assertInstalled(fixture.homes, builtins);
     const syncedAgain = checked(
       ProviderResultSchema,
       await json("sync", "providers.sync", channelFlags)
     );
-    assertProviderResult(syncedAgain, "sync", "Converged", fixture.homes);
+    assertProviderResult(syncedAgain, "sync", "Converged", fixture.homes, builtins);
     expect(syncedAgain.targets.flatMap((target) => target.operations)).toEqual([]);
     const status = checked(
       ProviderResultSchema,
       await json("status", "providers.status", channelFlags)
     );
-    assertProviderResult(status, "status", "Converged", fixture.homes);
+    assertProviderResult(status, "status", "Converged", fixture.homes, builtins);
     expect(status.targets.flatMap((target) => target.operations)).toEqual([]);
-    expect(await assertInstalled(fixture.homes)).toEqual(installed);
+    expect(await assertInstalled(fixture.homes, builtins)).toEqual(installed);
 
     const beforeVendor = await snapshotFiles(fixture.workspaceRoot);
     const gitTrace = join(fixture.root, "vendor-git-trace.jsonl");
@@ -770,6 +788,7 @@ export async function verifyAgentPluginNativeLifecycle(input: {
 
 async function verifyClaudeRegistrationPreview(input: {
   readonly fixture: AgentPluginNativeFixture;
+  readonly builtins: ClaudeInventory;
   readonly claude: string;
   readonly signal?: AbortSignal;
   readonly preview: (home: string) => Promise<unknown>;
@@ -805,8 +824,7 @@ async function verifyClaudeRegistrationPreview(input: {
         version,
         description,
       }),
-      [`plugin/skills/${skill}/SKILL.md`]:
-        `---\nname: ${skill}\ndescription: ${description}.\n---\n\nReturn the fixture marker.\n`,
+      [`plugin/skills/${skill}/SKILL.md`]: `---\nname: ${skill}\ndescription: ${description}.\n---\n\nReturn the fixture marker.\n`,
     };
     for (const [name, bytes] of Object.entries(files)) {
       input.signal?.throwIfAborted();
@@ -824,7 +842,10 @@ async function verifyClaudeRegistrationPreview(input: {
   const inventory = async () =>
     checked(ClaudeInventorySchema, JSON.parse(await claude("plugin", "list", "--json")));
   const installed = await inventory();
-  expect(installed).toHaveLength(2);
+  expect(
+    installed.filter(({ id }) => id !== incumbent.selector && id !== independent.selector)
+  ).toEqual(input.builtins);
+  expect(installed).toHaveLength(input.builtins.length + 2);
   const aliased = installed.find(({ id }) => id === incumbent.selector);
   if (aliased === undefined) {
     throw new Error(`Missing Claude fixture selector ${incumbent.selector}`);
@@ -920,10 +941,9 @@ async function verifyClaudeRegistrationPreview(input: {
   ]);
   const result = checked(ProviderResultSchema, preview);
   const registrations = result.targets[0]!.facts.filter(({ kind }) => kind === "plugin-installed");
-  expect(registrations.map(({ subject }) => subject).sort()).toEqual([
-    incumbent.selector,
-    independent.selector,
-  ]);
+  expect(registrations.map(({ subject }) => subject).sort()).toEqual(
+    before.map(({ id }) => id).sort()
+  );
   for (const [registration, enabled, runtime] of [
     [incumbent, "yes", "incomplete"],
     [independent, "no", "observed"],
@@ -952,18 +972,51 @@ function assertProviderResult(
   operation: string,
   classification: string,
   homes: Readonly<{ codex: string; claude: string }>,
+  builtins: ClaudeInventory,
   expectedOperations: readonly unknown[] = []
 ) {
   expect(result.operation).toBe(operation);
   expect(result.classification, JSON.stringify(result)).toBe(classification);
-  expect(result.issues).toEqual([]);
+  const unseen = builtins
+    .filter(
+      ({ enabled, installPath, readFromFolder }) => enabled && !installPath && !readFromFolder
+    )
+    .map(({ id }) => id)
+    .sort();
+  const claudeIssues = [
+    ...(unseen.length === 0
+      ? []
+      : [
+          {
+            code: "RuntimeCapabilityUnobserved",
+            detail: expect.stringContaining(
+              `for ${unseen.length} registrations. Installed plugin root is unknown`
+            ),
+          },
+        ]),
+    {
+      code: "RuntimeCapabilityUnobserved",
+      detail: expect.stringContaining("limited to the provider-home view"),
+    },
+  ];
+  expect(result.issues).toEqual(claudeIssues);
   expect(result.targets.map((target) => target.target)).toEqual([
     { provider: "claude", home: homes.claude },
     { provider: "codex", home: homes.codex },
   ]);
   for (const target of result.targets) {
     expect(target.classification).toBe(classification);
-    expect(target.issues).toEqual([]);
+    const isClaude = target.target.provider === "claude";
+    expect(target.issues).toEqual(isClaude ? claudeIssues : []);
+    if (isClaude && unseen.length > 0) {
+      expect(target.facts).toContainEqual(
+        expect.objectContaining({
+          kind: "runtime-visibility",
+          selectors: unseen,
+          additionalCount: 0,
+        })
+      );
+    }
     expect(target.facts.map((fact) => fact.kind)).toEqual(
       expect.arrayContaining(["marketplace-source", "plugin-installed", "plugin-file"])
     );
