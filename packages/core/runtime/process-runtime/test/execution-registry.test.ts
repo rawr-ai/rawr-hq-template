@@ -133,21 +133,19 @@ describe("ExecutionRegistry", () => {
     expect(effectCalls()).toBe(0);
   });
 
-  test.each([
-    undefined,
-    null,
-    {},
-    { kind: "web.route-module-table" },
-  ])("refuses an absent or wrong descriptor table: %j", (descriptorTable) => {
-    const { input, effectCalls } = fixture();
-    expect(() =>
-      createExecutionRegistry({
-        ...input,
-        descriptorTable: descriptorTable as unknown as ExecutionDescriptorTable,
-      })
-    ).toThrow(TypeError);
-    expect(effectCalls()).toBe(0);
-  });
+  test.each([undefined, null, {}, { kind: "web.route-module-table" }])(
+    "refuses an absent or wrong descriptor table: %j",
+    (descriptorTable) => {
+      const { input, effectCalls } = fixture();
+      expect(() =>
+        createExecutionRegistry({
+          ...input,
+          descriptorTable: descriptorTable as unknown as ExecutionDescriptorTable,
+        })
+      ).toThrow(TypeError);
+      expect(effectCalls()).toBe(0);
+    }
+  );
 
   test("requires valid assembly and compiled DTO values", () => {
     const { input } = fixture();

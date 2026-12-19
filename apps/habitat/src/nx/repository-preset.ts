@@ -28,7 +28,8 @@ const ALTERNATE_PACKAGE_MANAGER_PATHS = [
 export const DEFAULT_BUN_VERSION = "1.5.0";
 const LEGACY_BUN_VERSION = "1.3.14";
 const ADMITTED_BUN_VERSIONS = [LEGACY_BUN_VERSION, "1.4.5", DEFAULT_BUN_VERSION];
-const BIOME_VERSION = "2.5.3";
+const BIOME_VERSION = "2.5.15";
+const PREVIOUS_BIOME_VERSION = "2.5.3";
 const ESLINT_VERSION = "10.17.0";
 const PREVIOUS_ESLINT_VERSION = "10.0.3";
 const NX_VERSION = "24.1.1";
@@ -202,7 +203,7 @@ function standardDevDependencies(
     return nxVersion === PREVIOUS_NX_VERSION ? previous : current;
   }
   return {
-    "@biomejs/biome": BIOME_VERSION,
+    "@biomejs/biome": pin("@biomejs/biome", BIOME_VERSION, PREVIOUS_BIOME_VERSION),
     "@nx/eslint": nxVersion,
     "@nx/eslint-plugin": nxVersion,
     "@typescript-eslint/parser": pin(
@@ -368,8 +369,7 @@ export function assertHabitatBunConsumer(tree: Tree): string {
   return packageManager;
 }
 
-const biomeConfig = jsonDocument({
-  $schema: `https://biomejs.dev/schemas/${BIOME_VERSION}/schema.json`,
+const biomeSettings = {
   vcs: {
     enabled: true,
     clientKind: "git",
@@ -442,7 +442,15 @@ const biomeConfig = jsonDocument({
       },
     },
   },
-});
+} as const;
+
+// Biome normalizes ASCII extensions. Nx hashes and selects matching paths case-sensitively.
+const biomeExtensions =
+  "js,mjs,jsx,cjs,ts,mts,cts,tsx,json,jsonld,webapp,webmanifest,jsonc,code-snippets,code-workspace,sublime-build,sublime-commands,sublime-completions,sublime-keymap,sublime-macro,sublime-menu,sublime-mousemap,sublime-project,sublime-settings,sublime-theme,sublime-workspace,sublime_metrics,sublime_session,css,graphqls,graphql,gql,html,svg,astro,vue,svelte,grit";
+const lintExtensions = biomeExtensions.replace(
+  /[a-z]/g,
+  (letter) => `[${letter}${letter.toUpperCase()}]`
+);
 
 const habitatProjectDocument = {
   $schema: "../../node_modules/nx/schemas/project-schema.json",
@@ -454,8 +462,8 @@ const habitatProjectDocument = {
       executor: "nx:run-commands",
       cache: true,
       inputs: [
-        "{workspaceRoot}/**/*.{js,mjs,jsx,cjs,ts,mts,cts,tsx,json,jsonld,webapp,webmanifest,jsonc,code-snippets,code-workspace,sublime-build,sublime-commands,sublime-completions,sublime-keymap,sublime-macro,sublime-menu,sublime-mousemap,sublime-project,sublime-settings,sublime-theme,sublime-workspace,sublime_metrics,sublime_session,css,graphqls,graphql,gql,html,svg,astro,vue,svelte,grit}",
-        "{workspaceRoot}/**/{.all-contributorsrc,.arcconfig,.auto-changelog,.bowerrc,.c8rc,.htmlhintrc,.imgbotconfig,.jslintrc,.nycrc,.tern-config,.tern-project,.vuerc,.watchmanconfig,.ember-cli,.jscsrc,.jshintrc,.babelrc,.hintrc,.swcrc,mcmod.info}",
+        `{workspaceRoot}/**/*.{${lintExtensions}}`,
+        "{workspaceRoot}/**/mcmod.info",
         "{workspaceRoot}/.editorconfig",
         "{workspaceRoot}/.gitignore",
         "{workspaceRoot}/biome.json",
@@ -482,6 +490,17 @@ const habitatProjectDocument = {
 } as const;
 
 const habitatProject = jsonDocument(habitatProjectDocument);
+
+// A previously generated 2.5.3 workspace may still have the original exact lint target.
+// Accept it on re-entry without changing consumer files. New targets always cover mixed case.
+const originalLintTarget = {
+  ...habitatProjectDocument.targets.lint,
+  inputs: [
+    `{workspaceRoot}/**/*.{${biomeExtensions}}`,
+    "{workspaceRoot}/**/{.all-contributorsrc,.arcconfig,.auto-changelog,.bowerrc,.c8rc,.htmlhintrc,.imgbotconfig,.jslintrc,.nycrc,.tern-config,.tern-project,.vuerc,.watchmanconfig,.ember-cli,.jscsrc,.jshintrc,.babelrc,.hintrc,.swcrc,mcmod.info}",
+    ...habitatProjectDocument.targets.lint.inputs.slice(2),
+  ],
+};
 
 type TextFilePlan = Readonly<{
   contents: string;
@@ -529,15 +548,20 @@ export function initializeHabitatBunRepository(
       );
     }
   }
-  assertCanonicalTextFoundation(tree);
-  assertHabitatProjectAuthority(tree);
+  const biomeVersion = toolDependencies["@biomejs/biome"];
+  const biomeConfig = jsonDocument({
+    $schema: `https://biomejs.dev/schemas/${biomeVersion}/schema.json`,
+    ...biomeSettings,
+  });
+  assertCanonicalTextFoundation(tree, biomeConfig);
+  assertHabitatProjectAuthority(tree, biomeVersion);
   const typescriptConfig = readTypeScriptConfig(tree);
   const nxJson = requireNxJson(tree);
   const nxRegistration = planHabitatNxRegistration(nxJson, binding);
   const nextPackage = planRootPackage(packageJson, packageManager, toolDependencies);
   const nextNx = planNxJson(nxRegistration.value);
   const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig);
-  const files = plannedTextFiles(tree);
+  const files = plannedTextFiles(tree, biomeConfig);
 
   if (!isDeepStrictEqual(packageJson, nextPackage)) writeJson(tree, PACKAGE_PATH, nextPackage);
   if (!isDeepStrictEqual(nxJson, nextNx)) updateNxJson(tree, nextNx);
@@ -606,7 +630,7 @@ function assertBunRepositoryArtifacts(tree: Tree): void {
   }
 }
 
-function assertCanonicalTextFoundation(tree: Tree): void {
+function assertCanonicalTextFoundation(tree: Tree, biomeConfig: string): void {
   for (const [path, canonical] of [
     ["biome.json", biomeConfig],
     ["bunfig.toml", bunfig],
@@ -675,7 +699,7 @@ function assertBunPackage(
   }
 }
 
-function assertHabitatProjectAuthority(tree: Tree): void {
+function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string): void {
   const emptyHabitatProject = isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
   const projects = getProjects(emptyHabitatProject ? withoutHabitatProject(tree) : tree);
   const project = projects.get("habitat");
@@ -702,6 +726,12 @@ function assertHabitatProjectAuthority(tree: Tree): void {
     throw new Error(`${HABITAT_PROJECT_PATH} must not declare projectType.`);
   }
   for (const target of ["check", "format", "lint"] as const) {
+    if (
+      target === "lint" &&
+      biomeVersion === PREVIOUS_BIOME_VERSION &&
+      isDeepStrictEqual(input.targets.lint, originalLintTarget)
+    )
+      continue;
     if (!isDeepStrictEqual(input.targets[target], habitatProjectDocument.targets[target])) {
       throw new Error(`${HABITAT_PROJECT_PATH} has incompatible Habitat target '${target}'.`);
     }
@@ -799,7 +829,7 @@ function planTypeScriptConfig(config: TypeScriptConfig | undefined): TypeScriptC
   };
 }
 
-function plannedTextFiles(tree: Tree): readonly TextFilePlan[] {
+function plannedTextFiles(tree: Tree, biomeConfig: string): readonly TextFilePlan[] {
   return [
     { path: "biome.json", contents: biomeConfig },
     { path: "bunfig.toml", contents: bunfig },

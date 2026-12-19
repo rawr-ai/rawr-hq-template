@@ -345,66 +345,65 @@ describe("vendor lifecycle applications", () => {
     }
   });
 
-  it.each([
-    "held",
-    "converged",
-    "materialization-failed",
-  ] as const)("%s vendor work never reads native Clock", async (state) => {
-    const harness = new VendorHarness({ policy: state === "held" ? "held" : "tracked" });
-    if (state === "materialization-failed") {
-      harness.setRemote("next payload\n", "7");
-      harness.failUpstream("materialize", "Unavailable native materialization");
+  it.each(["held", "converged", "materialization-failed"] as const)(
+    "%s vendor work never reads native Clock",
+    async (state) => {
+      const harness = new VendorHarness({ policy: state === "held" ? "held" : "tracked" });
+      if (state === "materialization-failed") {
+        harness.setRemote("next payload\n", "7");
+        harness.failUpstream("materialize", "Unavailable native materialization");
+      }
+      const client = createLifecycleTestClient({
+        contentWorkspace: harness.contentWorkspace,
+        versionedContent: harness.versionedContent,
+      });
+      let clockReads = 0;
+      const result = await client.vendors.update(
+        { contentWorkspace, sourceIds: [sourceId] },
+        clockInvocation(() => {
+          clockReads++;
+          throw new Error("Read-only or unmaterialized work must not sample Clock");
+        })
+      );
+
+      expect(result.kind).toBe(state === "converged" ? "ReadOnlyConverged" : "Rejected");
+      expect(clockReads).toBe(0);
+      expect(harness.counters.capture).toBe(0);
+      expect(harness.counters.apply).toBe(0);
     }
-    const client = createLifecycleTestClient({
-      contentWorkspace: harness.contentWorkspace,
-      versionedContent: harness.versionedContent,
-    });
-    let clockReads = 0;
-    const result = await client.vendors.update(
-      { contentWorkspace, sourceIds: [sourceId] },
-      clockInvocation(() => {
-        clockReads++;
-        throw new Error("Read-only or unmaterialized work must not sample Clock");
-      })
-    );
+  );
 
-    expect(result.kind).toBe(state === "converged" ? "ReadOnlyConverged" : "Rejected");
-    expect(clockReads).toBe(0);
-    expect(harness.counters.capture).toBe(0);
-    expect(harness.counters.apply).toBe(0);
-  });
+  it.each(["invalid instant", "throwing read"] as const)(
+    "refuses a native Clock %s before workspace capture",
+    async (failure) => {
+      const harness = new VendorHarness();
+      harness.setRemote("next payload\n", "7");
+      const client = createLifecycleTestClient({
+        contentWorkspace: harness.contentWorkspace,
+        versionedContent: harness.versionedContent,
+      });
+      let clockReads = 0;
+      const result = await client.vendors.update(
+        { contentWorkspace, sourceIds: [sourceId] },
+        clockInvocation(() => {
+          clockReads++;
+          if (failure === "throwing read") throw new Error("Private native Clock failure");
+          return new Date(Number.NaN);
+        })
+      );
 
-  it.each([
-    "invalid instant",
-    "throwing read",
-  ] as const)("refuses a native Clock %s before workspace capture", async (failure) => {
-    const harness = new VendorHarness();
-    harness.setRemote("next payload\n", "7");
-    const client = createLifecycleTestClient({
-      contentWorkspace: harness.contentWorkspace,
-      versionedContent: harness.versionedContent,
-    });
-    let clockReads = 0;
-    const result = await client.vendors.update(
-      { contentWorkspace, sourceIds: [sourceId] },
-      clockInvocation(() => {
-        clockReads++;
-        if (failure === "throwing read") throw new Error("Private native Clock failure");
-        return new Date(Number.NaN);
-      })
-    );
-
-    expect(result).toMatchObject({
-      kind: "Rejected",
-      issues: [{ code: "RuntimeFailure", sourceId }],
-    });
-    expect(JSON.stringify(result)).not.toContain("Private native Clock failure");
-    expect(clockReads).toBe(1);
-    expect(harness.counters.materializeRemote).toBe(1);
-    expect(harness.counters.capture).toBe(0);
-    expect(harness.counters.apply).toBe(0);
-    expect(harness.hasOpenCapture()).toBe(false);
-  });
+      expect(result).toMatchObject({
+        kind: "Rejected",
+        issues: [{ code: "RuntimeFailure", sourceId }],
+      });
+      expect(JSON.stringify(result)).not.toContain("Private native Clock failure");
+      expect(clockReads).toBe(1);
+      expect(harness.counters.materializeRemote).toBe(1);
+      expect(harness.counters.capture).toBe(0);
+      expect(harness.counters.apply).toBe(0);
+      expect(harness.hasOpenCapture()).toBe(false);
+    }
+  );
 
   it("releases an unmutated capture when post-capture semantic truth drifts", async () => {
     const harness = new VendorHarness();
@@ -686,50 +685,49 @@ describe("vendor lifecycle applications", () => {
       rawDetail: "ENOENT: /Users/private/content-workspace/vendor-secret",
       expectedDetail: "Remote content materialization failed because the Git operation failed.",
     },
-  ] as const)("maps $stage provider diagnostics to a stable public update failure", async ({
-    stage,
-    rawDetail,
-    expectedDetail,
-  }) => {
-    const harness = new VendorHarness();
-    harness.setRemote("next payload\n", "7");
-    harness.failUpstream(stage, rawDetail);
+  ] as const)(
+    "maps $stage provider diagnostics to a stable public update failure",
+    async ({ stage, rawDetail, expectedDetail }) => {
+      const harness = new VendorHarness();
+      harness.setRemote("next payload\n", "7");
+      harness.failUpstream(stage, rawDetail);
 
-    const result = await createVendorUpdate(harness)({ contentWorkspace, sourceIds: [sourceId] });
+      const result = await createVendorUpdate(harness)({ contentWorkspace, sourceIds: [sourceId] });
 
-    expect(result).toMatchObject({
-      kind: "Rejected",
-      issues: [{ code: "RuntimeFailure", sourceId, detail: expectedDetail }],
-    });
-    expect(Value.Check(VendorUpdateResultSchema, result)).toBe(true);
-    expect(JSON.stringify(result)).not.toContain("provider-secret-marker");
-    expect(JSON.stringify(result)).not.toContain("/Users/private");
-    expect(harness.counters.capture).toBe(0);
-    expect(harness.counters.apply).toBe(0);
-    expect(harness.counters.restore).toBe(0);
-    expect(harness.counters.settle).toBe(0);
-  });
+      expect(result).toMatchObject({
+        kind: "Rejected",
+        issues: [{ code: "RuntimeFailure", sourceId, detail: expectedDetail }],
+      });
+      expect(Value.Check(VendorUpdateResultSchema, result)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("provider-secret-marker");
+      expect(JSON.stringify(result)).not.toContain("/Users/private");
+      expect(harness.counters.capture).toBe(0);
+      expect(harness.counters.apply).toBe(0);
+      expect(harness.counters.restore).toBe(0);
+      expect(harness.counters.settle).toBe(0);
+    }
+  );
 
-  it.each([
-    "observe",
-    "ancestry",
-  ] as const)("classifies an unavailable upstream %s authority without authoring", async (stage) => {
-    const harness = new VendorHarness();
-    harness.setRemote("next payload\n", "7");
-    harness.failUpstream(stage, "private provider diagnostic");
+  it.each(["observe", "ancestry"] as const)(
+    "classifies an unavailable upstream %s authority without authoring",
+    async (stage) => {
+      const harness = new VendorHarness();
+      harness.setRemote("next payload\n", "7");
+      harness.failUpstream(stage, "private provider diagnostic");
 
-    const result = await createVendorStatus(harness)({ contentWorkspace });
+      const result = await createVendorStatus(harness)({ contentWorkspace });
 
-    expect(result).toMatchObject({
-      kind: "VendorStatus",
-      sources: [{ sourceId, classification: "Unavailable" }],
-    });
-    expect(Value.Check(VendorStatusResultSchema, result)).toBe(true);
-    expect(JSON.stringify(result)).not.toContain("private provider diagnostic");
-    expect(harness.counters.materializeRemote).toBe(0);
-    expect(harness.counters.capture).toBe(0);
-    expect(harness.counters.apply).toBe(0);
-  });
+      expect(result).toMatchObject({
+        kind: "VendorStatus",
+        sources: [{ sourceId, classification: "Unavailable" }],
+      });
+      expect(Value.Check(VendorStatusResultSchema, result)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("private provider diagnostic");
+      expect(harness.counters.materializeRemote).toBe(0);
+      expect(harness.counters.capture).toBe(0);
+      expect(harness.counters.apply).toBe(0);
+    }
+  );
 
   it("keeps status read-only when update materialization is unavailable", async () => {
     const harness = new VendorHarness();
@@ -751,111 +749,111 @@ describe("vendor lifecycle applications", () => {
   it.each([
     { disposition: "admitted", classification: "Current" },
     { disposition: "pending-import", classification: "UpdateAvailable" },
-  ] as const)("observes a $disposition file pin and the live tip without authoring", async ({
-    disposition,
-    classification,
-  }) => {
-    const harness = new VendorHarness({ file: disposition });
-    const status = createVendorStatus(harness);
-    const sameBlob = await status({ contentWorkspace });
-    expect(sameBlob).toMatchObject({
-      kind: "VendorStatus",
-      sources: [
-        {
-          classification,
-          target: { sourceCommit: "1".repeat(40) },
-          observed: {
-            sourceCommit: "2".repeat(40),
-            sourceBlob: gitBlobId(encoder.encode("current payload\n")),
+  ] as const)(
+    "observes a $disposition file pin and the live tip without authoring",
+    async ({ disposition, classification }) => {
+      const harness = new VendorHarness({ file: disposition });
+      const status = createVendorStatus(harness);
+      const sameBlob = await status({ contentWorkspace });
+      expect(sameBlob).toMatchObject({
+        kind: "VendorStatus",
+        sources: [
+          {
+            classification,
+            target: { sourceCommit: "1".repeat(40) },
+            observed: {
+              sourceCommit: "2".repeat(40),
+              sourceBlob: gitBlobId(encoder.encode("current payload\n")),
+            },
           },
-        },
-      ],
-    });
-    if (sameBlob.kind !== "VendorStatus") throw new Error("Expected a file status result");
-    if (classification === "Current") expect(sameBlob.sources[0]).not.toHaveProperty("detail");
-    const tipBlob = gitBlobId(encoder.encode("current payload\n"));
-    harness.moveFileTip("current payload\n", "3", "100755");
-    const modeOnly = await status({ contentWorkspace });
-    expect(modeOnly).toMatchObject({
-      kind: "VendorStatus",
-      sources: [
-        {
-          classification,
-          target: {
-            sourceCommit: "1".repeat(40),
-            sourceTree: "1".repeat(40),
-            sourceBlob: tipBlob,
-            payloadDigest: vendorPayloadDigest([
-              { path: "docs/guide.md", mode: "100644", blob: tipBlob },
-            ]),
+        ],
+      });
+      if (sameBlob.kind !== "VendorStatus") throw new Error("Expected a file status result");
+      if (classification === "Current") expect(sameBlob.sources[0]).not.toHaveProperty("detail");
+      const tipBlob = gitBlobId(encoder.encode("current payload\n"));
+      harness.moveFileTip("current payload\n", "3", "100755");
+      const modeOnly = await status({ contentWorkspace });
+      expect(modeOnly).toMatchObject({
+        kind: "VendorStatus",
+        sources: [
+          {
+            classification,
+            target: {
+              sourceCommit: "1".repeat(40),
+              sourceTree: "1".repeat(40),
+              sourceBlob: tipBlob,
+              payloadDigest: vendorPayloadDigest([
+                { path: "docs/guide.md", mode: "100644", blob: tipBlob },
+              ]),
+            },
+            observed: {
+              sourceCommit: "3".repeat(40),
+              sourceTree: "3".repeat(40),
+              sourceBlob: tipBlob,
+              payloadDigest: vendorPayloadDigest([
+                { path: "docs/guide.md", mode: "100755", blob: tipBlob },
+              ]),
+            },
           },
-          observed: {
-            sourceCommit: "3".repeat(40),
-            sourceTree: "3".repeat(40),
-            sourceBlob: tipBlob,
-            payloadDigest: vendorPayloadDigest([
-              { path: "docs/guide.md", mode: "100755", blob: tipBlob },
-            ]),
+        ],
+      });
+      if (modeOnly.kind !== "VendorStatus") throw new Error("Expected a file status result");
+      if (classification === "Current") {
+        expect(modeOnly.sources[0]?.detail).toBe(
+          "The upstream branch tip differs from the reviewed file pin. The destination matches the pin."
+        );
+      }
+      harness.moveFileTip("different upstream bytes\n", "4");
+      const moved = await status({ contentWorkspace });
+      expect(moved).toMatchObject({
+        kind: "VendorStatus",
+        sources: [
+          {
+            classification,
+            target: { sourceCommit: "1".repeat(40) },
+            observed: {
+              sourceCommit: "4".repeat(40),
+              sourceBlob: gitBlobId(encoder.encode("different upstream bytes\n")),
+            },
           },
-        },
-      ],
-    });
-    if (modeOnly.kind !== "VendorStatus") throw new Error("Expected a file status result");
-    if (classification === "Current") {
-      expect(modeOnly.sources[0]?.detail).toBe(
-        "The upstream branch tip differs from the reviewed file pin. The destination matches the pin."
-      );
+        ],
+      });
+      if (moved.kind !== "VendorStatus") throw new Error("Expected a file status result");
+      if (classification === "Current") {
+        expect(moved.sources[0]?.detail).toBe(
+          "The upstream branch tip differs from the reviewed file pin. The destination matches the pin."
+        );
+      }
+      expect(Value.Check(VendorStatusResultSchema, sameBlob)).toBe(true);
+      expect(Value.Check(VendorStatusResultSchema, modeOnly)).toBe(true);
+      expect(Value.Check(VendorStatusResultSchema, moved)).toBe(true);
+      expect(harness.counters).toMatchObject({
+        observeRemote: 3,
+        materializeRemote: 0,
+        capture: 0,
+        apply: 0,
+        restore: 0,
+        settle: 0,
+      });
     }
-    harness.moveFileTip("different upstream bytes\n", "4");
-    const moved = await status({ contentWorkspace });
-    expect(moved).toMatchObject({
-      kind: "VendorStatus",
-      sources: [
-        {
-          classification,
-          target: { sourceCommit: "1".repeat(40) },
-          observed: {
-            sourceCommit: "4".repeat(40),
-            sourceBlob: gitBlobId(encoder.encode("different upstream bytes\n")),
-          },
-        },
-      ],
-    });
-    if (moved.kind !== "VendorStatus") throw new Error("Expected a file status result");
-    if (classification === "Current") {
-      expect(moved.sources[0]?.detail).toBe(
-        "The upstream branch tip differs from the reviewed file pin. The destination matches the pin."
-      );
-    }
-    expect(Value.Check(VendorStatusResultSchema, sameBlob)).toBe(true);
-    expect(Value.Check(VendorStatusResultSchema, modeOnly)).toBe(true);
-    expect(Value.Check(VendorStatusResultSchema, moved)).toBe(true);
-    expect(harness.counters).toMatchObject({
-      observeRemote: 3,
-      materializeRemote: 0,
-      capture: 0,
-      apply: 0,
-      restore: 0,
-      settle: 0,
-    });
-  });
+  );
 
-  it.each([
-    "file",
-    "tree",
-  ] as const)("rejects a vendor file overlapping another %s declaration", async (overlap) => {
-    const harness = new VendorHarness({ file: "admitted", overlap });
-    const status = await createVendorStatus(harness)({ contentWorkspace });
-    const update = await createVendorUpdate(harness)({ contentWorkspace, sourceIds: [sourceId] });
-    expect(status).toMatchObject({ kind: "Rejected", issues: [{ code: "UnsupportedLayout" }] });
-    expect(update).toMatchObject({ kind: "Rejected", issues: [{ code: "UnsupportedLayout" }] });
-    expect(harness.counters).toMatchObject({
-      observeRemote: 0,
-      materializeRemote: 0,
-      capture: 0,
-      apply: 0,
-    });
-  });
+  it.each(["file", "tree"] as const)(
+    "rejects a vendor file overlapping another %s declaration",
+    async (overlap) => {
+      const harness = new VendorHarness({ file: "admitted", overlap });
+      const status = await createVendorStatus(harness)({ contentWorkspace });
+      const update = await createVendorUpdate(harness)({ contentWorkspace, sourceIds: [sourceId] });
+      expect(status).toMatchObject({ kind: "Rejected", issues: [{ code: "UnsupportedLayout" }] });
+      expect(update).toMatchObject({ kind: "Rejected", issues: [{ code: "UnsupportedLayout" }] });
+      expect(harness.counters).toMatchObject({
+        observeRemote: 0,
+        materializeRemote: 0,
+        capture: 0,
+        apply: 0,
+      });
+    }
+  );
 });
 
 interface HarnessOptions {

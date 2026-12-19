@@ -101,7 +101,7 @@ describe("Habitat Bun repository preset", () => {
         typecheck: "nx run-many -t typecheck",
       },
       devDependencies: {
-        "@biomejs/biome": "2.5.3",
+        "@biomejs/biome": "2.5.15",
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.76.0",
@@ -158,28 +158,27 @@ describe("Habitat Bun repository preset", () => {
     expect(tree.exists(".github/workflows/repository-ratchet.yml")).toBe(false);
   });
 
-  it.each([
-    "1.3.14",
-    "1.4.5",
-    "1.5.0",
-  ])("preserves Bun %s and its matching type pin across preset initialization", (version) => {
-    const tree = bunRepository({
-      packageManager: `bun@${version}`,
-      devDependencies: { "bun-types": version },
-    });
-    tree.write("bun.lock", '{ "lockfileVersion": 1, }');
+  it.each(["1.3.14", "1.4.5", "1.5.0"])(
+    "preserves Bun %s and its matching type pin across preset initialization",
+    (version) => {
+      const tree = bunRepository({
+        packageManager: `bun@${version}`,
+        devDependencies: { "bun-types": version },
+      });
+      tree.write("bun.lock", '{ "lockfileVersion": 1, }');
 
-    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
-    expect(readJson(tree, "package.json")).toMatchObject({
-      packageManager: `bun@${version}`,
-      devDependencies: { "bun-types": version },
-    });
-    const before = tree.listChanges();
-    expect(
-      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
-    ).toEqual({ packageChanged: false });
-    expect(tree.listChanges()).toEqual(before);
-  });
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      expect(readJson(tree, "package.json")).toMatchObject({
+        packageManager: `bun@${version}`,
+        devDependencies: { "bun-types": version },
+      });
+      const before = tree.listChanges();
+      expect(
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+      ).toEqual({ packageChanged: false });
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
 
   it.each([
     { version: "1.3.14", input: { devDependencies: { "bun-types": "1.3.14" } } },
@@ -210,6 +209,7 @@ describe("Habitat Bun repository preset", () => {
       packageManager: "bun@1.3.14",
       devDependencies: {
         nx: "23.1.1",
+        "@biomejs/biome": "2.5.3",
         "bun-types": "1.3.14",
         "@types/node": "24.13.3",
         "@typescript-eslint/parser": "8.66.0",
@@ -219,65 +219,119 @@ describe("Habitat Bun repository preset", () => {
     });
   });
 
-  describe.each([
-    "devDependencies",
-    "overrides",
-    "resolutions",
-  ] as const)("existing %s Node types selections", (bucket) => {
-    it.each([
-      ["23.1.1", "24.13.3"],
-      ["23.1.1", "24.19.5"],
-      ["24.1.1", "24.13.3"],
-      ["24.1.1", "24.19.5"],
-    ] as const)("preserves Nx %s and Node types %s across re-entry", (nxVersion, version) => {
-      const selection = { "@types/node": version };
-      const tree = bunRepository({
-        ...(bucket === "devDependencies" ? {} : { [bucket]: selection }),
-        devDependencies: {
-          nx: nxVersion,
-          "@nx/workspace": nxVersion,
-          ...(bucket === "devDependencies" ? selection : {}),
-        },
-      });
+  describe.each(["devDependencies", "overrides", "resolutions"] as const)(
+    "existing %s Node types selections",
+    (bucket) => {
+      it.each([
+        ["23.1.1", "24.13.3"],
+        ["23.1.1", "24.19.5"],
+        ["24.1.1", "24.13.3"],
+        ["24.1.1", "24.19.5"],
+      ] as const)("preserves Nx %s and Node types %s across re-entry", (nxVersion, version) => {
+        const selection = { "@types/node": version };
+        const tree = bunRepository({
+          ...(bucket === "devDependencies" ? {} : { [bucket]: selection }),
+          devDependencies: {
+            nx: nxVersion,
+            "@nx/workspace": nxVersion,
+            ...(bucket === "devDependencies" ? selection : {}),
+          },
+        });
 
-      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
-      const packageJson = readJson(tree, "package.json");
-      expect(packageJson).toMatchObject({ [bucket]: selection });
-      expect(packageJson).toMatchObject({
-        devDependencies: { nx: nxVersion, "@types/node": version, typescript: "5.9.3" },
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+        const packageJson = readJson(tree, "package.json");
+        expect(packageJson).toMatchObject({ [bucket]: selection });
+        expect(packageJson).toMatchObject({
+          devDependencies: { nx: nxVersion, "@types/node": version, typescript: "5.9.3" },
+        });
+        const before = tree.listChanges();
+        expect(
+          initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+        ).toEqual({ packageChanged: false });
+        expect(tree.listChanges()).toEqual(before);
       });
-      const before = tree.listChanges();
-      expect(
-        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
-      ).toEqual({ packageChanged: false });
-      expect(tree.listChanges()).toEqual(before);
-    });
-  });
+    }
+  );
 
   it.each([
     ["24.1.1", "10.0.3", "8.66.0"],
     ["24.1.1", "10.0.3", "8.76.0"],
     ["23.1.1", "10.17.0", "8.66.0"],
     ["23.1.1", "10.17.0", "8.76.0"],
-  ])("honors Nx %s with ESLint %s and parser %s from overrides and resolutions", (nx, eslint, parser) => {
-    const pins = { eslint, "@typescript-eslint/parser": parser };
+  ])(
+    "honors Nx %s with ESLint %s and parser %s from overrides and resolutions",
+    (nx, eslint, parser) => {
+      const pins = { eslint, "@typescript-eslint/parser": parser };
+      const tree = bunRepository({
+        devDependencies: { nx, "@nx/workspace": nx },
+        overrides: { eslint },
+        resolutions: { "@typescript-eslint/parser": parser },
+      });
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      expect(readJson(tree, "package.json")).toMatchObject({
+        devDependencies: pins,
+        overrides: { eslint },
+        resolutions: { "@typescript-eslint/parser": parser },
+      });
+      const before = tree.listChanges();
+      expect(
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+      ).toEqual({ packageChanged: false });
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
+
+  it.each([
+    ["24.1.1", "2.5.3"],
+    ["23.1.1", "2.5.15"],
+  ])("preserves Nx %s with a selected Biome %s and matching schema", (nx, version) => {
     const tree = bunRepository({
       devDependencies: { nx, "@nx/workspace": nx },
-      overrides: { eslint },
-      resolutions: { "@typescript-eslint/parser": parser },
+      overrides: { "@biomejs/biome": version },
     });
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(readJson(tree, "package.json")).toMatchObject({
-      devDependencies: pins,
-      overrides: { eslint },
-      resolutions: { "@typescript-eslint/parser": parser },
+      devDependencies: { "@biomejs/biome": version },
+    });
+    expect(readJson(tree, "biome.json")).toMatchObject({
+      $schema: `https://biomejs.dev/schemas/${version}/schema.json`,
     });
     const before = tree.listChanges();
-    expect(
-      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
-    ).toEqual({ packageChanged: false });
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(tree.listChanges()).toEqual(before);
   });
+
+  it.each(["23.1.1", "24.1.1"])(
+    "accepts original 2.5.3 lint inputs on Nx %s and rejects a changed target",
+    (nx) => {
+      const tree = bunRepository({
+        devDependencies: { nx, "@nx/workspace": nx, "@biomejs/biome": "2.5.3" },
+      });
+      const initialize = () =>
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      initialize();
+      const path = "scripts/habitat/project.json";
+      const project = readJson<{ targets: { lint: { inputs: string[] } } }>(tree, path);
+      project.targets.lint.inputs = [
+        "{workspaceRoot}/**/*.{js,mjs,jsx,cjs,ts,mts,cts,tsx,json,jsonld,webapp,webmanifest,jsonc,code-snippets,code-workspace,sublime-build,sublime-commands,sublime-completions,sublime-keymap,sublime-macro,sublime-menu,sublime-mousemap,sublime-project,sublime-settings,sublime-theme,sublime-workspace,sublime_metrics,sublime_session,css,graphqls,graphql,gql,html,svg,astro,vue,svelte,grit}",
+        "{workspaceRoot}/**/{.all-contributorsrc,.arcconfig,.auto-changelog,.bowerrc,.c8rc,.htmlhintrc,.imgbotconfig,.jslintrc,.nycrc,.tern-config,.tern-project,.vuerc,.watchmanconfig,.ember-cli,.jscsrc,.jshintrc,.babelrc,.hintrc,.swcrc,mcmod.info}",
+        "{workspaceRoot}/.editorconfig",
+        "{workspaceRoot}/.gitignore",
+        "{workspaceRoot}/biome.json",
+        "bunToolchain",
+      ];
+      writeJson(tree, path, project);
+      const before = tree.listChanges();
+      expect(initialize()).toEqual({ packageChanged: false });
+      expect(tree.listChanges()).toEqual(before);
+
+      project.targets.lint.inputs.pop();
+      writeJson(tree, path, project);
+      const changed = tree.listChanges();
+      expect(initialize).toThrow("incompatible Habitat target 'lint'");
+      expect(tree.listChanges()).toEqual(changed);
+    }
+  );
 
   it("keeps matching legacy Node types pins declared in multiple dependency controls", () => {
     const pins = { "@types/node": "24.13.3" };
@@ -299,78 +353,81 @@ describe("Habitat Bun repository preset", () => {
     ["1.4.5", undefined],
     ["1.5.0", 2],
     ["1.3.14", 2],
-  ] as const)("refuses an incompatible Nx 23.1.1 foundation with Bun %s and lock version %s before writes", (version, lockfileVersion) => {
-    const tree = bunRepository({ packageManager: `bun@${version}` });
-    if (lockfileVersion !== undefined) writeJson(tree, "bun.lock", { lockfileVersion });
-    const before = tree.listChanges();
-    expect(() =>
-      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
-    ).toThrow("Nx 23.1.1 requires a version 1 bun.lock");
-    expect(tree.listChanges()).toEqual(before);
-  });
+  ] as const)(
+    "refuses an incompatible Nx 23.1.1 foundation with Bun %s and lock version %s before writes",
+    (version, lockfileVersion) => {
+      const tree = bunRepository({ packageManager: `bun@${version}` });
+      if (lockfileVersion !== undefined) writeJson(tree, "bun.lock", { lockfileVersion });
+      const before = tree.listChanges();
+      expect(() =>
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+      ).toThrow("Nx 23.1.1 requires a version 1 bun.lock");
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
 
-  it.each([
-    "23.1.0",
-    "23.1.1",
-  ])("migrates the prior boundary-free repository foundation from Nx %s", (nxVersion) => {
-    const tree = bunRepository({
-      packageManager: "bun@1.3.14",
-      nxPlugins: ["@habitat-ai/cli/nx-plugin"],
-      targetDefaults: {
-        check: {
-          cache: false,
-          dependsOn: [
-            { projects: ["habitat"], target: "lint" },
-            "typecheck",
-            "verify",
-            "check:policy",
-            "^check",
-          ],
-          outputs: [],
+  it.each(["23.1.0", "23.1.1"])(
+    "migrates the prior boundary-free repository foundation from Nx %s",
+    (nxVersion) => {
+      const tree = bunRepository({
+        packageManager: "bun@1.3.14",
+        nxPlugins: ["@habitat-ai/cli/nx-plugin"],
+        targetDefaults: {
+          check: {
+            cache: false,
+            dependsOn: [
+              { projects: ["habitat"], target: "lint" },
+              "typecheck",
+              "verify",
+              "check:policy",
+              "^check",
+            ],
+            outputs: [],
+          },
         },
-      },
-    });
-    const packageJson = readJson<Record<string, unknown>>(tree, "package.json");
-    writeJson(tree, "package.json", {
-      ...packageJson,
-      devDependencies: {
-        ...(packageJson.devDependencies as Record<string, string>),
-        "@nx/workspace": nxVersion,
-        nx: nxVersion,
-      },
-    });
+      });
+      const packageJson = readJson<Record<string, unknown>>(tree, "package.json");
+      writeJson(tree, "package.json", {
+        ...packageJson,
+        devDependencies: {
+          ...(packageJson.devDependencies as Record<string, string>),
+          "@nx/workspace": nxVersion,
+          nx: nxVersion,
+        },
+      });
 
-    expect(migrateRepositoryFoundation(tree)).toEqual(expect.any(Function));
+      expect(migrateRepositoryFoundation(tree)).toEqual(expect.any(Function));
 
-    expect(readJson<{ readonly plugins: readonly unknown[] }>(tree, "nx.json").plugins).toEqual([
-      "@habitat-ai/cli/nx-plugin",
-      { plugin: "@nx/eslint/plugin", options: { targetName: "check:boundaries" } },
-    ]);
-    expect(readJson(tree, "nx.json")).toMatchObject({
-      targetDefaults: {
-        check: { dependsOn: expect.arrayContaining(["check:boundaries"]) },
-      },
-    });
-    expect(readJson(tree, "package.json")).toMatchObject({
-      packageManager: "bun@1.3.14",
-      devDependencies: {
-        "bun-types": "1.3.14",
-        "@nx/eslint": "23.1.1",
-        "@nx/eslint-plugin": "23.1.1",
-        "@nx/workspace": "23.1.1",
-        "@typescript-eslint/parser": "8.66.0",
-        eslint: "10.0.3",
-        nx: "23.1.1",
-      },
-    });
-    expect(tree.read("eslint.config.mjs", "utf8")).toContain("@nx/enforce-module-boundaries");
+      expect(readJson<{ readonly plugins: readonly unknown[] }>(tree, "nx.json").plugins).toEqual([
+        "@habitat-ai/cli/nx-plugin",
+        { plugin: "@nx/eslint/plugin", options: { targetName: "check:boundaries" } },
+      ]);
+      expect(readJson(tree, "nx.json")).toMatchObject({
+        targetDefaults: {
+          check: { dependsOn: expect.arrayContaining(["check:boundaries"]) },
+        },
+      });
+      expect(readJson(tree, "package.json")).toMatchObject({
+        packageManager: "bun@1.3.14",
+        devDependencies: {
+          "bun-types": "1.3.14",
+          "@nx/eslint": "23.1.1",
+          "@nx/eslint-plugin": "23.1.1",
+          "@nx/workspace": "23.1.1",
+          "@typescript-eslint/parser": "8.66.0",
+          eslint: "10.0.3",
+          nx: "23.1.1",
+        },
+      });
+      expect(tree.read("eslint.config.mjs", "utf8")).toContain("@nx/enforce-module-boundaries");
 
-    const migratedPackage = tree.read("package.json", "utf8");
-    const migratedNx = tree.read("nx.json", "utf8");
-    expect(migrateRepositoryFoundation(tree)).toBeUndefined();
-    expect(tree.read("package.json", "utf8")).toBe(migratedPackage);
-    expect(tree.read("nx.json", "utf8")).toBe(migratedNx);
-  });
+      const migratedPackage = tree.read("package.json", "utf8");
+      const migratedNx = tree.read("nx.json", "utf8");
+      expect(migrateRepositoryFoundation(tree)).toBeUndefined();
+      expect(tree.read("package.json", "utf8")).toBe(migratedPackage);
+      expect(tree.read("nx.json", "utf8")).toBe(migratedNx);
+    }
+  );
 
   it("does not rewrite an unrecognized Nx workspace version", () => {
     const tree = bunRepository({
@@ -620,6 +677,29 @@ describe("Habitat Bun repository preset", () => {
       tree: () => bunRepository({ scripts: { check: "bun consumer-check.ts" } }),
       options: { packageManager: "bun" },
       message: "found incompatible root scheduler script 'check'",
+    },
+    {
+      label: "Biome override conflicts with the declared previous version",
+      tree: () =>
+        bunRepository({
+          devDependencies: { "@biomejs/biome": "2.5.3" },
+          overrides: { "@biomejs/biome": "2.5.15" },
+        }),
+      options: { packageManager: "bun" },
+      message: "found incompatible overrides selection for tool '@biomejs/biome'",
+    },
+    {
+      label: "Biome schema conflicts with the selected version",
+      tree: () => {
+        const baseline = bunRepository({ devDependencies: { "@biomejs/biome": "2.5.3" } });
+        initializeHabitatBunRepository(baseline, habitatConsumerBinding, { packageManager: "bun" });
+        return bunRepository({
+          biome: baseline.read("biome.json", "utf8") ?? undefined,
+          devDependencies: { "@biomejs/biome": "2.5.15" },
+        });
+      },
+      options: { packageManager: "bun" },
+      message: "found incompatible foundation file 'biome.json'",
     },
     {
       label: "misplaced foundation tool",

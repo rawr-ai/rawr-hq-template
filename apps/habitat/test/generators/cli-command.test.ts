@@ -66,65 +66,61 @@ describe("official CLI command generator", () => {
     });
     expect(tree.read(`${root}/test/commands/echo.test.ts`, "utf8")).toContain('from "vitest"');
   });
-  it.each([
-    "1.3.14",
-    "^1.3.14",
-  ])("uses the root's existing Bun types %s when the topic has no pin", (pin) => {
-    const tree = fixture();
-    writeJson(tree, "package.json", {
-      name: "habitat-workspace",
-      private: true,
-      packageManager: "bun@1.3.14",
-      devDependencies: { "bun-types": pin },
-    });
-    createCliCommand(tree, { topic: "foundation", name: "echo" });
-    expect(readJson(tree, `${root}/package.json`)).toMatchObject({
-      devDependencies: { "bun-types": pin },
-    });
-  });
+  it.each(["1.3.14", "^1.3.14"])(
+    "uses the root's existing Bun types %s when the topic has no pin",
+    (pin) => {
+      const tree = fixture();
+      writeJson(tree, "package.json", {
+        name: "habitat-workspace",
+        private: true,
+        packageManager: "bun@1.3.14",
+        devDependencies: { "bun-types": pin },
+      });
+      createCliCommand(tree, { topic: "foundation", name: "echo" });
+      expect(readJson(tree, `${root}/package.json`)).toMatchObject({
+        devDependencies: { "bun-types": pin },
+      });
+    }
+  );
 
-  it.each([
-    "1.3.14",
-    "1.4.5",
-    "1.5.0",
-  ])("uses the root's admitted Bun %s when neither package has a type pin", (version) => {
-    const tree = fixture();
-    writeJson(tree, "package.json", {
-      name: "habitat-workspace",
-      private: true,
-      packageManager: `bun@${version}`,
-    });
-    createCliCommand(tree, { topic: "foundation", name: "echo" });
-    expect(readJson(tree, `${root}/package.json`)).toMatchObject({
-      devDependencies: { "bun-types": version },
-    });
-    const before = snapshot(tree);
-    createCliCommand(tree, { topic: "foundation", name: "echo" });
-    expect(snapshot(tree)).toEqual(before);
-  });
+  it.each(["1.3.14", "1.4.5", "1.5.0"])(
+    "uses the root's admitted Bun %s when neither package has a type pin",
+    (version) => {
+      const tree = fixture();
+      writeJson(tree, "package.json", {
+        name: "habitat-workspace",
+        private: true,
+        packageManager: `bun@${version}`,
+      });
+      createCliCommand(tree, { topic: "foundation", name: "echo" });
+      expect(readJson(tree, `${root}/package.json`)).toMatchObject({
+        devDependencies: { "bun-types": version },
+      });
+      const before = snapshot(tree);
+      createCliCommand(tree, { topic: "foundation", name: "echo" });
+      expect(snapshot(tree)).toEqual(before);
+    }
+  );
 
-  it.each([
-    null,
-    123,
-    { version: "1.3.14" },
-    "",
-    "  ",
-  ])("refuses to inherit a malformed root Bun type pin %j without writes", (pin) => {
-    const tree = fixture();
-    writeJson(tree, "package.json", {
-      name: "habitat-workspace",
-      private: true,
-      packageManager: "bun@1.3.14",
-      devDependencies: { "bun-types": pin },
-    });
-    const before = snapshot(tree);
-    const write = vi.spyOn(tree, "write");
-    expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
-      "Root package bun-types pin must be a nonempty string."
-    );
-    expect(write).not.toHaveBeenCalled();
-    expect(snapshot(tree)).toEqual(before);
-  });
+  it.each([null, 123, { version: "1.3.14" }, "", "  "])(
+    "refuses to inherit a malformed root Bun type pin %j without writes",
+    (pin) => {
+      const tree = fixture();
+      writeJson(tree, "package.json", {
+        name: "habitat-workspace",
+        private: true,
+        packageManager: "bun@1.3.14",
+        devDependencies: { "bun-types": pin },
+      });
+      const before = snapshot(tree);
+      const write = vi.spyOn(tree, "write");
+      expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
+        "Root package bun-types pin must be a nonempty string."
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(snapshot(tree)).toEqual(before);
+    }
+  );
 
   it("emits a compilable command and an executable native Effect behavior test", async () => {
     const tree = fixture();
@@ -167,19 +163,19 @@ describe("official CLI command generator", () => {
     }
   }, 30_000);
 
-  it.each([
-    "resolveCommand",
-    "resolveCommand,",
-  ])("preserves existing membership with %s", (members) => {
-    const tree = fixture();
-    tree.write(
-      `${root}/src/index.ts`,
-      'import { resolveCommand } from "./commands/resolve.js";\n' +
-        index.replace("commands: []", `commands: [${members}]`)
-    );
-    createCliCommand(tree, { topic: "foundation", name: "echo" });
-    expect(tree.read(`${root}/src/index.ts`, "utf8")).toContain("resolveCommand, echoCommand");
-  });
+  it.each(["resolveCommand", "resolveCommand,"])(
+    "preserves existing membership with %s",
+    (members) => {
+      const tree = fixture();
+      tree.write(
+        `${root}/src/index.ts`,
+        'import { resolveCommand } from "./commands/resolve.js";\n' +
+          index.replace("commands: []", `commands: [${members}]`)
+      );
+      createCliCommand(tree, { topic: "foundation", name: "echo" });
+      expect(tree.read(`${root}/src/index.ts`, "utf8")).toContain("resolveCommand, echoCommand");
+    }
+  );
 
   it("stages a real public command, test and explicit registration, then converges", () => {
     const tree = fixture();
@@ -264,47 +260,46 @@ ${index}`
     expect(snapshot(tree)).toEqual(before);
   });
 
-  it.each([
-    "...overrides",
-    "[key]: []",
-  ])("refuses later membership replacement %s without writes", (replacement) => {
-    const tree = fixture();
-    tree.write(
-      `${root}/src/index.ts`,
-      `const overrides: Record<string, unknown> = { commands: [] };
+  it.each(["...overrides", "[key]: []"])(
+    "refuses later membership replacement %s without writes",
+    (replacement) => {
+      const tree = fixture();
+      tree.write(
+        `${root}/src/index.ts`,
+        `const overrides: Record<string, unknown> = { commands: [] };
 const key = "commands";
 ${index.replace("commands: []", `commands: [], ${replacement}`)}`
-    );
-    const before = snapshot(tree);
-    const write = vi.spyOn(tree, "write");
-    try {
-      expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
-        "must not overwrite command membership"
       );
-      expect(write).not.toHaveBeenCalled();
-      expect(snapshot(tree)).toEqual(before);
-    } finally {
-      write.mockRestore();
+      const before = snapshot(tree);
+      const write = vi.spyOn(tree, "write");
+      try {
+        expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
+          "must not overwrite command membership"
+        );
+        expect(write).not.toHaveBeenCalled();
+        expect(snapshot(tree)).toEqual(before);
+      } finally {
+        write.mockRestore();
+      }
     }
-  });
+  );
 
-  it.each([
-    '"commands"',
-    "'commands'",
-    '["commands"]',
-  ])("accepts literal membership %s after an earlier spread and converges", (property) => {
-    const tree = fixture();
-    tree.write(
-      `${root}/src/index.ts`,
-      "const overrides: Record<string, unknown> = { commands: [] };\n" +
-        index.replace("commands: []", `...overrides, ${property}: []`)
-    );
-    createCliCommand(tree, { topic: "foundation", name: "echo" });
-    expect(tree.read(`${root}/src/index.ts`, "utf8")).toContain(`${property}: [echoCommand]`);
-    const before = snapshot(tree);
-    createCliCommand(tree, { topic: "foundation", name: "echo" });
-    expect(snapshot(tree)).toEqual(before);
-  });
+  it.each(['"commands"', "'commands'", '["commands"]'])(
+    "accepts literal membership %s after an earlier spread and converges",
+    (property) => {
+      const tree = fixture();
+      tree.write(
+        `${root}/src/index.ts`,
+        "const overrides: Record<string, unknown> = { commands: [] };\n" +
+          index.replace("commands: []", `...overrides, ${property}: []`)
+      );
+      createCliCommand(tree, { topic: "foundation", name: "echo" });
+      expect(tree.read(`${root}/src/index.ts`, "utf8")).toContain(`${property}: [echoCommand]`);
+      const before = snapshot(tree);
+      createCliCommand(tree, { topic: "foundation", name: "echo" });
+      expect(snapshot(tree)).toEqual(before);
+    }
+  );
 
   it.each([
     [
@@ -389,17 +384,15 @@ export const other = createOclifCommand({ ...metadata, id: "foundation:other" })
     expect(tree.read(`${root}/src/index.ts`, "utf8")).toContain("commands: [echoCommand]");
   });
 
-  it.each([
-    "../escape",
-    "Uppercase",
-    "two words",
-    "a/b",
-  ])("refuses unsafe identity %s without mutation", (name) => {
-    const tree = fixture();
-    const before = snapshot(tree);
-    expect(() => createCliCommand(tree, { topic: "foundation", name })).toThrow();
-    expect(snapshot(tree)).toEqual(before);
-  });
+  it.each(["../escape", "Uppercase", "two words", "a/b"])(
+    "refuses unsafe identity %s without mutation",
+    (name) => {
+      const tree = fixture();
+      const before = snapshot(tree);
+      expect(() => createCliCommand(tree, { topic: "foundation", name })).toThrow();
+      expect(snapshot(tree)).toEqual(before);
+    }
+  );
 
   it("refuses foreign roots, mismatched owners and divergent files before writes", () => {
     for (const corrupt of [

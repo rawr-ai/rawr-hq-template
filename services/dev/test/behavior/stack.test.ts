@@ -113,17 +113,22 @@ describe("stack service orchestration against a named native-child protocol fixt
         parents: [{ ref: "trunk", sha: "basis" }],
       },
     },
-  ])("refuses ambiguous or non-admitted selected ancestry before submission: %j", async (nativeState) => {
-    const fixture = await setup({ state: nativeState });
-    const diagnosis = await fixture.client.stack.doctor({ repositoryPath: fixture.repositoryPath });
-    expect(diagnosis.kind).toBe("NeedsAttention");
-    const result = await fixture.client.stack.drain({
-      repositoryPath: fixture.repositoryPath,
-      apply: true,
-    });
-    expect(result.kind).toBe("Refused");
-    expect(
-      fixture.calls.some((call) => call.args[0] === "submit" || call.args[0] === "merge")
-    ).toBe(false);
-  });
+  ])(
+    "refuses ambiguous or non-admitted selected ancestry before submission: %j",
+    async (nativeState) => {
+      const fixture = await setup({ state: nativeState });
+      const diagnosis = await fixture.client.stack.doctor({
+        repositoryPath: fixture.repositoryPath,
+      });
+      expect(diagnosis.kind).toBe("NeedsAttention");
+      const result = await fixture.client.stack.drain({
+        repositoryPath: fixture.repositoryPath,
+        apply: true,
+      });
+      expect(result.kind).toBe("Refused");
+      expect(
+        fixture.calls.some((call) => call.args[0] === "submit" || call.args[0] === "merge")
+      ).toBe(false);
+    }
+  );
 });

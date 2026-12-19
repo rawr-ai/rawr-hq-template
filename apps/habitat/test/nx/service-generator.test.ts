@@ -143,24 +143,19 @@ describe("Habitat service generator", () => {
     );
   });
 
-  it.each([
-    "/services/jobs",
-    "../services/jobs",
-    "services/../jobs",
-    "C:/services/jobs",
-  ])("rejects non-relative or traversing directory %s before any write", async (directory) => {
-    await expectRejectedWithoutWrites({ ...options, directory });
-  });
+  it.each(["/services/jobs", "../services/jobs", "services/../jobs", "C:/services/jobs"])(
+    "rejects non-relative or traversing directory %s before any write",
+    async (directory) => {
+      await expectRejectedWithoutWrites({ ...options, directory });
+    }
+  );
 
-  it.each([
-    "@scope",
-    "@scope/",
-    "Uppercase",
-    "bad package",
-    ".hidden",
-  ])("rejects invalid package name %s before any write", async (name) => {
-    await expectRejectedWithoutWrites({ ...options, name });
-  });
+  it.each(["@scope", "@scope/", "Uppercase", "bad package", ".hidden"])(
+    "rejects invalid package name %s before any write",
+    async (name) => {
+      await expectRejectedWithoutWrites({ ...options, name });
+    }
+  );
 
   it.each([
     { field: "module", value: "WorkItems" },
@@ -178,22 +173,19 @@ describe("Habitat service generator", () => {
     { field: "module", value: "middleware" },
     { field: "operation", value: "router" },
     { field: "operation", value: "lazy" },
-  ] as const)("rejects strict identifier or oRPC implementer collision $field=$value before any write", async ({
-    field,
-    value,
-  }) => {
-    await expectRejectedWithoutWrites({ ...options, [field]: value });
-  });
+  ] as const)(
+    "rejects strict identifier or oRPC implementer collision $field=$value before any write",
+    async ({ field, value }) => {
+      await expectRejectedWithoutWrites({ ...options, [field]: value });
+    }
+  );
 
-  it.each([
-    "config",
-    "deps",
-    "invocation",
-    "provided",
-    "scope",
-  ])("rejects reserved service context module %s before any write", async (module) => {
-    await expectRejectedWithoutWrites({ ...options, module });
-  });
+  it.each(["config", "deps", "invocation", "provided", "scope"])(
+    "rejects reserved service context module %s before any write",
+    async (module) => {
+      await expectRejectedWithoutWrites({ ...options, module });
+    }
+  );
 
   it("rejects a duplicate staged Nx project name before any write", async () => {
     const tree = workspaceTree();
@@ -222,16 +214,16 @@ describe("Habitat service generator", () => {
     await expectRejectedWithoutWrites(options, tree);
   });
 
-  it.each([
-    "bun@1.4.5",
-    "bun@1.5.0",
-  ])("copies the consumer's %s package manager into the generated service", async (packageManager) => {
-    const tree = workspaceTree(packageManager);
-    await createService(tree, options);
-    expect(readJson(tree, `${options.directory}/package.json`)).toMatchObject({
-      packageManager,
-    });
-  });
+  it.each(["bun@1.4.5", "bun@1.5.0"])(
+    "copies the consumer's %s package manager into the generated service",
+    async (packageManager) => {
+      const tree = workspaceTree(packageManager);
+      await createService(tree, options);
+      expect(readJson(tree, `${options.directory}/package.json`)).toMatchObject({
+        packageManager,
+      });
+    }
+  );
 
   it("rejects non-Bun consumers and destinations outside declared workspaces", async () => {
     const nonBun = workspaceTree();

@@ -414,70 +414,72 @@ test("collectors and resource lifetimes remain independent for two processes of 
   }
 });
 
-test.each([
-  "sync",
-  "async",
-] as const)("%s telemetry sink failures preserve exact product outcomes and no lifecycle authority", async (mode) => {
-  const produced = fixture(tmpdir(), `cold-${mode}`);
-  const records: RuntimeTelemetryRecord[] = [];
-  const sinkFailure = new Error("private-sink-failure");
-  const observation = createRuntimeObservation({
-    seed: produced.seed,
-    sink: {
-      publish(record) {
-        records.push(record);
-        if (mode === "sync") throw sinkFailure;
-        return Promise.reject(sinkFailure);
+test.each(["sync", "async"] as const)(
+  "%s telemetry sink failures preserve exact product outcomes and no lifecycle authority",
+  async (mode) => {
+    const produced = fixture(tmpdir(), `cold-${mode}`);
+    const records: RuntimeTelemetryRecord[] = [];
+    const sinkFailure = new Error("private-sink-failure");
+    const observation = createRuntimeObservation({
+      seed: produced.seed,
+      sink: {
+        publish(record) {
+          records.push(record);
+          if (mode === "sync") throw sinkFailure;
+          return Promise.reject(sinkFailure);
+        },
       },
-    },
-  });
-  const result = { apiKey: produced.secret };
-  const original = new Error("original-application-rejection");
-  const span = {
-    name: "sdk.application",
-    phase: "mounting" as const,
-    boundary: "sdk" as const,
-    attributes: { inputKind: "fixture" },
-  };
-  await expect(observation.telemetry.span(span, async () => result)).resolves.toBe(result);
-  await expect(
-    observation.telemetry.span(span, async () => {
-      throw original;
-    })
-  ).rejects.toBe(original);
-  observation.telemetry.event("sdk.application.event", { mode });
-  observation.telemetry.annotate({
-    key: "credential",
-    value: produced.secret,
-    redaction: "omitted",
-  });
-  observation.port.publish({
-    phase: "mounting",
-    boundary: "harness",
-    kind: "harness.mounted",
-    correlationId: produced.seed.identity.process,
-    payload: { secret: produced.secret, error: original },
-  });
-  const snapshot = observation.snapshot();
-  expect(snapshot.diagnostics.at(-1)?.code).toBe("observation.unsupported");
-  expect(snapshot.lifecycleStatus.mounting).toBe("unobserved");
-  expect(snapshot.startupRecords).toEqual([]);
-  expect(snapshot.executionRecords).toEqual([]);
-  expect(snapshot.finalizationRecords).toEqual([]);
-  expect(produced.calls).toEqual({ build: 0, acquire: 0, release: 0, construct: 0, execute: 0 });
-  expect(records.map(({ kind }) => kind)).toEqual([
-    "span.started",
-    "span.settled",
-    "span.started",
-    "span.settled",
-    "event",
-    "annotation",
-  ]);
-  expect(
-    records.filter(({ kind }) => kind === "span.settled").map(({ outcome }) => outcome)
-  ).toEqual(["success", "failure"]);
-  expect(records.every(({ processId }) => processId === produced.seed.identity.process)).toBe(true);
-  expect(JSON.stringify({ snapshot, records })).not.toContain(produced.secret);
-  expect(JSON.stringify({ snapshot, records })).not.toContain(original.message);
-  expect(JSON.stringify({ snapshot, records })).not.toContain(sinkFailure.message);
-});
+    });
+    const result = { apiKey: produced.secret };
+    const original = new Error("original-application-rejection");
+    const span = {
+      name: "sdk.application",
+      phase: "mounting" as const,
+      boundary: "sdk" as const,
+      attributes: { inputKind: "fixture" },
+    };
+    await expect(observation.telemetry.span(span, async () => result)).resolves.toBe(result);
+    await expect(
+      observation.telemetry.span(span, async () => {
+        throw original;
+      })
+    ).rejects.toBe(original);
+    observation.telemetry.event("sdk.application.event", { mode });
+    observation.telemetry.annotate({
+      key: "credential",
+      value: produced.secret,
+      redaction: "omitted",
+    });
+    observation.port.publish({
+      phase: "mounting",
+      boundary: "harness",
+      kind: "harness.mounted",
+      correlationId: produced.seed.identity.process,
+      payload: { secret: produced.secret, error: original },
+    });
+    const snapshot = observation.snapshot();
+    expect(snapshot.diagnostics.at(-1)?.code).toBe("observation.unsupported");
+    expect(snapshot.lifecycleStatus.mounting).toBe("unobserved");
+    expect(snapshot.startupRecords).toEqual([]);
+    expect(snapshot.executionRecords).toEqual([]);
+    expect(snapshot.finalizationRecords).toEqual([]);
+    expect(produced.calls).toEqual({ build: 0, acquire: 0, release: 0, construct: 0, execute: 0 });
+    expect(records.map(({ kind }) => kind)).toEqual([
+      "span.started",
+      "span.settled",
+      "span.started",
+      "span.settled",
+      "event",
+      "annotation",
+    ]);
+    expect(
+      records.filter(({ kind }) => kind === "span.settled").map(({ outcome }) => outcome)
+    ).toEqual(["success", "failure"]);
+    expect(records.every(({ processId }) => processId === produced.seed.identity.process)).toBe(
+      true
+    );
+    expect(JSON.stringify({ snapshot, records })).not.toContain(produced.secret);
+    expect(JSON.stringify({ snapshot, records })).not.toContain(original.message);
+    expect(JSON.stringify({ snapshot, records })).not.toContain(sinkFailure.message);
+  }
+);

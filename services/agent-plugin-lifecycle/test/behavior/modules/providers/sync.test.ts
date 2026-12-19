@@ -51,101 +51,98 @@ describe("provider sync", () => {
     { abortAfter: undefined, outcome: "Changed", addCalls: 1 },
     { abortAfter: "mutate:marketplace-remove", outcome: "AbortError", addCalls: 0 },
     { abortAfter: "mutate:marketplace-add", outcome: "AbortError", addCalls: 1 },
-  ])("honors immediate cancellation during post-mutation inventory ($abortAfter)", async ({
-    abortAfter,
-    outcome,
-    addCalls,
-  }) => {
-    const controller = new AbortController();
-    const content = selectedContent();
-    const target = { provider: "antigravity" as const, home: "/tmp/antigravity-sync-cancel" };
-    const session = fakeNativeSession({
-      target,
-      content,
-      marketplace: "stale",
-      installed: ["cognition"],
-      onInventory: () => {
-        if (abortAfter !== undefined && session.mutationCalls().at(-1) === abortAfter) {
-          controller.abort();
-        }
-      },
-    });
-    const add = vi.spyOn(session, "addMarketplace");
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  ])(
+    "honors immediate cancellation during post-mutation inventory ($abortAfter)",
+    async ({ abortAfter, outcome, addCalls }) => {
+      const controller = new AbortController();
+      const content = selectedContent();
+      const target = { provider: "antigravity" as const, home: "/tmp/antigravity-sync-cancel" };
+      const session = fakeNativeSession({
+        target,
+        content,
+        marketplace: "stale",
+        installed: ["cognition"],
+        onInventory: () => {
+          if (abortAfter !== undefined && session.mutationCalls().at(-1) === abortAfter) {
+            controller.abort();
+          }
+        },
+      });
+      const add = vi.spyOn(session, "addMarketplace");
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    const result = await client.providers
-      .sync(
+      const result = await client.providers
+        .sync(
+          { ...channelRequest, targets: [target] },
+          { ...testInvocation, signal: controller.signal }
+        )
+        .then(
+          (result) => result.classification,
+          (error: Error) => error.name
+        );
+      const aborted = controller.signal.aborted;
+      const observed = await Effect.runPromise(session.inventory());
+
+      expect({
+        result,
+        aborted,
+        addCalls: add.mock.calls.length,
+        mutations: session.mutationCalls(),
+        marketplaceCount: observed.marketplaces.length,
+      }).toEqual({
+        result: outcome,
+        aborted: abortAfter !== undefined,
+        addCalls,
+        mutations:
+          addCalls === 0
+            ? ["mutate:marketplace-remove"]
+            : ["mutate:marketplace-remove", "mutate:marketplace-add"],
+        marketplaceCount: addCalls,
+      });
+    }
+  );
+
+  it.each([{ removedBeforeCancellation: false }, { removedBeforeCancellation: true }])(
+    "uses fresh inventory to distinguish an interrupted removal ($removedBeforeCancellation)",
+    async ({ removedBeforeCancellation }) => {
+      const controller = new AbortController();
+      const content = selectedContent();
+      const target = { provider: "antigravity" as const, home: "/tmp/antigravity-sync-cancel" };
+      const session = fakeNativeSession({
+        target,
+        content,
+        marketplace: "stale",
+        installed: ["cognition"],
+      });
+      const initial = await Effect.runPromise(session.inventory());
+      if (session.provider !== "antigravity") throw new Error("Expected the Antigravity session");
+      const remove = session.removeMarketplace.bind(session);
+      const started = Promise.withResolvers<void>();
+      const add = vi.spyOn(session, "addMarketplace");
+      vi.spyOn(session, "removeMarketplace").mockImplementation((request) =>
+        (removedBeforeCancellation ? remove(request).pipe(Effect.asVoid) : Effect.void).pipe(
+          Effect.andThen(Effect.sync(started.resolve)),
+          Effect.andThen(Effect.never)
+        )
+      );
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+      const outcome = client.providers.sync(
         { ...channelRequest, targets: [target] },
         { ...testInvocation, signal: controller.signal }
-      )
-      .then(
-        (result) => result.classification,
-        (error: Error) => error.name
       );
-    const aborted = controller.signal.aborted;
-    const observed = await Effect.runPromise(session.inventory());
+      await started.promise;
+      controller.abort();
+      await expect(outcome).rejects.toMatchObject({ name: "AbortError" });
+      expect(add).not.toHaveBeenCalled();
 
-    expect({
-      result,
-      aborted,
-      addCalls: add.mock.calls.length,
-      mutations: session.mutationCalls(),
-      marketplaceCount: observed.marketplaces.length,
-    }).toEqual({
-      result: outcome,
-      aborted: abortAfter !== undefined,
-      addCalls,
-      mutations:
-        addCalls === 0
-          ? ["mutate:marketplace-remove"]
-          : ["mutate:marketplace-remove", "mutate:marketplace-add"],
-      marketplaceCount: addCalls,
-    });
-  });
-
-  it.each([
-    { removedBeforeCancellation: false },
-    { removedBeforeCancellation: true },
-  ])("uses fresh inventory to distinguish an interrupted removal ($removedBeforeCancellation)", async ({
-    removedBeforeCancellation,
-  }) => {
-    const controller = new AbortController();
-    const content = selectedContent();
-    const target = { provider: "antigravity" as const, home: "/tmp/antigravity-sync-cancel" };
-    const session = fakeNativeSession({
-      target,
-      content,
-      marketplace: "stale",
-      installed: ["cognition"],
-    });
-    const initial = await Effect.runPromise(session.inventory());
-    if (session.provider !== "antigravity") throw new Error("Expected the Antigravity session");
-    const remove = session.removeMarketplace.bind(session);
-    const started = Promise.withResolvers<void>();
-    const add = vi.spyOn(session, "addMarketplace");
-    vi.spyOn(session, "removeMarketplace").mockImplementation((request) =>
-      (removedBeforeCancellation ? remove(request).pipe(Effect.asVoid) : Effect.void).pipe(
-        Effect.andThen(Effect.sync(started.resolve)),
-        Effect.andThen(Effect.never)
-      )
-    );
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
-
-    const outcome = client.providers.sync(
-      { ...channelRequest, targets: [target] },
-      { ...testInvocation, signal: controller.signal }
-    );
-    await started.promise;
-    controller.abort();
-    await expect(outcome).rejects.toMatchObject({ name: "AbortError" });
-    expect(add).not.toHaveBeenCalled();
-
-    const observed = await Effect.runPromise(session.inventory());
-    expect(observed.marketplaces).toEqual(removedBeforeCancellation ? [] : initial.marketplaces);
-    expect(session.mutationCalls()).toEqual(
-      removedBeforeCancellation ? ["mutate:marketplace-remove"] : []
-    );
-  });
+      const observed = await Effect.runPromise(session.inventory());
+      expect(observed.marketplaces).toEqual(removedBeforeCancellation ? [] : initial.marketplaces);
+      expect(session.mutationCalls()).toEqual(
+        removedBeforeCancellation ? ["mutate:marketplace-remove"] : []
+      );
+    }
+  );
 
   it("previews and applies only the Claude ref rotation admitted by the selected release's prior record", async () => {
     const content = selectedContent();
@@ -229,76 +226,79 @@ describe("provider sync", () => {
     expect(previousSelectionReads).toEqual(Array(3).fill("refs/tags/agent-plugins-v1"));
   });
 
-  it.each([
-    true,
-    false,
-  ])("blocks every target before writes on an unverified Claude declaration (dryRun %s)", async (dryRun) => {
-    const content = selectedContent();
-    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
-    const claude = fakeNativeSession({ target, content, marketplace: "stale" });
-    const codex = fakeNativeSession({
-      target: channelRequest.targets[0],
-      content,
-      marketplace: "absent",
-    });
-    const inspected: unknown[] = [];
-    Object.assign(claude, {
-      inspectMarketplaceAdd: (input: unknown) => {
-        inspected.push(input);
-        return Effect.succeed({
-          kind: "Blocked" as const,
-          detail:
-            "Claude marketplace rawr-hq has an unverified old ref. Review its user settings declaration before retrying.",
-        });
-      },
-    });
-    const { client } = createProviderLifecycleClient(
-      content,
-      new FakeNativeProviders([codex, claude])
-    );
-    const result = await client.providers.sync(
-      {
-        ...channelRequest,
-        targets: [channelRequest.targets[0], target],
-        ...(dryRun ? { dryRun: true as const } : {}),
-      },
-      testInvocation
-    );
-    expect(result.classification).toBe("Blocked");
-    expect(result.issues).toContainEqual(
-      expect.objectContaining({
-        code: "MarketplaceCollision",
-        detail: expect.stringContaining("unverified old ref"),
-      })
-    );
-    expect(inspected).toEqual([{ identity: "rawr-hq", source: content.marketplace.source }]);
-    expect(claude.mutationCalls()).toEqual([]);
-    expect(codex.mutationCalls()).toEqual([]);
-  });
+  it.each([true, false])(
+    "blocks every target before writes on an unverified Claude declaration (dryRun %s)",
+    async (dryRun) => {
+      const content = selectedContent();
+      const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+      const claude = fakeNativeSession({ target, content, marketplace: "stale" });
+      const codex = fakeNativeSession({
+        target: channelRequest.targets[0],
+        content,
+        marketplace: "absent",
+      });
+      const inspected: unknown[] = [];
+      Object.assign(claude, {
+        inspectMarketplaceAdd: (input: unknown) => {
+          inspected.push(input);
+          return Effect.succeed({
+            kind: "Blocked" as const,
+            detail:
+              "Claude marketplace rawr-hq has an unverified old ref. Review its user settings declaration before retrying.",
+          });
+        },
+      });
+      const { client } = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([codex, claude])
+      );
+      const result = await client.providers.sync(
+        {
+          ...channelRequest,
+          targets: [channelRequest.targets[0], target],
+          ...(dryRun ? { dryRun: true as const } : {}),
+        },
+        testInvocation
+      );
+      expect(result.classification).toBe("Blocked");
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: "MarketplaceCollision",
+          detail: expect.stringContaining("unverified old ref"),
+        })
+      );
+      expect(inspected).toEqual([{ identity: "rawr-hq", source: content.marketplace.source }]);
+      expect(claude.mutationCalls()).toEqual([]);
+      expect(codex.mutationCalls()).toEqual([]);
+    }
+  );
 
   it.each([
     ["absent", "unobserved"],
     ["unrelated", "https://example.com/other.git (ref v1)"],
-  ] as const)("keeps the reported Claude registration distinct from an %s marketplace", async (marketplace, source) => {
-    const content = selectedContent();
-    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
-    const session = fakeNativeSession({ target, content, marketplace, installed: ["cognition"] });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  ] as const)(
+    "keeps the reported Claude registration distinct from an %s marketplace",
+    async (marketplace, source) => {
+      const content = selectedContent();
+      const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+      const session = fakeNativeSession({ target, content, marketplace, installed: ["cognition"] });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    const result = await client.providers.sync(
-      { ...channelRequest, targets: [target], dryRun: true },
-      testInvocation
-    );
+      const result = await client.providers.sync(
+        { ...channelRequest, targets: [target], dryRun: true },
+        testInvocation
+      );
 
-    const facts = result.targets[0]!.facts;
-    const registration = facts.find(
-      ({ kind, subject }) => kind === "plugin-installed" && subject === "cognition@rawr-hq"
-    );
-    expect(registration?.detail).toContain(`Observed marketplace source: ${source}.`);
-    expect(registration?.detail).not.toContain("from the selected marketplace");
-    expect(facts.some(({ kind }) => kind === "marketplace-source")).toBe(false);
-    expect(session.mutationCalls()).toEqual([]);
-  });
+      const facts = result.targets[0]!.facts;
+      const registration = facts.find(
+        ({ kind, subject }) => kind === "plugin-installed" && subject === "cognition@rawr-hq"
+      );
+      expect(registration?.detail).toContain(`Observed marketplace source: ${source}.`);
+      expect(registration?.detail).not.toContain("from the selected marketplace");
+      expect(facts.some(({ kind }) => kind === "marketplace-source")).toBe(false);
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  );
 
   it("keeps the registration omission count when a Claude marketplace blocker fills the report", async () => {
     const content = selectedContent();
@@ -1235,100 +1235,106 @@ describe("provider sync", () => {
     expect(repeat.targets[0]?.operations).toEqual([]);
   });
 
-  it.each([
-    true,
-    false,
-  ])("checks a previously installed omission that vanishes before removal without refresh (configured %s)", async (configured) => {
-    const content = selectedContent();
-    const selector = "docs@rawr-hq";
-    const session = fakeNativeSession({
-      target: channelRequest.targets[0],
-      content,
-      installed: ["cognition"],
-      omitted: ["docs"],
-      codexConfiguredPluginSelectors: [selector],
-      onInventory: () => {
-        if (session.fileReadRequests.length < 3) return;
-        session.hidePluginFromCatalog(selector);
-        session.setCodexPluginConfigured(selector, configured);
-      },
-    });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  it.each([true, false])(
+    "checks a previously installed omission that vanishes before removal without refresh (configured %s)",
+    async (configured) => {
+      const content = selectedContent();
+      const selector = "docs@rawr-hq";
+      const session = fakeNativeSession({
+        target: channelRequest.targets[0],
+        content,
+        installed: ["cognition"],
+        omitted: ["docs"],
+        codexConfiguredPluginSelectors: [selector],
+        onInventory: () => {
+          if (session.fileReadRequests.length < 3) return;
+          session.hidePluginFromCatalog(selector);
+          session.setCodexPluginConfigured(selector, configured);
+        },
+      });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    const result = await client.providers.sync(channelRequest, testInvocation);
+      const result = await client.providers.sync(channelRequest, testInvocation);
 
-    expect(result.classification).toBe(configured ? "Failed" : "Converged");
-    expect(result.targets[0]?.operations).toEqual([]);
-    expect(session.mutationCalls()).toEqual([]);
-    if (configured) {
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({
-          code: "PluginCollision",
-          detail: expect.stringContaining(selector),
-        })
-      );
-      const retry = await client.providers.sync(channelRequest, testInvocation);
-      expect(retry.classification).toBe("Blocked");
+      expect(result.classification).toBe(configured ? "Failed" : "Converged");
+      expect(result.targets[0]?.operations).toEqual([]);
       expect(session.mutationCalls()).toEqual([]);
+      if (configured) {
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({
+            code: "PluginCollision",
+            detail: expect.stringContaining(selector),
+          })
+        );
+        const retry = await client.providers.sync(channelRequest, testInvocation);
+        expect(retry.classification).toBe("Blocked");
+        expect(session.mutationCalls()).toEqual([]);
+      }
     }
-  });
+  );
 
   it.each([
     "hidden after refresh",
     "configured only after refresh",
     "configuration lost after refresh",
     "marketplace addition unconfirmed",
-  ])("rejects an omitted selector when the current Codex refresh did not preserve its witness (%s)", async (change) => {
-    const content = selectedContent();
-    const selector = "docs@rawr-hq";
-    const lateConfig = change === "configured only after refresh";
-    const lateCatalogLoss = change === "hidden after refresh";
-    const unconfirmedAddition = change === "marketplace addition unconfirmed";
-    const session = fakeNativeSession({
-      target: channelRequest.targets[0],
-      content,
-      installed: ["cognition"],
-      staleFiles: ["cognition"],
-      omitted: ["docs"],
-      codexConfiguredPluginSelectors: lateConfig ? [] : [selector],
-      ...(lateCatalogLoss ? {} : { hideCodexPluginOnMarketplaceAdd: selector }),
-      onInventory: () => {
-        const mutations = session.mutationCalls();
-        if (unconfirmedAddition && mutations.includes("mutate:marketplace-add")) {
-          session.setMarketplace("exact");
-          session.hidePluginFromCatalog(selector);
-        }
-        if (lateConfig && mutations.includes("mutate:marketplace-add")) {
-          session.setCodexPluginConfigured(selector, true);
-        }
-        const removedSelected = mutations.includes("mutate:plugin-remove:cognition@rawr-hq");
-        const installedSelected = mutations.includes("mutate:plugin-install:cognition@rawr-hq");
-        if (lateCatalogLoss && installedSelected) session.hidePluginFromCatalog(selector);
-        if (change === "configuration lost after refresh" && removedSelected) {
-          session.setCodexPluginConfigured(selector, installedSelected);
-        }
-      },
-    });
-    if (unconfirmedAddition) session.marketplaceAddFailure = "before";
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  ])(
+    "rejects an omitted selector when the current Codex refresh did not preserve its witness (%s)",
+    async (change) => {
+      const content = selectedContent();
+      const selector = "docs@rawr-hq";
+      const lateConfig = change === "configured only after refresh";
+      const lateCatalogLoss = change === "hidden after refresh";
+      const unconfirmedAddition = change === "marketplace addition unconfirmed";
+      const session = fakeNativeSession({
+        target: channelRequest.targets[0],
+        content,
+        installed: ["cognition"],
+        staleFiles: ["cognition"],
+        omitted: ["docs"],
+        codexConfiguredPluginSelectors: lateConfig ? [] : [selector],
+        ...(lateCatalogLoss ? {} : { hideCodexPluginOnMarketplaceAdd: selector }),
+        onInventory: () => {
+          const mutations = session.mutationCalls();
+          if (unconfirmedAddition && mutations.includes("mutate:marketplace-add")) {
+            session.setMarketplace("exact");
+            session.hidePluginFromCatalog(selector);
+          }
+          if (lateConfig && mutations.includes("mutate:marketplace-add")) {
+            session.setCodexPluginConfigured(selector, true);
+          }
+          const removedSelected = mutations.includes("mutate:plugin-remove:cognition@rawr-hq");
+          const installedSelected = mutations.includes("mutate:plugin-install:cognition@rawr-hq");
+          if (lateCatalogLoss && installedSelected) session.hidePluginFromCatalog(selector);
+          if (change === "configuration lost after refresh" && removedSelected) {
+            session.setCodexPluginConfigured(selector, installedSelected);
+          }
+        },
+      });
+      if (unconfirmedAddition) session.marketplaceAddFailure = "before";
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    const result = await client.providers.sync(channelRequest, testInvocation);
+      const result = await client.providers.sync(channelRequest, testInvocation);
 
-    expect(result.classification).toBe("Partial");
-    expect(result.issues).toContainEqual(
-      expect.objectContaining({
-        code: "PluginCollision",
-        detail: expect.stringContaining(selector),
-      })
-    );
-    expect(session.mutationCalls()).toEqual([
-      "mutate:marketplace-remove",
-      "mutate:marketplace-add",
-      "mutate:plugin-remove:cognition@rawr-hq",
-      "mutate:plugin-install:cognition@rawr-hq",
-    ]);
-    expect(result.targets[0]?.operations).not.toContainEqual({ kind: "plugin-removed", selector });
-  });
+      expect(result.classification).toBe("Partial");
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: "PluginCollision",
+          detail: expect.stringContaining(selector),
+        })
+      );
+      expect(session.mutationCalls()).toEqual([
+        "mutate:marketplace-remove",
+        "mutate:marketplace-add",
+        "mutate:plugin-remove:cognition@rawr-hq",
+        "mutate:plugin-install:cognition@rawr-hq",
+      ]);
+      expect(result.targets[0]?.operations).not.toContainEqual({
+        kind: "plugin-removed",
+        selector,
+      });
+    }
+  );
 
   it("reobserves the first Codex omission after work on another target", async () => {
     const content = selectedContent();
@@ -1371,39 +1377,39 @@ describe("provider sync", () => {
     expect(second.hasPlugin("witness")).toBe(true);
   });
 
-  it.each([
-    "failed read",
-    "invalid inventory",
-    "missing selected scope",
-  ])("refuses the first Codex omission when the fresh observation after file verification has %s", async (fault) => {
-    const content = selectedContent();
-    const session = fakeNativeSession({
-      target: channelRequest.targets[0],
-      content,
-      installed: ["cognition"],
-      omitted: ["docs"],
-      codexConfiguredPluginSelectors: ["docs@rawr-hq"],
-      onInventory: () => {
-        // The selected plugin is read during each preflight and again during mutation.
-        if (session.fileReadRequests.length < 3) return;
-        if (fault === "failed read") session.inventoryFailureCount = 1;
-        if (fault === "invalid inventory") session.malformedInventory = true;
-        if (fault === "missing selected scope") session.codexPluginConfigObservationMissing = true;
-      },
-    });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  it.each(["failed read", "invalid inventory", "missing selected scope"])(
+    "refuses the first Codex omission when the fresh observation after file verification has %s",
+    async (fault) => {
+      const content = selectedContent();
+      const session = fakeNativeSession({
+        target: channelRequest.targets[0],
+        content,
+        installed: ["cognition"],
+        omitted: ["docs"],
+        codexConfiguredPluginSelectors: ["docs@rawr-hq"],
+        onInventory: () => {
+          // The selected plugin is read during each preflight and again during mutation.
+          if (session.fileReadRequests.length < 3) return;
+          if (fault === "failed read") session.inventoryFailureCount = 1;
+          if (fault === "invalid inventory") session.malformedInventory = true;
+          if (fault === "missing selected scope")
+            session.codexPluginConfigObservationMissing = true;
+        },
+      });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    const result = await client.providers.sync(channelRequest, testInvocation);
+      const result = await client.providers.sync(channelRequest, testInvocation);
 
-    expect(result.classification).toBe("Failed");
-    expect(result.targets[0]).toMatchObject({
-      classification: "Failed",
-      operations: [],
-      issues: [expect.objectContaining({ code: "NativeObservationFailed" })],
-    });
-    expect(session.mutationCalls()).toEqual([]);
-    expect(session.hasPlugin("docs")).toBe(true);
-  });
+      expect(result.classification).toBe("Failed");
+      expect(result.targets[0]).toMatchObject({
+        classification: "Failed",
+        operations: [],
+        issues: [expect.objectContaining({ code: "NativeObservationFailed" })],
+      });
+      expect(session.mutationCalls()).toEqual([]);
+      expect(session.hasPlugin("docs")).toBe(true);
+    }
+  );
 
   it("reobserves each Codex omission after a successful postcondition for the prior removal", async () => {
     const content = selectedContent();
@@ -1508,41 +1514,41 @@ describe("provider sync", () => {
     expect(session.hasPlugin("docs")).toBe(true);
   });
 
-  it.each([
-    "plugin-remove",
-    "plugin-install",
-  ])("stops selected Codex plugin commands when the observation after %s reports a foreign source", async (operation) => {
-    const content = selectedContent(["cognition", "docs"]);
-    const selector = "cognition@rawr-hq";
-    const session = fakeNativeSession({
-      target: channelRequest.targets[0],
-      content,
-      marketplace: "stale",
-      installed: ["cognition", "docs"],
-      staleFiles: ["cognition", "docs"],
-      onInventory: () => {
-        if (session.mutationCalls().includes(`mutate:${operation}:${selector}`)) {
-          session.setMarketplace("unrelated");
-        }
-      },
-    });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  it.each(["plugin-remove", "plugin-install"])(
+    "stops selected Codex plugin commands when the observation after %s reports a foreign source",
+    async (operation) => {
+      const content = selectedContent(["cognition", "docs"]);
+      const selector = "cognition@rawr-hq";
+      const session = fakeNativeSession({
+        target: channelRequest.targets[0],
+        content,
+        marketplace: "stale",
+        installed: ["cognition", "docs"],
+        staleFiles: ["cognition", "docs"],
+        onInventory: () => {
+          if (session.mutationCalls().includes(`mutate:${operation}:${selector}`)) {
+            session.setMarketplace("unrelated");
+          }
+        },
+      });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    const result = await client.providers.sync(channelRequest, testInvocation);
+      const result = await client.providers.sync(channelRequest, testInvocation);
 
-    expect(result.classification).toBe("Partial");
-    expect(result.targets[0]).toMatchObject({
-      classification: "Failed",
-      issues: [expect.objectContaining({ code: "MarketplaceCollision" })],
-    });
-    expect(session.mutationCalls()).toEqual([
-      "mutate:marketplace-remove",
-      "mutate:marketplace-add",
-      `mutate:plugin-remove:${selector}`,
-      ...(operation === "plugin-install" ? [`mutate:plugin-install:${selector}`] : []),
-    ]);
-    expect(session.hasPlugin("docs")).toBe(true);
-  });
+      expect(result.classification).toBe("Partial");
+      expect(result.targets[0]).toMatchObject({
+        classification: "Failed",
+        issues: [expect.objectContaining({ code: "MarketplaceCollision" })],
+      });
+      expect(session.mutationCalls()).toEqual([
+        "mutate:marketplace-remove",
+        "mutate:marketplace-add",
+        `mutate:plugin-remove:${selector}`,
+        ...(operation === "plugin-install" ? [`mutate:plugin-install:${selector}`] : []),
+      ]);
+      expect(session.hasPlugin("docs")).toBe(true);
+    }
+  );
 
   it("refuses marketplace refresh after the Codex guard loses the installed row for an omitted selector", async () => {
     const content = selectedContent();
@@ -1620,37 +1626,37 @@ describe("provider sync", () => {
     expect(session.mutationCalls()).toEqual(mutations);
   });
 
-  it.each([
-    "config-only",
-    "reported uninstalled",
-  ])("refuses a Codex selector whose prior ownership cannot be verified (%s)", async (observation) => {
-    const content = selectedContent();
-    const selector = "docs@rawr-hq";
-    const session = fakeNativeSession({
-      target: channelRequest.targets[0],
-      content,
-      installed: ["cognition"],
-      omitted: observation === "reported uninstalled" ? ["docs"] : [],
-      codexConfiguredPluginSelectors: [selector],
-    });
-    if (observation === "reported uninstalled") session.setPluginInstalled("docs", false);
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  it.each(["config-only", "reported uninstalled"])(
+    "refuses a Codex selector whose prior ownership cannot be verified (%s)",
+    async (observation) => {
+      const content = selectedContent();
+      const selector = "docs@rawr-hq";
+      const session = fakeNativeSession({
+        target: channelRequest.targets[0],
+        content,
+        installed: ["cognition"],
+        omitted: observation === "reported uninstalled" ? ["docs"] : [],
+        codexConfiguredPluginSelectors: [selector],
+      });
+      if (observation === "reported uninstalled") session.setPluginInstalled("docs", false);
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    for (const operation of ["status", "sync", "sync"] as const) {
-      const result = await client.providers[operation](channelRequest, testInvocation);
-      expect(result.classification).toBe("Blocked");
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({
-          code: "PluginCollision",
-          detail: expect.stringContaining(selector),
-        })
-      );
-      expect(result.issues).not.toContainEqual(
-        expect.objectContaining({ code: "OmittedPluginPresent" })
-      );
+      for (const operation of ["status", "sync", "sync"] as const) {
+        const result = await client.providers[operation](channelRequest, testInvocation);
+        expect(result.classification).toBe("Blocked");
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({
+            code: "PluginCollision",
+            detail: expect.stringContaining(selector),
+          })
+        );
+        expect(result.issues).not.toContainEqual(
+          expect.objectContaining({ code: "OmittedPluginPresent" })
+        );
+      }
+      expect(session.mutationCalls()).toEqual([]);
     }
-    expect(session.mutationCalls()).toEqual([]);
-  });
+  );
 
   it("reports failure when Codex cannot observe user-config selectors", async () => {
     const content = selectedContent();
@@ -1942,110 +1948,112 @@ describe("provider sync", () => {
     { installed: true, enabled: true, skill: "cognition:independent" },
     { installed: true, enabled: false, skill: "cognition:cognition" },
     { installed: false, enabled: true, skill: "cognition:cognition" },
-  ])("preserves the qualified Codex row with installed=$installed enabled=$enabled skill=$skill", async ({
-    installed,
-    enabled,
-    skill,
-  }) => {
-    const content = selectedContent();
-    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
-    const foreignSelector = "cognition@claude-cowork";
-    session.setForeignPlugin("cognition", "claude-cowork", installed, {
-      enabled,
-      runtime: { capabilities: [{ surface: "skill", name: skill }], unobserved: [] },
-    });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  ])(
+    "preserves the qualified Codex row with installed=$installed enabled=$enabled skill=$skill",
+    async ({ installed, enabled, skill }) => {
+      const content = selectedContent();
+      const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+      const foreignSelector = "cognition@claude-cowork";
+      session.setForeignPlugin("cognition", "claude-cowork", installed, {
+        enabled,
+        runtime: { capabilities: [{ surface: "skill", name: skill }], unobserved: [] },
+      });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    const preview = await client.providers.sync(
-      { ...channelRequest, dryRun: true },
-      testInvocation
-    );
-    expect(preview).toMatchObject({
-      classification: "Planned",
-      targets: [
-        {
-          plannedSteps: expect.arrayContaining([
-            expect.objectContaining({ action: "plugin-install", selector: "cognition@rawr-hq" }),
-          ]),
-        },
-      ],
-    });
-    expect(session.mutationCalls()).toEqual([]);
+      const preview = await client.providers.sync(
+        { ...channelRequest, dryRun: true },
+        testInvocation
+      );
+      expect(preview).toMatchObject({
+        classification: "Planned",
+        targets: [
+          {
+            plannedSteps: expect.arrayContaining([
+              expect.objectContaining({ action: "plugin-install", selector: "cognition@rawr-hq" }),
+            ]),
+          },
+        ],
+      });
+      expect(session.mutationCalls()).toEqual([]);
 
-    const result = await client.providers.sync(channelRequest, testInvocation);
-    expect(result.classification).toBe("Changed");
-    expect(session.mutationCalls().filter((call) => call.includes("@"))).toEqual([
-      "mutate:plugin-install:cognition@rawr-hq",
-    ]);
-    const inventory = await Effect.runPromise(session.inventory());
-    expect(inventory.plugins).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ selector: foreignSelector, installed, enabled }),
-        expect.objectContaining({ selector: "cognition@rawr-hq", installed: true }),
-      ])
-    );
-    const repeat = await client.providers.sync({ ...channelRequest, dryRun: true }, testInvocation);
-    expect(repeat).toMatchObject({
-      classification: "Incomplete",
-      managedOperationCount: 0,
-      targets: [{ classification: "Converged" }],
-    });
-  });
+      const result = await client.providers.sync(channelRequest, testInvocation);
+      expect(result.classification).toBe("Changed");
+      expect(session.mutationCalls().filter((call) => call.includes("@"))).toEqual([
+        "mutate:plugin-install:cognition@rawr-hq",
+      ]);
+      const inventory = await Effect.runPromise(session.inventory());
+      expect(inventory.plugins).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ selector: foreignSelector, installed, enabled }),
+          expect.objectContaining({ selector: "cognition@rawr-hq", installed: true }),
+        ])
+      );
+      const repeat = await client.providers.sync(
+        { ...channelRequest, dryRun: true },
+        testInvocation
+      );
+      expect(repeat).toMatchObject({
+        classification: "Incomplete",
+        managedOperationCount: 0,
+        targets: [{ classification: "Converged" }],
+      });
+    }
+  );
 
   it.each([
     { provider: "codex" as const, entry: "cognition" },
     { provider: "claude" as const, entry: "legacy-entry" },
-  ])("blocks all writes for a shared enabled $provider skill lookup", async ({
-    provider,
-    entry,
-  }) => {
-    const content = selectedContent();
-    const target = { provider, home: "/tmp/runtime-overlap" };
-    const other = { provider: "antigravity" as const, home: "/tmp/runtime-overlap-other" };
-    const session = fakeNativeSession({ target, content });
-    const otherSession = fakeNativeSession({ target: other, content });
-    session.setForeignPlugin(entry, "independent", true, {
-      enabled: true,
-      runtime: {
-        capabilities: [
-          { surface: "skill", name: "cognition:cognition" },
-          { surface: "skill", name: "cognition:only-in-old-bundle" },
-        ],
-        unobserved: [],
-      },
-    });
-    const request = { ...channelRequest, targets: [target, other] };
-    const { client } = createProviderLifecycleClient(
-      content,
-      new FakeNativeProviders([session, otherSession])
-    );
-    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
-    const live = await client.providers.sync(request, testInvocation);
-    for (const result of [preview, live]) {
-      expect(result.classification).toBe("Blocked");
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({
-          code: "RuntimeCapabilityConflict",
-          detail: expect.stringContaining("cognition:only-in-old-bundle"),
-          runtimeConflict: {
-            surface: "skill",
-            name: "cognition:cognition",
-            selectedSelector: "cognition@rawr-hq",
-            contender: { kind: "plugin", ownership: "foreign", selector: `${entry}@independent` },
-            effectiveEnabledAfterSync: { selected: true, contender: true },
-          },
-        })
+  ])(
+    "blocks all writes for a shared enabled $provider skill lookup",
+    async ({ provider, entry }) => {
+      const content = selectedContent();
+      const target = { provider, home: "/tmp/runtime-overlap" };
+      const other = { provider: "antigravity" as const, home: "/tmp/runtime-overlap-other" };
+      const session = fakeNativeSession({ target, content });
+      const otherSession = fakeNativeSession({ target: other, content });
+      session.setForeignPlugin(entry, "independent", true, {
+        enabled: true,
+        runtime: {
+          capabilities: [
+            { surface: "skill", name: "cognition:cognition" },
+            { surface: "skill", name: "cognition:only-in-old-bundle" },
+          ],
+          unobserved: [],
+        },
+      });
+      const request = { ...channelRequest, targets: [target, other] };
+      const { client } = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([session, otherSession])
       );
-      expect(result.targets.every((result) => result.operations.length === 0)).toBe(true);
+      const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+      const live = await client.providers.sync(request, testInvocation);
+      for (const result of [preview, live]) {
+        expect(result.classification).toBe("Blocked");
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({
+            code: "RuntimeCapabilityConflict",
+            detail: expect.stringContaining("cognition:only-in-old-bundle"),
+            runtimeConflict: {
+              surface: "skill",
+              name: "cognition:cognition",
+              selectedSelector: "cognition@rawr-hq",
+              contender: { kind: "plugin", ownership: "foreign", selector: `${entry}@independent` },
+              effectiveEnabledAfterSync: { selected: true, contender: true },
+            },
+          })
+        );
+        expect(result.targets.every((result) => result.operations.length === 0)).toBe(true);
+      }
+      expect(
+        preview.targets.every(
+          (result) => "plannedSteps" in result && result.plannedSteps.length === 0
+        )
+      ).toBe(true);
+      expect(session.mutationCalls()).toEqual([]);
+      expect(otherSession.mutationCalls()).toEqual([]);
     }
-    expect(
-      preview.targets.every(
-        (result) => "plannedSteps" in result && result.plannedSteps.length === 0
-      )
-    ).toBe(true);
-    expect(session.mutationCalls()).toEqual([]);
-    expect(otherSession.mutationCalls()).toEqual([]);
-  });
+  );
 
   it("refuses a real skill conflict detected during final preflight before any target writes", async () => {
     const content = selectedContent();
@@ -2339,60 +2347,63 @@ describe("provider sync", () => {
   it.each([
     { marketplace: "exact", classification: "Planned" },
     { marketplace: "unrelated", classification: "Blocked" },
-  ] as const)("keeps missing catalog selectors alongside a readable sibling in a $classification preview", async ({
-    marketplace,
-    classification,
-  }) => {
-    const content = selectedContent();
-    const target = channelRequest.targets[0];
-    const selectors = Array.from(
-      { length: MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES },
-      (_, index) => `missing-${String(index).padStart(4, "0")}@imported`
-    );
-    const sources = { selectors, additionalCount: 1 };
-    const cacheRoot = "/tmp/codex-home/plugins/cache/imported/cognition";
-    const readableSource = {
-      selector: "cognition@imported",
-      cacheRoot,
-      sourceRoot: `${cacheRoot}/1.0.0`,
-      registration: "unknown" as const,
-    };
+  ] as const)(
+    "keeps missing catalog selectors alongside a readable sibling in a $classification preview",
+    async ({ marketplace, classification }) => {
+      const content = selectedContent();
+      const target = channelRequest.targets[0];
+      const selectors = Array.from(
+        { length: MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES },
+        (_, index) => `missing-${String(index).padStart(4, "0")}@imported`
+      );
+      const sources = { selectors, additionalCount: 1 };
+      const cacheRoot = "/tmp/codex-home/plugins/cache/imported/cognition";
+      const readableSource = {
+        selector: "cognition@imported",
+        cacheRoot,
+        sourceRoot: `${cacheRoot}/1.0.0`,
+        registration: "unknown" as const,
+      };
 
-    for (const observed of [sources, undefined]) {
-      const session = fakeNativeSession({ target, content, marketplace });
-      session.setCodexRuntimeInventory({
-        localMarketplaceCatalogCacheOverlaps: [readableSource],
-        ...(observed === undefined ? {} : { codexMissingLocalCatalogSources: observed }),
-      });
-      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+      for (const observed of [sources, undefined]) {
+        const session = fakeNativeSession({ target, content, marketplace });
+        session.setCodexRuntimeInventory({
+          localMarketplaceCatalogCacheOverlaps: [readableSource],
+          ...(observed === undefined ? {} : { codexMissingLocalCatalogSources: observed }),
+        });
+        const { client } = createProviderLifecycleClient(
+          content,
+          new FakeNativeProviders([session])
+        );
 
-      const result = await client.providers.sync(
-        { ...channelRequest, dryRun: true },
-        testInvocation
-      );
+        const result = await client.providers.sync(
+          { ...channelRequest, dryRun: true },
+          testInvocation
+        );
 
-      expect(result.classification).toBe(classification);
-      const facts = result.targets[0]?.facts.filter(
-        (fact) => fact.kind === "codex-local-catalog-sources-missing"
-      );
-      expect(facts).toEqual(
-        observed === undefined
-          ? []
-          : [expect.objectContaining({ kind: "codex-local-catalog-sources-missing", sources })]
-      );
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({
-          code: "CatalogSourceRemovalRisk",
-          catalogSourceRemovalRisk: expect.objectContaining({
-            selector: readableSource.selector,
-            observedRegistration: "CatalogSourceRetained",
-          }),
-        })
-      );
-      expect(result.targets[0]?.operations).toEqual([]);
-      expect(session.mutationCalls()).toEqual([]);
+        expect(result.classification).toBe(classification);
+        const facts = result.targets[0]?.facts.filter(
+          (fact) => fact.kind === "codex-local-catalog-sources-missing"
+        );
+        expect(facts).toEqual(
+          observed === undefined
+            ? []
+            : [expect.objectContaining({ kind: "codex-local-catalog-sources-missing", sources })]
+        );
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({
+            code: "CatalogSourceRemovalRisk",
+            catalogSourceRemovalRisk: expect.objectContaining({
+              selector: readableSource.selector,
+              observedRegistration: "CatalogSourceRetained",
+            }),
+          })
+        );
+        expect(result.targets[0]?.operations).toEqual([]);
+        expect(session.mutationCalls()).toEqual([]);
+      }
     }
-  });
+  );
 
   it.each([
     {
@@ -2587,30 +2598,30 @@ describe("provider sync", () => {
   it.each([
     { selector: "cognition@independent", classification: "Planned" },
     { selector: "another@independent", classification: "Blocked" },
-  ])("limits Codex path override uncertainty to $selector", async ({
-    selector,
-    classification,
-  }) => {
-    const content = selectedContent();
-    const session = fakeNativeSession({ target: channelRequest.targets[0], content });
-    session.setCodexRuntimeInventory({
-      codexSkillOverrides: { names: [], hasPaths: false, selectors: [selector] },
-    });
-    session.setForeignPlugin("cognition", "independent", true, {
-      enabled: true,
-      runtime: {
-        capabilities: [{ surface: "skill", name: "cognition:cognition" }],
-        unobserved: [],
-      },
-    });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
-    const preview = await client.providers.sync(
-      { ...channelRequest, dryRun: true },
-      testInvocation
-    );
-    expect(preview.classification).toBe(classification);
-    expect(session.mutationCalls()).toEqual([]);
-  });
+  ])(
+    "limits Codex path override uncertainty to $selector",
+    async ({ selector, classification }) => {
+      const content = selectedContent();
+      const session = fakeNativeSession({ target: channelRequest.targets[0], content });
+      session.setCodexRuntimeInventory({
+        codexSkillOverrides: { names: [], hasPaths: false, selectors: [selector] },
+      });
+      session.setForeignPlugin("cognition", "independent", true, {
+        enabled: true,
+        runtime: {
+          capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+          unobserved: [],
+        },
+      });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+      const preview = await client.providers.sync(
+        { ...channelRequest, dryRun: true },
+        testInvocation
+      );
+      expect(preview.classification).toBe(classification);
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  );
 
   it("reports user-scope Codex MCP precedence over a selected bundled name", async () => {
     const target = channelRequest.targets[0];
@@ -2731,116 +2742,123 @@ describe("provider sync", () => {
         })
       )
     )
-  )("reports $provider same-event declarations for $action", async ({
-    provider,
-    action,
-    selectedMatcher,
-    contenderMatcher,
-    outcome,
-    authoredCommand,
-    invocationDetail,
-  }) => {
-    const command =
-      authoredCommand ??
-      (action === "package-relative" ? "./hooks/compact.sh" : "/usr/bin/printf ready");
-    const encoder = new TextEncoder();
-    const manifest = (name: string, action: string, matcher: string | null | undefined) => {
-      const definitions = {
-        SessionStart: [
-          {
-            matcher,
-            hooks: [
-              {
-                type: "command",
-                command: action,
-                timeout: 5,
-                async: false,
-                statusMessage: "Checking",
-              },
-            ],
-          },
-        ],
-      };
-      return { name, hooks: provider === "codex" ? { hooks: definitions } : definitions };
-    };
-    const pluginName = "selected-plugin";
-    const foreignName = "foreign-plugin";
-    const content = selectedContentWithHostMcp([pluginName], {
-      [pluginName]:
-        provider === "codex"
-          ? { codexPluginJson: manifest(pluginName, command, selectedMatcher) }
-          : { claudePluginJson: manifest(pluginName, command, selectedMatcher) },
-    });
-    const target = { provider, home: "/tmp/runtime-hooks" };
-    const session = fakeNativeSession({ target, content });
-    const otherCommand =
-      action === "guarded" ? `if test -x /usr/bin/printf; then ${command}; fi` : command;
-    const runtime = observePluginRuntime(
+  )(
+    "reports $provider same-event declarations for $action",
+    async ({
       provider,
-      foreignName,
-      new Map([
-        [
-          `.${provider}-plugin/plugin.json`,
-          encoder.encode(JSON.stringify(manifest(foreignName, otherCommand, contenderMatcher))),
-        ],
-      ])
-    );
-    session.setForeignPlugin(foreignName, "external", true, { enabled: true, runtime });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
-    const preview = await client.providers.sync(
-      { ...channelRequest, targets: [target], dryRun: true },
-      testInvocation
-    );
-    const differentObservedMatchers = (selectedMatcher ?? null) !== (contenderMatcher ?? null);
-    expect(preview.classification).toBe(outcome === "Conflict" ? "Blocked" : "Planned");
-    expect(preview.issues).toContainEqual(
-      expect.objectContaining({
-        code: `RuntimeCapability${outcome}`,
-        ...(differentObservedMatchers
-          ? { detail: expect.stringContaining("Matcher equivalence was not established.") }
-          : {}),
-        runtimeConflict: expect.objectContaining({
-          surface: "hook-effect",
-          name: "SessionStart",
-          contender: { kind: "plugin", ownership: "foreign", selector: `${foreignName}@external` },
-          hookComparison: {
-            event: "SessionStart",
-            selectedMatcher: selectedMatcher ?? null,
-            contenderMatcher: contenderMatcher ?? null,
-            declaredAction: action === "guarded" ? "different" : "same",
-            executionTrust: "unobserved",
-          },
-        }),
-      })
-    );
-    const hookIssue = preview.issues.find(
-      (issue) => issue.runtimeConflict?.surface === "hook-effect"
-    );
-    if (differentObservedMatchers || action === "unsupported matchers") {
-      expect(hookIssue?.detail).toContain("The event matcher");
-      expect(hookIssue?.detail).not.toContain("execution targets");
-    }
-    if (action === "package-relative") {
-      expect(hookIssue?.detail).toContain("execution targets could not be compared");
-    }
-    if (action === "explicit null versus omitted") {
-      expect(hookIssue?.detail).not.toContain("execution targets");
+      action,
+      selectedMatcher,
+      contenderMatcher,
+      outcome,
+      authoredCommand,
+      invocationDetail,
+    }) => {
+      const command =
+        authoredCommand ??
+        (action === "package-relative" ? "./hooks/compact.sh" : "/usr/bin/printf ready");
+      const encoder = new TextEncoder();
+      const manifest = (name: string, action: string, matcher: string | null | undefined) => {
+        const definitions = {
+          SessionStart: [
+            {
+              matcher,
+              hooks: [
+                {
+                  type: "command",
+                  command: action,
+                  timeout: 5,
+                  async: false,
+                  statusMessage: "Checking",
+                },
+              ],
+            },
+          ],
+        };
+        return { name, hooks: provider === "codex" ? { hooks: definitions } : definitions };
+      };
+      const pluginName = "selected-plugin";
+      const foreignName = "foreign-plugin";
+      const content = selectedContentWithHostMcp([pluginName], {
+        [pluginName]:
+          provider === "codex"
+            ? { codexPluginJson: manifest(pluginName, command, selectedMatcher) }
+            : { claudePluginJson: manifest(pluginName, command, selectedMatcher) },
+      });
+      const target = { provider, home: "/tmp/runtime-hooks" };
+      const session = fakeNativeSession({ target, content });
+      const otherCommand =
+        action === "guarded" ? `if test -x /usr/bin/printf; then ${command}; fi` : command;
+      const runtime = observePluginRuntime(
+        provider,
+        foreignName,
+        new Map([
+          [
+            `.${provider}-plugin/plugin.json`,
+            encoder.encode(JSON.stringify(manifest(foreignName, otherCommand, contenderMatcher))),
+          ],
+        ])
+      );
+      session.setForeignPlugin(foreignName, "external", true, { enabled: true, runtime });
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+      const preview = await client.providers.sync(
+        { ...channelRequest, targets: [target], dryRun: true },
+        testInvocation
+      );
+      const differentObservedMatchers = (selectedMatcher ?? null) !== (contenderMatcher ?? null);
+      expect(preview.classification).toBe(outcome === "Conflict" ? "Blocked" : "Planned");
       expect(preview.issues).toContainEqual(
         expect.objectContaining({
-          code: "RuntimeCapabilityUnobserved",
-          detail: expect.stringContaining("Unobserved hook matcher"),
+          code: `RuntimeCapability${outcome}`,
+          ...(differentObservedMatchers
+            ? { detail: expect.stringContaining("Matcher equivalence was not established.") }
+            : {}),
+          runtimeConflict: expect.objectContaining({
+            surface: "hook-effect",
+            name: "SessionStart",
+            contender: {
+              kind: "plugin",
+              ownership: "foreign",
+              selector: `${foreignName}@external`,
+            },
+            hookComparison: {
+              event: "SessionStart",
+              selectedMatcher: selectedMatcher ?? null,
+              contenderMatcher: contenderMatcher ?? null,
+              declaredAction: action === "guarded" ? "different" : "same",
+              executionTrust: "unobserved",
+            },
+          }),
         })
       );
-    }
-    if (invocationDetail !== undefined) {
-      expect(hookIssue?.detail).toContain(invocationDetail);
-      expect(hookIssue?.detail).not.toContain(command);
-      expect(preview.targets[0]?.facts).not.toContainEqual(
-        expect.objectContaining({ kind: "runtime-visibility" })
+      const hookIssue = preview.issues.find(
+        (issue) => issue.runtimeConflict?.surface === "hook-effect"
       );
+      if (differentObservedMatchers || action === "unsupported matchers") {
+        expect(hookIssue?.detail).toContain("The event matcher");
+        expect(hookIssue?.detail).not.toContain("execution targets");
+      }
+      if (action === "package-relative") {
+        expect(hookIssue?.detail).toContain("execution targets could not be compared");
+      }
+      if (action === "explicit null versus omitted") {
+        expect(hookIssue?.detail).not.toContain("execution targets");
+        expect(preview.issues).toContainEqual(
+          expect.objectContaining({
+            code: "RuntimeCapabilityUnobserved",
+            detail: expect.stringContaining("Unobserved hook matcher"),
+          })
+        );
+      }
+      if (invocationDetail !== undefined) {
+        expect(hookIssue?.detail).toContain(invocationDetail);
+        expect(hookIssue?.detail).not.toContain(command);
+        expect(preview.targets[0]?.facts).not.toContainEqual(
+          expect.objectContaining({ kind: "runtime-visibility" })
+        );
+      }
+      expect(session.mutationCalls()).toEqual([]);
     }
-    expect(session.mutationCalls()).toEqual([]);
-  });
+  );
 
   it("blocks the duplicate Agent Bus skill and reports distinct compact hook declarations", async () => {
     const target = channelRequest.targets[0];

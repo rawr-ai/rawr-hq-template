@@ -150,24 +150,23 @@ describe("Habitat Nx consumer initialization", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it.each([
-    "1.3.14",
-    "1.4.5",
-    "1.5.0",
-  ])("initializes a consumer pinned to Bun %s without changing the pin", (version) => {
-    const tree = consumerTree({
-      packageManager: `bun@${version}`,
-      devDependencies: { "bun-types": version },
-    });
-    expect(initializeHabitat(tree)).toEqual(expect.any(Function));
-    expect(readJson(tree, "package.json")).toMatchObject({
-      packageManager: `bun@${version}`,
-      devDependencies: { "bun-types": version },
-    });
-    const before = tree.listChanges();
-    initializeHabitat(tree);
-    expect(tree.listChanges()).toEqual(before);
-  });
+  it.each(["1.3.14", "1.4.5", "1.5.0"])(
+    "initializes a consumer pinned to Bun %s without changing the pin",
+    (version) => {
+      const tree = consumerTree({
+        packageManager: `bun@${version}`,
+        devDependencies: { "bun-types": version },
+      });
+      expect(initializeHabitat(tree)).toEqual(expect.any(Function));
+      expect(readJson(tree, "package.json")).toMatchObject({
+        packageManager: `bun@${version}`,
+        devDependencies: { "bun-types": version },
+      });
+      const before = tree.listChanges();
+      initializeHabitat(tree);
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
 
   it("adds exact package-owned contributions while preserving consumer configuration", () => {
     const tree = consumerTree();
@@ -264,17 +263,18 @@ describe("Habitat Nx consumer initialization", () => {
     expect(tree.listChanges()).toEqual(changesAfterFirst);
   });
 
-  it.each(
-    binding.husky.predecessorPrepareScripts
-  )("replaces the exact predecessor prepare script %s", (prepare) => {
-    const tree = consumerTree({ prepare });
+  it.each(binding.husky.predecessorPrepareScripts)(
+    "replaces the exact predecessor prepare script %s",
+    (prepare) => {
+      const tree = consumerTree({ prepare });
 
-    initializeHabitatConsumer(tree, binding);
+      initializeHabitatConsumer(tree, binding);
 
-    expect(
-      readJson<{ readonly scripts: { readonly prepare: string } }>(tree, "package.json")
-    ).toMatchObject({ scripts: { prepare: "husky" } });
-  });
+      expect(
+        readJson<{ readonly scripts: { readonly prepare: string } }>(tree, "package.json")
+      ).toMatchObject({ scripts: { prepare: "husky" } });
+    }
+  );
 
   it("makes no Tree write when initialization is already converged", () => {
     const tree = consumerTree();

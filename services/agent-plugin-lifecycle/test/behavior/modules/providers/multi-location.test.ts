@@ -324,56 +324,61 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
   it.each([
     { marketplace: "exact", classification: "Converged" },
     { marketplace: "unrelated", classification: "Blocked" },
-  ] as const)("keeps missing Codex catalog sources in dry runs only when the SSH group is $classification", async ({
-    marketplace,
-    classification,
-  }) => {
-    const content = selectedContent();
-    const target = { provider: "codex", home: "/Users/remote/.codex" } as const;
-    const remoteSession = fakeNativeSession({
-      target,
-      content,
-      marketplace,
-      installed: ["cognition"],
-    });
-    const sources = { selectors: ["missing@imported"], additionalCount: 0 };
-    remoteSession.setCodexRuntimeInventory({ codexMissingLocalCatalogSources: sources });
-    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
-    const { childProcess, calls } = makeFakeSshChildProcess((call) =>
-      executeRemoteClientCli(remote.client, call.remoteArgv)
-    );
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([]), {
-      childProcess,
-    });
-    const request: ProviderSyncRequest = {
-      ...channelRequest,
-      targets: [
-        {
-          ...target,
-          location: { kind: "ssh", destination: "remote-a", contentWorkspace: "/srv/rawr-hq" },
-        },
-      ],
-    };
+  ] as const)(
+    "keeps missing Codex catalog sources in dry runs only when the SSH group is $classification",
+    async ({ marketplace, classification }) => {
+      const content = selectedContent();
+      const target = { provider: "codex", home: "/Users/remote/.codex" } as const;
+      const remoteSession = fakeNativeSession({
+        target,
+        content,
+        marketplace,
+        installed: ["cognition"],
+      });
+      const sources = { selectors: ["missing@imported"], additionalCount: 0 };
+      remoteSession.setCodexRuntimeInventory({ codexMissingLocalCatalogSources: sources });
+      const remote = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([remoteSession])
+      );
+      const { childProcess, calls } = makeFakeSshChildProcess((call) =>
+        executeRemoteClientCli(remote.client, call.remoteArgv)
+      );
+      const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([]), {
+        childProcess,
+      });
+      const request: ProviderSyncRequest = {
+        ...channelRequest,
+        targets: [
+          {
+            ...target,
+            location: { kind: "ssh", destination: "remote-a", contentWorkspace: "/srv/rawr-hq" },
+          },
+        ],
+      };
 
-    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
-    const applied = await client.providers.sync(request, testInvocation);
+      const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+      const applied = await client.providers.sync(request, testInvocation);
 
-    expect(preview.classification).toBe(classification === "Converged" ? "Incomplete" : "Blocked");
-    expect(preview.targets[0]?.classification).toBe(classification);
-    expect(applied.classification).toBe(classification);
-    const previewFacts = preview.targets[0]!.facts;
-    expect(previewFacts).toContainEqual(
-      expect.objectContaining({ kind: "codex-local-catalog-sources-missing", sources })
-    );
-    const sharedFacts = previewFacts.filter(
-      (fact) => fact.kind !== "codex-local-catalog-sources-missing"
-    );
-    expect(sharedFacts.length).toBeGreaterThan(0);
-    expect(applied.targets[0]?.facts).toEqual(sharedFacts);
-    expect(applied.targets[0]?.issues).toEqual(preview.targets[0]?.issues);
-    expect(calls.map((call) => call.planOnly)).toEqual([true, true]);
-    expect(remoteSession.mutationCalls()).toEqual([]);
-  });
+      expect(preview.classification).toBe(
+        classification === "Converged" ? "Incomplete" : "Blocked"
+      );
+      expect(preview.targets[0]?.classification).toBe(classification);
+      expect(applied.classification).toBe(classification);
+      const previewFacts = preview.targets[0]!.facts;
+      expect(previewFacts).toContainEqual(
+        expect.objectContaining({ kind: "codex-local-catalog-sources-missing", sources })
+      );
+      const sharedFacts = previewFacts.filter(
+        (fact) => fact.kind !== "codex-local-catalog-sources-missing"
+      );
+      expect(sharedFacts.length).toBeGreaterThan(0);
+      expect(applied.targets[0]?.facts).toEqual(sharedFacts);
+      expect(applied.targets[0]?.issues).toEqual(preview.targets[0]?.issues);
+      expect(calls.map((call) => call.planOnly)).toEqual([true, true]);
+      expect(remoteSession.mutationCalls()).toEqual([]);
+    }
+  );
 
   it("rejects an apply preflight combined with dry-run before native observation", async () => {
     const content = selectedContent();
@@ -1096,112 +1101,112 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(settled.classification).toBe("Converged");
   });
 
-  it.each([
-    "lost SSH reply",
-    "invalid confirmed operation history",
-  ] as const)("preserves confirmed progress and reports an unobserved remote apply after %s", async (failure) => {
-    const content = selectedContent();
-    const sharedHome = "/Users/dev/.codex";
-    const localSession = fakeNativeSession({
-      target: { provider: "codex", home: sharedHome },
-      content,
-      marketplace: "absent",
-    });
-    const hostASession = fakeNativeSession({
-      target: { provider: "codex", home: sharedHome },
-      content,
-      marketplace: "absent",
-    });
-    const hostBSession = fakeNativeSession({
-      target: { provider: "codex", home: sharedHome },
-      content,
-      marketplace: "absent",
-    });
-    const hostAClient = createProviderLifecycleClient(
-      content,
-      new FakeNativeProviders([hostASession])
-    ).client;
-    const hostBClient = createProviderLifecycleClient(
-      content,
-      new FakeNativeProviders([hostBSession])
-    ).client;
-    let loseHostAApplyResult = true;
+  it.each(["lost SSH reply", "invalid confirmed operation history"] as const)(
+    "preserves confirmed progress and reports an unobserved remote apply after %s",
+    async (failure) => {
+      const content = selectedContent();
+      const sharedHome = "/Users/dev/.codex";
+      const localSession = fakeNativeSession({
+        target: { provider: "codex", home: sharedHome },
+        content,
+        marketplace: "absent",
+      });
+      const hostASession = fakeNativeSession({
+        target: { provider: "codex", home: sharedHome },
+        content,
+        marketplace: "absent",
+      });
+      const hostBSession = fakeNativeSession({
+        target: { provider: "codex", home: sharedHome },
+        content,
+        marketplace: "absent",
+      });
+      const hostAClient = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([hostASession])
+      ).client;
+      const hostBClient = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([hostBSession])
+      ).client;
+      let loseHostAApplyResult = true;
 
-    const { childProcess } = makeFakeSshChildProcess(async (call) => {
-      const response = await executeRemoteClientCli(
-        call.destination === "host-a" ? hostAClient : hostBClient,
-        call.remoteArgv
+      const { childProcess } = makeFakeSshChildProcess(async (call) => {
+        const response = await executeRemoteClientCli(
+          call.destination === "host-a" ? hostAClient : hostBClient,
+          call.remoteArgv
+        );
+        if (call.destination !== "host-a" || call.planOnly || !loseHostAApplyResult) {
+          return response;
+        }
+        if (failure === "lost SSH reply") {
+          return { exitCode: 255, stderr: "packet_write_wait: Broken pipe" };
+        }
+        const envelope = JSON.parse(response.stdout!) as {
+          operation: string;
+          result: ProviderSyncResult;
+        };
+        return {
+          ...response,
+          stdout: JSON.stringify({
+            ...envelope,
+            result: {
+              ...envelope.result,
+              targets: envelope.result.targets.map((target) => ({ ...target, operations: [] })),
+            },
+          }),
+        };
+      });
+      const { client } = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([localSession]),
+        { childProcess }
       );
-      if (call.destination !== "host-a" || call.planOnly || !loseHostAApplyResult) {
-        return response;
-      }
-      if (failure === "lost SSH reply") {
-        return { exitCode: 255, stderr: "packet_write_wait: Broken pipe" };
-      }
-      const envelope = JSON.parse(response.stdout!) as {
-        operation: string;
-        result: ProviderSyncResult;
-      };
-      return {
-        ...response,
-        stdout: JSON.stringify({
-          ...envelope,
-          result: {
-            ...envelope.result,
-            targets: envelope.result.targets.map((target) => ({ ...target, operations: [] })),
+
+      const request: ProviderSyncRequest = {
+        ...channelRequest,
+        expectedSelectionPin: selectedContentPin(content)!,
+        targets: [
+          { provider: "codex", home: sharedHome },
+          {
+            provider: "codex",
+            home: sharedHome,
+            location: { kind: "ssh", destination: "host-a", contentWorkspace: "/srv/a/rawr-hq" },
           },
-        }),
+          {
+            provider: "codex",
+            home: sharedHome,
+            location: { kind: "ssh", destination: "host-b", contentWorkspace: "/srv/b/rawr-hq" },
+          },
+        ],
       };
-    });
-    const { client } = createProviderLifecycleClient(
-      content,
-      new FakeNativeProviders([localSession]),
-      { childProcess }
-    );
 
-    const request: ProviderSyncRequest = {
-      ...channelRequest,
-      expectedSelectionPin: selectedContentPin(content)!,
-      targets: [
-        { provider: "codex", home: sharedHome },
-        {
-          provider: "codex",
-          home: sharedHome,
-          location: { kind: "ssh", destination: "host-a", contentWorkspace: "/srv/a/rawr-hq" },
-        },
-        {
-          provider: "codex",
-          home: sharedHome,
-          location: { kind: "ssh", destination: "host-b", contentWorkspace: "/srv/b/rawr-hq" },
-        },
-      ],
-    };
+      const uncertain = await client.providers.sync(request, testInvocation);
+      expect(uncertain.classification).toBe("Uncertain");
+      expect(uncertain.targets.map((entry) => entry.classification)).toEqual([
+        "Changed",
+        "Uncertain",
+        "NotAttempted",
+      ]);
+      expect(uncertain.targets[0]?.operations.length).toBeGreaterThan(0);
+      expect(uncertain.targets[1]).toMatchObject({
+        classification: "Uncertain",
+        attempted: { kind: "remote-apply" },
+        operations: [],
+      });
+      expect(hostASession.mutationCalls().length).toBeGreaterThan(0);
+      expect(hostBSession.mutationCalls()).toEqual([]);
 
-    const uncertain = await client.providers.sync(request, testInvocation);
-    expect(uncertain.classification).toBe("Uncertain");
-    expect(uncertain.targets.map((entry) => entry.classification)).toEqual([
-      "Changed",
-      "Uncertain",
-      "NotAttempted",
-    ]);
-    expect(uncertain.targets[0]?.operations.length).toBeGreaterThan(0);
-    expect(uncertain.targets[1]).toMatchObject({
-      classification: "Uncertain",
-      attempted: { kind: "remote-apply" },
-      operations: [],
-    });
-    expect(hostASession.mutationCalls().length).toBeGreaterThan(0);
-    expect(hostBSession.mutationCalls()).toEqual([]);
-
-    loseHostAApplyResult = false;
-    const rerun = await client.providers.sync(request, testInvocation);
-    expect(rerun.classification).toBe("Changed");
-    expect(rerun.targets.map((entry) => entry.classification)).toEqual([
-      "Converged",
-      "Converged",
-      "Changed",
-    ]);
-  });
+      loseHostAApplyResult = false;
+      const rerun = await client.providers.sync(request, testInvocation);
+      expect(rerun.classification).toBe("Changed");
+      expect(rerun.targets.map((entry) => entry.classification)).toEqual([
+        "Converged",
+        "Converged",
+        "Changed",
+      ]);
+    }
+  );
 
   it.each([
     ["absent selection", (result: ProviderSyncPreviewResult) => ({ ...result, selection: null })],
@@ -1560,68 +1565,74 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(remoteSession.mutationCalls()).toEqual([]);
   });
 
-  it.each([
-    "remote-blocked",
-    "local-blocked",
-    "remote-failed",
-  ] as const)("observes each target once without remote tag checks on a %s grouped dry run", async (mode) => {
-    const content = selectedContent();
-    const sharedHome = "/Users/dev/.codex";
-    const localSession = fakeNativeSession({
-      target: { provider: "codex", home: sharedHome },
-      content,
-      marketplace: mode === "local-blocked" ? "unrelated" : "absent",
-    });
-    const remoteSession = fakeNativeSession({
-      target: { provider: "codex", home: sharedHome },
-      content,
-      marketplace: mode === "remote-blocked" ? "unrelated" : "absent",
-    });
-    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([remoteSession]));
-    const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
-      if (mode === "remote-failed") {
-        return {
-          exitCode: 255,
-          stderr: "ssh: connect to host pro-host port 22: Connection refused",
-        };
-      }
-      return executeRemoteClientCli(remote.client, call.remoteArgv);
-    });
-    const local = createProviderLifecycleClient(content, new FakeNativeProviders([localSession]), {
-      childProcess,
-    });
+  it.each(["remote-blocked", "local-blocked", "remote-failed"] as const)(
+    "observes each target once without remote tag checks on a %s grouped dry run",
+    async (mode) => {
+      const content = selectedContent();
+      const sharedHome = "/Users/dev/.codex";
+      const localSession = fakeNativeSession({
+        target: { provider: "codex", home: sharedHome },
+        content,
+        marketplace: mode === "local-blocked" ? "unrelated" : "absent",
+      });
+      const remoteSession = fakeNativeSession({
+        target: { provider: "codex", home: sharedHome },
+        content,
+        marketplace: mode === "remote-blocked" ? "unrelated" : "absent",
+      });
+      const remote = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([remoteSession])
+      );
+      const { childProcess, calls } = makeFakeSshChildProcess(async (call) => {
+        if (mode === "remote-failed") {
+          return {
+            exitCode: 255,
+            stderr: "ssh: connect to host pro-host port 22: Connection refused",
+          };
+        }
+        return executeRemoteClientCli(remote.client, call.remoteArgv);
+      });
+      const local = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([localSession]),
+        {
+          childProcess,
+        }
+      );
 
-    const preview = await local.client.providers.sync(
-      {
-        ...channelRequest,
-        dryRun: true,
-        targets: [
-          { provider: "codex", home: sharedHome },
-          {
-            provider: "codex",
-            home: sharedHome,
-            location: { kind: "ssh", destination: "pro-host", contentWorkspace: "/srv/rawr-hq" },
-          },
-        ],
-      },
-      testInvocation
-    );
+      const preview = await local.client.providers.sync(
+        {
+          ...channelRequest,
+          dryRun: true,
+          targets: [
+            { provider: "codex", home: sharedHome },
+            {
+              provider: "codex",
+              home: sharedHome,
+              location: { kind: "ssh", destination: "pro-host", contentWorkspace: "/srv/rawr-hq" },
+            },
+          ],
+        },
+        testInvocation
+      );
 
-    expect(preview.classification).toBe(mode === "remote-failed" ? "Failed" : "Blocked");
-    expect(
-      preview.targets.every(
-        (target) => "plannedSteps" in target && target.plannedSteps.length === 0
-      )
-    ).toBe(true);
-    expect(localSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
-    expect(calls.map((call) => call.planOnly)).toEqual([true]);
-    expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(
-      mode === "remote-failed" ? 0 : 1
-    );
-    expect(local.remoteObservationCalls).toEqual([]);
-    expect(localSession.mutationCalls()).toEqual([]);
-    expect(remoteSession.mutationCalls()).toEqual([]);
-  });
+      expect(preview.classification).toBe(mode === "remote-failed" ? "Failed" : "Blocked");
+      expect(
+        preview.targets.every(
+          (target) => "plannedSteps" in target && target.plannedSteps.length === 0
+        )
+      ).toBe(true);
+      expect(localSession.calls.filter((call) => call === "inventory")).toHaveLength(1);
+      expect(calls.map((call) => call.planOnly)).toEqual([true]);
+      expect(remoteSession.calls.filter((call) => call === "inventory")).toHaveLength(
+        mode === "remote-failed" ? 0 : 1
+      );
+      expect(local.remoteObservationCalls).toEqual([]);
+      expect(localSession.mutationCalls()).toEqual([]);
+      expect(remoteSession.mutationCalls()).toEqual([]);
+    }
+  );
 });
 
 describe("SSH Codex disabled-member preservation", () => {
@@ -1777,38 +1788,38 @@ describe("SSH Codex disabled-member preservation", () => {
     }
   });
 
-  it.each([
-    "missing sibling proof",
-    "changed sibling version",
-  ] as const)("refuses the whole group without writes after %s in final preflight", async (change) => {
-    const fixture = setup(change);
-    const result = await fixture.client.providers.sync(fixture.request, testInvocation);
+  it.each(["missing sibling proof", "changed sibling version"] as const)(
+    "refuses the whole group without writes after %s in final preflight",
+    async (change) => {
+      const fixture = setup(change);
+      const result = await fixture.client.providers.sync(fixture.request, testInvocation);
 
-    expect(result.classification).toBe("Failed");
-    expect(result.targets.find(({ target }) => target.home === fixture.sibling.home)).toMatchObject(
-      {
+      expect(result.classification).toBe("Failed");
+      expect(
+        result.targets.find(({ target }) => target.home === fixture.sibling.home)
+      ).toMatchObject({
         classification: "Failed",
         operations: [],
         issues: expect.arrayContaining([
           expect.objectContaining({ code: "NativeObservationFailed" }),
         ]),
+      });
+      expect(
+        result.targets.filter(({ classification }) => classification === "NotAttempted")
+      ).toHaveLength(4);
+      expect(fixture.calls.filter(({ destination }) => destination === "host-a")).toHaveLength(2);
+      expect(fixture.calls.every(({ planOnly }) => planOnly)).toBe(true);
+      for (const session of [
+        fixture.localSession,
+        fixture.primarySession,
+        fixture.siblingSession,
+        fixture.laterSession,
+        fixture.settledSession,
+      ]) {
+        expect(session.mutationCalls()).toEqual([]);
       }
-    );
-    expect(
-      result.targets.filter(({ classification }) => classification === "NotAttempted")
-    ).toHaveLength(4);
-    expect(fixture.calls.filter(({ destination }) => destination === "host-a")).toHaveLength(2);
-    expect(fixture.calls.every(({ planOnly }) => planOnly)).toBe(true);
-    for (const session of [
-      fixture.localSession,
-      fixture.primarySession,
-      fixture.siblingSession,
-      fixture.laterSession,
-      fixture.settledSession,
-    ]) {
-      expect(session.mutationCalls()).toEqual([]);
     }
-  });
+  );
 
   it("refuses fresh SSH child writes when disablement is lost and retains earlier confirmed work", async () => {
     const fixture = setup("child enabled");
