@@ -27,6 +27,15 @@ reserved lane names is present. Neither type constructs a context, binds a
 service, or defines an execution contract, and this entry exposes no workflow,
 database, feedback, or concrete adapter mechanics.
 
+For a CLI topic, declare its service uses with `useService` and pass the
+same map to `defineCliTopicPlugin.factory` from `@habitat-ai/sdk/plugins/cli`.
+Use `createOclifCommand` and `OclifCommandContext` from
+`@habitat-ai/sdk/plugins/cli/oclif` to type the command’s service clients.
+The type `ServiceClients<typeof services>` from `@habitat-ai/sdk/service`
+maps each declared service name to its client. TypeScript can emit the
+inferred command and topic factory in a library’s declarations. Packages
+that read those declarations need a compatible SDK with that type export.
+
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
 trusted-internal server plugin builders, their native oRPC implementers, and
 the shared `useService(...)` declaration. Native `.handler(...)` remains the
