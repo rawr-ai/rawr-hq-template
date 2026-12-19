@@ -1,5 +1,5 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { Context, Effect, Option, PlatformError } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
 import { contract, createClient, definition, serviceRuntimeExport } from "../../../src/client";
 import { createFixture, type Fixture } from "../../support/service/fixture";
 

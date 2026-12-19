@@ -22,7 +22,7 @@
     "build": "tsc -p tsconfig.build.json",
     "check:test": "tsc -p tsconfig.test.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun --bun vitest run --config vitest.config.ts"
+    "test": "bun test ./test --parallel=2 --timeout=30000"
   },
   "dependencies": {
     "@habitat-ai/resource-child-process": "workspace:*",
@@ -38,8 +38,7 @@
     "@orpc/effect": "2.0.0-beta.51",
     "@types/bun": "1.5.0",
     "@types/node": "^24.13.3",
-    "typescript": "^5.9.3",
-    "vitest": "^4.0.18"
+    "typescript": "^5.9.3"
   },
   "nx": {
     "tags": [

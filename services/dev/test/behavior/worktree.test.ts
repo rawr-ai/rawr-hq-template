@@ -1,6 +1,6 @@
+import { afterEach, describe, expect, it } from "bun:test";
 import { access, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
 import { createFixture, type Fixture } from "../support/service/fixture";
 
 const fixtures: Fixture[] = [];
