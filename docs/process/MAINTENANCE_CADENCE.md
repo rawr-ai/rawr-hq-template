@@ -56,8 +56,17 @@ Use disposable homes and an exact content fixture to verify:
 
 When advancing Habitat, publish a reviewed Habitat-owned Nx release group
 through [[../../.github/workflows/publish-habitat.yml|the trusted Habitat
-workflow]]. Update the exact `@habitat-ai/cli` version and lockfile integrity,
-apply the released initializer, then run the public required check:
+workflow]]. Wait for the published package check to pass. Run the released
+initializer in an ordinary Bun consumer. Compare its Nx plugin, Stop hook,
+Husky setup and check script with the producer's registrations. The initializer
+owns the downstream preset and can reject the producer's own tools or scripts.
+Preserve those checks and the producer's existing workspace boundaries.
+
+In Habitat, update the exact root `@habitat-ai/cli` development dependency with
+Bun and verify the frozen lockfile. Confirm the binary, Nx plugin and CLI's SDK
+resolve from that registry release. Keep the root SDK on `workspace:*` and
+`!apps/habitat` in the workspace list. Compare the project and check graphs,
+including every owner and its policy targets, then run the public check.
 
 ```bash
 bun run check
