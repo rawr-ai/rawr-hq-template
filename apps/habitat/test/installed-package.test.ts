@@ -2270,10 +2270,11 @@ describe("installed Habitat products", () => {
       >;
     };
     expect(sdkManifest.dependencies).toMatchObject({
-      "@orpc/contract": "2.0.0-beta.51",
-      "@orpc/effect": "2.0.0-beta.51",
-      "@orpc/server": "2.0.0-beta.51",
-      effect: "4.1.4",
+      "@orpc/contract": "2.0.0-beta.54",
+      "@orpc/effect": "2.0.0-beta.54",
+      "@orpc/server": "2.0.0-beta.54",
+      effect: "4.1.7",
+      typebox: "1.4.9",
     });
     expect(Object.values(sdkManifest.dependencies ?? {})).not.toContain("2.0.0-beta.20");
     for (const concrete of [
@@ -2284,7 +2285,7 @@ describe("installed Habitat products", () => {
       "smol-toml",
     ])
       expect(sdkManifest.dependencies).not.toHaveProperty(concrete);
-    expect(cliManifest.dependencies?.["@effect/platform-node"]).toBe("4.1.4");
+    expect(cliManifest.dependencies?.["@effect/platform-node"]).toBe("4.1.7");
     expect(
       Object.keys(sdkManifest.dependencies ?? {}).filter((name) => name.startsWith("@habitat-ai/"))
     ).toEqual([]);
@@ -4211,7 +4212,7 @@ function assertPackedManifestExcludesVendors(
 ): void {
   if (productName === "@habitat-ai/sdk") {
     expect(isRecord(manifest.peerDependencies) ? manifest.peerDependencies.elysia : undefined).toBe(
-      "1.4.30"
+      "1.4.32"
     );
     expect(
       isRecord(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta.elysia : undefined
@@ -4245,7 +4246,7 @@ function assertPackedManifestExcludesVendors(
         expect(isRecord(declarations) ? declarations[vendorPackage] : undefined).toEqual(
           field === "peerDependencies"
             ? vendorPackage === "elysia"
-              ? "1.4.30"
+              ? "1.4.32"
               : "4.28.0"
             : { optional: true }
         );
@@ -5240,9 +5241,9 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   };
   expect(servicePackage.dependencies).toEqual({
     "@habitat-ai/sdk": installVersion,
-    "@orpc/contract": "2.0.0-beta.51",
-    "@orpc/server": "2.0.0-beta.51",
-    typebox: "1.3.8",
+    "@orpc/contract": "2.0.0-beta.54",
+    "@orpc/server": "2.0.0-beta.54",
+    typebox: "1.4.9",
   });
 
   const callerRoot = path.join(consumerRoot, "apps/caller");
@@ -5387,8 +5388,8 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
         ...servicePackage,
         dependencies: {
           ...servicePackage.dependencies,
-          "@orpc/effect": "2.0.0-beta.51",
-          effect: "4.1.4",
+          "@orpc/effect": "2.0.0-beta.54",
+          effect: "4.1.7",
         },
       },
       null,

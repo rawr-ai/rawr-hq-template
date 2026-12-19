@@ -12,7 +12,7 @@ operation: `@habitat-ai/sdk/service` for service declarations, and
 
 The isolated `@habitat-ai/sdk/service/schema` entry exposes:
 
-- `standard(schema)` adapts a TypeBox 1.3.8 schema to Standard Schema and
+- `standard(schema)` adapts a TypeBox 1.4.9 schema to Standard Schema and
   Standard JSON Schema.
 - `TypeBoxStandardSchema` is the inferred adapter result type.
 
@@ -109,7 +109,7 @@ Version 1 resolves from `dist/blueprints/<id>/blueprint.toml`; later versions
 resolve from `dist/blueprints/<id>/versions/<version>/blueprint.toml`. Presence in
 `dist/blueprints` alone grants no authority.
 
-### Service authoring on the beta.51 oRPC cohort
+### Service authoring on the beta.54 oRPC cohort
 
 Read the service's `habitat.toml`, not the first README found under
 `dist/blueprints/service/`. That unversioned directory, including its
@@ -127,7 +127,7 @@ the service owner must make the corresponding selection in `habitat.toml`:
 
 Installing the packages does not rewrite a service manifest. An old selection
 can pass its own check without examining direct imports of the renamed vendor
-bridge. Do not treat that pass as beta.51 service qualification. Versions 1
+bridge. Do not treat that pass as beta.54 service qualification. Versions 1
 and 2, custom blueprints and overlays require their own adoption review.
 
 A plain native `.handler(...)` needs no bridge import. For an Effect handler,

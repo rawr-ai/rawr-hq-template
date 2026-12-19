@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  cp,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { expect } from "vitest";
 
@@ -51,7 +61,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
         "@habitat-ai/cli": input.version,
         "@habitat-ai/sdk": input.version,
         "@oclif/core": "4.13.3",
-        effect: "4.1.4",
+        effect: "4.1.7",
       },
       devDependencies: {
         nx: "24.1.1",
@@ -141,7 +151,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   await succeeds(nx, echo);
   await succeeds(nx, extension);
   expect(JSON.parse(await readFile(path.join(root, topic, "package.json"), "utf8"))).toMatchObject({
-    devDependencies: { "bun-types": "1.5.0" },
+    devDependencies: { "bun-types": "1.5.0", effect: "4.1.7" },
   });
   const commandSource = await readFile(path.join(root, topic, "src/commands/echo.ts"), "utf8");
   expect(commandSource).toContain('id: "foundation:echo"');
@@ -277,6 +287,13 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   );
   // Installation/build/testing here belongs to the proof, never either generator.
   await succeeds("bun", ["install", "--ignore-scripts"]);
+  const topicRequire = createRequire(path.join(root, topic, "package.json"));
+  const sdkRequire = createRequire(
+    await realpath(topicRequire.resolve("@habitat-ai/sdk/plugins/cli"))
+  );
+  expect(await realpath(topicRequire.resolve("effect/package.json"))).toBe(
+    await realpath(sdkRequire.resolve("effect/package.json"))
+  );
   await succeeds("bun", ["run", "build"], path.join(root, topic));
   await succeeds("bun", ["run", "test:cli-commands"], path.join(root, topic));
   const extensionRoot = path.join(input.acceptanceRoot, "generator-extension-portable");

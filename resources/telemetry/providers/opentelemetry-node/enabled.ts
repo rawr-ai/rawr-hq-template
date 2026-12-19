@@ -28,6 +28,9 @@ import {
   JsonLogsSerializer,
   JsonMetricsSerializer,
   JsonTraceSerializer,
+  LogsExporterMetricsHelper,
+  MetricsExporterMetricsHelper,
+  TraceExporterMetricsHelper,
 } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import {
@@ -202,7 +205,8 @@ async function constructRuntime(
       exportIntervalMillis: config.metricExportIntervalMilliseconds,
       exportTimeoutMillis: config.metrics.timeoutMilliseconds,
     });
-    logProcessor = new BatchLogRecordProcessor(exporters.logs, {
+    logProcessor = new BatchLogRecordProcessor({
+      exporter: exporters.logs,
       exportTimeoutMillis: config.logs.timeoutMilliseconds,
       maxQueueSize: DEFAULT_BATCH_MAX_QUEUE_SIZE,
       maxExportBatchSize: DEFAULT_BATCH_MAX_EXPORT_SIZE,
@@ -244,7 +248,6 @@ async function constructRuntime(
     meterProvider = new MeterProvider({ resource, readers: [metricReader] });
     loggerProvider = new LoggerProvider({
       resource,
-      forceFlushTimeoutMillis: DEFAULT_PROVIDER_FORCE_FLUSH_TIMEOUT_MILLISECONDS,
       logRecordLimits: {
         attributeCountLimit: DEFAULT_ATTRIBUTE_COUNT_LIMIT,
         attributeValueLengthLimit: DEFAULT_ATTRIBUTE_VALUE_LENGTH_LIMIT,
@@ -258,6 +261,23 @@ async function constructRuntime(
     const activeTracerProvider = tracerProvider;
     const activeMeterProvider = meterProvider;
     const activeLoggerProvider = loggerProvider;
+    const activeLogProcessor = logProcessor;
+    // The provider's timeout can settle before the native processor's drain completes.
+    // Serialize actual processor drains and share the next drain until it starts.
+    let logFlushTail = Promise.resolve();
+    let queuedLogFlush: Promise<void> | undefined;
+    let logShutdownStarted = false;
+    const flushLogs = () => {
+      if (queuedLogFlush !== undefined) return queuedLogFlush;
+      const drain = logFlushTail.then(() => {
+        queuedLogFlush = undefined;
+        if (logShutdownStarted) throw new Error("Log shutdown started before the pending drain");
+        return activeLogProcessor.forceFlush();
+      });
+      queuedLogFlush = drain;
+      logFlushTail = drain.catch(() => undefined);
+      return drain;
+    };
     const activeContextManager = contextManager;
     const instrumentation = new ORPCInstrumentation({ enabled: false });
     let installedORPC: ReturnType<typeof getTracer>;
@@ -284,12 +304,18 @@ async function constructRuntime(
         logs: false,
       },
       flushOwners: Object.freeze([
-        { code: "LOG_FLUSH_FAILED", run: () => activeLoggerProvider.forceFlush() },
+        { code: "LOG_FLUSH_FAILED", run: flushLogs },
         { code: "METRIC_FLUSH_FAILED", run: () => activeMeterProvider.forceFlush() },
         { code: "TRACE_FLUSH_FAILED", run: () => activeTracerProvider.forceFlush() },
       ] satisfies LifecycleOwner[]),
       shutdownOwners: Object.freeze([
-        { code: "LOG_SHUTDOWN_FAILED", run: () => activeLoggerProvider.shutdown() },
+        {
+          code: "LOG_SHUTDOWN_FAILED",
+          run: () => {
+            logShutdownStarted = true;
+            return activeLoggerProvider.shutdown();
+          },
+        },
         { code: "METRIC_SHUTDOWN_FAILED", run: () => activeMeterProvider.shutdown() },
         { code: "TRACE_SHUTDOWN_FAILED", run: () => activeTracerProvider.shutdown() },
       ] satisfies LifecycleOwner[]),
@@ -392,24 +418,35 @@ export function makeOtlpExporters(
   const traceConfiguration = makeOtlpHttpConfiguration(config.traces);
   const metricConfiguration = makeOtlpHttpConfiguration(config.metrics);
   const logConfiguration = makeOtlpHttpConfiguration(config.logs);
+  // The native delegates require metrics helpers. Omitting their meter provider keeps
+  // self-observation disabled.
   return Object.freeze({
     traces: new OTLPExporterBase<ReadableSpan[]>(
       createOtlpHttpExportDelegate<ReadableSpan[], IExportTraceServiceResponse>(
         traceConfiguration,
-        JsonTraceSerializer
+        JsonTraceSerializer,
+        "otlp_http_span_exporter",
+        TraceExporterMetricsHelper,
+        undefined
       )
     ),
     metrics: new OTLPMetricExporterBase(
       createOtlpHttpExportDelegate<ResourceMetrics, IExportMetricsServiceResponse>(
         metricConfiguration,
-        JsonMetricsSerializer
+        JsonMetricsSerializer,
+        "otlp_http_metric_exporter",
+        MetricsExporterMetricsHelper,
+        undefined
       ),
       { temporalityPreference: AggregationTemporalityPreference.CUMULATIVE }
     ),
     logs: new OTLPExporterBase<ReadableLogRecord[]>(
       createOtlpHttpExportDelegate<ReadableLogRecord[], IExportLogsServiceResponse>(
         logConfiguration,
-        JsonLogsSerializer
+        JsonLogsSerializer,
+        "otlp_http_log_exporter",
+        LogsExporterMetricsHelper,
+        undefined
       )
     ),
   });

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { context, metrics, propagation, TraceFlags, trace } from "@opentelemetry/api";
 import { logs } from "@opentelemetry/api-logs";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
@@ -162,6 +162,7 @@ function memoryExporters(): MemoryExporterFixture {
         logBatchSizes.push(records.length);
         logExporter.export(records, callback);
       },
+      forceFlush: () => logExporter.forceFlush(),
       shutdown: () => logExporter.shutdown(),
     },
   };
@@ -347,6 +348,22 @@ describe("OpenTelemetry Node provider", () => {
     ).toThrow();
   });
 
+  test("keeps configuration closed through conversion without mutating its input", () => {
+    const source = { ...enabledConfig, metricExportIntervalMilliseconds: "1000" };
+    const config = decodeOpenTelemetryNodeConfig(source);
+    expect(config).toEqual(enabledConfig);
+    expect(config.processIdentity).not.toBe(source.processIdentity);
+    expect(source.metricExportIntervalMilliseconds).toBe("1000");
+
+    for (const invalid of [
+      { ...source, traces: { ...source.traces, surplus: true } },
+      { ...source, processIdentity: { ...source.processIdentity, surplus: true } },
+      { enabled: false, processIdentity: source.processIdentity, surplus: true },
+    ]) {
+      expect(() => decodeOpenTelemetryNodeConfig(invalid)).toThrow();
+    }
+  });
+
   test("constructs zero vendor topology and records zero callback items while disabled", async () => {
     const lease = await Effect.runPromise(
       acquireOpenTelemetryNode({
@@ -473,6 +490,87 @@ describe("OpenTelemetry Node provider", () => {
     });
   });
 
+  test("sends explicit native OTLP JSON on all signals and contains an HTTP failure", async () => {
+    const received: {
+      readonly path: string;
+      readonly headers: Headers;
+      readonly body: string;
+    }[] = [];
+    let failLogs = false;
+    const collector = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        received.push({ path, headers: new Headers(request.headers), body: await request.text() });
+        return Response.json({}, { status: failLogs && path === "/v1/logs" ? 400 : 200 });
+      },
+    });
+    const endpoint = "http://127.0.0.1:" + collector.port;
+    const config: EnabledOpenTelemetryNodeConfig = {
+      ...enabledConfig,
+      traces: {
+        ...enabledConfig.traces,
+        url: endpoint + "/v1/traces",
+        timeoutMilliseconds: 1_000,
+      },
+      metrics: {
+        ...enabledConfig.metrics,
+        url: endpoint + "/v1/metrics",
+        timeoutMilliseconds: 1_000,
+      },
+      logs: { ...enabledConfig.logs, url: endpoint + "/v1/logs", timeoutMilliseconds: 1_000 },
+      metricExportIntervalMilliseconds: 5_000,
+    };
+    try {
+      await withEnvironment(hostileEnvironment, async () => {
+        const lease = await acquireEnabledOpenTelemetryNode(config);
+        try {
+          expect(lease.telemetry.availability).toBe("available");
+          trace.getTracer("native-transport").startSpan("native-transport").end();
+          metrics.getMeter("native-transport").createCounter("native.operations").add(1);
+          await emitTechnicalLog(lease, "native.transport");
+          const flush = await Effect.runPromise(lease.telemetry.flush(deadline()));
+          expect(flush.outcome).toBe("flushed");
+          expect(flush.accounting).toEqual({
+            traces: { successItems: 1, failureItems: 0 },
+            metrics: { successItems: 1, failureItems: 0 },
+            logs: { successItems: 1, failureItems: 0 },
+          });
+          for (const [signal, resourceKey] of [
+            ["traces", "resourceSpans"],
+            ["metrics", "resourceMetrics"],
+            ["logs", "resourceLogs"],
+          ] as const) {
+            const requests = received.filter((request) => request.path === "/v1/" + signal);
+            expect(requests).toHaveLength(1);
+            const request = requests[0]!;
+            expect(request.headers.get("x-habitat-signal")).toBe(signal);
+            expect(request.headers.get("content-type")).toBe("application/json");
+            expect(request.headers.get("content-encoding")).toBeNull();
+            expect(request.headers.get("user-agent")).toBeTruthy();
+            expect(request.headers.get("ambient")).toBeNull();
+            expect(JSON.parse(request.body)).toHaveProperty(resourceKey);
+            expect(request.body).not.toContain("otel.sdk.exporter.");
+          }
+
+          failLogs = true;
+          await emitTechnicalLog(lease, "native.transport.failed");
+          const rejected = await Effect.runPromise(lease.telemetry.flush(deadline()));
+          expect(rejected.outcome).toBe("degraded");
+          expect(rejected.accounting.logs).toEqual({ successItems: 1, failureItems: 1 });
+          expect(rejected.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
+            "LOG_EXPORT_FAILED"
+          );
+        } finally {
+          await Effect.runPromise(lease.release(deadline()));
+        }
+      });
+    } finally {
+      await collector.stop(true);
+    }
+  });
+
   test("exports correlated native signals and counts every cumulative callback presentation", async () => {
     const exporters = memoryExporters();
     const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
@@ -527,6 +625,217 @@ describe("OpenTelemetry Node provider", () => {
       logs: { successItems: 1, failureItems: 0 },
     });
     await Effect.runPromise(lease.release(deadline()));
+  });
+
+  test("awaits the native log exporter flush and retains its rejection without losing callback accounting", async () => {
+    const exporters = memoryExporters();
+    const started = deferred();
+    const gate = deferred();
+    let flushCalls = 0;
+    let shutdowns = 0;
+    const nativeShutdown = exporters.logs.shutdown.bind(exporters.logs);
+    exporters.logs.forceFlush = async () => {
+      flushCalls++;
+      if (flushCalls === 1) {
+        started.resolve();
+        await gate.promise;
+        throw new Error("native log forceFlush failed");
+      }
+    };
+    exporters.logs.shutdown = async () => {
+      shutdowns++;
+      await nativeShutdown();
+    };
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
+    try {
+      await emitTechnicalLog(lease, "native.flush.failed");
+      let completed = false;
+      const flushing = Effect.runPromise(lease.telemetry.flush(deadline())).then((result) => {
+        completed = true;
+        return result;
+      });
+      await started.promise;
+      expect(completed).toBe(false);
+      gate.resolve();
+
+      const failed = await flushing;
+      expect(failed.outcome).toBe("degraded");
+      expect(failed.accounting.logs).toEqual({ successItems: 1, failureItems: 0 });
+      expect(failed.diagnostics.map((diagnostic) => diagnostic.code)).toContain("LOG_FLUSH_FAILED");
+
+      await emitTechnicalLog(lease, "native.flush.recovered");
+      const recovered = await Effect.runPromise(lease.telemetry.flush(deadline()));
+      expect(recovered.accounting.logs).toEqual({ successItems: 2, failureItems: 0 });
+      expect(flushCalls).toBe(2);
+      const released = await Effect.runPromise(lease.release(deadline()));
+      expect(released.outcome).toBe("degraded");
+      expect(shutdowns).toBe(1);
+      expect(await Effect.runPromise(lease.release(deadline()))).toBe(released);
+    } finally {
+      gate.resolve();
+      await Effect.runPromise(lease.release(deadline()));
+    }
+  });
+
+  test("release drains logs admitted during a pending manual flush", async () => {
+    const exporters = memoryExporters();
+    const started = deferred();
+    const gate = deferred();
+    let shutdowns = 0;
+    const shutdown = exporters.logs.shutdown.bind(exporters.logs);
+    exporters.logs.shutdown = async () => {
+      shutdowns++;
+      await shutdown();
+    };
+    exporters.logs.forceFlush = async () => {
+      started.resolve();
+      await gate.promise;
+    };
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
+    try {
+      await emitTechnicalLog(lease, "manual");
+      const first = Effect.runPromise(lease.telemetry.flush(deadline()));
+      await started.promise;
+      await emitTechnicalLog(lease, "second");
+      const release = Effect.runPromise(lease.release(deadline()));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const premature = shutdowns;
+      gate.resolve();
+      await first;
+      const result = await release;
+      expect(result.outcome).toBe("flushed");
+      expect(result.accounting.logs).toEqual({ successItems: 2, failureItems: 0 });
+      expect(exporters.logBatchSizes).toEqual([1, 1]);
+      expect(premature).toBe(0);
+      expect(shutdowns).toBe(1);
+    } finally {
+      gate.resolve();
+      await Effect.runPromise(lease.release(deadline()));
+    }
+  });
+
+  test("bounds a stalled native log flush by the caller's monotonic deadline", async () => {
+    const exporters = memoryExporters();
+    const started = deferred();
+    const gate = deferred();
+    const shutdown = exporters.logs.shutdown.bind(exporters.logs);
+    let shutdowns = 0;
+    exporters.logs.shutdown = async () => {
+      shutdowns++;
+      await shutdown();
+    };
+    exporters.logs.forceFlush = () => {
+      started.resolve();
+      return gate.promise;
+    };
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
+    try {
+      await emitTechnicalLog(lease, "native.flush.stalled");
+      const flushing = Effect.runPromise(
+        lease.telemetry.flush({ deadlineMonotonicMilliseconds: performance.now() + 250 })
+      );
+      await started.promise;
+      const result = await flushing;
+      expect(result.outcome).toBe("deadline-exceeded");
+      expect(result.accounting.logs).toEqual({ successItems: 1, failureItems: 0 });
+      const released = await Effect.runPromise(
+        lease.release({ deadlineMonotonicMilliseconds: performance.now() + 250 })
+      );
+      expect(released.outcome).toBe("deadline-exceeded");
+      expect(shutdowns).toBe(1);
+    } finally {
+      gate.resolve();
+      await Effect.runPromise(lease.release(deadline()));
+    }
+  });
+
+  test("release drains logs after an earlier caller and native logger flush timeout", async () => {
+    const exporters = memoryExporters();
+    const started = deferred();
+    const gate = deferred();
+    let flushCalls = 0;
+    exporters.logs.forceFlush = async () => {
+      if (flushCalls++ === 0) {
+        started.resolve();
+        await gate.promise;
+      }
+    };
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
+    // Exercise the native provider wrapper timeout without waiting for its default 30 seconds.
+    const forceFlush = LoggerProvider.prototype.forceFlush;
+    let wrapperSettled: Promise<void> | undefined;
+    const wrapper = spyOn(LoggerProvider.prototype, "forceFlush").mockImplementation(function (
+      this: LoggerProvider
+    ) {
+      const flush = forceFlush.call(this, { timeoutMillis: 20 });
+      wrapperSettled ??= flush.catch(() => undefined);
+      return flush;
+    });
+    try {
+      await emitTechnicalLog(lease, "slow.first");
+      const first = Effect.runPromise(
+        lease.telemetry.flush({ deadlineMonotonicMilliseconds: performance.now() })
+      );
+      await started.promise;
+      await emitTechnicalLog(lease, "slow.second");
+      expect((await first).outcome).toBe("deadline-exceeded");
+      await wrapperSettled;
+
+      const release = Effect.runPromise(lease.release(deadline()));
+      const premature = await Promise.race([
+        release.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+      ]);
+      expect(premature).toBe(false);
+      gate.resolve();
+      const released = await release;
+      expect(released.outcome).toBe("flushed");
+      expect(released.accounting.logs).toEqual({ successItems: 2, failureItems: 0 });
+      expect(exporters.logBatchSizes).toEqual([1, 1]);
+    } finally {
+      gate.resolve();
+      wrapper.mockRestore();
+      await Effect.runPromise(lease.release(deadline()));
+    }
+  });
+
+  test("a pending manual drain reports failure when an expired release starts shutdown", async () => {
+    const exporters = memoryExporters();
+    const started = deferred();
+    const gate = deferred();
+    const shutdown = exporters.logs.shutdown.bind(exporters.logs);
+    let shutdowns = 0;
+    exporters.logs.shutdown = async () => {
+      shutdowns++;
+      await shutdown();
+    };
+    exporters.logs.forceFlush = () => {
+      started.resolve();
+      return gate.promise;
+    };
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
+    try {
+      await emitTechnicalLog(lease, "slow.first");
+      const first = Effect.runPromise(lease.telemetry.flush(deadline()));
+      await started.promise;
+      await emitTechnicalLog(lease, "slow.second");
+      const second = Effect.runPromise(lease.telemetry.flush(deadline()));
+      const released = await Effect.runPromise(
+        lease.release({ deadlineMonotonicMilliseconds: performance.now() })
+      );
+      expect(released.outcome).toBe("deadline-exceeded");
+      expect(shutdowns).toBe(1);
+      gate.resolve();
+      await first;
+      const pending = await second;
+      expect(pending.outcome).toBe("degraded");
+      expect(pending.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
+        "LOG_FLUSH_FAILED"
+      );
+    } finally {
+      gate.resolve();
+      await Effect.runPromise(lease.release(deadline()));
+    }
   });
 
   test("groups callback items under exporter failure without changing observed work", async () => {

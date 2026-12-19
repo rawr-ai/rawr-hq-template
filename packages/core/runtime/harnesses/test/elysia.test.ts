@@ -122,6 +122,20 @@ test("native cross-owner overlap refuses aliases, mixed dynamic paths and confli
   }
 });
 
+test("a multi-segment parameter honors its trailing literal across public surfaces", async () => {
+  const download = publicPayload("/files/{+path}/download");
+  const list = publicPayload("/files/list");
+  const request = new Request("http://localhost/api/files/list");
+  expect((await download.handle(request)).matched).toBe(false);
+  expect((await list.handle(request)).matched).toBe(true);
+  expect(await download.matches("GET", "/api/files/a/b")).toBe(false);
+  const result = await download.handle(new Request("http://localhost/api/files/a/b/download"));
+  expect(result.matched && (await result.response.json())).toBe("public");
+  await expect(
+    createElysiaHarness(config(0)).mount(cohost([download, publicPayload("/files/a/b/download")]))
+  ).rejects.toThrow("Native public route ownership conflicts");
+});
+
 test("same base, disjoint methods and literal RPC stars retain native meaning", async () => {
   const port = await freePort();
   const host = await createElysiaHarness(config(port)).mount(

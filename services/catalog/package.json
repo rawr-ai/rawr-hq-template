@@ -26,18 +26,18 @@
   "dependencies": {
     "@habitat-ai/resource-rule-evaluation": "workspace:*",
     "@habitat-ai/resource-source-inventory": "workspace:*",
-    "@orpc/contract": "2.0.0-beta.51",
-    "@orpc/effect": "2.0.0-beta.51",
-    "@orpc/server": "2.0.0-beta.51",
-    "effect": "4.1.4",
+    "@orpc/contract": "2.0.0-beta.54",
+    "@orpc/effect": "2.0.0-beta.54",
+    "@orpc/server": "2.0.0-beta.54",
+    "effect": "4.1.7",
     "picomatch": "4.0.7",
     "smol-toml": "1.9.1",
-    "typebox": "1.3.8",
+    "typebox": "1.4.9",
     "@habitat-ai/sdk": "workspace:*",
     "@habitat-ai/resource-filesystem": "workspace:*"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.1.4",
+    "@effect/platform-node": "4.1.7",
     "@types/picomatch": "4.0.3",
     "bun-types": "1.5.0",
     "typescript": "^5.9.3"
