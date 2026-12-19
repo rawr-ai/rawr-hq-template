@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { Inngest, Middleware } from "inngest";
+import { Inngest, Middleware, version as sdkVersion } from "inngest";
 import { Type } from "typebox";
 import { decodeOpenTelemetryNodeConfig } from "../../../../../resources/telemetry/providers/opentelemetry-node/index";
 import { defineOpenTelemetryNodeRuntimeProvider } from "../../../../../resources/telemetry/providers/opentelemetry-node/runtime";
@@ -41,7 +41,7 @@ const collector = Bun.serve({
   },
 });
 const endpoint = `http://127.0.0.1:${collector.port}`;
-const dev = await startDevServer().catch(async (error) => {
+const dev = await startDevServer(sdkVersion).catch(async (error) => {
   await collector.stop(false);
   await rm(root, { recursive: true, force: true });
   throw error;
@@ -612,8 +612,8 @@ try {
   console.log(
     JSON.stringify({
       proof: "native-async",
-      sdk: "4.18.0",
-      devServer: "1.44.0",
+      sdk: dev.sdkVersion,
+      devServer: dev.devServerVersion,
       bun: Bun.version,
       otlpRequests: received.length,
       nativeSpans: native.length,

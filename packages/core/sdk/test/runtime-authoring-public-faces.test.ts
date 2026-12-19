@@ -788,7 +788,7 @@ describe("runtime authoring public faces", () => {
     ]);
     expect(packageJson.peerDependencies?.elysia).toBe("1.4.30");
     expect(packageJson.peerDependenciesMeta?.elysia).toEqual({ optional: true });
-    expect(packageJson.peerDependencies?.inngest).toBe("4.18.0");
+    expect(packageJson.peerDependencies?.inngest).toBe("4.28.0");
     expect(packageJson.peerDependenciesMeta?.inngest).toEqual({ optional: true });
     expect(packageJson.dependencies ?? {}).not.toHaveProperty("elysia");
     expect(packageJson.optionalDependencies ?? {}).not.toHaveProperty("elysia");

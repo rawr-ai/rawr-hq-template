@@ -418,10 +418,10 @@ qualification obligations remain separately owned and unretired.
 
 ### Requirement: Inngest harness preserves durable execution ownership
 
-The Inngest harness MUST use native `inngest@4.18.0` and MUST NOT use
+The Inngest harness MUST use native `inngest@4.28.0` and MUST NOT use
 `effect-inngest`. It MUST keep Serve and Connect as explicit native modes.
-The local acceptance cohort MUST use Bun 1.3.14 and disposable Dev Server
-1.44.0, with separate native Inngest app IDs for Serve and Connect. One native
+The local acceptance cohort MUST use Bun 1.5.0 and disposable Dev Server
+1.57.0, with separate native Inngest app IDs for Serve and Connect. One native
 app MUST NOT be registered concurrently through both transports. Local
 evidence MUST NOT claim Cloud or production-deployment qualification.
 Private `FunctionBundle` registration factories MUST receive the same native
@@ -468,7 +468,7 @@ observation MUST use only evidenced `presented`, `confirmed`, `dropped`, or
 - **THEN** the failure remains visible to Inngest's native retry authority
 - **AND** a permanent classified failure is mapped only through the admitted
   native non-retryable error boundary
-- **AND** acceptance executes native `inngest@4.18.0` at exactly
+- **AND** acceptance executes native `inngest@4.28.0` at exactly
   `step.run(id, () => ProcessExecutionRuntime...)` rather than a protocol,
   worker test double, or `effect-inngest`
 
