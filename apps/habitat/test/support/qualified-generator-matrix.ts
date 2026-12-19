@@ -56,7 +56,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       devDependencies: {
         nx: "24.1.1",
         typescript: "5.9.3",
-        "@types/node": "24.13.3",
+        "@types/node": "24.19.5",
         "bun-types": "1.5.0",
       },
       oclif: {
@@ -168,6 +168,11 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     "test/commands.test.mjs",
     "tsconfig.json",
   ]);
+  expect(
+    JSON.parse(await readFile(path.join(root, "extensions/sample/package.json"), "utf8"))
+  ).toMatchObject({
+    devDependencies: { "@types/node": "24.19.5", typescript: "5.9.3" },
+  });
   const complete = await snapshot(root);
   await succeeds(nx, echo);
   await succeeds(nx, extension);

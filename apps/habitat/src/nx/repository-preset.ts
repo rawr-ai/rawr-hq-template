@@ -33,6 +33,8 @@ const ESLINT_VERSION = "10.0.3";
 const NX_VERSION = "24.1.1";
 const PREVIOUS_NX_VERSION = "23.1.1";
 const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
+const NODE_TYPES_VERSION = "24.19.5";
+const PREVIOUS_NODE_TYPES_VERSION = "24.13.3";
 
 const RootPackageSchema = Type.Object(
   {
@@ -186,6 +188,7 @@ const standardScripts = {
 } as const;
 
 function standardDevDependencies(
+  packageJson: RootPackage,
   bunVersion: string,
   nxVersion: string
 ): Readonly<Record<string, string>> {
@@ -194,12 +197,27 @@ function standardDevDependencies(
     "@nx/eslint": nxVersion,
     "@nx/eslint-plugin": nxVersion,
     "@typescript-eslint/parser": TYPESCRIPT_ESLINT_PARSER_VERSION,
-    "@types/node": "24.13.3",
+    "@types/node": nodeTypesVersion(packageJson, nxVersion),
     "bun-types": bunVersion,
     eslint: ESLINT_VERSION,
     nx: nxVersion,
     typescript: "5.9.3",
   };
+}
+
+function selectedToolVersion(packageJson: RootPackage, name: string): unknown {
+  return (
+    packageJson.devDependencies?.[name] ??
+    packageJson.overrides?.[name] ??
+    packageJson.resolutions?.[name]
+  );
+}
+
+function nodeTypesVersion(packageJson: RootPackage, nxVersion: string): string {
+  const selected = selectedToolVersion(packageJson, "@types/node");
+  if (selected === PREVIOUS_NODE_TYPES_VERSION || selected === NODE_TYPES_VERSION) return selected;
+  // assertBunPackage rejects unsupported or conflicting declarations.
+  return nxVersion === PREVIOUS_NX_VERSION ? PREVIOUS_NODE_TYPES_VERSION : NODE_TYPES_VERSION;
 }
 
 const standardNamedInputs: NonNullable<NxJsonConfiguration["namedInputs"]> = {
@@ -478,10 +496,7 @@ export function initializeHabitatBunRepository(
   assertBunManager(options.packageManager);
   assertBunRepositoryArtifacts(tree);
   const packageJson = readRootPackage(tree);
-  const selectedTypes =
-    packageJson.devDependencies?.["bun-types"] ??
-    packageJson.overrides?.["bun-types"] ??
-    packageJson.resolutions?.["bun-types"];
+  const selectedTypes = selectedToolVersion(packageJson, "bun-types");
   const legacyNx = packageJson.devDependencies?.nx === PREVIOUS_NX_VERSION;
   const inferredBunVersion =
     ADMITTED_BUN_VERSIONS.find((version) => version === selectedTypes) ??
@@ -491,7 +506,11 @@ export function initializeHabitatBunRepository(
     "Habitat repository preset"
   );
   const nxVersion = legacyNx ? PREVIOUS_NX_VERSION : NX_VERSION;
-  const toolDependencies = standardDevDependencies(packageManager.slice("bun@".length), nxVersion);
+  const toolDependencies = standardDevDependencies(
+    packageJson,
+    packageManager.slice("bun@".length),
+    nxVersion
+  );
   assertBunPackage(packageJson, toolDependencies);
   // Bun 1.4+ retains v1 locks but emits v2 on a fresh install. Nx 23.1.1 only reads v1.
   if (legacyNx) {

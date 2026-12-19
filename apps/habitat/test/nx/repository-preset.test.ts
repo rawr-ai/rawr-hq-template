@@ -105,7 +105,7 @@ describe("Habitat Bun repository preset", () => {
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.66.0",
-        "@types/node": "24.13.3",
+        "@types/node": "24.19.5",
         "bun-types": "1.5.0",
         eslint: "10.0.3",
         nx: "24.1.1",
@@ -203,12 +203,68 @@ describe("Habitat Bun repository preset", () => {
     expect(tree.listChanges()).toEqual(before);
   });
 
-  it("keeps the original Bun default for an unpinned Nx 23.1.1 foundation", () => {
+  it("keeps the original Bun and Node types defaults for an unpinned Nx 23.1.1 foundation", () => {
     const tree = bunRepository();
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(readJson(tree, "package.json")).toMatchObject({
       packageManager: "bun@1.3.14",
-      devDependencies: { nx: "23.1.1", "bun-types": "1.3.14" },
+      devDependencies: {
+        nx: "23.1.1",
+        "bun-types": "1.3.14",
+        "@types/node": "24.13.3",
+        typescript: "5.9.3",
+      },
+    });
+  });
+
+  describe.each([
+    "devDependencies",
+    "overrides",
+    "resolutions",
+  ] as const)("existing %s Node types selections", (bucket) => {
+    it.each([
+      ["23.1.1", "24.13.3"],
+      ["23.1.1", "24.19.5"],
+      ["24.1.1", "24.13.3"],
+      ["24.1.1", "24.19.5"],
+    ] as const)("preserves Nx %s and Node types %s across re-entry", (nxVersion, version) => {
+      const selection = { "@types/node": version };
+      const tree = bunRepository({
+        ...(bucket === "devDependencies" ? {} : { [bucket]: selection }),
+        devDependencies: {
+          nx: nxVersion,
+          "@nx/workspace": nxVersion,
+          ...(bucket === "devDependencies" ? selection : {}),
+        },
+      });
+
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      const packageJson = readJson(tree, "package.json");
+      expect(packageJson).toMatchObject({ [bucket]: selection });
+      expect(packageJson).toMatchObject({
+        devDependencies: { nx: nxVersion, "@types/node": version, typescript: "5.9.3" },
+      });
+      const before = tree.listChanges();
+      expect(
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+      ).toEqual({ packageChanged: false });
+      expect(tree.listChanges()).toEqual(before);
+    });
+  });
+
+  it("keeps matching legacy Node types pins declared in multiple dependency controls", () => {
+    const pins = { "@types/node": "24.13.3" };
+    const tree = bunRepository({
+      devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1", ...pins },
+      overrides: pins,
+      resolutions: pins,
+    });
+
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject({
+      devDependencies: pins,
+      overrides: pins,
+      resolutions: pins,
     });
   });
 
@@ -572,6 +628,47 @@ describe("Habitat Bun repository preset", () => {
       tree: () => bunRepository({ resolutions: { typescript: "4.9.5" } }),
       options: { packageManager: "bun" },
       message: "found incompatible resolutions selection for tool 'typescript'",
+    },
+    {
+      label: "Node types version range",
+      tree: () => bunRepository({ overrides: { "@types/node": "~24.19.5" } }),
+      options: { packageManager: "bun" },
+      message: "found incompatible overrides selection for tool '@types/node'",
+    },
+    {
+      label: "malformed Node types resolution",
+      tree: () => bunRepository({ resolutions: { "@types/node": { version: "24.19.5" } } }),
+      options: { packageManager: "bun" },
+      message: "found incompatible resolutions selection for tool '@types/node'",
+    },
+    {
+      label: "conflicting Node types dependency and override pins",
+      tree: () =>
+        bunRepository({
+          devDependencies: { "@types/node": "24.13.3" },
+          overrides: { "@types/node": "24.19.5" },
+        }),
+      options: { packageManager: "bun" },
+      message: "found incompatible overrides selection for tool '@types/node'",
+    },
+    {
+      label: "conflicting Node types override and resolution pins",
+      tree: () =>
+        bunRepository({
+          overrides: { "@types/node": "24.19.5" },
+          resolutions: { "@types/node": "24.13.3" },
+        }),
+      options: { packageManager: "bun" },
+      message: "found incompatible resolutions selection for tool '@types/node'",
+    },
+    {
+      label: "patched Node types foundation tool",
+      tree: () =>
+        bunRepository({
+          patchedDependencies: { "@types/node@24.19.5": "patches/@types+node@24.19.5.patch" },
+        }),
+      options: { packageManager: "bun" },
+      message: "refuses patched foundation tool '@types/node@24.19.5'",
     },
     {
       label: "patched foundation tool",

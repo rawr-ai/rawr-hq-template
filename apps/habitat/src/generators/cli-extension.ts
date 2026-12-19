@@ -37,29 +37,8 @@ export default function createCliExtension(
     { path: "README.md", contents: readme(name, options.id) },
     {
       path: "package.json",
-      contents: json({
-        name,
-        version: "0.1.0",
-        description: "A standalone native Oclif extension",
-        license: "UNLICENSED",
-        type: "module",
-        files: ["dist", "README.md"],
-        engines: { node: "^24.18.1" },
-        scripts: {
-          build: "tsc -p tsconfig.json",
-          typecheck: "tsc -p tsconfig.json --noEmit",
-          test: "node --test test/commands.test.mjs",
-        },
-        dependencies: { "@oclif/core": "4.13.3" },
-        devDependencies: { "@types/node": "24.13.3", typescript: "5.9.3" },
-        oclif: {
-          commands: {
-            strategy: "explicit",
-            target: "./dist/commands.js",
-            identifier: "COMMANDS",
-          },
-        },
-      }),
+      contents: manifest(name, "24.19.5"),
+      legacyContents: manifest(name, "24.13.3"),
     },
     { path: "src/commands.ts", contents: commandSource(options.id) },
     { path: "test/commands.test.mjs", contents: commandTests(options.id) },
@@ -82,6 +61,32 @@ export default function createCliExtension(
       }),
     },
   ]);
+}
+
+function manifest(name: string, nodeTypesVersion: string): string {
+  return json({
+    name,
+    version: "0.1.0",
+    description: "A standalone native Oclif extension",
+    license: "UNLICENSED",
+    type: "module",
+    files: ["dist", "README.md"],
+    engines: { node: "^24.18.1" },
+    scripts: {
+      build: "tsc -p tsconfig.json",
+      typecheck: "tsc -p tsconfig.json --noEmit",
+      test: "node --test test/commands.test.mjs",
+    },
+    dependencies: { "@oclif/core": "4.13.3" },
+    devDependencies: { "@types/node": nodeTypesVersion, typescript: "5.9.3" },
+    oclif: {
+      commands: {
+        strategy: "explicit",
+        target: "./dist/commands.js",
+        identifier: "COMMANDS",
+      },
+    },
+  });
 }
 
 function json(value: object): string {
