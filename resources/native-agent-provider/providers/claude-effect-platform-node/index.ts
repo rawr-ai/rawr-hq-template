@@ -11,7 +11,10 @@ import type {
   NativeProviderPluginObservation,
   NativeProviderSessionInput,
 } from "@habitat-ai/resource-native-agent-provider";
-import { NativeProviderInventorySchema } from "@habitat-ai/resource-native-agent-provider";
+import {
+  ClaudePluginRegistrationScopeSchema,
+  NativeProviderInventorySchema,
+} from "@habitat-ai/resource-native-agent-provider";
 import { Effect } from "effect";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
@@ -70,6 +73,7 @@ const ClaudePluginListSchema = Type.Array(
       version: Type.Optional(NullableStringSchema),
       enabled: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
       installPath: Type.Optional(NullableStringSchema),
+      scope: Type.Optional(Type.Unknown()),
       readFromFolder: Type.Optional(Type.Unknown()),
     },
     { additionalProperties: true }
@@ -475,6 +479,7 @@ function normalizePlugin(
   }
   const name = entry.id.slice(0, separator);
   const marketplaceIdentity = entry.id.slice(separator + 1);
+  const { scope } = entry;
   return Effect.succeed(
     Object.freeze({
       selector: entry.id,
@@ -484,6 +489,7 @@ function normalizePlugin(
       enabled: entry.enabled ?? null,
       version: entry.version ?? null,
       root: entry.installPath ?? null,
+      ...(Value.Check(ClaudePluginRegistrationScopeSchema, scope) ? { scope } : {}),
     })
   );
 }

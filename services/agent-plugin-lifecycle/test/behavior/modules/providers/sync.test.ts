@@ -276,6 +276,108 @@ describe("provider sync", () => {
     expect(codex.mutationCalls()).toEqual([]);
   });
 
+  it.each([
+    ["absent", "unobserved"],
+    ["unrelated", "https://example.com/other.git (ref v1)"],
+  ] as const)("keeps the reported Claude registration distinct from an %s marketplace", async (marketplace, source) => {
+    const content = selectedContent();
+    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+    const session = fakeNativeSession({ target, content, marketplace, installed: ["cognition"] });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(
+      { ...channelRequest, targets: [target], dryRun: true },
+      testInvocation
+    );
+
+    const facts = result.targets[0]!.facts;
+    const registration = facts.find(
+      ({ kind, subject }) => kind === "plugin-installed" && subject === "cognition@rawr-hq"
+    );
+    expect(registration?.detail).toContain(`Observed marketplace source: ${source}.`);
+    expect(registration?.detail).not.toContain("from the selected marketplace");
+    expect(facts.some(({ kind }) => kind === "marketplace-source")).toBe(false);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("keeps the registration omission count when a Claude marketplace blocker fills the report", async () => {
+    const content = selectedContent();
+    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+    const session = fakeNativeSession({ target, content, marketplace: "stale" });
+    for (let index = 0; index < 254; index++) {
+      session.setForeignPlugin("cognition", `external-${index}`, true, { enabled: false });
+    }
+    Object.assign(session, {
+      inspectMarketplaceAdd: () =>
+        Effect.succeed({
+          kind: "Blocked" as const,
+          detail: "Claude marketplace settings require review.",
+        }),
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(
+      { ...channelRequest, targets: [target], dryRun: true },
+      testInvocation
+    );
+
+    expect(result.classification).toBe("Blocked");
+    const preview = result.targets[0]!;
+    expect(preview.issues).toHaveLength(256);
+    expect(preview.issues[0]).toMatchObject({
+      code: "MarketplaceCollision",
+      detail: "Claude marketplace settings require review.",
+    });
+    expect(preview.facts.filter(({ kind }) => kind === "plugin-installed")).toHaveLength(32);
+    // 222 registrations and two issues displaced by the summary and the blocker.
+    const omitted = { code: "ProviderObservationsOmitted", omittedCount: 224 };
+    expect(preview.issues.at(-1)).toMatchObject(omitted);
+    expect(result.issues.at(-1)).toMatchObject(omitted);
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
+  it("retains Claude registration evidence when marketplace inspection fails during preview", async () => {
+    const content = selectedContent();
+    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+    });
+    Object.assign(session, {
+      inspectMarketplaceAdd: () =>
+        Effect.succeed({
+          kind: "RotatePinnedUserRef" as const,
+          previousRevision: "unverified-revision",
+        }),
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(
+      { ...channelRequest, targets: [target], dryRun: true },
+      testInvocation
+    );
+
+    expect(result.classification).toBe("Failed");
+    expect(result.targets[0]).toMatchObject({
+      target,
+      classification: "Failed",
+      operations: [],
+      plannedSteps: [],
+      facts: [
+        {
+          kind: "plugin-installed",
+          subject: "cognition@rawr-hq",
+          detail: expect.stringContaining(
+            "Claude registration. Scope: unobserved. Installed: yes."
+          ),
+        },
+      ],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
   it("reports an unsupported Antigravity hook before mutating any target", async () => {
     const content = selectedContentWithClaudeHook("Bash");
     const antigravity = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };

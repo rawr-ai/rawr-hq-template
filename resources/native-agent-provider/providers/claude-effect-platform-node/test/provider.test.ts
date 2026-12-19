@@ -1708,6 +1708,7 @@ describe("claude-effect-platform-node", () => {
         version: "1.2.3",
         enabled: false,
         installPath: cache,
+        scope: "future-scope",
       },
       {
         id: "catalog-name@rawr-hq",
@@ -1721,25 +1722,40 @@ describe("claude-effect-platform-node", () => {
         version: "1.2.3",
         enabled: true,
         installPath: cache,
+        scope: "project",
         readFromFolder: external,
       },
     ]);
     const session = await acquire(fixture);
     const options = { observeMcpServers: false };
+    const externalRegistration = {
+      selector: "external@rawr-hq",
+      installed: true,
+      enabled: true,
+      version: "1.2.3",
+      root: cache,
+      scope: "project",
+    };
     const ordinary = await Effect.runPromise(session.inventory(options));
     expect(ordinary.runtimeCapabilitiesScope).toBeUndefined();
     expect(ordinary.plugins[0]?.runtime).toBeUndefined();
+    expect(ordinary.plugins.find(({ name }) => name === "external")).toMatchObject(
+      externalRegistration
+    );
 
     const observed = await Effect.runPromise(
       session.inventory({ ...options, observeRuntimeCapabilities: true })
     );
     expect(observed.runtimeCapabilitiesScope).toBe("provider-home");
-    expect(observed.plugins.find(({ name }) => name === "catalog-name")).toMatchObject({
+    const catalog = observed.plugins.find(({ name }) => name === "catalog-name");
+    expect(catalog).toMatchObject({
       selector: "catalog-name@rawr-hq",
       root: cache,
       runtime: { capabilities: [{ surface: "skill", name: "actual:current" }] },
     });
-    expect(observed.plugins.find(({ name }) => name === "cached")).toMatchObject({
+    expect(catalog).not.toHaveProperty("scope");
+    const cached = observed.plugins.find(({ name }) => name === "cached");
+    expect(cached).toMatchObject({
       enabled: false,
       runtime: {
         unobserved: [],
@@ -1756,7 +1772,9 @@ describe("claude-effect-platform-node", () => {
         ],
       },
     });
+    expect(cached).not.toHaveProperty("scope");
     const outside = observed.plugins.find(({ name }) => name === "external");
+    expect(outside).toMatchObject(externalRegistration);
     expect(outside?.runtime?.capabilities).toEqual([]);
     expect(outside?.runtime?.unobserved).toContain(
       "Installed plugin root is unavailable (Aliased)"

@@ -566,6 +566,14 @@ export const NativePluginRuntimeObservationSchema = Type.Readonly(
   )
 );
 
+/** Registration scope explicitly reported by Claude's native plugin inventory. */
+export const ClaudePluginRegistrationScopeSchema = Type.Union([
+  Type.Literal("user"),
+  Type.Literal("project"),
+  Type.Literal("local"),
+  Type.Literal("managed"),
+]);
+
 /**
  * Validates one plugin entry from live native-provider inventory.
  * Installation, enablement, version, and root evidence feed status, sync, and disposable test
@@ -581,6 +589,7 @@ export const NativeProviderPluginObservationSchema = Type.Readonly(
       enabled: Type.Union([Type.Boolean(), Type.Null()]),
       version: NullablePluginVersionSchema,
       root: NullablePathSchema,
+      scope: Type.Optional(ClaudePluginRegistrationScopeSchema),
       runtime: Type.Optional(NativePluginRuntimeObservationSchema),
       localMarketplaceCacheOverlap: Type.Optional(
         ReadonlyObject(
