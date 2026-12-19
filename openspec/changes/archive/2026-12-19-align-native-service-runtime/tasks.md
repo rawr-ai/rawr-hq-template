@@ -12,7 +12,7 @@
 
 ## 3. Verify consumers
 
-- [ ] 3.1 Run provider, schema, service and harness checks including abort, error, route and process cases.
-- [ ] 3.2 Exercise an existing generated service across the upgrade and verify source and policy integrity.
-- [ ] 3.3 Exercise fresh adoption, native module identity and the packed CLI and SDK.
-- [ ] 3.4 Validate the specifications and repository checks.
+- [x] 3.1 Run provider, schema, service and harness checks including abort, error, route and process cases.
+- [x] 3.2 Exercise an existing generated service across the upgrade and verify source and policy integrity.
+- [x] 3.3 Exercise fresh adoption, native module identity and the packed CLI and SDK.
+- [x] 3.4 Validate the specifications and repository checks.

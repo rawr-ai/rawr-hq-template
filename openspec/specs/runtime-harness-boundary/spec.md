@@ -253,7 +253,7 @@ trace root, or retain telemetry beyond process settlement.
 ### Requirement: Elysia harness owns HTTP intake and drain
 
 The cold `@habitat-ai/sdk/runtime/harnesses/elysia` companion MUST expose
-`createElysiaHarness` with explicit id, hostname and port. Elysia 1.4.30 MUST
+`createElysiaHarness` with explicit id, hostname and port. Elysia 1.4.32 MUST
 remain an optional peer, loaded by conditional import inside the native owner
 only during mount. The type-only generic companion face MUST remain inert.
 Explicit integrations MUST register the same descriptor representation as
@@ -323,13 +323,20 @@ fixture after the SDK build, with no nested scheduler or second owner.
   still pending
 - **AND** provider release waits for the first request and native stop to settle
 
+#### Scenario: A multi-segment parameter precedes a literal suffix
+
+- **WHEN** two public surfaces own `/files/{+path}/download` and `/files/list` for the same method
+- **THEN** the native matcher serves the list on its own surface and captures `a/b` for `/files/a/b/download`
+- **AND** `/files/a/b` does not match either surface
+- **AND** a competing literal owner for `/files/a/b/download` is refused before listening
+
 ### Requirement: oRPC request abort uses the official native Effect bridge
 
 An adapter-lowered oRPC procedure MUST retain native oRPC validation,
 middleware, context, declared errors, transport, and abort outcomes. A
 synchronous or Promise-returning operation MAY use an inline native
 `.handler(...)`. An Effect-backed Habitat service operation MUST use exact
-`@orpc/effect@2.0.0-beta.51` implementation-owned `.effect(...)` extension,
+`@orpc/effect@2.0.0-beta.54` implementation-owned `.effect(...)` extension,
 installed once in `src/service/impl.ts` through the SDK facade. Only that
 extension runs the request Effect. It provides the request's native Effect
 context, applies its native wrap, passes the request signal to the vendor-owned
@@ -415,6 +422,12 @@ qualification obligations remain separately owned and unretired.
   `CONFLICT` and 400 for the unmapped custom code in the selected cohort
 - **AND** it MUST NOT simulate the previous wire representation or expose a
   Habitat-specific status mapping
+
+#### Scenario: An existing service adopts the new SDK
+
+- **WHEN** a service owner aligns the SDK and existing native dependencies with the new host
+- **THEN** the service implementation and host share the same native implementer and the official extension is callable
+- **AND** the upgrade requires no regeneration of the service source or change to an existing service@5 or service@6 selection
 
 ### Requirement: Inngest harness preserves durable execution ownership
 
