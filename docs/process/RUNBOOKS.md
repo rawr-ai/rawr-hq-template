@@ -409,7 +409,10 @@ operations. Stop on any mismatch.
   graph. See [[NX_AGENT_WORKFLOW]].
 - Habitat evaluates repository-owned positive `.habitat` topology through the
   exact Habitat-owned `@habitat-ai/cli` npm release. Workspace source remains
-  the producer, never an Nx-bootstrap fallback.
+  the producer, never an Nx-bootstrap fallback. When the registry pin matches
+  the source version, Nx can infer a static project edge from
+  `habitat-workspace` to `@habitat-ai/cli`. Check the actual bin and plugin
+  paths separately. See [[MAINTENANCE_CADENCE]] for release adoption.
 - Every current non-root project owns a public check. The installed Habitat Nx
   plugin projects registered laws into that graph; the repository keeps no
   script-backed adapter or hand-maintained selector.
