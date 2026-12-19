@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -512,9 +513,9 @@ describe("Git Effect Platform Node versioned-content provider", () => {
         `stopped=${JSON.stringify(stopped)}`,
         'trap \'if test -n "$child"; then kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; fi; printf "stopped\\n" > "$stopped"; exit 143\' TERM INT',
         'if [ "$1" = "fetch" ]; then',
-        `  printf 'started\\n' > ${JSON.stringify(started)}`,
         "  sleep 30 &",
         "  child=$!",
+        `  printf 'started\\n' > ${JSON.stringify(started)}`,
         '  wait "$child"',
         "  exit 1",
         "fi",
@@ -535,9 +536,9 @@ describe("Git Effect Platform Node versioned-content provider", () => {
       );
       await waitForFile(started);
       await Effect.runPromise(Fiber.interrupt(fiber));
+      expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
       const exit = await Effect.runPromise(Fiber.await(fiber));
-      expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
-      await waitForFile(stopped);
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     });
   });
 });
