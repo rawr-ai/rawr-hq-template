@@ -40,8 +40,8 @@
   },
   "dependencies": {
     "@habitat-ai/sdk": "workspace:*",
-    "@effect/platform-node": "4.1.7",
-    "effect": "4.1.7",
+    "@effect/platform-node": "4.2.1",
+    "effect": "4.2.1",
     "typebox": "1.4.9"
   },
   "devDependencies": {

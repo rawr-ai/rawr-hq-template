@@ -726,7 +726,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       } else {
         expect(call.remoteArgv.filter((arg) => arg === marker)).toHaveLength(1);
         expect(stdin).toMatchObject({ endOnDone: false });
-        if (stdin === undefined || typeof stdin === "string" || Stream.isStream(stdin)) {
+        if (typeof stdin !== "object" || Stream.isStream(stdin)) {
           throw new Error("Expected sync stdin configuration.");
         }
         if (!Stream.isStream(stdin.stream)) throw new Error("Expected sync stdin stream.");

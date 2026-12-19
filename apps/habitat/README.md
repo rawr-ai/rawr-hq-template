@@ -252,8 +252,9 @@ Before installing, check the selected SDK's dependencies and optional peers
 against the manifests of every participating host, topic and service. For
 this release, set each generated service's `@habitat-ai/sdk` to the selected
 version, `@orpc/contract` and `@orpc/server` to `2.0.0-beta.54`, and `typebox`
-to `1.4.9`. Align any existing direct oRPC pins on the same beta and Effect
-packages on `4.1.7`. Use `elysia@1.4.32` or `inngest@4.28.0` where the
+to `1.4.9`. Align existing direct oRPC pins on the same beta. Use `4.2.1` for
+`effect` and `@effect/platform-node`. Keep `@effect/opentelemetry` on `4.1.7`
+for OpenTelemetry SDK 2. Use `elysia@1.4.32` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
 
 The root migration leaves service manifests alone. Keep generated source and

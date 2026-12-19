@@ -28,10 +28,10 @@
     "test": "bun test test"
   },
   "dependencies": {
-    "@effect/platform-node": "4.1.7",
+    "@effect/platform-node": "4.2.1",
     "@habitat-ai/resource-filesystem": "workspace:*",
     "@habitat-ai/sdk": "workspace:*",
-    "effect": "4.1.7"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
