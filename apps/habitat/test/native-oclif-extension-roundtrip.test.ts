@@ -1852,7 +1852,10 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       output: "builtin control 1.0.0",
       postinstallScript: `node -e 'require("node:fs").writeFileSync(${JSON.stringify(builtinMarker)}, "ran")'`,
     });
-    registerPackageVersion(BUILTIN_TRUSTED_CONTROL_NAME, builtinPkg, { moveLatest: true });
+    // Bun checks the configured registry URL before applying implicit trust. Registry
+    // tarball names omit the scope that the local pack filename includes.
+    const canonical = { ...builtinPkg, filename: "node-memwatch-1.0.0.tgz" };
+    registerPackageVersion(BUILTIN_TRUSTED_CONTROL_NAME, canonical, { moveLatest: true });
 
     // Absent trustedDependencies -> built-in default-trusted applies on configured npm registry
     const absentDataDir = await freshDataDir("trust-absent-builtin");
@@ -1861,6 +1864,9 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
       { dataDir: absentDataDir, registry: extRegistryOrigin }
     );
     expect(absentRes, absentRes.stderr).toMatchObject({ exitCode: 0 });
+    expect(extRegistryRequests).toContain(
+      `/${BUILTIN_TRUSTED_CONTROL_NAME}/-/${canonical.filename}`
+    );
     expect(existsSync(builtinMarker)).toBe(true);
     const absentPjson = JSON.parse(
       await readFile(path.join(absentDataDir, "package.json"), "utf8")
@@ -2456,11 +2462,24 @@ describe("installed Habitat native Bun external CLI extension lifecycle", () => 
         if (entry.conflict) {
           expect(Object.hasOwn(after.dependencies, entry.name), id).toBe(false);
         } else {
-          expect(after.dependencies[entry.name], id).toBe(entry.source);
+          // Bun can persist the exact registered SSH replay URL in place of the npm
+          // shorthand. An unregistered dependency must retain its original spelling.
+          if (id === "ssh-backed") {
+            expect([entry.source, `git+${gitlabUrl}`], id).toContain(
+              after.dependencies[entry.name]
+            );
+          } else {
+            expect(after.dependencies[entry.name], id).toBe(entry.source);
+          }
           expect(
             await packageVersion(path.join(dataDir, "node_modules", entry.name, "package.json"))
           ).toBe("1.0.0");
         }
+      }
+      if (blockers.length === 0) {
+        expect(await readFile(path.join(dataDir, "package-lock.json"), "utf8"), id).toBe(
+          `${JSON.stringify(packageLock, null, 2)}\n`
+        );
       }
       if (id === "ssh-backed") {
         expect(await readFile(trace, "utf8")).toContain(gitlabRepo);

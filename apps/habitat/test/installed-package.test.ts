@@ -443,9 +443,13 @@ const GENERATED_SERVICE_INVENTORY = [
   "tsconfig.build.json",
   "tsconfig.json",
 ] as const;
-// Nx checks every ancestor of an install. Keep both the isolated HOME and TMPDIR
-// under a private fixture outside shared temp trees, even when /tmp is sticky.
-const temporaryParent = await realpath(homedir());
+// Nx rejects shared writable ancestors. On macOS the per-user temp directory
+// also keeps Antigravity fixtures outside a home that contains .agents.
+const temporaryParent = await realpath(
+  process.platform === "darwin"
+    ? execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim()
+    : homedir()
+);
 const workspaceRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-env-vars"], {
   cwd: workspaceRoot,
