@@ -66,7 +66,7 @@ function bunRepository(input?: {
 
 describe("Habitat Bun repository preset", () => {
   it("creates the portable scheduler and source-quality spine", () => {
-    const tree = bunRepository({ devDependencies: { nx: "23.3.0", "@nx/workspace": "23.3.0" } });
+    const tree = bunRepository({ devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1" } });
 
     expect(
       initializeHabitatBunRepository(tree, habitatConsumerBinding, {
@@ -102,13 +102,13 @@ describe("Habitat Bun repository preset", () => {
       },
       devDependencies: {
         "@biomejs/biome": "2.5.3",
-        "@nx/eslint": "23.3.0",
-        "@nx/eslint-plugin": "23.3.0",
+        "@nx/eslint": "24.1.1",
+        "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.66.0",
         "@types/node": "24.13.3",
         "bun-types": "1.5.0",
         eslint: "10.0.3",
-        nx: "23.3.0",
+        nx: "24.1.1",
         typescript: "5.9.3",
       },
     });
@@ -167,6 +167,7 @@ describe("Habitat Bun repository preset", () => {
       packageManager: `bun@${version}`,
       devDependencies: { "bun-types": version },
     });
+    tree.write("bun.lock", '{ "lockfileVersion": 1, }');
 
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(readJson(tree, "package.json")).toMatchObject({
@@ -188,6 +189,7 @@ describe("Habitat Bun repository preset", () => {
     { version: "1.4.5", input: { resolutions: { "bun-types": "1.4.5" } } },
   ])("infers Bun $version from an existing type pin and converges", ({ version, input }) => {
     const tree = bunRepository(input);
+    tree.write("bun.lock", '{ "lockfileVersion": 1, }');
 
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(readJson(tree, "package.json")).toMatchObject({
@@ -198,6 +200,29 @@ describe("Habitat Bun repository preset", () => {
     expect(
       initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
     ).toEqual({ packageChanged: false });
+    expect(tree.listChanges()).toEqual(before);
+  });
+
+  it("keeps the original Bun default for an unpinned Nx 23.1.1 foundation", () => {
+    const tree = bunRepository();
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject({
+      packageManager: "bun@1.3.14",
+      devDependencies: { nx: "23.1.1", "bun-types": "1.3.14" },
+    });
+  });
+
+  it.each([
+    ["1.4.5", undefined],
+    ["1.5.0", 2],
+    ["1.3.14", 2],
+  ] as const)("refuses an incompatible Nx 23.1.1 foundation with Bun %s and lock version %s before writes", (version, lockfileVersion) => {
+    const tree = bunRepository({ packageManager: `bun@${version}` });
+    if (lockfileVersion !== undefined) writeJson(tree, "bun.lock", { lockfileVersion });
+    const before = tree.listChanges();
+    expect(() =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toThrow("Nx 23.1.1 requires a version 1 bun.lock");
     expect(tree.listChanges()).toEqual(before);
   });
 

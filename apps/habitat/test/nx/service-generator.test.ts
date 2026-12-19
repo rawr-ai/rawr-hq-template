@@ -222,16 +222,16 @@ describe("Habitat service generator", () => {
     await expectRejectedWithoutWrites(options, tree);
   });
 
-  it.each(["bun@1.4.5", "bun@1.5.0"])(
-    "copies the consumer's %s package manager into the generated service",
-    async (packageManager) => {
-      const tree = workspaceTree(packageManager);
-      await createService(tree, options);
-      expect(readJson(tree, `${options.directory}/package.json`)).toMatchObject({
-        packageManager,
-      });
-    }
-  );
+  it.each([
+    "bun@1.4.5",
+    "bun@1.5.0",
+  ])("copies the consumer's %s package manager into the generated service", async (packageManager) => {
+    const tree = workspaceTree(packageManager);
+    await createService(tree, options);
+    expect(readJson(tree, `${options.directory}/package.json`)).toMatchObject({
+      packageManager,
+    });
+  });
 
   it("rejects non-Bun consumers and destinations outside declared workspaces", async () => {
     const nonBun = workspaceTree();

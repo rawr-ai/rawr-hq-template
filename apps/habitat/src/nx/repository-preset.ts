@@ -26,10 +26,11 @@ const ALTERNATE_PACKAGE_MANAGER_PATHS = [
   "yarn.lock",
 ] as const;
 export const DEFAULT_BUN_VERSION = "1.5.0";
-const ADMITTED_BUN_VERSIONS = ["1.3.14", "1.4.5", DEFAULT_BUN_VERSION];
+const LEGACY_BUN_VERSION = "1.3.14";
+const ADMITTED_BUN_VERSIONS = [LEGACY_BUN_VERSION, "1.4.5", DEFAULT_BUN_VERSION];
 const BIOME_VERSION = "2.5.3";
 const ESLINT_VERSION = "10.0.3";
-const NX_VERSION = "23.3.0";
+const NX_VERSION = "24.1.1";
 const PREVIOUS_NX_VERSION = "23.1.1";
 const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
 
@@ -481,18 +482,28 @@ export function initializeHabitatBunRepository(
     packageJson.devDependencies?.["bun-types"] ??
     packageJson.overrides?.["bun-types"] ??
     packageJson.resolutions?.["bun-types"];
+  const legacyNx = packageJson.devDependencies?.nx === PREVIOUS_NX_VERSION;
   const inferredBunVersion =
-    ADMITTED_BUN_VERSIONS.find((version) => version === selectedTypes) ?? DEFAULT_BUN_VERSION;
+    ADMITTED_BUN_VERSIONS.find((version) => version === selectedTypes) ??
+    (legacyNx ? LEGACY_BUN_VERSION : DEFAULT_BUN_VERSION);
   const packageManager = requireBunPackageManager(
     packageJson.packageManager ?? `bun@${inferredBunVersion}`,
     "Habitat repository preset"
   );
-  // Older initialized repositories keep their Nx cohort and version-1 lockfile.
-  // Fresh Bun 1.4+ lockfiles require the newer Nx parser before generators run.
-  const nxVersion =
-    packageJson.devDependencies?.nx === PREVIOUS_NX_VERSION ? PREVIOUS_NX_VERSION : NX_VERSION;
+  const nxVersion = legacyNx ? PREVIOUS_NX_VERSION : NX_VERSION;
   const toolDependencies = standardDevDependencies(packageManager.slice("bun@".length), nxVersion);
   assertBunPackage(packageJson, toolDependencies);
+  // Bun 1.4+ retains v1 locks but emits v2 on a fresh install. Nx 23.1.1 only reads v1.
+  if (legacyNx) {
+    const compatibleLock = tree.exists("bun.lock")
+      ? readJson<{ lockfileVersion?: unknown }>(tree, "bun.lock")?.lockfileVersion === 1
+      : packageManager === `bun@${LEGACY_BUN_VERSION}`;
+    if (!compatibleLock) {
+      throw new Error(
+        `Nx ${PREVIOUS_NX_VERSION} requires a version 1 bun.lock with ${packageManager}. Upgrade Nx before regenerating the lockfile.`
+      );
+    }
+  }
   assertCanonicalTextFoundation(tree);
   assertHabitatProjectAuthority(tree);
   const typescriptConfig = readTypeScriptConfig(tree);

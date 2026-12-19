@@ -54,7 +54,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
         effect: "4.1.4",
       },
       devDependencies: {
-        nx: "23.3.0",
+        nx: "24.1.1",
         typescript: "5.9.3",
         "@types/node": "24.13.3",
         "bun-types": "1.5.0",

@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
@@ -69,7 +69,7 @@ type PackedCandidateArtifact = Readonly<{
   path: string;
 }>;
 
-const FIXTURE_PREFIX = "habitat-installed-package-";
+const FIXTURE_PREFIX = ".habitat-installed-package-";
 const PUBLIC_NPM_REGISTRY = "https://registry.npmjs.org";
 const ABSENT_VENDOR_PACKAGES = ["elysia", "inngest"] as const;
 const PACKAGE_DEPENDENCY_FIELDS = [
@@ -441,7 +441,9 @@ const GENERATED_SERVICE_INVENTORY = [
   "tsconfig.build.json",
   "tsconfig.json",
 ] as const;
-const temporaryParent = await realpath(tmpdir());
+// Nx checks every ancestor of an install. Keep both the isolated HOME and TMPDIR
+// under a private fixture outside shared temp trees, even when /tmp is sticky.
+const temporaryParent = await realpath(homedir());
 const workspaceRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-env-vars"], {
   cwd: workspaceRoot,
@@ -525,7 +527,7 @@ const originalRegistryEnvironment = new Map(
 );
 const installVersion = publishedRegistryVersion ?? CANDIDATE_VERSION;
 // Native migrate normally chooses latest; pin the npm 12/loopback-compatible CLI for repeatability.
-const ORDINARY_MIGRATION_CLI_VERSION = "23.3.0";
+const ORDINARY_MIGRATION_CLI_VERSION = "24.1.1";
 
 aroundEach((runTest, { signal }) => commandSignal.run(signal, runTest));
 
@@ -655,8 +657,8 @@ describe("installed Habitat products", () => {
       },
       devDependencies: {
         "@habitat-ai/cli": CANDIDATE_VERSION,
-        "@nx/eslint": "23.3.0",
-        "@nx/eslint-plugin": "23.3.0",
+        "@nx/eslint": "24.1.1",
+        "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.66.0",
         eslint: "10.0.3",
         husky: "9.1.7",
@@ -700,6 +702,7 @@ describe("installed Habitat products", () => {
       version: installVersion,
       run,
     });
+    await assertBunLockVersion(consumerRoot, 2);
     await assertCandidateLockfile(consumerRoot);
   }, 360_000);
 
@@ -1048,7 +1051,7 @@ describe("installed Habitat products", () => {
       "bunx",
       [
         "--bun",
-        "create-nx-workspace@23.3.0",
+        "create-nx-workspace@24.1.1",
         name,
         `--preset=${cliSpecifier}`,
         "--packageManager=bun",
@@ -1063,7 +1066,7 @@ describe("installed Habitat products", () => {
         timeoutMs: 180_000,
       }
     );
-    expect(created, created.stderr || created.stdout).toMatchObject({ exitCode: 0 });
+    expect(created, `${created.stdout}\n${created.stderr}`).toMatchObject({ exitCode: 0 });
 
     const packagePath = path.join(root, "package.json");
     const nxPath = path.join(root, "nx.json");
@@ -1087,8 +1090,8 @@ describe("installed Habitat products", () => {
       },
       devDependencies: {
         "@biomejs/biome": "2.5.3",
-        "@nx/eslint": "23.3.0",
-        "@nx/eslint-plugin": "23.3.0",
+        "@nx/eslint": "24.1.1",
+        "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.66.0",
         eslint: "10.0.3",
         typescript: "5.9.3",
@@ -1250,6 +1253,7 @@ describe("installed Habitat products", () => {
     expect(generatedAuthority).not.toContain("rawr");
     expect(generatedAuthority).not.toContain("pnpm");
     expect(generatedAuthority).not.toContain(workspaceRoot);
+    await assertBunLockVersion(root, 2);
     await assertCandidateLockfile(root);
   }
 
@@ -1335,7 +1339,7 @@ describe("installed Habitat products", () => {
         installedPreviousPair.stderr || installedPreviousPair.stdout
       ).toMatchObject({ exitCode: 0 });
 
-      await assertHistoricalMigrationBaseline(root, previousVersion, previousNxVersion);
+      await assertMigrationVersions(root, previousVersion, previousNxVersion);
       const nx = path.join(root, "node_modules/.bin/nx");
       const guardEnvironment = await prepublicationMigrationGuardEnvironment(root);
       const migrated = await runMigrationStage(
@@ -1348,7 +1352,7 @@ describe("installed Habitat products", () => {
             ...guardEnvironment,
             NX_MIGRATE_CLI_VERSION: migrationCliVersion,
             NX_VERBOSE_LOGGING: "true",
-            // Nx 23.1.0/23.1.1/23.3.0 switch Bun registry lookups to `npm view`; select
+            // Older Nx versions switch Bun registry lookups to `npm view`; select
             // Nx's supported install-backed path for the local npm-free loopback fixture.
             ...(publishedRegistryVersion === undefined
               ? { NX_MIGRATE_USE_REGISTRY_RESOLUTION: "false" }
@@ -1384,7 +1388,7 @@ describe("installed Habitat products", () => {
         installedMigratedPair,
         installedMigratedPair.stderr || installedMigratedPair.stdout
       ).toMatchObject({ exitCode: 0 });
-      await assertMigrationLockVersionOne(root);
+      await assertBunLockVersion(root, 1);
 
       const applied = await runMigrationStage(
         "apply migrations",
@@ -1402,7 +1406,7 @@ describe("installed Habitat products", () => {
         }
       );
       expect(applied, applied.stderr || applied.stdout).toMatchObject({ exitCode: 0 });
-      await assertMigrationLockVersionOne(root);
+      await assertBunLockVersion(root, 1);
       expect(JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))).toMatchObject({
         devDependencies: {
           "@nx/eslint": "23.1.1",
@@ -1438,14 +1442,7 @@ describe("installed Habitat products", () => {
         frozenMigratedPair,
         frozenMigratedPair.stderr || frozenMigratedPair.stdout
       ).toMatchObject({ exitCode: 0 });
-      await assertMigrationLockVersionOne(root);
-      for (const product of products) {
-        expect(
-          JSON.parse(
-            await readFile(path.join(root, "node_modules", product.name, "package.json"), "utf8")
-          )
-        ).toMatchObject({ name: product.name, version: installVersion });
-      }
+      await assertMigratedGraph(root, nx, guardEnvironment);
       await assertCandidateLockfile(root);
     },
     360_000
@@ -1487,7 +1484,7 @@ describe("installed Habitat products", () => {
       installedPreviousPair,
       installedPreviousPair.stderr || installedPreviousPair.stdout
     ).toMatchObject({ exitCode: 0 });
-    await assertHistoricalMigrationBaseline(root, "0.5.15", "23.1.1");
+    await assertMigrationVersions(root, "0.5.15", "23.1.1");
     const git = await run("git", ["init", "--quiet"], { cwd: root, env: historicalEnvironment });
     expect(git, git.stderr || git.stdout).toMatchObject({ exitCode: 0 });
     const nx = path.join(root, "node_modules/.bin/nx");
@@ -1497,7 +1494,7 @@ describe("installed Habitat products", () => {
       timeoutMs: 120_000,
     });
     expect(initialized, initialized.stderr || initialized.stdout).toMatchObject({ exitCode: 0 });
-    await assertHistoricalMigrationBaseline(root, "0.5.15", "23.1.1");
+    await assertMigrationVersions(root, "0.5.15", "23.1.1");
     const foundationFiles = [
       "nx.json",
       "scripts/habitat/project.json",
@@ -1550,7 +1547,7 @@ describe("installed Habitat products", () => {
         timeoutMs: 120_000,
       });
       expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
-      await assertMigrationLockVersionOne(root);
+      await assertBunLockVersion(root, 1);
       for (const product of products) {
         const installedRoot = await realpath(path.join(root, "node_modules", product.name));
         expect(installedRoot.startsWith(path.join(root, "node_modules"))).toBe(true);
@@ -1579,13 +1576,7 @@ describe("installed Habitat products", () => {
       else migratedState = state;
     }
     await assertCandidateLockfile(root);
-    const projects = await run(nx, ["show", "projects", "--json"], {
-      cwd: root,
-      env: guardEnvironment,
-      timeoutMs: 120_000,
-    });
-    expect(projects, projects.stderr || projects.stdout).toMatchObject({ exitCode: 0 });
-    expect(JSON.parse(projects.stdout)).toContain("habitat");
+    await assertMigratedGraph(root, nx, guardEnvironment);
     await assertInstalledRuntimeStart(root);
   }, 360_000);
 
@@ -6551,7 +6542,7 @@ async function exportAcceptedCandidateHandoff(
 }
 
 async function createConsumer(): Promise<void> {
-  const devDependencies = { nx: "23.3.0" };
+  const devDependencies = { nx: "24.1.1" };
   const subjectCount = process.platform === "win32" ? 64 : 1_815;
   const subjectIds = Array.from(
     { length: subjectCount },
@@ -6911,19 +6902,34 @@ async function installPreviousMigrationBun(): Promise<string> {
   return bun;
 }
 
-async function assertMigrationLockVersionOne(root: string): Promise<void> {
+async function assertBunLockVersion(root: string, lockfileVersion: 1 | 2): Promise<void> {
   const lockPath = path.join(root, "bun.lock");
   const parsed = ts.parseConfigFileTextToJson(lockPath, await readFile(lockPath, "utf8"));
   expect(parsed.error, `${lockPath} must contain valid JSONC.`).toBeUndefined();
-  expect(parsed.config, lockPath).toMatchObject({ lockfileVersion: 1 });
+  expect(parsed.config, lockPath).toMatchObject({ lockfileVersion });
 }
 
-async function assertHistoricalMigrationBaseline(
+async function assertMigratedGraph(
+  root: string,
+  nx: string,
+  guardEnvironment: NodeJS.ProcessEnv
+): Promise<void> {
+  await assertMigrationVersions(root, installVersion, "23.1.1");
+  const projects = await run(nx, ["show", "projects", "--json"], {
+    cwd: root,
+    env: guardEnvironment,
+    timeoutMs: 120_000,
+  });
+  expect(projects, projects.stderr || projects.stdout).toMatchObject({ exitCode: 0 });
+  expect(JSON.parse(projects.stdout)).toContain("habitat");
+}
+
+async function assertMigrationVersions(
   root: string,
   productVersion: string,
   nxVersion: string
 ): Promise<void> {
-  await assertMigrationLockVersionOne(root);
+  await assertBunLockVersion(root, 1);
   for (const [name, version] of Object.entries({
     "@habitat-ai/cli": productVersion,
     "@habitat-ai/sdk": productVersion,
@@ -7014,6 +7020,7 @@ async function run(
   delete env.FORCE_COLOR;
   // Release dry-runs must not turn disposable consumer initialization into a no-op.
   delete env.NX_DRY_RUN;
+  delete env.NX_ALLOW_INSECURE_DIRECTORIES;
 
   return new Promise((resolve, reject) => {
     const child = spawnInstalledCommand(executable, args, {

@@ -34,6 +34,10 @@ jobs:
       - name: Set up Bun from the checked-out packageManager pin
         uses: oven-sh/setup-bun@v2
 
+      - name: Verify the selected Bun version
+        shell: bash
+        run: test "bun@$(bun --version)" = "$(bun -p 'require("./package.json").packageManager')"
+
       - name: Restore Nx cache
         uses: actions/cache@v4
         with:
