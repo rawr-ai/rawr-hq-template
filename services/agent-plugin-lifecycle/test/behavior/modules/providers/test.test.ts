@@ -91,36 +91,37 @@ describe("provider disposable-home test", () => {
       name: "descendant",
       locator: "/tmp/rawr-provider-test/native/codex-home/content",
     },
-  ])("rejects a content workspace $name to a provider home before resource work", async ({
-    locator,
-  }) => {
-    const content = selectedContent(["cognition"], {
-      kind: "local",
-      root: DISPOSABLE_MARKETPLACE_ROOT,
-    });
-    const targets = [
-      {
-        provider: "codex" as const,
-        home: "/tmp/rawr-provider-test/native/codex-home",
-      },
-    ];
-    const nativeProviders = new FakeNativeProviders([]);
-    const fixture = createProviderLifecycleClient(content, nativeProviders);
-
-    await expect(
-      fixture.client.providers.test(
+  ])(
+    "rejects a content workspace $name to a provider home before resource work",
+    async ({ locator }) => {
+      const content = selectedContent(["cognition"], {
+        kind: "local",
+        root: DISPOSABLE_MARKETPLACE_ROOT,
+      });
+      const targets = [
         {
-          ...testRequest,
-          contentWorkspace: { ...testRequest.contentWorkspace, locator },
-          targets,
+          provider: "codex" as const,
+          home: "/tmp/rawr-provider-test/native/codex-home",
         },
-        testInvocation
-      )
-    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    expect(fixture.resourceCalls).toEqual([]);
-    expect(fixture.materializationCalls).toEqual([]);
-    expect(nativeProviders.acquisitionCalls).toEqual([]);
-  });
+      ];
+      const nativeProviders = new FakeNativeProviders([]);
+      const fixture = createProviderLifecycleClient(content, nativeProviders);
+
+      await expect(
+        fixture.client.providers.test(
+          {
+            ...testRequest,
+            contentWorkspace: { ...testRequest.contentWorkspace, locator },
+            targets,
+          },
+          testInvocation
+        )
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(fixture.resourceCalls).toEqual([]);
+      expect(fixture.materializationCalls).toEqual([]);
+      expect(nativeProviders.acquisitionCalls).toEqual([]);
+    }
+  );
 
   it.each([
     {

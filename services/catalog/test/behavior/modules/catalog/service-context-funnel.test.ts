@@ -10,90 +10,92 @@ const repositoryRoot = path.resolve(import.meta.dir, "../../../../../..");
 const contextLanes = ["deps", "scope", "config", "invocation", "provided"] as const;
 const context = `export type Context = { ${contextLanes.map((lane) => `readonly ${lane}: object;`).join(" ")} };`;
 
-test.each([
-  1, 3, 4,
-] as const)("service@%i context funnel accepts terminal curation and rejects broken capability descent", async (version) => {
-  const findings = await checkLaw(version, {
-    "valid/src/service/base.ts": `
+test.each([1, 3, 4] as const)(
+  "service@%i context funnel accepts terminal curation and rejects broken capability descent",
+  async (version) => {
+    const findings = await checkLaw(version, {
+      "valid/src/service/base.ts": `
       import { os } from "@orpc/server";
       export type Context = { readonly deps: object; readonly scope: object; readonly config: object; readonly invocation: object; readonly provided: object; };
       export const base = os.$context<Context>();
     `,
-    "valid-plain/src/service/base.ts": `
+      "valid-plain/src/service/base.ts": `
       import { os } from "@orpc/server";
       export type Context = { deps: object; scope: object; config: object; invocation: object; provided: object; };
       export const base = os.$context<Context>();
     `,
-    "valid/src/service/impl.ts": `
+      "valid/src/service/impl.ts": `
       import { implement } from "@orpc/server";
       import { contract } from "./contract.js";
       export const impl = implement(contract).$context<Context>();
       export const service = impl;
     `,
-    "valid-chain/src/service/impl.ts": `
+      "valid-chain/src/service/impl.ts": `
       import { implement } from "@orpc/server";
       import { contract } from "./contract";
       export const impl = implement(contract).$context<Context>();
       export const service = impl.use(observability).use(analytics);
     `,
-    "valid/src/service/middleware/telemetry.ts": `
+      "valid/src/service/middleware/telemetry.ts": `
       import { base } from "../base.js";
       export const middleware = base.middleware(({ next }) => next());
     `,
-    "valid/src/service/modules/records/module.ts": `
+      "valid/src/service/modules/records/module.ts": `
       import { service } from "../../impl";
       export const module = service.records.use(async ({ context, next }) =>
         next({ context: { records: context.deps.records } }));
     `,
-    "valid-policy-chain/src/service/modules/catalog/module.ts": `
+      "valid-policy-chain/src/service/modules/catalog/module.ts": `
       import { service } from "../../impl";
       export const module = service.catalog.use(currentCatalog).use(async ({ context, next }) =>
         next({ context: { catalog: context.deps.catalog } }));
     `,
-    "invalid-base/src/service/base.ts": `export type Context = { readonly deps: object };`,
-    "invalid-impl/src/service/impl.ts": `export const impl = implement(preview);`,
-    "invalid-service-root/src/service/impl.ts": `
+      "invalid-base/src/service/base.ts": `export type Context = { readonly deps: object };`,
+      "invalid-impl/src/service/impl.ts": `export const impl = implement(preview);`,
+      "invalid-service-root/src/service/impl.ts": `
       import { implement } from "@orpc/server";
       import { contract } from "./contract";
       export const impl = implement(contract).$context<Context>();
       export const service = preview.use(observability);
     `,
-    "invalid-middleware/src/service/middleware/telemetry.ts": `export const middleware = preview.middleware(run);`,
-    "invalid-incidental-middleware/src/service/middleware/telemetry.ts": `
+      "invalid-middleware/src/service/middleware/telemetry.ts": `export const middleware = preview.middleware(run);`,
+      "invalid-incidental-middleware/src/service/middleware/telemetry.ts": `
       import { base } from "../base.js";
       base.middleware(({ next }) => next());
       export const middleware = preview.middleware(run);
     `,
-    "invalid-branch/src/service/modules/records/module.ts": `
+      "invalid-branch/src/service/modules/records/module.ts": `
       export const module = service.preview.use(async ({ context, next }) =>
         next({ context: { records: context.deps.records } }));
     `,
-    "invalid-empty/src/service/modules/records/module.ts": `
+      "invalid-empty/src/service/modules/records/module.ts": `
       export const module = service.records.use(async ({ next }) => next({ context: {} }));
     `,
-    "invalid-incidental-module/src/service/modules/records/module.ts": `
+      "invalid-incidental-module/src/service/modules/records/module.ts": `
       import { service } from "../../impl";
       service.records.use(async ({ context, next }) =>
         next({ context: { records: context.deps.records } }));
       export const module = service.preview.use(run);
     `,
-    "invalid-raw/src/service/modules/records/router/read.ts": `
+      "invalid-raw/src/service/modules/records/router/read.ts": `
       export const read = module.read.handler(({ context }) => context.deps.records.read());
     `,
-  });
+    });
 
-  expect(findings).toEqual([
-    "invalid-base/src/service/base.ts",
-    "invalid-branch/src/service/modules/records/module.ts",
-    "invalid-empty/src/service/modules/records/module.ts",
-    "invalid-impl/src/service/impl.ts",
-    "invalid-incidental-middleware/src/service/middleware/telemetry.ts",
-    "invalid-incidental-module/src/service/modules/records/module.ts",
-    "invalid-middleware/src/service/middleware/telemetry.ts",
-    "invalid-raw/src/service/modules/records/router/read.ts",
-    "invalid-service-root/src/service/impl.ts",
-  ]);
-}, 30_000);
+    expect(findings).toEqual([
+      "invalid-base/src/service/base.ts",
+      "invalid-branch/src/service/modules/records/module.ts",
+      "invalid-empty/src/service/modules/records/module.ts",
+      "invalid-impl/src/service/impl.ts",
+      "invalid-incidental-middleware/src/service/middleware/telemetry.ts",
+      "invalid-incidental-module/src/service/modules/records/module.ts",
+      "invalid-middleware/src/service/middleware/telemetry.ts",
+      "invalid-raw/src/service/modules/records/router/read.ts",
+      "invalid-service-root/src/service/impl.ts",
+    ]);
+  },
+  30_000
+);
 
 test("service@5 still requires the base value while service@6 permits an author-free Context", async () => {
   const files = {
@@ -106,14 +108,14 @@ test("service@5 still requires the base value while service@6 permits an author-
   expect(await checkLaw(6, files)).toEqual([]);
 }, 30_000);
 
-test.each([
-  4, 6,
-] as const)("service@%i keeps all five lanes mandatory and qualifies every present native base", async (version) => {
-  const files: Record<string, string> = {
-    "valid-author/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export const base = os.$context<Context>();`,
-    "valid-alias/src/service/base.ts": `import { implement, os as native } from '@orpc/server'; ${context} export const base = native.$context<Context>();`,
-    "valid-plain/src/service/base.ts": `export type Context = { deps: object; scope: object; config: object; invocation: object; provided: object; };`,
-    "valid-native-context/src/service/impl.ts": `
+test.each([4, 6] as const)(
+  "service@%i keeps all five lanes mandatory and qualifies every present native base",
+  async (version) => {
+    const files: Record<string, string> = {
+      "valid-author/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export const base = os.$context<Context>();`,
+      "valid-alias/src/service/base.ts": `import { implement, os as native } from '@orpc/server'; ${context} export const base = native.$context<Context>();`,
+      "valid-plain/src/service/base.ts": `export type Context = { deps: object; scope: object; config: object; invocation: object; provided: object; };`,
+      "valid-native-context/src/service/impl.ts": `
       import "@habitat-ai/sdk/plugins/server/effect";
       import type { EffectContext } from "@habitat-ai/sdk/effect/context";
       import { implement } from "@orpc/server";
@@ -123,36 +125,38 @@ test.each([
       export const impl = implement(contract).$context<Context>();
       export const service = impl;
     `,
-    "invalid-no-context/src/service/base.ts": `export const ready = true;`,
-    "invalid-source/src/service/base.ts": `import { os } from "@example/orpc"; ${context} export const base = os.$context<Context>();`,
-    "invalid-export-name/src/service/base.ts": `import { implement as os } from "@orpc/server"; ${context} export const base = os.$context<Context>();`,
-    "invalid-export-alias/src/service/base.ts": `import { implement as native } from "@orpc/server"; ${context} export const base = native.$context<Context>();`,
-    "invalid-default/src/service/base.ts": `import os from "@orpc/server"; ${context} export const base = os.$context<Context>();`,
-    "invalid-local/src/service/base.ts": `const os = preview; ${context} export const base = os.$context<Context>();`,
-    "invalid-value/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export const base = preview;`,
-    "invalid-generic/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export const base = os.$context<object>();`,
-    "invalid-incidental/src/service/base.ts": `import { os } from "@orpc/server"; ${context} os.$context<Context>(); export const base = preview;`,
-    "invalid-let/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export let base = os.$context<Context>();`,
-    "invalid-var/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export var base = os.$context<Context>();`,
-    "invalid-function/src/service/base.ts": `${context} export function base() { return preview; }`,
-    "invalid-class/src/service/base.ts": `${context} export class base { static middleware = preview; }`,
-    "invalid-reexport/src/service/base.ts": `${context} export { base } from "./preview";`,
-    "invalid-reexport-alias/src/service/base.ts": `${context} export { preview as base } from "./preview";`,
-    "invalid-reexport-namespace/src/service/base.ts": `${context} export * as base from "./preview";`,
-    "invalid-local-export/src/service/base.ts": `${context} const base = preview; export { base };`,
-  };
-  for (const lane of contextLanes) {
-    const incomplete = context.replace(`readonly ${lane}: object;`, "");
-    files[`invalid-missing-${lane}/src/service/base.ts`] = incomplete;
-    files[`invalid-author-missing-${lane}/src/service/base.ts`] =
-      `import { os } from "@orpc/server"; ${incomplete} export const base = os.$context<Context>();`;
-  }
-  expect(await checkLaw(version, files)).toEqual(
-    Object.keys(files)
-      .filter((filename) => filename.startsWith("invalid-"))
-      .sort()
-  );
-}, 30_000);
+      "invalid-no-context/src/service/base.ts": `export const ready = true;`,
+      "invalid-source/src/service/base.ts": `import { os } from "@example/orpc"; ${context} export const base = os.$context<Context>();`,
+      "invalid-export-name/src/service/base.ts": `import { implement as os } from "@orpc/server"; ${context} export const base = os.$context<Context>();`,
+      "invalid-export-alias/src/service/base.ts": `import { implement as native } from "@orpc/server"; ${context} export const base = native.$context<Context>();`,
+      "invalid-default/src/service/base.ts": `import os from "@orpc/server"; ${context} export const base = os.$context<Context>();`,
+      "invalid-local/src/service/base.ts": `const os = preview; ${context} export const base = os.$context<Context>();`,
+      "invalid-value/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export const base = preview;`,
+      "invalid-generic/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export const base = os.$context<object>();`,
+      "invalid-incidental/src/service/base.ts": `import { os } from "@orpc/server"; ${context} os.$context<Context>(); export const base = preview;`,
+      "invalid-let/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export let base = os.$context<Context>();`,
+      "invalid-var/src/service/base.ts": `import { os } from "@orpc/server"; ${context} export var base = os.$context<Context>();`,
+      "invalid-function/src/service/base.ts": `${context} export function base() { return preview; }`,
+      "invalid-class/src/service/base.ts": `${context} export class base { static middleware = preview; }`,
+      "invalid-reexport/src/service/base.ts": `${context} export { base } from "./preview";`,
+      "invalid-reexport-alias/src/service/base.ts": `${context} export { preview as base } from "./preview";`,
+      "invalid-reexport-namespace/src/service/base.ts": `${context} export * as base from "./preview";`,
+      "invalid-local-export/src/service/base.ts": `${context} const base = preview; export { base };`,
+    };
+    for (const lane of contextLanes) {
+      const incomplete = context.replace(`readonly ${lane}: object;`, "");
+      files[`invalid-missing-${lane}/src/service/base.ts`] = incomplete;
+      files[`invalid-author-missing-${lane}/src/service/base.ts`] =
+        `import { os } from "@orpc/server"; ${incomplete} export const base = os.$context<Context>();`;
+    }
+    expect(await checkLaw(version, files)).toEqual(
+      Object.keys(files)
+        .filter((filename) => filename.startsWith("invalid-"))
+        .sort()
+    );
+  },
+  30_000
+);
 
 async function checkLaw(
   version: 1 | 3 | 4 | 5 | 6,

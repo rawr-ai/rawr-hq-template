@@ -111,47 +111,45 @@ describe("Codex disabled selected member preservation", () => {
     expect(session.mutationCalls()).toEqual(commands);
   });
 
-  it.each([
-    "changed bytes",
-    "absent install",
-    "unknown enablement",
-    "unreadable bytes",
-  ] as const)("blocks the entire group on %s for a configured disabled member", async (obstruction) => {
-    const { content, session } = preservedMember();
-    const other = fakeNativeSession({ target: otherTarget, content });
-    if (obstruction === "changed bytes") {
-      session.setPluginFile(
-        "cognition",
-        ".codex-plugin/plugin.json",
-        new TextEncoder().encode("{}")
+  it.each(["changed bytes", "absent install", "unknown enablement", "unreadable bytes"] as const)(
+    "blocks the entire group on %s for a configured disabled member",
+    async (obstruction) => {
+      const { content, session } = preservedMember();
+      const other = fakeNativeSession({ target: otherTarget, content });
+      if (obstruction === "changed bytes") {
+        session.setPluginFile(
+          "cognition",
+          ".codex-plugin/plugin.json",
+          new TextEncoder().encode("{}")
+        );
+      } else if (obstruction === "absent install") {
+        session.hidePluginFromCatalog(selector);
+      } else if (obstruction === "unknown enablement") {
+        session.setPluginEnabled("cognition", null);
+      } else {
+        session.unavailablePluginFiles.add(selector);
+      }
+      const { client } = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([session, other])
       );
-    } else if (obstruction === "absent install") {
-      session.hidePluginFromCatalog(selector);
-    } else if (obstruction === "unknown enablement") {
-      session.setPluginEnabled("cognition", null);
-    } else {
-      session.unavailablePluginFiles.add(selector);
-    }
-    const { client } = createProviderLifecycleClient(
-      content,
-      new FakeNativeProviders([session, other])
-    );
-    const request = { ...channelRequest, targets: [target, otherTarget] };
+      const request = { ...channelRequest, targets: [target, otherTarget] };
 
-    for (const syncRequest of [{ ...request, dryRun: true as const }, request]) {
-      const result = await client.providers.sync(syncRequest, testInvocation);
-      expect(result.classification).toBe("Failed");
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({ code: "PluginDisabled", pluginId: "cognition" })
-      );
-      expect(result.targets.map((entry) => entry.classification)).toEqual([
-        "NotAttempted",
-        "Failed",
-      ]);
+      for (const syncRequest of [{ ...request, dryRun: true as const }, request]) {
+        const result = await client.providers.sync(syncRequest, testInvocation);
+        expect(result.classification).toBe("Failed");
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({ code: "PluginDisabled", pluginId: "cognition" })
+        );
+        expect(result.targets.map((entry) => entry.classification)).toEqual([
+          "NotAttempted",
+          "Failed",
+        ]);
+      }
+      expect(other.mutationCalls()).toEqual([]);
+      expect(session.mutationCalls()).toEqual([]);
     }
-    expect(other.mutationCalls()).toEqual([]);
-    expect(session.mutationCalls()).toEqual([]);
-  });
+  );
 
   it("refuses refresh with a Codex binary whose preservation behavior is unqualified", async () => {
     const { content, session } = preservedMember({ codexVersion: "codex-cli 0.178.0" });

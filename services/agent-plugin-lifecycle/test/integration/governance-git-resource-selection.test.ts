@@ -126,47 +126,48 @@ describe("governance exact-Git resource selection", () => {
     });
   });
 
-  it.each(
-    LEGACY_CURRENT_MAIN_RECORD_PATHS
-  )("treats an old-path-only record at %s as stale without fallback", async (recordPath) => {
-    fixture = await createOwnedFixtureRoot();
-    const repository = await createGeneratedGitRepository(fixture);
-    await git(repository.root, ["remote", "set-url", "origin", REMOTE_URL]);
-    await git(repository.root, ["update-ref", SOURCE_REF, repository.policy.sourceCommit]);
-    const repositoryIdentity = parseRepositoryIdentity(
-      REPOSITORY_IDENTITY,
-      "fixture.repositoryIdentity"
-    );
-    if (!repositoryIdentity.ok) throw new Error(repositoryIdentity.issues[0].message);
-    await commitCurrentMainRecord({
-      repositoryRoot: repository.root,
-      releaseInputFile: repository.releaseInputFile,
-      contentCommit: repository.policy.sourceCommit,
-      contentTree: repository.policy.sourceTree,
-      sourceRef: SOURCE_REF,
-      recordPath,
-      commitMessage: "record old-path-only source selection",
-    });
-    const client = createLifecycleTestClient({
-      contentWorkspace: makeNodeContentWorkspaceResource({
-        gitExecutable: await realpath(GIT_EXECUTABLE),
-      }),
-    });
+  it.each(LEGACY_CURRENT_MAIN_RECORD_PATHS)(
+    "treats an old-path-only record at %s as stale without fallback",
+    async (recordPath) => {
+      fixture = await createOwnedFixtureRoot();
+      const repository = await createGeneratedGitRepository(fixture);
+      await git(repository.root, ["remote", "set-url", "origin", REMOTE_URL]);
+      await git(repository.root, ["update-ref", SOURCE_REF, repository.policy.sourceCommit]);
+      const repositoryIdentity = parseRepositoryIdentity(
+        REPOSITORY_IDENTITY,
+        "fixture.repositoryIdentity"
+      );
+      if (!repositoryIdentity.ok) throw new Error(repositoryIdentity.issues[0].message);
+      await commitCurrentMainRecord({
+        repositoryRoot: repository.root,
+        releaseInputFile: repository.releaseInputFile,
+        contentCommit: repository.policy.sourceCommit,
+        contentTree: repository.policy.sourceTree,
+        sourceRef: SOURCE_REF,
+        recordPath,
+        commitMessage: "record old-path-only source selection",
+      });
+      const client = createLifecycleTestClient({
+        contentWorkspace: makeNodeContentWorkspaceResource({
+          gitExecutable: await realpath(GIT_EXECUTABLE),
+        }),
+      });
 
-    await expect(
-      client.governance.currentMainSelection(
-        {
-          locator: {
-            workspacePath: repository.root,
-            expectedRepositoryIdentity: repositoryIdentity.value,
+      await expect(
+        client.governance.currentMainSelection(
+          {
+            locator: {
+              workspacePath: repository.root,
+              expectedRepositoryIdentity: repositoryIdentity.value,
+            },
           },
-        },
-        testInvocation
-      )
-    ).resolves.toMatchObject({
-      kind: "STALE_RECORD",
-    });
-  });
+          testInvocation
+        )
+      ).resolves.toMatchObject({
+        kind: "STALE_RECORD",
+      });
+    }
+  );
 });
 
 async function commitCurrentMainRecord(

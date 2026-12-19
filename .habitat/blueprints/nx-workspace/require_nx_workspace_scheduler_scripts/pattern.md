@@ -24,15 +24,15 @@ predicate is_workspace_check_dependencies($properties, $depends_on) {
   $check <: some pair(key=`"dependsOn"`, value=`[$depends_on]`)
 }
 
-// Asserts the exact positive Biome 2.5.3 filename and configuration input set.
+// Biome 2.5.15 folds extension case but matches mcmod.info exactly.
 predicate has_exact_workspace_lint_inputs($properties) {
   $properties <: some pair(key=`"targets"`, value=`{ $targets }`),
   $targets <: some pair(key=`"lint"`, value=`{ $lint }`),
   $lint <: some pair(
     key=`"inputs"`,
     value=`[
-      "{workspaceRoot}/**/*.{js,mjs,jsx,cjs,ts,mts,cts,tsx,json,jsonld,webapp,webmanifest,jsonc,code-snippets,code-workspace,sublime-build,sublime-commands,sublime-completions,sublime-keymap,sublime-macro,sublime-menu,sublime-mousemap,sublime-project,sublime-settings,sublime-theme,sublime-workspace,sublime_metrics,sublime_session,css,graphqls,graphql,gql,html,svg,astro,vue,svelte,grit}",
-      "{workspaceRoot}/**/{.all-contributorsrc,.arcconfig,.auto-changelog,.bowerrc,.c8rc,.htmlhintrc,.imgbotconfig,.jslintrc,.nycrc,.tern-config,.tern-project,.vuerc,.watchmanconfig,.ember-cli,.jscsrc,.jshintrc,.babelrc,.hintrc,.swcrc,mcmod.info}",
+      "{workspaceRoot}/**/*.{[jJ][sS],[mM][jJ][sS],[jJ][sS][xX],[cC][jJ][sS],[tT][sS],[mM][tT][sS],[cC][tT][sS],[tT][sS][xX],[jJ][sS][oO][nN],[jJ][sS][oO][nN][lL][dD],[wW][eE][bB][aA][pP][pP],[wW][eE][bB][mM][aA][nN][iI][fF][eE][sS][tT],[jJ][sS][oO][nN][cC],[cC][oO][dD][eE]-[sS][nN][iI][pP][pP][eE][tT][sS],[cC][oO][dD][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]-[bB][uU][iI][lL][dD],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][mM][aA][nN][dD][sS],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][pP][lL][eE][tT][iI][oO][nN][sS],[sS][uU][bB][lL][iI][mM][eE]-[kK][eE][yY][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[mM][aA][cC][rR][oO],[sS][uU][bB][lL][iI][mM][eE]-[mM][eE][nN][uU],[sS][uU][bB][lL][iI][mM][eE]-[mM][oO][uU][sS][eE][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[pP][rR][oO][jJ][eE][cC][tT],[sS][uU][bB][lL][iI][mM][eE]-[sS][eE][tT][tT][iI][nN][gG][sS],[sS][uU][bB][lL][iI][mM][eE]-[tT][hH][eE][mM][eE],[sS][uU][bB][lL][iI][mM][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]_[mM][eE][tT][rR][iI][cC][sS],[sS][uU][bB][lL][iI][mM][eE]_[sS][eE][sS][sS][iI][oO][nN],[cC][sS][sS],[gG][rR][aA][pP][hH][qQ][lL][sS],[gG][rR][aA][pP][hH][qQ][lL],[gG][qQ][lL],[hH][tT][mM][lL],[sS][vV][gG],[aA][sS][tT][rR][oO],[vV][uU][eE],[sS][vV][eE][lL][tT][eE],[gG][rR][iI][tT]}",
+      "{workspaceRoot}/**/mcmod.info",
       "{workspaceRoot}/.editorconfig"
     ]`
   )
@@ -368,8 +368,8 @@ or {
     "lint": {
       "executor": "nx:run-commands",
       "inputs": [
-        "{workspaceRoot}/**/*.{js,mjs,jsx,cjs,ts,mts,cts,tsx,json,jsonld,webapp,webmanifest,jsonc,code-snippets,code-workspace,sublime-build,sublime-commands,sublime-completions,sublime-keymap,sublime-macro,sublime-menu,sublime-mousemap,sublime-project,sublime-settings,sublime-theme,sublime-workspace,sublime_metrics,sublime_session,css,graphqls,graphql,gql,html,svg,astro,vue,svelte,grit}",
-        "{workspaceRoot}/**/{.all-contributorsrc,.arcconfig,.auto-changelog,.bowerrc,.c8rc,.htmlhintrc,.imgbotconfig,.jslintrc,.nycrc,.tern-config,.tern-project,.vuerc,.watchmanconfig,.ember-cli,.jscsrc,.jshintrc,.babelrc,.hintrc,.swcrc,mcmod.info}",
+        "{workspaceRoot}/**/*.{[jJ][sS],[mM][jJ][sS],[jJ][sS][xX],[cC][jJ][sS],[tT][sS],[mM][tT][sS],[cC][tT][sS],[tT][sS][xX],[jJ][sS][oO][nN],[jJ][sS][oO][nN][lL][dD],[wW][eE][bB][aA][pP][pP],[wW][eE][bB][mM][aA][nN][iI][fF][eE][sS][tT],[jJ][sS][oO][nN][cC],[cC][oO][dD][eE]-[sS][nN][iI][pP][pP][eE][tT][sS],[cC][oO][dD][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]-[bB][uU][iI][lL][dD],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][mM][aA][nN][dD][sS],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][pP][lL][eE][tT][iI][oO][nN][sS],[sS][uU][bB][lL][iI][mM][eE]-[kK][eE][yY][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[mM][aA][cC][rR][oO],[sS][uU][bB][lL][iI][mM][eE]-[mM][eE][nN][uU],[sS][uU][bB][lL][iI][mM][eE]-[mM][oO][uU][sS][eE][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[pP][rR][oO][jJ][eE][cC][tT],[sS][uU][bB][lL][iI][mM][eE]-[sS][eE][tT][tT][iI][nN][gG][sS],[sS][uU][bB][lL][iI][mM][eE]-[tT][hH][eE][mM][eE],[sS][uU][bB][lL][iI][mM][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]_[mM][eE][tT][rR][iI][cC][sS],[sS][uU][bB][lL][iI][mM][eE]_[sS][eE][sS][sS][iI][oO][nN],[cC][sS][sS],[gG][rR][aA][pP][hH][qQ][lL][sS],[gG][rR][aA][pP][hH][qQ][lL],[gG][qQ][lL],[hH][tT][mM][lL],[sS][vV][gG],[aA][sS][tT][rR][oO],[vV][uU][eE],[sS][vV][eE][lL][tT][eE],[gG][rR][iI][tT]}",
+        "{workspaceRoot}/**/mcmod.info",
         "{workspaceRoot}/.editorconfig"
       ],
       "options": { "command": "biome ci --diagnostic-level=error ." }

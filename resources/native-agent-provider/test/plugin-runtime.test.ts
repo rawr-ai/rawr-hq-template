@@ -246,173 +246,173 @@ describe("observing native plugin registrations", () => {
     expect(codex.hooks?.map(({ event }) => event)).toEqual(["PostToolUse"]);
   });
 
-  it.each([
-    "codex",
-    "claude",
-  ] as const)("qualifies plain absolute hook invocations for %s", (provider) => {
-    const declared = (plugin: string, command: string, matcher: unknown = "^compact$") => {
-      const events = { SessionStart: [{ matcher, hooks: [{ type: "command", command }] }] };
-      return observePluginRuntime(
-        provider,
-        plugin,
-        files({
-          [provider === "codex" ? codexManifest : claudeManifest]: JSON.stringify({
-            name: plugin,
-            hooks: provider === "codex" ? { hooks: events } : events,
-          }),
-        })
-      );
-    };
-    const plain = "/opt/tools/bin/guard --check";
-    for (const command of [
-      plain,
-      "/opt/tools/bin/guard --config=/etc/guard/conf",
-      "/opt/tools/bin/guard --threshold=85%",
-      "/opt/tools/bin/guard -c guard",
-      "/bin/sh -C /opt/tools/check",
-      "/bin/sh -- /opt/tools/check -c",
-    ]) {
-      const first = declared("first", command);
-      expect(declared("second", command)).toMatchObject({ hooks: first.hooks });
-      expect(first.hooks?.[0]).toEqual({
-        event: "SessionStart",
-        matcher: "^compact$",
-        actionDigest: createHash("sha256").update(command).digest("hex"),
-        comparableAcrossPackages: true,
-      });
-      expect(first.hookExecutionTrust).toBe("unobserved");
-      expect(first.unobserved).toEqual([]);
-    }
-    expect(declared("first", "/opt/tools/bin/guard  --check").hooks?.[0]?.actionDigest).not.toBe(
-      declared("first", plain).hooks?.[0]?.actionDigest
-    );
-    for (const command of [
-      "guard --check",
-      "./hooks/guard --check",
-      "/opt/tools/bin/guard ./hooks/config",
-      "/opt/tools/bin/guard hooks/config",
-      "/opt/tools/bin/guard --config=hooks/config",
-      "/opt/tools/../bin/guard --check",
-      "/opt/tools/bin/guard --config=guard.json",
-      '"/opt/tools/bin/guard" --check',
-      '/opt/tools/bin/guard "--check"',
-      '/opt/tools/bin/guard "${PLUGIN_ROOT}"',
-      "PATH=custom /opt/tools/bin/guard --check",
-      "/opt/tools/bin/guard --check >/tmp/log",
-      "/opt/tools/bin/guard --check | /bin/cat",
-      "[ -x /opt/tools/bin/guard ] && /opt/tools/bin/guard --check",
-    ]) {
-      const first = declared("first", command).hooks?.[0];
-      expect(declared("second", command).hooks?.[0]).toEqual(first);
-      expect(first?.actionDigest).toBe(createHash("sha256").update(command).digest("hex"));
-      expect(first?.comparableAcrossPackages).toBeUndefined();
-    }
-    for (const [command, invocationUnobserved] of [
-      ["/bin/sh -c guard", "shell-command"],
-      ["/bin/bash -lc guard", "shell-command"],
-      ["/usr/bin/env guard", "environment-launcher"],
-      ["/usr/bin/env -S guard", "environment-launcher"],
-      ["/opt/tools/bin/guard %PATH%", "argument-substitution"],
-      ["/opt/tools/bin/guard --config=cache-%DATA_ROOT%", "argument-substitution"],
-      ["/opt/tools/bin/guard $PATH", "argument-substitution"],
-      ["/opt/tools/bin/guard ${CACHE_FILE}", "argument-substitution"],
-      ["/opt/tools/bin/guard $(some-command)", "argument-substitution"],
-    ] as const) {
-      const first = declared("first", command);
-      expect(declared("second", command).hooks).toEqual(first.hooks);
-      expect(first.hooks?.[0]).toEqual({
-        event: "SessionStart",
-        matcher: "^compact$",
-        actionDigest: createHash("sha256").update(command).digest("hex"),
-        invocationUnobserved,
-      });
-      expect(first.unobserved).toEqual([]);
-    }
-    const malformed = declared("first", plain, 1);
-    expect(malformed.hooks?.[0]).toEqual({
-      event: "SessionStart",
-      matcher: null,
-      actionDigest: null,
-    });
-    const unsupported = declared("first", plain, "[");
-    expect(unsupported.hooks?.[0]).toEqual({
-      event: "SessionStart",
-      matcher: "[",
-      actionDigest: createHash("sha256").update(plain).digest("hex"),
-    });
-    for (const observation of [malformed, unsupported, declared("first", plain, null)]) {
-      expect(observation.unobserved).toContain(
-        "Unobserved hook matcher in plugin.json#hooks#SessionStart"
-      );
-    }
-  });
-
-  it.each([
-    "codex",
-    "claude",
-  ] as const)("compares validated handler settings for %s", (provider) => {
-    const command = "/usr/bin/echo ready";
-    const declared = (
-      name: string,
-      settings: Record<string, unknown> = {},
-      group: Record<string, unknown> = {}
-    ) => {
-      const events = {
-        SessionStart: [{ ...group, hooks: [{ type: "command", command, ...settings }] }],
+  it.each(["codex", "claude"] as const)(
+    "qualifies plain absolute hook invocations for %s",
+    (provider) => {
+      const declared = (plugin: string, command: string, matcher: unknown = "^compact$") => {
+        const events = { SessionStart: [{ matcher, hooks: [{ type: "command", command }] }] };
+        return observePluginRuntime(
+          provider,
+          plugin,
+          files({
+            [provider === "codex" ? codexManifest : claudeManifest]: JSON.stringify({
+              name: plugin,
+              hooks: provider === "codex" ? { hooks: events } : events,
+            }),
+          })
+        );
       };
-      return observePluginRuntime(
-        provider,
-        name,
-        files({
-          [provider === "codex" ? codexManifest : claudeManifest]: JSON.stringify({
-            name,
-            hooks: provider === "codex" ? { hooks: events } : events,
-          }),
-        })
-      ).hooks?.[0];
-    };
+      const plain = "/opt/tools/bin/guard --check";
+      for (const command of [
+        plain,
+        "/opt/tools/bin/guard --config=/etc/guard/conf",
+        "/opt/tools/bin/guard --threshold=85%",
+        "/opt/tools/bin/guard -c guard",
+        "/bin/sh -C /opt/tools/check",
+        "/bin/sh -- /opt/tools/check -c",
+      ]) {
+        const first = declared("first", command);
+        expect(declared("second", command)).toMatchObject({ hooks: first.hooks });
+        expect(first.hooks?.[0]).toEqual({
+          event: "SessionStart",
+          matcher: "^compact$",
+          actionDigest: createHash("sha256").update(command).digest("hex"),
+          comparableAcrossPackages: true,
+        });
+        expect(first.hookExecutionTrust).toBe("unobserved");
+        expect(first.unobserved).toEqual([]);
+      }
+      expect(declared("first", "/opt/tools/bin/guard  --check").hooks?.[0]?.actionDigest).not.toBe(
+        declared("first", plain).hooks?.[0]?.actionDigest
+      );
+      for (const command of [
+        "guard --check",
+        "./hooks/guard --check",
+        "/opt/tools/bin/guard ./hooks/config",
+        "/opt/tools/bin/guard hooks/config",
+        "/opt/tools/bin/guard --config=hooks/config",
+        "/opt/tools/../bin/guard --check",
+        "/opt/tools/bin/guard --config=guard.json",
+        '"/opt/tools/bin/guard" --check',
+        '/opt/tools/bin/guard "--check"',
+        '/opt/tools/bin/guard "${PLUGIN_ROOT}"',
+        "PATH=custom /opt/tools/bin/guard --check",
+        "/opt/tools/bin/guard --check >/tmp/log",
+        "/opt/tools/bin/guard --check | /bin/cat",
+        "[ -x /opt/tools/bin/guard ] && /opt/tools/bin/guard --check",
+      ]) {
+        const first = declared("first", command).hooks?.[0];
+        expect(declared("second", command).hooks?.[0]).toEqual(first);
+        expect(first?.actionDigest).toBe(createHash("sha256").update(command).digest("hex"));
+        expect(first?.comparableAcrossPackages).toBeUndefined();
+      }
+      for (const [command, invocationUnobserved] of [
+        ["/bin/sh -c guard", "shell-command"],
+        ["/bin/bash -lc guard", "shell-command"],
+        ["/usr/bin/env guard", "environment-launcher"],
+        ["/usr/bin/env -S guard", "environment-launcher"],
+        ["/opt/tools/bin/guard %PATH%", "argument-substitution"],
+        ["/opt/tools/bin/guard --config=cache-%DATA_ROOT%", "argument-substitution"],
+        ["/opt/tools/bin/guard $PATH", "argument-substitution"],
+        ["/opt/tools/bin/guard ${CACHE_FILE}", "argument-substitution"],
+        ["/opt/tools/bin/guard $(some-command)", "argument-substitution"],
+      ] as const) {
+        const first = declared("first", command);
+        expect(declared("second", command).hooks).toEqual(first.hooks);
+        expect(first.hooks?.[0]).toEqual({
+          event: "SessionStart",
+          matcher: "^compact$",
+          actionDigest: createHash("sha256").update(command).digest("hex"),
+          invocationUnobserved,
+        });
+        expect(first.unobserved).toEqual([]);
+      }
+      const malformed = declared("first", plain, 1);
+      expect(malformed.hooks?.[0]).toEqual({
+        event: "SessionStart",
+        matcher: null,
+        actionDigest: null,
+      });
+      const unsupported = declared("first", plain, "[");
+      expect(unsupported.hooks?.[0]).toEqual({
+        event: "SessionStart",
+        matcher: "[",
+        actionDigest: createHash("sha256").update(plain).digest("hex"),
+      });
+      for (const observation of [malformed, unsupported, declared("first", plain, null)]) {
+        expect(observation.unobserved).toContain(
+          "Unobserved hook matcher in plugin.json#hooks#SessionStart"
+        );
+      }
+    }
+  );
 
-    const settings = { timeout: 5, async: false, statusMessage: "Checking" };
-    const left = declared("first", settings);
-    expect(left?.comparableAcrossPackages).toBe(true);
-    expect(declared("second", { statusMessage: "Checking", async: false, timeout: 5 })).toEqual(
-      left
-    );
-    expect(declared("first")?.actionDigest).toBe(
-      createHash("sha256").update(command).digest("hex")
-    );
-    for (const matcher of ["*", ""]) {
-      const first = declared("first", settings, { matcher });
-      expect(first).toEqual({ ...left, matcher });
-      expect(declared("second", settings, { matcher })).toEqual(first);
-    }
-    for (const different of [
-      {},
-      { ...settings, timeout: 99 },
-      { ...settings, async: true },
-      { ...settings, statusMessage: "Waiting" },
-    ]) {
-      const right = declared("second", different);
-      expect(right?.comparableAcrossPackages).toBe(true);
-      expect(right?.actionDigest).not.toBe(left?.actionDigest);
-    }
+  it.each(["codex", "claude"] as const)(
+    "compares validated handler settings for %s",
+    (provider) => {
+      const command = "/usr/bin/echo ready";
+      const declared = (
+        name: string,
+        settings: Record<string, unknown> = {},
+        group: Record<string, unknown> = {}
+      ) => {
+        const events = {
+          SessionStart: [{ ...group, hooks: [{ type: "command", command, ...settings }] }],
+        };
+        return observePluginRuntime(
+          provider,
+          name,
+          files({
+            [provider === "codex" ? codexManifest : claudeManifest]: JSON.stringify({
+              name,
+              hooks: provider === "codex" ? { hooks: events } : events,
+            }),
+          })
+        ).hooks?.[0];
+      };
 
-    for (const unsupported of [
-      { timeout: 0 },
-      { timeout: 0.5 },
-      { timeout: "5" },
-      { async: "false" },
-      { statusMessage: 42 },
-      { statusMessage: "\uD800" },
-      { asyncRewake: true },
-      { shell: "bash" },
-    ]) {
-      expect(declared("first", unsupported)?.comparableAcrossPackages).toBeUndefined();
+      const settings = { timeout: 5, async: false, statusMessage: "Checking" };
+      const left = declared("first", settings);
+      expect(left?.comparableAcrossPackages).toBe(true);
+      expect(declared("second", { statusMessage: "Checking", async: false, timeout: 5 })).toEqual(
+        left
+      );
+      expect(declared("first")?.actionDigest).toBe(
+        createHash("sha256").update(command).digest("hex")
+      );
+      for (const matcher of ["*", ""]) {
+        const first = declared("first", settings, { matcher });
+        expect(first).toEqual({ ...left, matcher });
+        expect(declared("second", settings, { matcher })).toEqual(first);
+      }
+      for (const different of [
+        {},
+        { ...settings, timeout: 99 },
+        { ...settings, async: true },
+        { ...settings, statusMessage: "Waiting" },
+      ]) {
+        const right = declared("second", different);
+        expect(right?.comparableAcrossPackages).toBe(true);
+        expect(right?.actionDigest).not.toBe(left?.actionDigest);
+      }
+
+      for (const unsupported of [
+        { timeout: 0 },
+        { timeout: 0.5 },
+        { timeout: "5" },
+        { async: "false" },
+        { statusMessage: 42 },
+        { statusMessage: "\uD800" },
+        { asyncRewake: true },
+        { shell: "bash" },
+      ]) {
+        expect(declared("first", unsupported)?.comparableAcrossPackages).toBeUndefined();
+      }
+      expect(
+        declared("first", settings, { env: { CHECK: "1" } })?.comparableAcrossPackages
+      ).toBeUndefined();
     }
-    expect(
-      declared("first", settings, { env: { CHECK: "1" } })?.comparableAcrossPackages
-    ).toBeUndefined();
-  });
+  );
 
   it("retains a known hook event and matcher when the action is unsupported", () => {
     const observation = observePluginRuntime(

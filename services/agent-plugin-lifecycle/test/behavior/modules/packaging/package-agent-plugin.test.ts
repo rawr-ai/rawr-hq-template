@@ -69,9 +69,12 @@ describe("package agent plugin application", () => {
     [PRIOR_OUTPUT_OBSERVATION_FLOOR_BYTES - 1, PRIOR_OUTPUT_OBSERVATION_FLOOR_BYTES],
     [PRIOR_OUTPUT_OBSERVATION_FLOOR_BYTES, PRIOR_OUTPUT_OBSERVATION_FLOOR_BYTES],
     [PRIOR_OUTPUT_OBSERVATION_FLOOR_BYTES + 1, PRIOR_OUTPUT_OBSERVATION_FLOOR_BYTES + 1],
-  ])("observes prior output up to the rendered package or the module floor (%i -> %i)", (renderedByteLength, expectedLimit) => {
-    expect(priorOutputObservationLimit(renderedByteLength)).toBe(expectedLimit);
-  });
+  ])(
+    "observes prior output up to the rendered package or the module floor (%i -> %i)",
+    (renderedByteLength, expectedLimit) => {
+      expect(priorOutputObservationLimit(renderedByteLength)).toBe(expectedLimit);
+    }
+  );
 
   it("packages exact selected Git content and repeats without rewriting output", async () => {
     const root = await fixtureRoot();

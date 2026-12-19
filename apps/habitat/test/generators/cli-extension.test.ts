@@ -182,35 +182,27 @@ describe("native CLI extension generator", () => {
     }
   });
 
-  it.each([
-    "Uppercase",
-    "a/b",
-    "../escape",
-    "two words",
-    "a-",
-    "a".repeat(197),
-  ])("refuses unsafe package/command identity %s without mutation", (id) => {
-    const tree = createTree();
-    const before = snapshot(tree);
-    expect(() => createCliExtension(tree, { id, destination })).toThrow("safe kebab-case");
-    expect(snapshot(tree)).toEqual(before);
-  });
+  it.each(["Uppercase", "a/b", "../escape", "two words", "a-", "a".repeat(197)])(
+    "refuses unsafe package/command identity %s without mutation",
+    (id) => {
+      const tree = createTree();
+      const before = snapshot(tree);
+      expect(() => createCliExtension(tree, { id, destination })).toThrow("safe kebab-case");
+      expect(snapshot(tree)).toEqual(before);
+    }
+  );
 
-  it.each([
-    "",
-    "../escape",
-    "/absolute",
-    "C:/absolute",
-    "nested\\directory",
-    "con",
-  ])("refuses an unsafe destination %s without mutation", (unsafeDestination) => {
-    const tree = createTree();
-    const before = snapshot(tree);
-    expect(() =>
-      createCliExtension(tree, { id: "example", destination: unsafeDestination })
-    ).toThrow();
-    expect(snapshot(tree)).toEqual(before);
-  });
+  it.each(["", "../escape", "/absolute", "C:/absolute", "nested\\directory", "con"])(
+    "refuses an unsafe destination %s without mutation",
+    (unsafeDestination) => {
+      const tree = createTree();
+      const before = snapshot(tree);
+      expect(() =>
+        createCliExtension(tree, { id: "example", destination: unsafeDestination })
+      ).toThrow();
+      expect(snapshot(tree)).toEqual(before);
+    }
+  );
 
   it("keeps reserved identifiers out of generated filesystem names", () => {
     const tree = createTree();

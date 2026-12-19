@@ -51,38 +51,41 @@ describe("one scoped native command", () => {
   it.each([
     ["stdout", 4 * 1024 * 1024],
     ["stderr", 256 * 1024],
-  ] as const)("bounds %s independently and joins its native child before returning", async (channel, limit) => {
-    const fixture = await setup();
-    let pid: number | undefined;
-    const spawner: ChildProcessResource = {
-      ...fixture.options.deps.childProcess,
-      spawn: (command) =>
-        fixture.options.deps.childProcess.spawn(command).pipe(
-          Effect.tap((child) =>
-            Effect.sync(() => {
-              pid = Number(child.pid);
-            })
-          )
-        ),
-    };
-    const result = await Effect.runPromise(
-      runCommand(
-        spawner,
-        fixture.nodeExecutable,
-        [
-          "--eval",
-          `process.${channel}.write('x'.repeat(${limit + 1024})); setInterval(() => {}, 1000);`,
-        ],
-        fixture.repositoryPath
-      )
-    );
-    expect(result.status).toBe("failed");
-    expect(result.failure).toContain(`${channel} exceeds ${limit} bytes`);
-    expect(new TextEncoder().encode(result[channel])).toHaveLength(limit);
-    expect(result[channel === "stdout" ? "stderr" : "stdout"]).toBe("");
-    expect(pid).toBeDefined();
-    if (pid !== undefined) expect(processExists(pid)).toBe(false);
-  });
+  ] as const)(
+    "bounds %s independently and joins its native child before returning",
+    async (channel, limit) => {
+      const fixture = await setup();
+      let pid: number | undefined;
+      const spawner: ChildProcessResource = {
+        ...fixture.options.deps.childProcess,
+        spawn: (command) =>
+          fixture.options.deps.childProcess.spawn(command).pipe(
+            Effect.tap((child) =>
+              Effect.sync(() => {
+                pid = Number(child.pid);
+              })
+            )
+          ),
+      };
+      const result = await Effect.runPromise(
+        runCommand(
+          spawner,
+          fixture.nodeExecutable,
+          [
+            "--eval",
+            `process.${channel}.write('x'.repeat(${limit + 1024})); setInterval(() => {}, 1000);`,
+          ],
+          fixture.repositoryPath
+        )
+      );
+      expect(result.status).toBe("failed");
+      expect(result.failure).toContain(`${channel} exceeds ${limit} bytes`);
+      expect(new TextEncoder().encode(result[channel])).toHaveLength(limit);
+      expect(result[channel === "stdout" ? "stderr" : "stdout"]).toBe("");
+      expect(pid).toBeDefined();
+      if (pid !== undefined) expect(processExists(pid)).toBe(false);
+    }
+  );
 
   it.skipIf(process.platform === "win32")(
     "interruption waits for delayed native SIGTERM cleanup and leaves no live child",

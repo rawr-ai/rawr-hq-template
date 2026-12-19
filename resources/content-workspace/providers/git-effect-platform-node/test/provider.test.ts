@@ -2859,32 +2859,31 @@ describe("Git Effect Platform content workspace provider", () => {
     expect(records.some((record) => record.includes("|rev-parse"))).toBe(true);
   });
 
-  test.each([
-    "rawr-git-command-not-found",
-    "",
-    "invalid\u0000git",
-  ])("reports unavailable or invalid Git command %j as a typed provider failure", async (gitExecutable) => {
-    const root = await createRepository();
-    const result = await Effect.runPromise(
-      Effect.result(
-        makeNodeContentWorkspaceResource({
-          gitExecutable,
-        }).inspectGitWorkspace({
-          locator: root,
-          remoteSelection: { kind: "All" },
-          refName: "refs/heads/main",
-        })
-      )
-    );
+  test.each(["rawr-git-command-not-found", "", "invalid\u0000git"])(
+    "reports unavailable or invalid Git command %j as a typed provider failure",
+    async (gitExecutable) => {
+      const root = await createRepository();
+      const result = await Effect.runPromise(
+        Effect.result(
+          makeNodeContentWorkspaceResource({
+            gitExecutable,
+          }).inspectGitWorkspace({
+            locator: root,
+            remoteSelection: { kind: "All" },
+            refName: "refs/heads/main",
+          })
+        )
+      );
 
-    expect(result._tag).toBe("Failure");
-    if (result._tag !== "Failure") throw new Error("Expected unavailable Git to fail");
-    expect(result.failure).toMatchObject({
-      operation: "inspect-git-workspace",
-      reason: "GitFailed",
-      path: root,
-    });
-  });
+      expect(result._tag).toBe("Failure");
+      if (result._tag !== "Failure") throw new Error("Expected unavailable Git to fail");
+      expect(result.failure).toMatchObject({
+        operation: "inspect-git-workspace",
+        reason: "GitFailed",
+        path: root,
+      });
+    }
+  );
 
   test.skipIf(process.platform === "win32")(
     "waits for native child exit and delayed SIGTERM cleanup before interruption settles",

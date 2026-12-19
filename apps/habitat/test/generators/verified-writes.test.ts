@@ -40,21 +40,17 @@ describe("qualified native Nx staging", () => {
     }
   });
 
-  it.each([
-    "../escape.ts",
-    "/escape.ts",
-    "a\\b.ts",
-    "C:/escape",
-    "con.ts",
-    "a.",
-  ])("refuses unsafe relative output %s", (path) => {
-    const tree = createTreeWithEmptyWorkspace();
-    const before = tree.listChanges();
-    expect(() => stageVerifiedWrites(tree, { root: "topic" }, [{ path, contents: "new" }])).toThrow(
-      "portable relative path"
-    );
-    expect(tree.listChanges()).toEqual(before);
-  });
+  it.each(["../escape.ts", "/escape.ts", "a\\b.ts", "C:/escape", "con.ts", "a."])(
+    "refuses unsafe relative output %s",
+    (path) => {
+      const tree = createTreeWithEmptyWorkspace();
+      const before = tree.listChanges();
+      expect(() =>
+        stageVerifiedWrites(tree, { root: "topic" }, [{ path, contents: "new" }])
+      ).toThrow("portable relative path");
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
 
   it.each([
     ["a.ts", "a.ts"],

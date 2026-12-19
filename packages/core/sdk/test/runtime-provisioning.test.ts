@@ -56,47 +56,45 @@ const resourceViews: readonly { lifetime: ResourceLifetime; role?: AppRole }[] =
   { lifetime: "role", role: "server" },
 ];
 
-test.each(
-  resourceViews
-)("projects one $lifetime lease with role qualifier $role without reacquisition", async ({
-  lifetime,
-  role,
-}) => {
-  const appRoot = await mkdtemp(join(tmpdir(), "sdk-role-resources-"));
-  const fixture = produceProvisioningFixture(appRoot, { cohost: true, lifetime, role });
-  try {
-    expect(fixture.compilation.plan.compiledResources).toHaveLength(1);
-    expect(fixture.bootgraph.modules).toHaveLength(1);
-    expect(fixture.calls).toEqual({ build: 0, acquire: 0, release: 0, construct: 0 });
-    const result = await provisionProcess({ ...fixture, sources: { appRoot } });
+test.each(resourceViews)(
+  "projects one $lifetime lease with role qualifier $role without reacquisition",
+  async ({ lifetime, role }) => {
+    const appRoot = await mkdtemp(join(tmpdir(), "sdk-role-resources-"));
+    const fixture = produceProvisioningFixture(appRoot, { cohost: true, lifetime, role });
     try {
-      const server = result.roleResources.server;
-      const asyncRole = result.roleResources.async;
-      expect(server).toBeDefined();
-      expect(asyncRole).toBeDefined();
-      const lease = server!.get(fixture.serverRequirement);
-      expect(fstatSync(lease.fd).isFile()).toBe(true);
-      expect(server!.get(fixture.asyncRequirement)).toBe(lease);
-      const selectionId = fixture.compilation.plan.compiledResources[0]!.selectionId;
-      expect(readProvisionedProcessHandoff(result).values.get(selectionId)).toBe(lease);
-      for (const requirement of [fixture.serverRequirement, fixture.asyncRequirement]) {
-        expect(result.processResources.has(requirement)).toBe(lifetime === "process");
-        if (lifetime === "process") expect(result.processResources.get(requirement)).toBe(lease);
-        else expect(() => result.processResources.get(requirement)).toThrow(TypeError);
-        expect(asyncRole!.has(requirement)).toBe(role === undefined);
-        if (role === undefined) expect(asyncRole!.get(requirement)).toBe(lease);
-        else expect(() => asyncRole!.get(requirement)).toThrow(TypeError);
+      expect(fixture.compilation.plan.compiledResources).toHaveLength(1);
+      expect(fixture.bootgraph.modules).toHaveLength(1);
+      expect(fixture.calls).toEqual({ build: 0, acquire: 0, release: 0, construct: 0 });
+      const result = await provisionProcess({ ...fixture, sources: { appRoot } });
+      try {
+        const server = result.roleResources.server;
+        const asyncRole = result.roleResources.async;
+        expect(server).toBeDefined();
+        expect(asyncRole).toBeDefined();
+        const lease = server!.get(fixture.serverRequirement);
+        expect(fstatSync(lease.fd).isFile()).toBe(true);
+        expect(server!.get(fixture.asyncRequirement)).toBe(lease);
+        const selectionId = fixture.compilation.plan.compiledResources[0]!.selectionId;
+        expect(readProvisionedProcessHandoff(result).values.get(selectionId)).toBe(lease);
+        for (const requirement of [fixture.serverRequirement, fixture.asyncRequirement]) {
+          expect(result.processResources.has(requirement)).toBe(lifetime === "process");
+          if (lifetime === "process") expect(result.processResources.get(requirement)).toBe(lease);
+          else expect(() => result.processResources.get(requirement)).toThrow(TypeError);
+          expect(asyncRole!.has(requirement)).toBe(role === undefined);
+          if (role === undefined) expect(asyncRole!.get(requirement)).toBe(lease);
+          else expect(() => asyncRole!.get(requirement)).toThrow(TypeError);
+        }
+        expect(fixture.calls).toEqual({ build: 1, acquire: 1, release: 0, construct: 0 });
+      } finally {
+        await result.managedRuntime.dispose();
+        await result.managedRuntime.dispose();
       }
-      expect(fixture.calls).toEqual({ build: 1, acquire: 1, release: 0, construct: 0 });
+      expect(fixture.calls).toEqual({ build: 1, acquire: 1, release: 1, construct: 0 });
     } finally {
-      await result.managedRuntime.dispose();
-      await result.managedRuntime.dispose();
+      await rm(appRoot, { recursive: true, force: true });
     }
-    expect(fixture.calls).toEqual({ build: 1, acquire: 1, release: 1, construct: 0 });
-  } finally {
-    await rm(appRoot, { recursive: true, force: true });
   }
-});
+);
 
 test("matching reordered graphs cannot substitute the compiler-held provider identity", async () => {
   const appRoot = await mkdtemp(join(tmpdir(), "sdk-provider-identity-"));
@@ -232,46 +230,47 @@ test("a required selected source is still required with zero selected config ref
 test.each([
   { name: "missing", values: {} },
   { name: "invalid", values: { "async.provider": { label: 42 } } },
-])("server startup ignores $name async config from a provider declared in the same profile", async ({
-  values,
-}) => {
-  const appRoot = await mkdtemp(join(tmpdir(), "sdk-selected-server-"));
-  const fixture = produceProvisioningFixture(appRoot, { asyncConfig: true });
-  try {
-    expect(fixture.profileProviderIds).toEqual([
-      "file-lease.provider",
-      "configured-async-lease.provider",
-    ]);
-    expect(fixture.compilation.plan.roles).toEqual(["server"]);
-    expect(fixture.compilation.plan.configSources).toEqual([{ kind: "test" }]);
-    expect(
-      fixture.compilation.plan.providerSelections.map((selection) => selection.providerId)
-    ).toEqual(["file-lease.provider"]);
-    expect(fixture.asyncArtifacts!.compilation.plan.profileId).toBe(
-      fixture.compilation.plan.profileId
-    );
-    expect(
-      fixture.asyncArtifacts!.compilation.plan.providerSelections.map(
-        (selection) => selection.providerId
-      )
-    ).toContain("configured-async-lease.provider");
-    expect(fixture.asyncCalls).toEqual({ decode: 0, build: 0, acquire: 0, release: 0 });
-    const result = await provisionProcess({ ...fixture, sources: { appRoot, test: values } });
+])(
+  "server startup ignores $name async config from a provider declared in the same profile",
+  async ({ values }) => {
+    const appRoot = await mkdtemp(join(tmpdir(), "sdk-selected-server-"));
+    const fixture = produceProvisioningFixture(appRoot, { asyncConfig: true });
     try {
-      const lease = result.processResources.get(fixture.serverRequirement);
-      expect(fstatSync(lease.fd).isFile()).toBe(true);
-      expect(result.processResources.has(fixture.configuredAsyncRequirement)).toBe(false);
-      expect(fixture.calls).toEqual({ build: 1, acquire: 1, release: 0, construct: 0 });
+      expect(fixture.profileProviderIds).toEqual([
+        "file-lease.provider",
+        "configured-async-lease.provider",
+      ]);
+      expect(fixture.compilation.plan.roles).toEqual(["server"]);
+      expect(fixture.compilation.plan.configSources).toEqual([{ kind: "test" }]);
+      expect(
+        fixture.compilation.plan.providerSelections.map((selection) => selection.providerId)
+      ).toEqual(["file-lease.provider"]);
+      expect(fixture.asyncArtifacts!.compilation.plan.profileId).toBe(
+        fixture.compilation.plan.profileId
+      );
+      expect(
+        fixture.asyncArtifacts!.compilation.plan.providerSelections.map(
+          (selection) => selection.providerId
+        )
+      ).toContain("configured-async-lease.provider");
+      expect(fixture.asyncCalls).toEqual({ decode: 0, build: 0, acquire: 0, release: 0 });
+      const result = await provisionProcess({ ...fixture, sources: { appRoot, test: values } });
+      try {
+        const lease = result.processResources.get(fixture.serverRequirement);
+        expect(fstatSync(lease.fd).isFile()).toBe(true);
+        expect(result.processResources.has(fixture.configuredAsyncRequirement)).toBe(false);
+        expect(fixture.calls).toEqual({ build: 1, acquire: 1, release: 0, construct: 0 });
+        expect(fixture.asyncCalls).toEqual({ decode: 0, build: 0, acquire: 0, release: 0 });
+      } finally {
+        await result.managedRuntime.dispose();
+      }
+      expect(fixture.calls.release).toBe(1);
       expect(fixture.asyncCalls).toEqual({ decode: 0, build: 0, acquire: 0, release: 0 });
     } finally {
-      await result.managedRuntime.dispose();
+      await rm(appRoot, { recursive: true, force: true });
     }
-    expect(fixture.calls.release).toBe(1);
-    expect(fixture.asyncCalls).toEqual({ decode: 0, build: 0, acquire: 0, release: 0 });
-  } finally {
-    await rm(appRoot, { recursive: true, force: true });
   }
-});
+);
 
 test("selecting async requires its typed provider config before any acquisition", async () => {
   const appRoot = await mkdtemp(join(tmpdir(), "sdk-selected-async-"));

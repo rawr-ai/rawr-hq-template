@@ -373,45 +373,45 @@ describe("Mount-ready process handoff", () => {
     ).toHaveLength(2);
   });
 
-  test.each([
-    false,
-    true,
-  ])("required provider health remains unknown after acquisition (optional requirement: %j)", (optionalRequirement) => {
-    const value = fixture({ healthRequired: true, optionalRequirement });
-    const ready = value.prepare(value.request);
-    expect(ready.requiredResources).toEqual({
-      ready: false,
-      resources: [
-        {
-          resource: required(required(value.plan.compiledResources[0]).requirementIds[0]),
-          ready: false,
-          findings: [
-            {
-              code: "provider.health.unknown",
-              message: "Explicitly required provider health has no admitted evidence.",
-              severity: "error",
-            },
-          ],
-        },
-      ],
-    });
-    expect(Check(MountResourceReadinessSchema, ready.requiredResources)).toBe(true);
-    expect(value.bodies()).toBe(0);
-    expect(ready.requiredResources).not.toHaveProperty("providers");
-    expect(Object.isFrozen(ready.requiredResources.resources[0]?.findings[0])).toBe(true);
-  });
+  test.each([false, true])(
+    "required provider health remains unknown after acquisition (optional requirement: %j)",
+    (optionalRequirement) => {
+      const value = fixture({ healthRequired: true, optionalRequirement });
+      const ready = value.prepare(value.request);
+      expect(ready.requiredResources).toEqual({
+        ready: false,
+        resources: [
+          {
+            resource: required(required(value.plan.compiledResources[0]).requirementIds[0]),
+            ready: false,
+            findings: [
+              {
+                code: "provider.health.unknown",
+                message: "Explicitly required provider health has no admitted evidence.",
+                severity: "error",
+              },
+            ],
+          },
+        ],
+      });
+      expect(Check(MountResourceReadinessSchema, ready.requiredResources)).toBe(true);
+      expect(value.bodies()).toBe(0);
+      expect(ready.requiredResources).not.toHaveProperty("providers");
+      expect(Object.isFrozen(ready.requiredResources.resources[0]?.findings[0])).toBe(true);
+    }
+  );
 
-  test.each([
-    undefined,
-    false,
-  ])("acquisition remains availability evidence when health is not required: %j", (healthRequired) => {
-    const value = fixture({ healthRequired });
-    const ready = value.prepare(value.request);
-    expect(ready.requiredResources.ready).toBe(true);
-    expect(ready.requiredResources.resources).toHaveLength(1);
-    expect(ready.requiredResources.resources[0]?.findings).toEqual([]);
-    expect(value.bodies()).toBe(0);
-  });
+  test.each([undefined, false])(
+    "acquisition remains availability evidence when health is not required: %j",
+    (healthRequired) => {
+      const value = fixture({ healthRequired });
+      const ready = value.prepare(value.request);
+      expect(ready.requiredResources.ready).toBe(true);
+      expect(ready.requiredResources.resources).toHaveLength(1);
+      expect(ready.requiredResources.resources[0]?.findings).toEqual([]);
+      expect(value.bodies()).toBe(0);
+    }
+  );
 
   test("an unused health-required provider in the profile does not affect selected readiness", () => {
     const value = fixture({ unusedRequiredHealth: true });
@@ -490,64 +490,61 @@ describe("Mount-ready process handoff", () => {
     expect(value.releases()).toBe(1);
   });
 
-  test.each([
-    "unselected harness",
-    "selected harness",
-    "role",
-    "surface",
-    "lower",
-  ] as const)("refuses a later adapter's %s drift before invoking it", (change) => {
-    const value = fixture();
-    const first = required(
-      value.request.assignments.find(({ adapter }) => adapter.harness === "agent-host")
-    );
-    const second = required(
-      value.request.assignments.find(({ adapter }) => adapter.harness === "desktop-host")
-    );
-    let secondCalls = 0;
-    const laterAdapter = { ...second.adapter };
-    laterAdapter.lower = (input) => {
-      secondCalls++;
-      return second.adapter.lower(input);
-    };
-    const firstAdapter = { ...first.adapter };
-    firstAdapter.lower = (input) => {
-      switch (change) {
-        case "unselected harness":
-          laterAdapter.harness = "unselected";
-          break;
-        case "selected harness":
-          laterAdapter.harness = "agent-host";
-          break;
-        case "role":
-          laterAdapter.role = "server";
-          break;
-        case "surface":
-          laterAdapter.surface = "server/api";
-          break;
-        case "lower":
-          laterAdapter.lower = (laterInput) => {
-            secondCalls++;
-            return second.adapter.lower(laterInput);
-          };
-          break;
-      }
-      return first.adapter.lower(input);
-    };
-    expect(() =>
-      value.prepare({
-        ...value.request,
-        assignments: [
-          { ...first, adapter: firstAdapter },
-          { ...second, adapter: laterAdapter },
-        ],
-      })
-    ).toThrow("changed after assignment preflight");
-    expect(value.lowerCalls).toEqual([first.surface.surfacePlanId]);
-    expect(secondCalls).toBe(0);
-    expect(value.releases()).toBe(0);
-    expect(() => value.prepare(value.request)).toThrow("already has an owner");
-  });
+  test.each(["unselected harness", "selected harness", "role", "surface", "lower"] as const)(
+    "refuses a later adapter's %s drift before invoking it",
+    (change) => {
+      const value = fixture();
+      const first = required(
+        value.request.assignments.find(({ adapter }) => adapter.harness === "agent-host")
+      );
+      const second = required(
+        value.request.assignments.find(({ adapter }) => adapter.harness === "desktop-host")
+      );
+      let secondCalls = 0;
+      const laterAdapter = { ...second.adapter };
+      laterAdapter.lower = (input) => {
+        secondCalls++;
+        return second.adapter.lower(input);
+      };
+      const firstAdapter = { ...first.adapter };
+      firstAdapter.lower = (input) => {
+        switch (change) {
+          case "unselected harness":
+            laterAdapter.harness = "unselected";
+            break;
+          case "selected harness":
+            laterAdapter.harness = "agent-host";
+            break;
+          case "role":
+            laterAdapter.role = "server";
+            break;
+          case "surface":
+            laterAdapter.surface = "server/api";
+            break;
+          case "lower":
+            laterAdapter.lower = (laterInput) => {
+              secondCalls++;
+              return second.adapter.lower(laterInput);
+            };
+            break;
+        }
+        return first.adapter.lower(input);
+      };
+      expect(() =>
+        value.prepare({
+          ...value.request,
+          assignments: [
+            { ...first, adapter: firstAdapter },
+            { ...second, adapter: laterAdapter },
+          ],
+        })
+      ).toThrow("changed after assignment preflight");
+      expect(value.lowerCalls).toEqual([first.surface.surfacePlanId]);
+      expect(secondCalls).toBe(0);
+      expect(value.releases()).toBe(0);
+      expect(() => value.prepare(value.request)).toThrow("already has an owner");
+    }
+  );
 
   test("admits only exact records and a single live handoff claim", () => {
     const value = fixture();

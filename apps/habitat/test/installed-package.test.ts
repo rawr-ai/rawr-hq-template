@@ -662,6 +662,7 @@ describe("installed Habitat products", () => {
         prepare: "husky",
       },
       devDependencies: {
+        "@biomejs/biome": "2.5.15",
         "@habitat-ai/cli": CANDIDATE_VERSION,
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
@@ -669,10 +670,12 @@ describe("installed Habitat products", () => {
         "@types/node": "24.19.5",
         eslint: "10.17.0",
         husky: "9.1.7",
+        nx: "24.1.1",
         typescript: "5.9.3",
       },
       trustedDependencies: ["@getgrit/cli"],
     });
+    await assertInstalledVersions(consumerRoot, { "@biomejs/biome": "2.5.15", nx: "24.1.1" });
     const hookConfig = await run("git", ["config", "--local", "--get", "core.hooksPath"], {
       cwd: consumerRoot,
     });
@@ -996,94 +999,93 @@ describe("installed Habitat products", () => {
     120_000
   );
 
-  it.each(
-    RUNTIME_POLICY_SUCCESSORS
-  )("admits closed private decomposition for $id@$version without admitting new owners", async ({
-    id,
-    version,
-  }) => {
-    const fixtureId = `${id}-successor-acceptance`;
-    const relativeRoot = `packages/${fixtureId}`;
-    const fixtureRoot = path.join(consumerRoot, relativeRoot);
-    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
-    const ruleId = `${id.replaceAll("-", "_")}_v${version}_structure`;
-    const checkArgs = ["check", "--instance", fixtureId, "--rule", ruleId];
-    const check = async (finding?: { readonly code: string; readonly path?: string }) => {
-      const result = await run(habitat, checkArgs, { cwd: consumerRoot });
-      expect(result, result.stderr || result.stdout).toMatchObject({
-        exitCode: finding === undefined ? 0 : 1,
-        stderr: "",
-      });
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        _tag: "Completed",
-        ok: finding === undefined,
-        applications: [
-          expect.objectContaining({
-            instanceId: fixtureId,
-            ownerProject: `@fixture/${fixtureId}`,
-            ruleId,
-            runner: "habitat",
-            status: finding === undefined ? "pass" : "fail",
-            ...(finding === undefined
-              ? {}
-              : { findings: expect.arrayContaining([expect.objectContaining(finding)]) }),
-          }),
-        ],
-      });
-    };
+  it.each(RUNTIME_POLICY_SUCCESSORS)(
+    "admits closed private decomposition for $id@$version without admitting new owners",
+    async ({ id, version }) => {
+      const fixtureId = `${id}-successor-acceptance`;
+      const relativeRoot = `packages/${fixtureId}`;
+      const fixtureRoot = path.join(consumerRoot, relativeRoot);
+      const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+      const ruleId = `${id.replaceAll("-", "_")}_v${version}_structure`;
+      const checkArgs = ["check", "--instance", fixtureId, "--rule", ruleId];
+      const check = async (finding?: { readonly code: string; readonly path?: string }) => {
+        const result = await run(habitat, checkArgs, { cwd: consumerRoot });
+        expect(result, result.stderr || result.stdout).toMatchObject({
+          exitCode: finding === undefined ? 0 : 1,
+          stderr: "",
+        });
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          _tag: "Completed",
+          ok: finding === undefined,
+          applications: [
+            expect.objectContaining({
+              instanceId: fixtureId,
+              ownerProject: `@fixture/${fixtureId}`,
+              ruleId,
+              runner: "habitat",
+              status: finding === undefined ? "pass" : "fail",
+              ...(finding === undefined
+                ? {}
+                : { findings: expect.arrayContaining([expect.objectContaining(finding)]) }),
+            }),
+          ],
+        });
+      };
 
-    await check();
-    const rejectedFiles = [
-      { file: "package.json", code: "unexpected-child" },
-      { file: "src/selection/package.json", code: "unexpected-child" },
-      { file: "src/selection/project.json", code: "unexpected-child" },
-      { file: "test/support/project.json", code: "unexpected-child" },
-      { file: "src/selection/untyped.js", code: "unexpected-child" },
-      { file: "test/support/untyped.js", code: "unexpected-child" },
-      { file: "src/selection/not-a-directory", code: "wrong-root-kind" },
-      { file: "test/support/not-a-directory", code: "wrong-root-kind" },
-    ];
-    for (const { file, code } of rejectedFiles) {
-      const absolutePath = path.join(fixtureRoot, file);
-      await writeFile(absolutePath, "{}\n");
-      try {
-        await check({ code, path: `${relativeRoot}/${file}` });
-      } finally {
-        await rm(absolutePath, { force: true });
+      await check();
+      const rejectedFiles = [
+        { file: "package.json", code: "unexpected-child" },
+        { file: "src/selection/package.json", code: "unexpected-child" },
+        { file: "src/selection/project.json", code: "unexpected-child" },
+        { file: "test/support/project.json", code: "unexpected-child" },
+        { file: "src/selection/untyped.js", code: "unexpected-child" },
+        { file: "test/support/untyped.js", code: "unexpected-child" },
+        { file: "src/selection/not-a-directory", code: "wrong-root-kind" },
+        { file: "test/support/not-a-directory", code: "wrong-root-kind" },
+      ];
+      for (const { file, code } of rejectedFiles) {
+        const absolutePath = path.join(fixtureRoot, file);
+        await writeFile(absolutePath, "{}\n");
+        try {
+          await check({ code, path: `${relativeRoot}/${file}` });
+        } finally {
+          await rm(absolutePath, { force: true });
+        }
       }
-    }
 
-    const falseModule = path.join(fixtureRoot, "src/selection/not-a-file.ts");
-    await mkdir(falseModule);
-    await writeFile(path.join(falseModule, "nested.ts"), "export {};\n");
-    try {
-      await check({
-        code: "wrong-root-kind",
-        path: `${relativeRoot}/src/selection/not-a-file.ts`,
-      });
-    } finally {
-      await rm(falseModule, { recursive: true, force: true });
-    }
+      const falseModule = path.join(fixtureRoot, "src/selection/not-a-file.ts");
+      await mkdir(falseModule);
+      await writeFile(path.join(falseModule, "nested.ts"), "export {};\n");
+      try {
+        await check({
+          code: "wrong-root-kind",
+          path: `${relativeRoot}/src/selection/not-a-file.ts`,
+        });
+      } finally {
+        await rm(falseModule, { recursive: true, force: true });
+      }
 
-    const requiredEntry = path.join(fixtureRoot, "src/index.ts");
-    const entryBytes = await readFile(requiredEntry);
-    await rm(requiredEntry);
-    try {
-      await check({ code: "missing-required-child", path: `${relativeRoot}/src` });
-    } finally {
-      await writeFile(requiredEntry, entryBytes);
-    }
+      const requiredEntry = path.join(fixtureRoot, "src/index.ts");
+      const entryBytes = await readFile(requiredEntry);
+      await rm(requiredEntry);
+      try {
+        await check({ code: "missing-required-child", path: `${relativeRoot}/src` });
+      } finally {
+        await writeFile(requiredEntry, entryBytes);
+      }
 
-    const requiredProof = path.join(fixtureRoot, "test/behavior/selection/identity.test.ts");
-    const proofBytes = await readFile(requiredProof);
-    await rm(requiredProof);
-    try {
-      await check({ code: "root-missing", path: `${relativeRoot}/test/**/*.test.ts` });
-    } finally {
-      await writeFile(requiredProof, proofBytes);
-    }
-    await check();
-  }, 180_000);
+      const requiredProof = path.join(fixtureRoot, "test/behavior/selection/identity.test.ts");
+      const proofBytes = await readFile(requiredProof);
+      await rm(requiredProof);
+      try {
+        await check({ code: "root-missing", path: `${relativeRoot}/test/**/*.test.ts` });
+      } finally {
+        await writeFile(requiredProof, proofBytes);
+      }
+      await check();
+    },
+    180_000
+  );
 
   it("qualifies packed runtime-harnesses@4 web structure and import acquisitions", async () => {
     const fixtureId = "runtime-harnesses-v4-acceptance";
@@ -1223,7 +1225,7 @@ describe("installed Habitat products", () => {
         lint: "nx run habitat:lint",
       },
       devDependencies: {
-        "@biomejs/biome": "2.5.3",
+        "@biomejs/biome": "2.5.15",
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.76.0",
@@ -1276,6 +1278,7 @@ describe("installed Habitat products", () => {
       }
     );
     expect(biome, biome.stderr || biome.stdout).toMatchObject({ exitCode: 0 });
+    expect(biome.stdout).toMatch(/\b2\.5\.15\b/u);
     const initialized = await runPresetStage(
       "initialize workspace",
       nx,
@@ -1340,41 +1343,37 @@ describe("installed Habitat products", () => {
     expect(await readFile(projectPath, "utf8")).toBe(firstProject);
     expect(await readFile(packagePath, "utf8")).toBe(activatedPackage);
 
-    const firstLint = await runPresetStage(
-      "run workspace lint",
-      nx,
-      ["run", "habitat:lint", "--outputStyle=static"],
-      {
+    const runWorkspaceLint = (stage: string) =>
+      runPresetStage(stage, nx, ["run", "habitat:lint", "--outputStyle=static"], {
         cwd: root,
         env: {
-          ...process.env,
-          NX_DAEMON: "false",
           NX_SKIP_NX_CACHE: "false",
+          NX_SKIP_REMOTE_CACHE: "true",
+          NX_CACHE_DIRECTORY: path.join(root, ".nx/cache"),
           PATH: fixturePath,
         },
         timeoutMs: 60_000,
-      }
-    );
-    expect(firstLint, `${firstLint.stdout}\n${firstLint.stderr}`).toMatchObject({ exitCode: 0 });
-    const repeatedLint = await runPresetStage(
-      "verify lint cache",
-      nx,
-      ["run", "habitat:lint", "--outputStyle=static"],
-      {
-        cwd: root,
-        env: {
-          ...process.env,
-          NX_DAEMON: "false",
-          NX_SKIP_NX_CACHE: "false",
-          PATH: fixturePath,
-        },
-        timeoutMs: 60_000,
-      }
-    );
-    expect(repeatedLint, repeatedLint.stderr || repeatedLint.stdout).toMatchObject({
-      exitCode: 0,
-    });
-    expect(repeatedLint.stdout).toContain("existing outputs match the cache");
+      });
+    const mixedCaseSource = path.join(root, "UPPER.Ts");
+    await writeFile(mixedCaseSource, "export const mixedCase = true;\n", { flag: "wx" });
+    try {
+      const firstLint = await runWorkspaceLint("run workspace lint");
+      expect(firstLint, firstLint.stderr || firstLint.stdout).toMatchObject({ exitCode: 0 });
+      const repeatedLint = await runWorkspaceLint("verify lint cache");
+      expect(repeatedLint, repeatedLint.stderr || repeatedLint.stdout).toMatchObject({
+        exitCode: 0,
+      });
+      expect(repeatedLint.stdout).toContain("existing outputs match the cache");
+
+      await writeFile(mixedCaseSource, "debugger;\n");
+      const editedLint = await runWorkspaceLint("invalidate mixed-case TypeScript lint cache");
+      const diagnostics = `${editedLint.stdout}\n${editedLint.stderr}`;
+      expect(editedLint.exitCode, diagnostics).not.toBe(0);
+      expect(diagnostics).toContain("UPPER.Ts");
+      expect(diagnostics).toContain("lint/suspicious/noDebugger");
+    } finally {
+      await rm(mixedCaseSource);
+    }
 
     const generatedAuthority = [
       await readFile(nxPath, "utf8"),
@@ -1447,6 +1446,7 @@ describe("installed Habitat products", () => {
             type: "module",
             packageManager: "bun@1.3.14",
             devDependencies: {
+              ...(previousVersion === "0.5.6" ? { "@biomejs/biome": "2.5.3" } : {}),
               "@habitat-ai/cli": previousVersion,
               "@habitat-ai/sdk": previousVersion,
               "@nx/workspace": previousNxVersion,
@@ -1475,6 +1475,9 @@ describe("installed Habitat products", () => {
       ).toMatchObject({ exitCode: 0 });
 
       await assertMigrationVersions(root, previousVersion, previousNxVersion);
+      if (previousVersion === "0.5.6") {
+        await assertInstalledVersions(root, { "@biomejs/biome": "2.5.3" });
+      }
       const nx = path.join(root, "node_modules/.bin/nx");
       const guardEnvironment = await prepublicationMigrationGuardEnvironment(root);
       const migrated = await runMigrationStage(
@@ -1544,6 +1547,7 @@ describe("installed Habitat products", () => {
       await assertBunLockVersion(root, 1);
       expect(JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))).toMatchObject({
         devDependencies: {
+          "@biomejs/biome": "2.5.3",
           "@nx/eslint": "23.1.1",
           "@nx/eslint-plugin": "23.1.1",
           "@nx/workspace": "23.1.1",
@@ -1577,6 +1581,7 @@ describe("installed Habitat products", () => {
         frozenMigratedPair,
         frozenMigratedPair.stderr || frozenMigratedPair.stdout
       ).toMatchObject({ exitCode: 0 });
+      await assertInstalledVersions(root, { "@biomejs/biome": "2.5.3" });
       await assertMigratedGraph(root, nx, guardEnvironment);
       await assertCandidateLockfile(root);
     },
@@ -7091,12 +7096,19 @@ async function assertMigrationVersions(
   nxVersion: string
 ): Promise<void> {
   await assertBunLockVersion(root, 1);
-  for (const [name, version] of Object.entries({
+  await assertInstalledVersions(root, {
     "@habitat-ai/cli": productVersion,
     "@habitat-ai/sdk": productVersion,
     "@nx/workspace": nxVersion,
     nx: nxVersion,
-  })) {
+  });
+}
+
+async function assertInstalledVersions(
+  root: string,
+  versions: Readonly<Record<string, string>>
+): Promise<void> {
+  for (const [name, version] of Object.entries(versions)) {
     const manifest = path.join(root, "node_modules", name, "package.json");
     expect(JSON.parse(await readFile(manifest, "utf8")), manifest).toMatchObject({ name, version });
   }

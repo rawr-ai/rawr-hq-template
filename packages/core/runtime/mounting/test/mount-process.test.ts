@@ -419,45 +419,47 @@ test("no-op health is explicit and neutral, never inferred from a missing probe 
   await unknown.stop();
 });
 
-test.each([
-  "reject",
-  "mismatch",
-  "error-finding",
-] as const)("%s readiness evidence never inherits passing liveness", async (mode) => {
-  const fixture = createMountingFixture({ harnessIds: ["first"] });
-  const secret = "private native probe error";
-  const events: RuntimeObservationRecord[] = [];
-  const host = descriptor("first", async (input) => ({
-    stop: createOwnerStop(() => {}),
-    liveness: async () => report(input, "first", "liveness", "passing"),
-    readiness: async () => {
-      if (mode === "reject") throw new Error(secret);
-      const value = report(
-        input,
-        mode === "mismatch" ? "foreign" : "first",
-        "readiness",
-        "passing"
-      );
-      return mode === "error-finding"
-        ? { ...value, findings: [{ code: "failed", message: secret, severity: "error" as const }] }
-        : value;
-    },
-  }));
-  const runtime = await mountProcess({
-    process: fixture.ready,
-    harnesses: [host],
-    finalization: policy,
-    observation: {
-      publish: (event) => {
-        events.push(event);
+test.each(["reject", "mismatch", "error-finding"] as const)(
+  "%s readiness evidence never inherits passing liveness",
+  async (mode) => {
+    const fixture = createMountingFixture({ harnessIds: ["first"] });
+    const secret = "private native probe error";
+    const events: RuntimeObservationRecord[] = [];
+    const host = descriptor("first", async (input) => ({
+      stop: createOwnerStop(() => {}),
+      liveness: async () => report(input, "first", "liveness", "passing"),
+      readiness: async () => {
+        if (mode === "reject") throw new Error(secret);
+        const value = report(
+          input,
+          mode === "mismatch" ? "foreign" : "first",
+          "readiness",
+          "passing"
+        );
+        return mode === "error-finding"
+          ? {
+              ...value,
+              findings: [{ code: "failed", message: secret, severity: "error" as const }],
+            }
+          : value;
       },
-    },
-  });
-  expect((await runtime.health("liveness")).status).toBe("passing");
-  expect((await runtime.health("readiness")).status).toBe("unknown");
-  expect(JSON.stringify(events)).not.toContain(secret);
-  await runtime.stop();
-});
+    }));
+    const runtime = await mountProcess({
+      process: fixture.ready,
+      harnesses: [host],
+      finalization: policy,
+      observation: {
+        publish: (event) => {
+          events.push(event);
+        },
+      },
+    });
+    expect((await runtime.health("liveness")).status).toBe("passing");
+    expect((await runtime.health("readiness")).status).toBe("unknown");
+    expect(JSON.stringify(events)).not.toContain(secret);
+    await runtime.stop();
+  }
+);
 
 test("mismatched reports during mount are refused before publication without failing native startup", async () => {
   const fixture = createMountingFixture({ harnessIds: ["first"] });
@@ -552,35 +554,34 @@ test("native stop includes an existing probe and its cleanup without a separate 
   expect(fixture.trace).toEqual(["process.close", "process.stop"]);
 });
 
-test.each([
-  "sync",
-  "async",
-  "pending",
-] as const)("%s observation I/O cannot change native ownership or outcomes", async (mode) => {
-  const fixture = createMountingFixture({ harnessIds: ["first"] });
-  const pending = deferred();
-  const original = new Error("original stop failure");
-  const host = descriptor("first", async () => ({
-    stop: createOwnerStop(() => {
-      throw original;
-    }),
-  }));
-  const runtime = await mountProcess({
-    process: fixture.ready,
-    harnesses: [host],
-    finalization: policy,
-    observation: {
-      publish() {
-        if (mode === "sync") throw new Error("observation failure");
-        if (mode === "async") return Promise.reject(new Error("observation failure"));
-        return pending.promise;
+test.each(["sync", "async", "pending"] as const)(
+  "%s observation I/O cannot change native ownership or outcomes",
+  async (mode) => {
+    const fixture = createMountingFixture({ harnessIds: ["first"] });
+    const pending = deferred();
+    const original = new Error("original stop failure");
+    const host = descriptor("first", async () => ({
+      stop: createOwnerStop(() => {
+        throw original;
+      }),
+    }));
+    const runtime = await mountProcess({
+      process: fixture.ready,
+      harnesses: [host],
+      finalization: policy,
+      observation: {
+        publish() {
+          if (mode === "sync") throw new Error("observation failure");
+          if (mode === "async") return Promise.reject(new Error("observation failure"));
+          return pending.promise;
+        },
       },
-    },
-  });
-  await expect(runtime.stop()).rejects.toBe(original);
-  expect(fixture.trace).toEqual(["process.close", "process.stop"]);
-  pending.resolve();
-});
+    });
+    await expect(runtime.stop()).rejects.toBe(original);
+    expect(fixture.trace).toEqual(["process.close", "process.stop"]);
+    pending.resolve();
+  }
+);
 
 test("explicit finalization policy admits zero and refuses invalid or implicit timer values", () => {
   expect(validateFinalizationPolicy({ policy: "waitForNativeStop", deadlineMs: 0 })).toEqual({

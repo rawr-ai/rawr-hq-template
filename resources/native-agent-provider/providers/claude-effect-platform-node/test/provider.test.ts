@@ -2239,97 +2239,101 @@ describe("claude-effect-platform-node", () => {
   it.each([
     { boundary: "snapshot", expectedRenames: [] },
     { boundary: "rename", expectedRenames: ["v12", "v11"] },
-  ] as const)("settles cancellation at the Claude settings $boundary boundary", async ({
-    boundary,
-    expectedRenames,
-  }) => {
-    const fixture = await makeFixture();
-    await writeFile(fixture.command, fakeClaudeMarketplaceRefScript(), { mode: 0o755 });
-    const url = "https://example.invalid/owner/market.git";
-    const sparsePaths = [".agents/plugins", ".claude-plugin", "plugins/agents"] as const;
-    const entry = { source: { source: "git", url, ref: "v11", sparsePaths } };
-    const initialSettings = { theme: "dark", extraKnownMarketplaces: { "test-market": entry } };
-    await mkdir(path.join(fixture.home, "plugins"));
-    await writeProviderJson(fixture.home, "settings.json", initialSettings);
-    await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
-      "test-market": entry,
-    });
-    const settingsPath = path.join(fixture.home, "settings.json");
-    await chmod(settingsPath, 0o660);
-    await writeFile(path.join(fixture.home, "commands.log"), "");
+  ] as const)(
+    "settles cancellation at the Claude settings $boundary boundary",
+    async ({ boundary, expectedRenames }) => {
+      const fixture = await makeFixture();
+      await writeFile(fixture.command, fakeClaudeMarketplaceRefScript(), { mode: 0o755 });
+      const url = "https://example.invalid/owner/market.git";
+      const sparsePaths = [".agents/plugins", ".claude-plugin", "plugins/agents"] as const;
+      const entry = { source: { source: "git", url, ref: "v11", sparsePaths } };
+      const initialSettings = { theme: "dark", extraKnownMarketplaces: { "test-market": entry } };
+      await mkdir(path.join(fixture.home, "plugins"));
+      await writeProviderJson(fixture.home, "settings.json", initialSettings);
+      await writeProviderJson(fixture.home, "plugins/known_marketplaces.json", {
+        "test-market": entry,
+      });
+      const settingsPath = path.join(fixture.home, "settings.json");
+      await chmod(settingsPath, 0o660);
+      await writeFile(path.join(fixture.home, "commands.log"), "");
 
-    const controller = new AbortController();
-    let settingsReads = 0;
-    let cancellationRequested = false;
-    let stagedFilesAtCancellation: readonly string[] = [];
-    let startedRenames = 0;
-    const completedRenames: string[] = [];
-    const session = await Effect.runPromise(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        return yield* makeClaudeEffectPlatformNodeProvider({
-          command: fixture.command,
-          managedSettingsRoot: null,
-        })
-          .acquire({ home: fixture.home })
-          .pipe(
-            Effect.provideService(FileSystem.FileSystem, {
-              ...fs,
-              readFile: (file) =>
-                fs.readFile(file).pipe(
-                  Effect.tap(() =>
-                    Effect.gen(function* () {
-                      if (file !== settingsPath || ++settingsReads !== 2 || boundary !== "snapshot")
-                        return;
-                      const entries = yield* fs.readDirectory(fixture.home);
-                      stagedFilesAtCancellation = entries.filter((name) =>
-                        name.startsWith("settings.json.tmp-")
-                      );
+      const controller = new AbortController();
+      let settingsReads = 0;
+      let cancellationRequested = false;
+      let stagedFilesAtCancellation: readonly string[] = [];
+      let startedRenames = 0;
+      const completedRenames: string[] = [];
+      const session = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* makeClaudeEffectPlatformNodeProvider({
+            command: fixture.command,
+            managedSettingsRoot: null,
+          })
+            .acquire({ home: fixture.home })
+            .pipe(
+              Effect.provideService(FileSystem.FileSystem, {
+                ...fs,
+                readFile: (file) =>
+                  fs.readFile(file).pipe(
+                    Effect.tap(() =>
+                      Effect.gen(function* () {
+                        if (
+                          file !== settingsPath ||
+                          ++settingsReads !== 2 ||
+                          boundary !== "snapshot"
+                        )
+                          return;
+                        const entries = yield* fs.readDirectory(fixture.home);
+                        stagedFilesAtCancellation = entries.filter((name) =>
+                          name.startsWith("settings.json.tmp-")
+                        );
+                        cancellationRequested = true;
+                        controller.abort();
+                      })
+                    )
+                  ),
+                rename: (from, to) =>
+                  Effect.gen(function* () {
+                    if (to !== settingsPath) return yield* fs.rename(from, to);
+                    startedRenames += 1;
+                    const staged = yield* fs.readFileString(from);
+                    const ref = JSON.parse(staged).extraKnownMarketplaces["test-market"].source.ref;
+                    if (boundary === "rename" && completedRenames.length === 0) {
                       cancellationRequested = true;
                       controller.abort();
-                    })
-                  )
-                ),
-              rename: (from, to) =>
-                Effect.gen(function* () {
-                  if (to !== settingsPath) return yield* fs.rename(from, to);
-                  startedRenames += 1;
-                  const staged = yield* fs.readFileString(from);
-                  const ref = JSON.parse(staged).extraKnownMarketplaces["test-market"].source.ref;
-                  if (boundary === "rename" && completedRenames.length === 0) {
-                    cancellationRequested = true;
-                    controller.abort();
-                  }
-                  yield* fs.rename(from, to);
-                  completedRenames.push(ref);
-                }),
-            })
-          );
-      }).pipe(Effect.provide(NodeServices.layer))
-    );
+                    }
+                    yield* fs.rename(from, to);
+                    completedRenames.push(ref);
+                  }),
+              })
+            );
+        }).pipe(Effect.provide(NodeServices.layer))
+      );
 
-    const exit = await Effect.runPromiseExit(
-      session.addMarketplace(
-        { kind: "git", repositoryUrl: url, revision: "v12", sparsePaths },
-        { identity: "test-market", authorizedPreviousRevision: "v11" }
-      ),
-      { signal: controller.signal }
-    );
+      const exit = await Effect.runPromiseExit(
+        session.addMarketplace(
+          { kind: "git", repositoryUrl: url, revision: "v12", sparsePaths },
+          { identity: "test-market", authorizedPreviousRevision: "v11" }
+        ),
+        { signal: controller.signal }
+      );
 
-    expect(cancellationRequested).toBe(true);
-    if (boundary === "snapshot") expect(stagedFilesAtCancellation).toHaveLength(1);
-    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-    expect(await commandLines(fixture.home)).toEqual([]);
-    expect(JSON.parse(await readFile(settingsPath, "utf8"))).toEqual(initialSettings);
-    expect((await lstat(settingsPath)).mode & 0o777).toBe(0o660);
-    expect(
-      (await readdir(fixture.home)).filter((name) => name.startsWith("settings.json.tmp-"))
-    ).toEqual([]);
-    expect({ startedRenames, completedRenames }).toEqual({
-      startedRenames: expectedRenames.length,
-      completedRenames: expectedRenames,
-    });
-  });
+      expect(cancellationRequested).toBe(true);
+      if (boundary === "snapshot") expect(stagedFilesAtCancellation).toHaveLength(1);
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(await commandLines(fixture.home)).toEqual([]);
+      expect(JSON.parse(await readFile(settingsPath, "utf8"))).toEqual(initialSettings);
+      expect((await lstat(settingsPath)).mode & 0o777).toBe(0o660);
+      expect(
+        (await readdir(fixture.home)).filter((name) => name.startsWith("settings.json.tmp-"))
+      ).toEqual([]);
+      expect({ startedRenames, completedRenames }).toEqual({
+        startedRenames: expectedRenames.length,
+        completedRenames: expectedRenames,
+      });
+    }
+  );
 
   it("settles failed and interrupted ref rotations safely while preserving concurrent edits or committed registrations", async () => {
     const fixture = await makeFixture();

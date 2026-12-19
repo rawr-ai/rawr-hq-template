@@ -64,7 +64,7 @@
     "inngest-cli"
   ],
   "overrides": {
-    "@biomejs/biome": "2.5.3"
+    "@biomejs/biome": "2.5.15"
   },
   "patchedDependencies": {
     "@catenarycloud/linteffect@0.0.6": "patches/@catenarycloud%2Flinteffect@0.0.6.patch"
@@ -84,7 +84,7 @@
     "typebox": "1.4.9"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.3",
+    "@biomejs/biome": "2.5.15",
     "@catenarycloud/linteffect": "0.0.6",
     "@effect/platform-node": "4.1.7",
     "@getgrit/cli": "0.1.0-alpha.1743007075",

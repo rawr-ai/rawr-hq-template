@@ -185,60 +185,56 @@ describe("releases.checkRepository", () => {
     ]);
   });
 
-  it.each(
-    derivedPayloadPolicyCases
-  )("rejects staged eligibility when the selected tree contains $name", async ({
-    kind,
-    issueCode,
-  }) => {
-    const observations = stagedObservationResults(releasePolicyViolationInspection(kind));
-    let observationIndex = 0;
-    const client = createLifecycleTestClient({
-      contentWorkspace: {
-        ...unavailableContentWorkspace(),
-        observeGitStagedIndex: () =>
-          Effect.sync(() => {
-            const observation = observations[observationIndex % observations.length];
-            observationIndex += 1;
-            if (observation === undefined) throw new Error("Missing staged policy fixture");
-            return observation;
-          }),
-      },
-    });
+  it.each(derivedPayloadPolicyCases)(
+    "rejects staged eligibility when the selected tree contains $name",
+    async ({ kind, issueCode }) => {
+      const observations = stagedObservationResults(releasePolicyViolationInspection(kind));
+      let observationIndex = 0;
+      const client = createLifecycleTestClient({
+        contentWorkspace: {
+          ...unavailableContentWorkspace(),
+          observeGitStagedIndex: () =>
+            Effect.sync(() => {
+              const observation = observations[observationIndex % observations.length];
+              observationIndex += 1;
+              if (observation === undefined) throw new Error("Missing staged policy fixture");
+              return observation;
+            }),
+        },
+      });
 
-    await expect(
-      client.releases.checkRepository(
-        { kind: "staged", contentWorkspace: stagedPolicy() },
-        testInvocation
-      )
-    ).resolves.toMatchObject({
-      kind: "RepositoryIneligible",
-      mode: "staged",
-      issues: [{ code: "PayloadMismatch", detail: expect.stringContaining(issueCode) }],
-    });
-  });
+      await expect(
+        client.releases.checkRepository(
+          { kind: "staged", contentWorkspace: stagedPolicy() },
+          testInvocation
+        )
+      ).resolves.toMatchObject({
+        kind: "RepositoryIneligible",
+        mode: "staged",
+        issues: [{ code: "PayloadMismatch", detail: expect.stringContaining(issueCode) }],
+      });
+    }
+  );
 
-  it.each(
-    derivedPayloadPolicyCases
-  )("rejects clean eligibility when the selected tree contains $name", async ({
-    kind,
-    issueCode,
-  }) => {
-    const client = createLifecycleTestClient({
-      contentWorkspace: cleanContentWorkspace(releasePolicyViolationInspection(kind)),
-    });
+  it.each(derivedPayloadPolicyCases)(
+    "rejects clean eligibility when the selected tree contains $name",
+    async ({ kind, issueCode }) => {
+      const client = createLifecycleTestClient({
+        contentWorkspace: cleanContentWorkspace(releasePolicyViolationInspection(kind)),
+      });
 
-    await expect(
-      client.releases.checkRepository(
-        { kind: "clean", contentWorkspace: cleanPolicy() },
-        testInvocation
-      )
-    ).resolves.toMatchObject({
-      kind: "RepositoryIneligible",
-      mode: "clean",
-      issues: [{ code: "PayloadMismatch", detail: expect.stringContaining(issueCode) }],
-    });
-  });
+      await expect(
+        client.releases.checkRepository(
+          { kind: "clean", contentWorkspace: cleanPolicy() },
+          testInvocation
+        )
+      ).resolves.toMatchObject({
+        kind: "RepositoryIneligible",
+        mode: "clean",
+        issues: [{ code: "PayloadMismatch", detail: expect.stringContaining(issueCode) }],
+      });
+    }
+  );
 
   it("rejects the first canonical undeclared staged plugin after one read and zero writes", async () => {
     await expectStagedTreeClosureRefusal(

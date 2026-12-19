@@ -116,21 +116,19 @@ describe("governance current-main transition against exact Git history", () => {
     });
   });
 
-  it.each([
-    "sourceRef",
-    "contentCommit",
-    "contentTree",
-    "releaseInputDigest",
-  ] as const)("compares the embedded predecessor's %s independently", async (field) => {
-    const different = field === "releaseInputDigest" ? `ri1_${"0".repeat(64)}` : v17[field];
-    const v20 = await commitTaggedContent("v20", { ...v18, [field]: different });
-    const { head, tested } = await propose(v20);
-    await expect(check(pullRequest(head, tested))).resolves.toMatchObject({
-      kind: "TRANSITION_REFUSED",
-      code: "PREDECESSOR_MISMATCH",
-      differences: [{ field, expected: v18[field], observed: different }],
-    });
-  });
+  it.each(["sourceRef", "contentCommit", "contentTree", "releaseInputDigest"] as const)(
+    "compares the embedded predecessor's %s independently",
+    async (field) => {
+      const different = field === "releaseInputDigest" ? `ri1_${"0".repeat(64)}` : v17[field];
+      const v20 = await commitTaggedContent("v20", { ...v18, [field]: different });
+      const { head, tested } = await propose(v20);
+      await expect(check(pullRequest(head, tested))).resolves.toMatchObject({
+        kind: "TRANSITION_REFUSED",
+        code: "PREDECESSOR_MISMATCH",
+        differences: [{ field, expected: v18[field], observed: different }],
+      });
+    }
+  );
 
   it("refuses a candidate selector whose recorded tree differs from its tag", async () => {
     const v20 = await commitTaggedContent("v20", v18);
