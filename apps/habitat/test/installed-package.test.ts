@@ -705,6 +705,7 @@ describe("installed Habitat products", () => {
     await assertInstalledServiceConsumer(nx, fixturePath);
     await assertInstalledQualifiedGenerators({
       acceptanceRoot,
+      assertCandidateLockfile,
       consumerRoot,
       version: installVersion,
       run,
@@ -4215,6 +4216,8 @@ function assertPackedManifestExcludesVendors(
   productName: PublicProduct["name"]
 ): void {
   if (productName === "@habitat-ai/sdk") {
+    expect(manifest.peerDependencies).toMatchObject({ "@oclif/core": "^4.13.3 || ^5.1.18" });
+    expect(manifest.peerDependenciesMeta).toMatchObject({ "@oclif/core": { optional: true } });
     expect(isRecord(manifest.peerDependencies) ? manifest.peerDependencies.elysia : undefined).toBe(
       "1.4.32"
     );

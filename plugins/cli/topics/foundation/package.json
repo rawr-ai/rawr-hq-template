@@ -19,7 +19,7 @@
   "dependencies": {
     "@habitat-ai/catalog-service": "workspace:*",
     "@habitat-ai/sdk": "workspace:*",
-    "@oclif/core": "4.13.3"
+    "@oclif/core": "5.1.18"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",

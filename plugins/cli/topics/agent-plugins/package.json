@@ -20,7 +20,7 @@
   "dependencies": {
     "@habitat-ai/agent-plugin-lifecycle-service": "workspace:*",
     "@habitat-ai/sdk": "workspace:*",
-    "@oclif/core": "4.13.3",
+    "@oclif/core": "5.1.18",
     "@orpc/contract": "2.0.0-beta.54",
     "effect": "4.1.7"
   },

@@ -7,12 +7,12 @@ export interface VerifiedDestination {
   readonly root: string;
 }
 
-/** Exact output bytes, an optional update preimage, and an optional admitted legacy output. */
+/** Exact output bytes, an optional update preimage, and optional admitted legacy outputs. */
 export interface QualifiedWrite {
   readonly path: string;
   readonly contents: string | Buffer;
   readonly before?: string | Buffer;
-  readonly legacyContents?: string | Buffer;
+  readonly legacyContents?: readonly (string | Buffer)[];
 }
 
 /** Validate the whole plan before staging; native Nx alone publishes the supplied Tree. */
@@ -29,8 +29,7 @@ export function stageVerifiedWrites(
         path: destination.root ? `${destination.root}/${write.path}` : write.path,
         contents: Buffer.from(write.contents),
         before: write.before === undefined ? undefined : Buffer.from(write.before),
-        legacyContents:
-          write.legacyContents === undefined ? undefined : Buffer.from(write.legacyContents),
+        legacyContents: write.legacyContents?.map((contents) => Buffer.from(contents)),
       };
     })
     .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
@@ -56,7 +55,7 @@ export function stageVerifiedWrites(
   for (const write of plan) {
     const current = tree.read(write.path);
     if (current?.equals(write.contents)) continue;
-    if (write.legacyContents !== undefined && current?.equals(write.legacyContents)) continue;
+    if (write.legacyContents?.some((contents) => current?.equals(contents))) continue;
     if (write.before === undefined ? current !== null : !current?.equals(write.before)) {
       throw new Error(`Qualified output has divergent bytes: ${write.path}`);
     }
