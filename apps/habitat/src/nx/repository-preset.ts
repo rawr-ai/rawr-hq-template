@@ -10,6 +10,7 @@ import {
   updateNxJson,
   writeJson,
 } from "@nx/devkit";
+import semver from "semver";
 import { type Static, Type } from "typebox";
 import { Validator } from "typebox/schema";
 
@@ -41,6 +42,9 @@ const PREVIOUS_NODE_TYPES_VERSION = "24.13.3";
 
 const RootPackageSchema = Type.Object(
   {
+    name: Type.Optional(
+      Type.String({ description: "Root package name for parent-specific Bun rules." })
+    ),
     private: Type.Optional(
       Type.Boolean({ description: "Whether the repository root is excluded from publication." })
     ),
@@ -220,9 +224,10 @@ function standardDevDependencies(
 }
 
 function selectedToolVersion(packageJson: RootPackage, name: string): unknown {
+  const override = packageJson.overrides?.[name];
   return (
     packageJson.devDependencies?.[name] ??
-    packageJson.overrides?.[name] ??
+    (bunRuleObject(override) ? override["."] : override) ??
     packageJson.resolutions?.[name]
   );
 }
@@ -537,8 +542,13 @@ export function initializeHabitatBunRepository(
     nxVersion
   );
   assertBunPackage(packageJson, toolDependencies);
-  // Bun 1.4+ retains v1 locks but emits v2 on a fresh install. Nx 23.1.1 only reads v1.
+  // Nx 23.1.1 can read a retained v1 lock but cannot read the newer formats.
   if (legacyNx) {
+    if (packageManager !== `bun@${LEGACY_BUN_VERSION}` && requiresV3Lock(packageJson)) {
+      throw new Error(
+        `Scoped Bun rules require a version 3 bun.lock with ${packageManager}. Upgrade Nx ${PREVIOUS_NX_VERSION} before applying those rules.`
+      );
+    }
     const compatibleLock = tree.exists("bun.lock")
       ? readJson<{ lockfileVersion?: unknown }>(tree, "bun.lock")?.lockfileVersion === 1
       : packageManager === `bun@${LEGACY_BUN_VERSION}`;
@@ -642,6 +652,65 @@ function assertCanonicalTextFoundation(tree: Tree, biomeConfig: string): void {
   }
 }
 
+function bunRuleObject(rule: unknown): rule is Readonly<Record<string, unknown>> {
+  return typeof rule === "object" && rule !== null && !Array.isArray(rule);
+}
+
+function withoutGlobPrefix(key: string): string {
+  return key.replace(/^(?:\*\*\/)+/, "");
+}
+
+// Only the root's direct tool is reserved. A child rule for another package
+// can legitimately pin a different version of the same tool.
+function replacesTool(
+  packageJson: RootPackage,
+  control: "overrides" | "resolutions",
+  name: string,
+  version: string
+): boolean {
+  const rules = packageJson[control];
+  if (!rules) return false;
+  const root = packageJson.name;
+
+  function conflicts(key: string, rule: unknown): boolean {
+    if (key !== name) {
+      if (!key.startsWith(`${name}@`)) return false;
+      const range = key.slice(name.length + 1).trim();
+      if (!range || !semver.satisfies(version, range)) return false;
+    }
+    if (!bunRuleObject(rule)) return rule !== version;
+    return Object.hasOwn(rule, ".") && rule["."] !== version;
+  }
+
+  return Object.entries(rules).some(([selector, rule]) => {
+    const key = withoutGlobPrefix(selector);
+    // Bun accepts object rules only in overrides. Keep rejecting malformed
+    // bare tool resolutions without interpreting their properties as rules.
+    if (control === "resolutions" && bunRuleObject(rule)) return selector === name;
+    if (root && key === root && bunRuleObject(rule)) {
+      return Object.entries(rule).some(([child, value]) => conflicts(child, value));
+    }
+    if (root && (key.startsWith(`${root}>`) || key.startsWith(`${root}/`))) {
+      return conflicts(withoutGlobPrefix(key.slice(root.length + 1)), rule);
+    }
+    return conflicts(key, rule);
+  });
+}
+
+// Bun 1.4+ rewrites even a retained v1 lock when it serializes scoped rules.
+// A bare package (including @scope/name) or a self-only rule still fits v1.
+function requiresV3Lock(packageJson: RootPackage): boolean {
+  const rules = packageJson.overrides ?? packageJson.resolutions ?? {};
+  return Object.entries(rules).some(([selector, rule]) => {
+    if (!packageJson.overrides && bunRuleObject(rule)) return false;
+    const key = withoutGlobPrefix(selector);
+    return (
+      !/^(?:@[^/]+\/)?[^/@>]+$/.test(key) ||
+      (bunRuleObject(rule) && Object.keys(rule).some((child) => child !== "."))
+    );
+  });
+}
+
 function assertBunPackage(
   packageJson: RootPackage,
   toolDependencies: Readonly<Record<string, string>>
@@ -683,8 +752,7 @@ function assertBunPackage(
       );
     }
     for (const control of ["overrides", "resolutions"] as const) {
-      const selected = packageJson[control]?.[name];
-      if (selected !== undefined && selected !== version) {
+      if (replacesTool(packageJson, control, name, version)) {
         throw new Error(
           `Habitat repository preset found incompatible ${control} selection for tool '${name}'.`
         );

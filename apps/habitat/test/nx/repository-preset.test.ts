@@ -202,6 +202,51 @@ describe("Habitat Bun repository preset", () => {
     expect(tree.listChanges()).toEqual(before);
   });
 
+  it.each([
+    ["1.4.5", { overrides: { "typescript@<5": "4.9.5" } }],
+    ["1.5.0", { resolutions: { "other/dep": "3.0.0" } }],
+    ["1.5.0", { overrides: { other: { dep: "3.0.0" } } }],
+  ] as const)("refuses rules that force a v3 lock with Bun %s and legacy Nx", (version, rules) => {
+    const tree = bunRepository({ packageManager: `bun@${version}`, ...rules });
+    writeJson(tree, "bun.lock", { lockfileVersion: 1 });
+    const write = vi.spyOn(tree, "write");
+    expect(() =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toThrow("version 3 bun.lock");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("keeps a root tool's own pin and its child overrides separate", () => {
+    const overrides = {
+      nx: { typescript: "4.9.5" },
+      typescript: { ".": "5.9.3" },
+      eslint: { ".": "10.0.3", "some-dependency": "1.0.0" },
+    };
+    const tree = bunRepository({
+      packageManager: "bun@1.5.0",
+      devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1" },
+      overrides,
+    });
+    const apply = () =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    apply();
+    expect(readJson(tree, "package.json")).toMatchObject({
+      overrides,
+      devDependencies: { nx: "24.1.1", typescript: "5.9.3", eslint: "10.0.3" },
+    });
+    const write = vi.spyOn(tree, "write");
+    expect(apply()).toEqual({ packageChanged: false });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("keeps simple rules in a retained version 1 lock", () => {
+    const overrides = { "@types/node": "24.19.5", "**/other": "2.1.0" };
+    const tree = bunRepository({ packageManager: "bun@1.5.0", overrides });
+    writeJson(tree, "bun.lock", { lockfileVersion: 1 });
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject({ overrides });
+  });
+
   it("keeps the original tool versions for an unpinned Nx 23.1.1 foundation", () => {
     const tree = bunRepository();
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
@@ -461,6 +506,63 @@ describe("Habitat Bun repository preset", () => {
       devDependencies: { "@nx/workspace": "23.0.0", nx: "23.1.1" },
     });
   });
+
+  it.each([
+    ["overrides", "typescript@>=5", "6.0.3", "typescript"],
+    ["resolutions", "typescript@5.9.3", "6.0.3", "typescript"],
+    ["overrides", "typescript", { ".": "6.0.3" }, "typescript"],
+    ["overrides", "typescript@5", { ".": "6.0.3" }, "typescript"],
+    ["overrides", "**/typescript", "6.0.3", "typescript"],
+    ["overrides", "@fixture/source>typescript@5", "6.0.3", "typescript"],
+    ["overrides", "@fixture/source", { "typescript@5": "6.0.3" }, "typescript"],
+    ["resolutions", "**/@fixture/source/**/typescript", "6.0.3", "typescript"],
+    ["resolutions", "@fixture/source/typescript", "6.0.3", "typescript"],
+    ["resolutions", "**/typescript", "6.0.3", "typescript"],
+    ["overrides", "@types/node@<25", "26.6.12", "@types/node"],
+    ["resolutions", "**/@types/node", "26.6.12", "@types/node"],
+    ["overrides", "eslint@10", "10.0.3", "eslint"],
+  ] as const)("refuses %s selector %s before writing", (control, key, selected, name) => {
+    const tree = bunRepository({
+      packageManager: "bun@1.5.0",
+      devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1" },
+      [control]: { [key]: selected },
+    });
+    const write = vi.spyOn(tree, "write");
+    expect(() =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toThrow(`incompatible ${control} selection for tool '${name}'`);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(["overrides", "resolutions"] as const)(
+    "preserves compatible and transitive %s rules across re-entry",
+    (control) => {
+      const rules = {
+        "typescript@<5": "4.9.5",
+        "typescript@5": "5.9.3",
+        "@types/node@<22": "20.19.0",
+        "eslint@10": { ".": "10.17.0" },
+        "other@1": { typescript: "4.9.5" },
+        "other>typescript": "4.9.5",
+        "**/other/**/typescript": "4.9.5",
+      };
+      const tree = bunRepository({
+        packageManager: "bun@1.5.0",
+        devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1" },
+        [control]: rules,
+      });
+      const apply = () =>
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      apply();
+      expect(readJson(tree, "package.json")).toMatchObject({
+        devDependencies: { typescript: "5.9.3", eslint: "10.17.0", "@types/node": "24.19.5" },
+        [control]: rules,
+      });
+      const write = vi.spyOn(tree, "write");
+      expect(apply()).toEqual({ packageChanged: false });
+      expect(write).not.toHaveBeenCalled();
+    }
+  );
 
   it("preserves consumer configuration and repeats without a Tree write", () => {
     const baseline = bunRepository();

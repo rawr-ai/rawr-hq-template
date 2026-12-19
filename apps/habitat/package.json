@@ -83,12 +83,14 @@
     "effect": "4.2.1",
     "nx": "24.1.1",
     "picomatch": "4.0.7",
+    "semver": "7.8.6",
     "smol-toml": "1.9.1",
     "typebox": "1.4.9",
     "typescript": "5.9.3"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "@types/semver": "7.8.0",
     "bun-types": "1.5.0",
     "oclif": "6.0.20",
     "tsdown": "0.23.10",
