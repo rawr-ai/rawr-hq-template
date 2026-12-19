@@ -7,7 +7,7 @@ export default defineConfig({
   platform: "neutral",
   target: "es2022",
   fixedExtension: false,
-  dts: { build: true, resolver: "tsc" },
+  dts: { tsc: { build: true }, resolver: "tsc" },
   deps: {
     neverBundle: true,
     dts: {
