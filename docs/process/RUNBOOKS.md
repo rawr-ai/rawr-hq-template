@@ -164,6 +164,26 @@ habitat agent plugins status --channel current-main \
 Two names for one host, such as an alias and its address, count as two
 locations. Name each host once.
 
+## Inspect Claude Code registrations before syncing
+
+Run `habitat agent plugins sync --dry-run --json` with the selection and
+target flags above. In each Claude target's `facts`, find `plugin-installed`
+by its full `name@marketplace` subject. The detail reports the registration
+scope, enablement, version and observed marketplace source when available.
+A separate `marketplace-source` fact confirms a match with the selection.
+A matching selector alone cannot confirm the source.
+
+An incomplete runtime observation can coexist with an installed registration.
+Check project overrides and trust separately before relying on enablement.
+Runtime declarations do not establish that a hook ran or that a skill loaded.
+Treat independent registrations with the same plugin name separately. A shared
+name gives no authority to remove either registration.
+
+The preview details up to 32 registrations per target. The
+`ProviderObservationsOmitted` count includes registrations and other
+observations excluded by the report limits. When details are missing, check
+`claude plugin list --json` in the same configuration directory.
+
 ## Check Codex skill overlap before syncing
 
 A normal `habitat agent plugins sync --dry-run` reports managed commands and

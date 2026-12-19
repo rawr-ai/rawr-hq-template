@@ -51,10 +51,9 @@ describe("provider result issue limits", () => {
     expect(withinLimit.facts).toHaveLength(32);
     expect(withinLimit.facts[0]).toMatchObject({
       subject: "plugin-00@fixture",
-      detail: expect.stringContaining(
-        "Plugin is installed from the selected marketplace. Claude registration."
-      ),
+      detail: expect.stringContaining("Observed marketplace source: unobserved."),
     });
+    expect(withinLimit.facts[0]?.detail).not.toContain("from the selected marketplace");
     expect(withinLimit.issues).toEqual([]);
 
     const overLimit = withClaudeRegistrationObservations(observation, inventory);

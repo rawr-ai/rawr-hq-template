@@ -108,6 +108,7 @@ import {
   unavailableNativeTarget,
 } from "../model/policy/native-state";
 import {
+  boundProviderIssues,
   canonicalProviderTargets,
   collectTargetIssues,
   mutationClassification,
@@ -687,7 +688,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
             : Object.freeze({
                 ...assessment,
                 collision: plan.kind === "Blocked",
-                issues: Object.freeze([issue, ...assessment.issues].slice(0, MAX_PROVIDER_ISSUES)),
+                issues: boundProviderIssues([issue, ...assessment.issues]),
               }),
       });
     });

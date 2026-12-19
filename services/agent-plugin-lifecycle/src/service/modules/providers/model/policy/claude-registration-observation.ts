@@ -57,9 +57,7 @@ export function withClaudeRegistrationObservations<
   const installedDetails = new Map<string, string>();
   const additionalFacts: VerificationFact[] = [];
   const knownInstalled = new Set(
-    observation.facts
-      .filter((fact) => fact.kind === "plugin-installed")
-      .map((fact) => fact.subject)
+    observation.facts.filter((fact) => fact.kind === "plugin-installed").map((fact) => fact.subject)
   );
   for (const plugin of registrations.slice(0, MAX_CLAUDE_REGISTRATIONS)) {
     const sources = inventory.marketplaces.filter(
@@ -79,11 +77,11 @@ export function withClaudeRegistrationObservations<
     ...observation,
     facts: Object.freeze([
       ...observation.facts.map((fact) => {
+        if (fact.kind !== "plugin-installed") return fact;
+        // A registered selector cannot establish that the marketplace still matches.
         const detail =
-          fact.kind === "plugin-installed" ? installedDetails.get(fact.subject) : undefined;
-        return detail === undefined
-          ? fact
-          : Object.freeze({ ...fact, detail: `${fact.detail} ${detail}` });
+          installedDetails.get(fact.subject) ?? "Claude reports this selector installed.";
+        return Object.freeze({ ...fact, detail });
       }),
       ...additionalFacts,
     ]),
