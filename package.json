@@ -65,8 +65,7 @@
   ],
   "overrides": {
     "@biomejs/biome": "2.5.3",
-    "npm": "11.9.0",
-    "tar": "7.5.7"
+    "npm": "11.9.0"
   },
   "patchedDependencies": {
     "@catenarycloud/linteffect@0.0.6": "patches/@catenarycloud%2Flinteffect@0.0.6.patch"
@@ -113,11 +112,10 @@
     "@oclif/core": "^4.13.2",
     "@oclif/plugin-help": "^6.2.27",
     "@opentelemetry/api": "1.9.0",
-    "@types/cross-spawn": "6.0.6",
     "@types/node": "^24.13.3",
     "@vitest/ui": "^4.0.18",
     "bun-types": "1.5.0",
-    "cross-spawn": "7.0.6",
+    "cross-spawn": "8.0.0",
     "cytoscape": "^3.33.2",
     "dotenv": "16.4.7",
     "effect": "4.1.4",
@@ -127,9 +125,8 @@
     "inngest-cli": "1.44.0",
     "nx": "24.1.1",
     "oclif": "4.23.29",
-    "picomatch": "4.0.4",
-    "smol-toml": "1.7.0",
-    "tar": "7.5.7",
+    "picomatch": "4.0.7",
+    "smol-toml": "1.9.1",
     "tsdown": "0.22.14",
     "typescript": "^5.9.3",
     "verdaccio": "6.3.2",
