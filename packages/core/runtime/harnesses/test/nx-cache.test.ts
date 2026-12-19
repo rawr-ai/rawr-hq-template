@@ -32,7 +32,7 @@ const schemaPath = "packages/core/runtime/schema";
 const nx = path.join(workspaceRoot, "node_modules/nx/dist/bin/nx.js");
 const temporaryParent = await realpath(tmpdir());
 
-test("restores an unchanged harness build and invalidates owner and upstream inputs", async () => {
+test("keeps typecheck out of build outputs, restores the cache and invalidates changed inputs", async () => {
   const fixtureRoot = await createFixture();
   const ownerRoot = path.join(fixtureRoot, harnessPath);
   const configPath = path.join(ownerRoot, "tsdown.config.ts");
@@ -41,14 +41,19 @@ test("restores an unchanged harness build and invalidates owner and upstream inp
 
   try {
     const originalConfig = await readFile(configPath, "utf8");
-    const first = await runBuild(fixtureRoot);
+    const first = await runTarget(fixtureRoot, "build");
     expect(first, first.stderr || first.stdout).toMatchObject({ exitCode: 0 });
     expect(cacheHit(first)).toBe(false);
     const expectedOutput = await readFile(outputPath);
     const expectedAssets = await outputAssets(outputRoot);
 
     await rm(outputRoot, { recursive: true, force: false });
-    const restored = await runBuild(fixtureRoot);
+    // A concurrent typecheck must never supply the incremental state of a cleaned build.
+    const checked = await runTarget(fixtureRoot, "typecheck");
+    expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
+    await expect(lstat(outputRoot)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const restored = await runTarget(fixtureRoot, "build");
     expect(restored, restored.stderr || restored.stdout).toMatchObject({ exitCode: 0 });
     expect(cacheHit(restored), `${restored.stdout}\n${restored.stderr}`).toBe(true);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
@@ -59,7 +64,7 @@ test("restores an unchanged harness build and invalidates owner and upstream inp
       `${originalConfig}\n// Relevant-input mutation for the isolated Nx cache proof.\n`
     );
     await rm(outputRoot, { recursive: true, force: false });
-    const invalidated = await runBuild(fixtureRoot);
+    const invalidated = await runTarget(fixtureRoot, "build");
     expect(invalidated, invalidated.stderr || invalidated.stdout).toMatchObject({ exitCode: 0 });
     expect(cacheHit(invalidated)).toBe(false);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
@@ -70,7 +75,7 @@ test("restores an unchanged harness build and invalidates owner and upstream inp
       `${await readFile(upstreamConfig, "utf8")}\n// Upstream command input changes the dependent hash.\n`
     );
     await rm(outputRoot, { recursive: true, force: false });
-    const upstreamInvalidated = await runBuild(fixtureRoot);
+    const upstreamInvalidated = await runTarget(fixtureRoot, "build");
     expect(
       upstreamInvalidated,
       upstreamInvalidated.stderr || upstreamInvalidated.stdout
@@ -199,7 +204,10 @@ async function linkDependency(fixtureRoot: string, dependency: string): Promise<
   );
 }
 
-async function runBuild(fixtureRoot: string): Promise<CommandResult> {
+async function runTarget(
+  fixtureRoot: string,
+  target: "build" | "typecheck"
+): Promise<CommandResult> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     INIT_CWD: fixtureRoot,
@@ -227,7 +235,7 @@ async function runBuild(fixtureRoot: string): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [nx, "run", "runtime-harnesses:build", "--outputStyle=static"],
+      [nx, "run", `runtime-harnesses:${target}`, "--outputStyle=static"],
       { cwd: fixtureRoot, env }
     );
     const stdout: string[] = [];
@@ -241,7 +249,7 @@ async function runBuild(fixtureRoot: string): Promise<CommandResult> {
       finish();
     };
     const timer = setTimeout(() => {
-      timeoutError = new Error("runtime-harnesses:build exceeded its cache-proof timeout.");
+      timeoutError = new Error(`runtime-harnesses:${target} exceeded its cache-proof timeout.`);
       child.kill("SIGKILL");
     }, 45_000);
     child.stdout.setEncoding("utf8");

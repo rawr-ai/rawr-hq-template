@@ -10,7 +10,7 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "bunx tsc -p packages/core/runtime/definition/tsconfig.json --noEmit",
+          "bunx tsc -p packages/core/runtime/definition/tsconfig.json --noEmit --tsBuildInfoFile .nx/typecheck/runtime-definition.tsbuildinfo",
           "bunx tsc -p packages/core/runtime/definition/tsconfig.test.json --noEmit"
         ]
       }
