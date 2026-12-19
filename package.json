@@ -65,8 +65,7 @@
   ],
   "overrides": {
     "@biomejs/biome": "2.5.3",
-    "npm": "11.9.0",
-    "tar": "7.5.7"
+    "npm": "11.9.0"
   },
   "patchedDependencies": {
     "@catenarycloud/linteffect@0.0.6": "patches/@catenarycloud%2Flinteffect@0.0.6.patch"
@@ -128,7 +127,6 @@
     "oclif": "4.23.29",
     "picomatch": "4.0.7",
     "smol-toml": "1.9.1",
-    "tar": "7.5.7",
     "tsdown": "0.22.14",
     "typescript": "^5.9.3",
     "verdaccio": "6.3.2",
