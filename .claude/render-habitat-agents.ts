@@ -119,7 +119,10 @@ function roleContent(name: HabitatRole, source: string, sourcePath: string): str
     `tools: ${JSON.stringify(tools)}`,
     ...("skills" in route ? [`skills: ${JSON.stringify(route.skills)}`] : []),
     "---",
-    role.developer_instructions,
+    // Keep the Markdown separator even when TOML discards its opening newline.
+    role.developer_instructions.startsWith("\n")
+      ? role.developer_instructions
+      : `\n${role.developer_instructions}`,
   ].join("\n");
 }
 

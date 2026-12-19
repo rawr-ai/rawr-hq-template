@@ -156,10 +156,15 @@ Habitat does not implement a polling, resubmission or automatic cleanup loop.
 
 ## Create A Repository
 
+Fresh repositories use Bun 1.5.0 and Nx 23.3.0. Bun 1.4 and later create
+version 2 lockfiles that Nx 23.1.1 cannot read. Existing workspaces on Nx
+23.1.1 can keep their version 1 lockfiles. Upgrade Nx before regenerating
+a lockfile with a newer Bun version.
+
 Nx invokes the package's Bun-only `preset` generator while creating the workspace:
 
 ```sh
-bunx create-nx-workspace@23.1.1 my-workspace \
+bunx create-nx-workspace@23.3.0 my-workspace \
   --preset=@habitat-ai/cli \
   --packageManager=bun
 ```

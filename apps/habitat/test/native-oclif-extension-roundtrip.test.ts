@@ -182,7 +182,7 @@ beforeAll(async () => {
     {
       name: "@fixture/habitat-native-oclif-consumer",
       private: true,
-      packageManager: "bun@1.3.14",
+      packageManager: "bun@1.5.0",
       dependencies: {
         "@habitat-ai/cli": cliVersion,
       },

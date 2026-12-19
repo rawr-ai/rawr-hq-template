@@ -647,7 +647,7 @@ describe("installed Habitat products", () => {
     expect(
       JSON.parse(await readFile(path.join(consumerRoot, "package.json"), "utf8"))
     ).toMatchObject({
-      packageManager: "bun@1.3.14",
+      packageManager: "bun@1.5.0",
       scripts: {
         check: "nx run-many -t check",
         lint: "nx run habitat:lint",
@@ -655,8 +655,8 @@ describe("installed Habitat products", () => {
       },
       devDependencies: {
         "@habitat-ai/cli": CANDIDATE_VERSION,
-        "@nx/eslint": "23.1.1",
-        "@nx/eslint-plugin": "23.1.1",
+        "@nx/eslint": "23.3.0",
+        "@nx/eslint-plugin": "23.3.0",
         "@typescript-eslint/parser": "8.66.0",
         eslint: "10.0.3",
         husky: "9.1.7",
@@ -1048,7 +1048,7 @@ describe("installed Habitat products", () => {
       "bunx",
       [
         "--bun",
-        "create-nx-workspace@23.1.1",
+        "create-nx-workspace@23.3.0",
         name,
         `--preset=${cliSpecifier}`,
         "--packageManager=bun",
@@ -1087,8 +1087,8 @@ describe("installed Habitat products", () => {
       },
       devDependencies: {
         "@biomejs/biome": "2.5.3",
-        "@nx/eslint": "23.1.1",
-        "@nx/eslint-plugin": "23.1.1",
+        "@nx/eslint": "23.3.0",
+        "@nx/eslint-plugin": "23.3.0",
         "@typescript-eslint/parser": "8.66.0",
         eslint: "10.0.3",
         typescript: "5.9.3",
@@ -1319,18 +1319,14 @@ describe("installed Habitat products", () => {
         )}\n`
       );
 
-      // Bun keeps scoped registries above --registry, so the old pair needs a public-only config.
+      const historicalBun = await previousMigrationBun();
       const installedPreviousPair = await runMigrationStage(
         "install previous pair",
-        "bun",
+        historicalBun,
         ["install", "--ignore-scripts", `--registry=${PUBLIC_NPM_REGISTRY}`],
         {
           cwd: root,
-          env: {
-            BUN_INSTALL_CACHE_DIR: path.join(acceptanceRoot, "runtime", "cache", "bun-public"),
-            NPM_CONFIG_USERCONFIG: path.join(acceptanceRoot, "runtime", "public-config", ".npmrc"),
-            XDG_CONFIG_HOME: path.join(acceptanceRoot, "runtime", "public-config"),
-          },
+          env: historicalMigrationEnvironment(root, historicalBun),
           timeoutMs: 120_000,
         }
       );
@@ -1339,11 +1335,13 @@ describe("installed Habitat products", () => {
         installedPreviousPair.stderr || installedPreviousPair.stdout
       ).toMatchObject({ exitCode: 0 });
 
-      const guardEnvironment = await prepublicationMigrationGuardEnvironment();
+      await assertHistoricalMigrationBaseline(root, previousVersion, previousNxVersion);
+      const nx = path.join(root, "node_modules/.bin/nx");
+      const guardEnvironment = await prepublicationMigrationGuardEnvironment(root);
       const migrated = await runMigrationStage(
         "plan migration",
-        "bunx",
-        ["nx", "migrate", `@habitat-ai/cli@${installVersion}`, "--interactive=false"],
+        nx,
+        ["migrate", `@habitat-ai/cli@${installVersion}`, "--interactive=false"],
         {
           cwd: root,
           env: {
@@ -1378,6 +1376,7 @@ describe("installed Habitat products", () => {
         ["install", "--ignore-scripts"],
         {
           cwd: root,
+          env: guardEnvironment,
           timeoutMs: 120_000,
         }
       );
@@ -1385,11 +1384,12 @@ describe("installed Habitat products", () => {
         installedMigratedPair,
         installedMigratedPair.stderr || installedMigratedPair.stdout
       ).toMatchObject({ exitCode: 0 });
+      await assertMigrationLockVersionOne(root);
 
       const applied = await runMigrationStage(
         "apply migrations",
-        "bunx",
-        ["nx", "migrate", "--run-migrations=migrations.json", "--interactive=false"],
+        nx,
+        ["migrate", "--run-migrations=migrations.json", "--interactive=false"],
         {
           cwd: root,
           env: {
@@ -1402,6 +1402,7 @@ describe("installed Habitat products", () => {
         }
       );
       expect(applied, applied.stderr || applied.stdout).toMatchObject({ exitCode: 0 });
+      await assertMigrationLockVersionOne(root);
       expect(JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))).toMatchObject({
         devDependencies: {
           "@nx/eslint": "23.1.1",
@@ -1429,6 +1430,7 @@ describe("installed Habitat products", () => {
         ["install", "--frozen-lockfile", "--ignore-scripts"],
         {
           cwd: root,
+          env: guardEnvironment,
           timeoutMs: 120_000,
         }
       );
@@ -1436,6 +1438,7 @@ describe("installed Habitat products", () => {
         frozenMigratedPair,
         frozenMigratedPair.stderr || frozenMigratedPair.stdout
       ).toMatchObject({ exitCode: 0 });
+      await assertMigrationLockVersionOne(root);
       for (const product of products) {
         expect(
           JSON.parse(
@@ -1452,11 +1455,8 @@ describe("installed Habitat products", () => {
     const root = path.join(acceptanceRoot, "migration-consumer-current-foundation");
     const packagePath = path.join(root, "package.json");
     const migrationPath = path.join(root, "migrations.json");
-    const publicEnvironment = {
-      BUN_INSTALL_CACHE_DIR: path.join(acceptanceRoot, "runtime", "cache", "bun-public"),
-      NPM_CONFIG_USERCONFIG: path.join(acceptanceRoot, "runtime", "public-config", ".npmrc"),
-      XDG_CONFIG_HOME: path.join(acceptanceRoot, "runtime", "public-config"),
-    };
+    const historicalBun = await previousMigrationBun();
+    const historicalEnvironment = historicalMigrationEnvironment(root, historicalBun);
     await mkdir(root, { recursive: true });
     await writeFile(path.join(root, "nx.json"), '{"plugins":["@habitat-ai/cli/nx-plugin"]}\n');
     await writeFile(
@@ -1479,33 +1479,25 @@ describe("installed Habitat products", () => {
       )}\n`
     );
     const installedPreviousPair = await run(
-      "bun",
+      historicalBun,
       ["install", "--ignore-scripts", `--registry=${PUBLIC_NPM_REGISTRY}`],
-      { cwd: root, env: publicEnvironment, timeoutMs: 120_000 }
+      { cwd: root, env: historicalEnvironment, timeoutMs: 120_000 }
     );
     expect(
       installedPreviousPair,
       installedPreviousPair.stderr || installedPreviousPair.stdout
     ).toMatchObject({ exitCode: 0 });
-    const git = await run("git", ["init", "--quiet"], { cwd: root });
+    await assertHistoricalMigrationBaseline(root, "0.5.15", "23.1.1");
+    const git = await run("git", ["init", "--quiet"], { cwd: root, env: historicalEnvironment });
     expect(git, git.stderr || git.stdout).toMatchObject({ exitCode: 0 });
     const nx = path.join(root, "node_modules/.bin/nx");
     const initialized = await run(nx, ["generate", "@habitat-ai/cli:init", "--no-interactive"], {
       cwd: root,
-      env: publicEnvironment,
+      env: historicalEnvironment,
       timeoutMs: 120_000,
     });
     expect(initialized, initialized.stderr || initialized.stdout).toMatchObject({ exitCode: 0 });
-    for (const product of products) {
-      expect(
-        JSON.parse(
-          await readFile(path.join(root, "node_modules", product.name, "package.json"), "utf8")
-        )
-      ).toMatchObject({
-        name: product.name,
-        version: "0.5.15",
-      });
-    }
+    await assertHistoricalMigrationBaseline(root, "0.5.15", "23.1.1");
     const foundationFiles = [
       "nx.json",
       "scripts/habitat/project.json",
@@ -1515,7 +1507,7 @@ describe("installed Habitat products", () => {
       "tsconfig.base.json",
     ];
     const foundation = await sha256FileSet(root, foundationFiles);
-    const guardEnvironment = await prepublicationMigrationGuardEnvironment();
+    const guardEnvironment = await prepublicationMigrationGuardEnvironment(root);
     const migrationEnvironment = {
       ...guardEnvironment,
       NX_MIGRATE_CLI_VERSION: ORDINARY_MIGRATION_CLI_VERSION,
@@ -1547,15 +1539,18 @@ describe("installed Habitat products", () => {
       if (!repeated) {
         const installed = await run("bun", ["install", "--ignore-scripts"], {
           cwd: root,
+          env: guardEnvironment,
           timeoutMs: 120_000,
         });
         expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
       }
       const frozen = await run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
         cwd: root,
+        env: guardEnvironment,
         timeoutMs: 120_000,
       });
       expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
+      await assertMigrationLockVersionOne(root);
       for (const product of products) {
         const installedRoot = await realpath(path.join(root, "node_modules", product.name));
         expect(installedRoot.startsWith(path.join(root, "node_modules"))).toBe(true);
@@ -1586,6 +1581,7 @@ describe("installed Habitat products", () => {
     await assertCandidateLockfile(root);
     const projects = await run(nx, ["show", "projects", "--json"], {
       cwd: root,
+      env: guardEnvironment,
       timeoutMs: 120_000,
     });
     expect(projects, projects.stderr || projects.stdout).toMatchObject({ exitCode: 0 });
@@ -6555,7 +6551,7 @@ async function exportAcceptedCandidateHandoff(
 }
 
 async function createConsumer(): Promise<void> {
-  const devDependencies = { nx: "23.1.1" };
+  const devDependencies = { nx: "23.3.0" };
   const subjectCount = process.platform === "win32" ? 64 : 1_815;
   const subjectIds = Array.from(
     { length: subjectCount },
@@ -6609,7 +6605,7 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
         name: "habitat-installed-consumer",
         private: true,
         type: "module",
-        packageManager: "bun@1.3.14",
+        packageManager: "bun@1.5.0",
         workspaces: ["apps/*", "packages/*", "services/*", "tools/*"],
         scripts: { check: "nx run-many -t check" },
         devDependencies,
@@ -6853,14 +6849,106 @@ function defaultAcceptancePath(): string {
   return `${path.join(consumerRoot, "node_modules/.bin")}${path.delimiter}${process.env.PATH ?? ""}`;
 }
 
-async function prepublicationMigrationGuardEnvironment(): Promise<NodeJS.ProcessEnv> {
-  return preparePrepublicationMigrationGuardEnvironment({
+function migrationFixturePath(root: string): string {
+  return globalChildPath(path.join(root, "node_modules/.bin"), process.env.PATH);
+}
+
+function publicMigrationEnvironment(): NodeJS.ProcessEnv {
+  // Bun keeps scoped registries above --registry, so historical installs use public-only config.
+  return {
+    BUN_CONFIG_REGISTRY: PUBLIC_NPM_REGISTRY,
+    BUN_CONFIG_TOKEN: undefined,
+    BUN_INSTALL_CACHE_DIR: path.join(acceptanceRoot, "runtime", "cache", "bun-public"),
+    NPM_CONFIG_REGISTRY: PUBLIC_NPM_REGISTRY,
+    NPM_CONFIG_TOKEN: undefined,
+    NPM_CONFIG_USERCONFIG: path.join(acceptanceRoot, "runtime", "public-config", ".npmrc"),
+    XDG_CONFIG_HOME: path.join(acceptanceRoot, "runtime", "public-config"),
+    npm_config_registry: PUBLIC_NPM_REGISTRY,
+    npm_config_token: undefined,
+  };
+}
+
+function historicalMigrationEnvironment(root: string, bun: string): NodeJS.ProcessEnv {
+  return {
+    ...publicMigrationEnvironment(),
+    PATH: [path.dirname(bun), migrationFixturePath(root)].join(path.delimiter),
+  };
+}
+
+let previousMigrationBunPath: Promise<string> | undefined;
+
+function previousMigrationBun(): Promise<string> {
+  return (previousMigrationBunPath ??= installPreviousMigrationBun());
+}
+
+async function installPreviousMigrationBun(): Promise<string> {
+  const root = path.join(acceptanceRoot, "runtime", "bun-1.3.14");
+  await mkdir(root, { recursive: true });
+  await writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      name: "habitat-historical-migration-bun",
+      private: true,
+      dependencies: { bun: "1.3.14" },
+      trustedDependencies: ["bun"],
+    })
+  );
+  const env = {
+    ...publicMigrationEnvironment(),
+    BUN_INSTALL_CACHE_DIR: path.join(root, "cache"),
+    PATH: migrationFixturePath(root),
+  };
+  const installed = await run("bun", ["install", `--registry=${PUBLIC_NPM_REGISTRY}`], {
+    cwd: root,
+    env,
+    timeoutMs: 120_000,
+  });
+  expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
+  const bun = path.join(root, "node_modules/.bin/bun");
+  const version = await run(bun, ["--version"], { cwd: root, env });
+  expect(version, version.stderr || version.stdout).toMatchObject({ exitCode: 0 });
+  expect(version.stdout.trim()).toBe("1.3.14");
+  return bun;
+}
+
+async function assertMigrationLockVersionOne(root: string): Promise<void> {
+  const lockPath = path.join(root, "bun.lock");
+  const parsed = ts.parseConfigFileTextToJson(lockPath, await readFile(lockPath, "utf8"));
+  expect(parsed.error, `${lockPath} must contain valid JSONC.`).toBeUndefined();
+  expect(parsed.config, lockPath).toMatchObject({ lockfileVersion: 1 });
+}
+
+async function assertHistoricalMigrationBaseline(
+  root: string,
+  productVersion: string,
+  nxVersion: string
+): Promise<void> {
+  await assertMigrationLockVersionOne(root);
+  for (const [name, version] of Object.entries({
+    "@habitat-ai/cli": productVersion,
+    "@habitat-ai/sdk": productVersion,
+    "@nx/workspace": nxVersion,
+    nx: nxVersion,
+  })) {
+    const manifest = path.join(root, "node_modules", name, "package.json");
+    expect(JSON.parse(await readFile(manifest, "utf8")), manifest).toMatchObject({ name, version });
+  }
+}
+
+async function prepublicationMigrationGuardEnvironment(root: string): Promise<NodeJS.ProcessEnv> {
+  const inheritedPath = migrationFixturePath(root);
+  const guard = await preparePrepublicationMigrationGuardEnvironment({
     guardDir: process.env[HABITAT_ACCEPTANCE_NPM_GUARD_DIR_ENV],
     inheritedNodeOptions: process.env.NODE_OPTIONS,
-    inheritedPath: defaultAcceptancePath(),
+    inheritedPath,
     publishedRegistryVersion,
     runtimeDir: path.join(acceptanceRoot, "runtime"),
   });
+  const env = { PATH: inheritedPath, ...guard };
+  const version = await run("bun", ["--version"], { cwd: root, env });
+  expect(version, version.stderr || version.stdout).toMatchObject({ exitCode: 0 });
+  expect(version.stdout.trim()).toBe("1.5.0");
+  return env;
 }
 
 function reportMigrationPlanInstallFallbacks({ stdout, stderr }: CommandResult): void {
