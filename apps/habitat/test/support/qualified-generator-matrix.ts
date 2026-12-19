@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rm,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -531,6 +532,143 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   expect(await readFile(path.join(currentTopic, "src/index.ts"), "utf8")).toContain(
     "commands: [echoCommand]"
   );
+  // A declaration-only topic and its independent reader share this installed workspace.
+  const producer = "plugins/cli/topics/declaration-producer";
+  const reader = "plugins/cli/topics/declaration-reader";
+  const appPackage = createRequire(path.join(currentRoot, "package.json"));
+  const sdkManifest = appPackage("@habitat-ai/sdk/package.json") as {
+    readonly dependencies: Readonly<Record<string, string>>;
+    readonly exports: Readonly<Record<string, unknown>>;
+  };
+  const rootManifest = JSON.parse(await readFile(path.join(currentRoot, "package.json"), "utf8"));
+  const dependencies = {
+    "@habitat-ai/sdk": rootManifest.dependencies["@habitat-ai/sdk"],
+    "@oclif/core": rootManifest.dependencies["@oclif/core"],
+    "@orpc/contract": sdkManifest.dependencies["@orpc/contract"],
+    effect: rootManifest.dependencies.effect,
+  };
+  const manifest = { private: true, type: "module", version: "1.0.0", dependencies };
+  const strictCompiler = { skipLibCheck: false, types: ["node"], noEmitOnError: true };
+  await files(
+    {
+      [`${producer}/package.json`]: json({
+        ...manifest,
+        name: "@fixture/declaration-topic",
+        exports: { ".": { types: "./dist/index.d.ts" } },
+      }),
+      [`${reader}/package.json`]: json({
+        ...manifest,
+        name: "@fixture/declaration-reader",
+        dependencies: { ...dependencies, "@fixture/declaration-topic": "workspace:*" },
+      }),
+      [`${producer}/tsconfig.json`]: json({
+        extends: "../../../../tsconfig.base.json",
+        compilerOptions: {
+          ...strictCompiler,
+          rootDir: "src",
+          outDir: "dist",
+          declaration: true,
+          emitDeclarationOnly: true,
+        },
+        include: ["src"],
+      }),
+      [`${reader}/tsconfig.json`]: json({
+        extends: "../../../../tsconfig.base.json",
+        compilerOptions: { ...strictCompiler, noEmit: true },
+        include: ["src"],
+      }),
+      [`${producer}/src/index.ts`]: `import { defineCliTopicPlugin, useService } from "@habitat-ai/sdk/plugins/cli";
+import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
+import type { ServiceDefinition, ServiceRuntimeExport, ServiceUse } from "@habitat-ai/sdk/service";
+import { Args, Flags, type Interfaces } from "@oclif/core";
+import type { ProcedureContract, Schema } from "@orpc/contract";
+
+type Contract = { read: ProcedureContract<Schema<string>, Schema<number>, {}> };
+type Reader = ServiceRuntimeExport<ServiceDefinition<"installed.reader", {}, undefined, undefined, undefined>, Contract>;
+// This is the public declaration a sealed service package supplies to its topic.
+declare const reader: Reader;
+const services: { readonly reader: ServiceUse<Contract, Reader> } = { reader: useService(reader) };
+const args: { text: Interfaces.Arg<string, Record<string, unknown>> } = { text: Args.string({ required: true }) };
+const flags: { upper: Interfaces.BooleanFlag<boolean> } = { upper: Flags.boolean() };
+
+export const command = createOclifCommand({
+  id: "read",
+  args,
+  flags,
+  effect: function* (context: OclifCommandContext<typeof args, typeof flags, typeof services>) {
+    return { length: yield* context.clients.reader.withInvocation({}).read(context.args.text), upper: context.flags.upper === true };
+  },
+});
+export const createDefault = defineCliTopicPlugin.factory()({ capability: "reader", services, commands: [command] });
+export const createPlugin = defineCliTopicPlugin.factory<{ readonly instance: string }>()((options) => ({
+  capability: "reader", instance: options.instance, services, commands: [command],
+}));
+`,
+      [`${reader}/src/index.ts`]: `import { command, createDefault, createPlugin } from "@fixture/declaration-topic";
+import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";
+import type { CommandDescriptor } from "@habitat-ai/sdk/plugins/cli/effect";
+import type { OclifParsedInput } from "@habitat-ai/sdk/plugins/cli/oclif";
+import type { ConstructionBoundServiceClient, ServiceDefinition, ServiceRuntimeExport, ServiceUse } from "@habitat-ai/sdk/service";
+import type { Interfaces } from "@oclif/core";
+import type { ProcedureContract, Schema } from "@orpc/contract";
+import type { Effect } from "effect";
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Assert<T extends true> = T;
+type Parts<C> = C extends CommandDescriptor<infer I, infer A, infer E, infer R, infer Context> ? [I, A, E, R, Context] : never;
+type Input = OclifParsedInput<{ text: Interfaces.Arg<string, Record<string, unknown>> }, { upper: Interfaces.BooleanFlag<boolean> }>;
+type Contract = { read: ProcedureContract<Schema<string>, Schema<number>, {}> };
+type Reader = ServiceRuntimeExport<ServiceDefinition<"installed.reader", {}, undefined, undefined, undefined>, Contract>;
+type Actual = Parts<typeof command>;
+type Context = Actual[4];
+type Client = Context["clients"]["reader"];
+type Read = ReturnType<Client["withInvocation"]>["read"];
+type Plugin = ReturnType<typeof createPlugin>;
+type Exact = [
+  Assert<Equal<Actual[0], Input>>,
+  Assert<Equal<Actual[0]["args"]["text"], string>>,
+  Assert<Equal<Actual[0]["flags"]["upper"], boolean>>,
+  Assert<Equal<Actual[1], { length: number; upper: boolean }>>,
+  Assert<Equal<Actual[2], Error>>,
+  Assert<Equal<Actual[3], never>>,
+  Assert<Equal<keyof Context["clients"], "reader">>,
+  Assert<Equal<Client, ConstructionBoundServiceClient<Contract, undefined>>>,
+  Assert<Equal<Parameters<Read>[0], string>>,
+  Assert<Equal<ReturnType<Read>, Effect.Effect<number, Error, never>>>,
+  Assert<Equal<Parameters<typeof createDefault>, []>>,
+  Assert<ReturnType<typeof createDefault>["resourceRequirements"] extends readonly [] ? true : false>,
+  Assert<Equal<Parameters<typeof createPlugin>, [options: { readonly instance: string }]>>,
+  Assert<Equal<Plugin["capability"], "reader">>,
+  Assert<Equal<Plugin["services"], { readonly reader: ServiceUse<Contract, Reader> }>>,
+  Assert<Equal<Plugin["commands"], readonly [typeof command]>>,
+];
+declare const context: Context;
+declare const input: Actual[0];
+const plugin = createPlugin({ instance: "installed" });
+// @ts-expect-error The default factory takes no options.
+createDefault({});
+// @ts-expect-error Required factory options cannot be omitted.
+createPlugin();
+// @ts-expect-error Required instance must be a string.
+createPlugin({ instance: 42 });
+// @ts-expect-error Only the declared reader client is present.
+context.clients.missing;
+// @ts-expect-error The reader has no invocation lane.
+context.clients.reader.withInvocation({ invocation: "invented" });
+// @ts-expect-error The procedure admits a string.
+context.clients.reader.withInvocation({}).read(42);
+// @ts-expect-error The parsed argument is a string.
+const wrongArg: number = input.args.text;
+// @ts-expect-error The parsed flag is a boolean.
+const wrongFlag: string = input.flags.upper;
+// @ts-expect-error There is exactly one command in the tuple.
+plugin.commands[1];
+// @ts-expect-error The factory must supply the command's declared reader.
+defineCliTopicPlugin.factory()({ capability: "missing", services: {}, commands: [command] });
+`,
+    },
+    currentRoot
+  );
   await installWorkspace(currentRoot);
   for (const file of ["src/commands/echo.ts", "test/commands/echo.test.ts"]) {
     expect(await readFile(path.join(currentTopic, file))).toEqual(
@@ -538,6 +676,29 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     );
   }
   await qualifyTopic(currentRoot, "5.1.18", "24.19.5");
+  const sdkRoot = path.dirname(await realpath(appPackage.resolve("@habitat-ai/sdk/package.json")));
+  for (const owner of [producer, reader]) {
+    expect(
+      await assertInstalledVersion(
+        currentRoot,
+        path.join(currentRoot, owner, "package.json"),
+        "@habitat-ai/sdk",
+        input.version
+      )
+    ).toBe(sdkRoot);
+  }
+  const compiler = path.join(currentRoot, "node_modules/typescript/bin/tsc");
+  await succeeds("node", [compiler, "-p", "tsconfig.json"], path.join(currentRoot, producer));
+  const declaration = await readFile(path.join(currentRoot, producer, "dist/index.d.ts"), "utf8");
+  expect(declaration).not.toMatch(/@habitat-ai\/sdk\/dist\/|(?:node_modules|\.bun)[/\\]/u);
+  for (const [, specifier] of declaration.matchAll(/["'](@habitat-ai\/sdk(?:\/[^"']*)?)["']/gu)) {
+    expect(Object.keys(sdkManifest.exports)).toContain(
+      specifier === "@habitat-ai/sdk" ? "." : specifier.replace("@habitat-ai/sdk", ".")
+    );
+  }
+  // The reader imports only the workspace package's types-only export.
+  await rm(path.join(currentRoot, producer, "src"), { recursive: true });
+  await succeeds("node", [compiler, "-p", "tsconfig.json"], path.join(currentRoot, reader));
 }
 
 async function assertInstalledVersion(

@@ -15,7 +15,7 @@ import {
   type LanePluginInput,
   makePluginFactory,
   type PluginDefinition,
-  type PluginFactory,
+  type PluginFactoryArgs,
 } from "./plugin";
 import type { RuntimeResourceMap } from "./provider";
 import type { ResourceRequirement } from "./resource";
@@ -125,7 +125,7 @@ export interface CliTopicPluginBuilder {
     input: [O] extends [void]
       ? CliTopicPluginInput<K, U, T, Q>
       : (options: O) => CliTopicPluginInput<K, U, T, Q>
-  ) => PluginFactory<O, CliTopicPluginDefinition<K, U, T, Q>>;
+  ) => (...args: PluginFactoryArgs<O>) => CliTopicPluginDefinition<K, U, T, Q>;
 }
 
 export const defineCliTopicPlugin: CliTopicPluginBuilder = Object.freeze({

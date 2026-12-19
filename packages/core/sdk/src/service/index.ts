@@ -4,6 +4,7 @@ export type {
   ResourceDependency,
   SemanticDependency,
   ServiceClientAssembly,
+  ServiceClients,
   ServiceConstructorInput,
   ServiceContractOf,
   ServiceDefinition,
