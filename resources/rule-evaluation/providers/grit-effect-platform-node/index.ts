@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NodeServices } from "@effect/platform-node";
 import type {
   RuleEvaluationFailure,
@@ -38,6 +39,24 @@ export const GritRuleEvaluationProviderConfigSchema = ReadonlyObject(
     args: Type.Array(Type.String(), {
       description: "Arguments placed before the provider-owned Grit check arguments",
     }),
+    binary: Type.Optional(
+      Type.Object(
+        {
+          expected: Type.Union([
+            Type.Object(
+              {
+                bytes: Type.Integer({ minimum: 1 }),
+                sha256: Type.String({ pattern: "^[0-9a-f]{64}$" }),
+              },
+              { additionalProperties: false }
+            ),
+            Type.Null({ description: "No supported executable available for this installation" }),
+          ]),
+          repair: Type.String({ minLength: 1 }),
+        },
+        { additionalProperties: false, description: "Caller-selected native executable pin" }
+      )
+    ),
     timeoutMs: Type.Integer({
       minimum: 1,
       description: "Maximum duration of one native Grit check",
@@ -161,6 +180,14 @@ export function makeGritRuleEvaluationResource(
     if (new Set(input.programs.map(({ id }) => id)).size !== input.programs.length) {
       return yield* fail("InvalidInput", "Rule-evaluation program identities must be unique");
     }
+    if (config.binary !== undefined) {
+      yield* verifyBinary(config.command, config.binary).pipe(
+        Effect.timeoutOrElse({
+          duration: config.timeoutMs,
+          orElse: () => fail("TimedOut", "Grit executable verification timed out."),
+        })
+      );
+    }
     const subjectPaths =
       path.sep === "\\" ? yield* windowsFileArguments(input.subjectPaths) : input.subjectPaths;
     const programs = [
@@ -195,6 +222,36 @@ export function makeNodeGritRuleEvaluationResource(
       resource.evaluate(input).pipe(Effect.provide(NodeServices.layer)),
   });
 }
+
+const verifyBinary = Effect.fn(function* (
+  command: string,
+  binary: NonNullable<GritRuleEvaluationProviderConfig["binary"]>
+) {
+  const { expected, repair } = binary;
+  if (expected === null) return yield* fail("SetupFailed", repair);
+  const path = yield* Path.Path;
+  if (!path.isAbsolute(command)) {
+    return yield* fail("InvalidInput", "Pinned Grit commands require an absolute path.");
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const info = yield* fs
+    .stat(command)
+    .pipe(mapPlatform("SetupFailed", `Grit executable unavailable. ${repair}`));
+  if (info.type !== "File" || (path.sep !== "\\" && (info.mode & 0o111) === 0)) {
+    return yield* fail("SetupFailed", `Grit requires an executable file. ${repair}`);
+  }
+  if (info.size !== BigInt(expected.bytes)) {
+    return yield* fail("SetupFailed", `Grit executable size mismatch. ${repair}`);
+  }
+  const digest = yield* Stream.runFold(
+    fs.stream(command, { chunkSize: 1_048_576, bytesToRead: expected.bytes + 1 }),
+    () => createHash("sha256"),
+    (hash, chunk) => hash.update(chunk)
+  ).pipe(mapPlatform("SetupFailed", `Could not read Grit executable. ${repair}`));
+  if (digest.digest("hex") !== expected.sha256) {
+    return yield* fail("SetupFailed", `Grit executable SHA-256 mismatch. ${repair}`);
+  }
+});
 
 const windowsFileArguments = Effect.fn(function* (subjectPaths: readonly string[]) {
   // Grit exposes argv spelling to $filename. Device and extended paths cannot be respelled.

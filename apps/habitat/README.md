@@ -76,6 +76,39 @@ below, rather than through the global installation. To develop the CLI from a
 source checkout, run `bun apps/habitat/src/index.ts ...` from the repository
 root; this does not change the global installation.
 
+## Run policy checks offline
+
+Install the local CLI and its dependencies while connected. Grit-backed rules
+use the native executable installed by
+[`@getgrit/cli@0.1.0-alpha.1743007075`](https://github.com/getgrit/gritql/releases/tag/v0.1.0-alpha.1743007075).
+The Habitat preset includes that package in `trustedDependencies`. In an
+existing Bun project, review the hook and add only `@getgrit/cli` to the
+project's existing trust list if needed. Commit that change and its lockfile.
+Run `bun install --frozen-lockfile` in a clean checkout with scripts enabled
+on the target OS and architecture. An install with `--ignore-scripts` alone
+does not provision Grit.
+
+Before disconnecting, run a Grit rule that selects at least one tracked file.
+Replace the two placeholders with an instance and rule from `habitat resolve --json`.
+
+```sh
+./node_modules/.bin/habitat check --instance <instance> --rule <rule> --json
+```
+
+Check for `disposition.kind` equal to `evaluated`. A finding means the rule
+ran and detected a violation. An unavailable package, missing executable or
+mismatched binary returns `SetupFailed`. Habitat checks the installed file size
+and SHA-256 before launching it. It does not invoke the downloader or search
+`PATH`. Restore the pinned installation while connected and retry. Structure
+checks and Nx project discovery do not require the Grit executable.
+
+For staged checks, run from a clean export of the exact staged bytes with
+`GIT_WORK_TREE` pointing to that export, `GIT_DIR` pointing to the repository's
+absolute Git directory and `GIT_INDEX_FILE` pointing to a private index for the
+same tree. Keep generated or untracked files outside the export. Changing only
+the index still leaves the working files visible. A directory without Git
+inventory cannot establish which files were evaluated.
+
 ## External Oclif Extensions
 
 The CLI provides external extension management through an app-private Bun-backed

@@ -9,7 +9,9 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -705,6 +707,132 @@ describe("installed Habitat products", () => {
     await assertBunLockVersion(consumerRoot, 2);
     await assertCandidateLockfile(consumerRoot);
   }, 360_000);
+
+  it("fails closed for missing and mismatched installed Grit binaries", async () => {
+    const cliRoot = await realpath(path.join(consumerRoot, "node_modules/@habitat-ai/cli"));
+    const cliRequire = createRequire(path.join(cliRoot, "package.json"));
+    const gritRoot = await realpath(path.dirname(cliRequire.resolve("@getgrit/cli/package.json")));
+    const packageRelative = path.relative(path.join(consumerRoot, "node_modules"), gritRoot);
+    expect(packageRelative).not.toBe("");
+    expect(path.isAbsolute(packageRelative)).toBe(false);
+    expect(packageRelative).not.toBe("..");
+    expect(packageRelative.startsWith(`..${path.sep}`)).toBe(false);
+
+    const nativeDirectory = path.join(gritRoot, "node_modules/.bin_real");
+    const native = path.join(nativeDirectory, process.platform === "win32" ? "grit.exe" : "grit");
+    const wrapper = path.join(gritRoot, "run-grit.js");
+    expect(await realpath(nativeDirectory)).toBe(nativeDirectory);
+    expect((await lstat(native)).isFile()).toBe(true);
+    expect((await lstat(wrapper)).isFile()).toBe(true);
+
+    const backupRoot = await mkdtemp(path.join(acceptanceRoot, "grit-offline-"));
+    const savedNative = path.join(backupRoot, path.basename(native));
+    const savedWrapper = path.join(backupRoot, "run-grit.js");
+    const marker = path.join(backupRoot, "unexpected-execution");
+    const executionTrap = [
+      "#!/usr/bin/env node",
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "invoked");`,
+      "process.exit(97);",
+      "",
+    ].join("\n");
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const assertSetupFailure = async (reason: string) => {
+      const checked = await run(habitat, ["check", "--instance", "grit-acceptance"], {
+        cwd: consumerRoot,
+      });
+      expect(checked, checked.stderr || checked.stdout).toMatchObject({
+        exitCode: 1,
+        stderr: "",
+      });
+      expect(JSON.parse(checked.stdout)).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        applications: [
+          {
+            instanceId: "grit-acceptance",
+            ruleId: "grit_acceptance_no_forbidden",
+            runner: "grit",
+            status: "error",
+            disposition: {
+              kind: "failed",
+              reason: "SetupFailed",
+              detail: expect.stringContaining(reason),
+            },
+            findings: [],
+          },
+        ],
+      });
+      await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    };
+
+    const assertStructure = async () => {
+      const structure = await run(
+        habitat,
+        ["check", "--instance", "installed-package", "--rule", "package_v1_structure"],
+        { cwd: consumerRoot }
+      );
+      expect(structure, structure.stderr || structure.stdout).toMatchObject({
+        exitCode: 0,
+        stderr: "",
+      });
+      expect(JSON.parse(structure.stdout)).toMatchObject({
+        _tag: "Completed",
+        ok: true,
+        applications: [{ runner: "habitat", status: "pass", findings: [] }],
+      });
+    };
+
+    const savedPackage = path.join(backupRoot, "grit-package");
+    await rename(gritRoot, savedPackage);
+    try {
+      await assertSetupFailure("Grit package unavailable");
+      await assertStructure();
+    } finally {
+      await rename(savedPackage, gritRoot);
+    }
+
+    // Replace entries in the owned consumer, never write through Bun's package hardlinks.
+    // The wrapper trap prevents a regression from triggering the vendor's download path.
+    await rename(wrapper, savedWrapper);
+    try {
+      await writeFile(wrapper, executionTrap, { flag: "wx", mode: 0o755 });
+      const valid = await run(habitat, ["check", "--instance", "grit-acceptance"], {
+        cwd: consumerRoot,
+      });
+      expect(valid, valid.stderr || valid.stdout).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(JSON.parse(valid.stdout)).toMatchObject({
+        ok: true,
+        applications: [
+          {
+            instanceId: "grit-acceptance",
+            ruleId: "grit_acceptance_no_forbidden",
+            runner: "grit",
+            status: "pass",
+            disposition: { kind: "evaluated" },
+            findings: [],
+          },
+        ],
+      });
+      await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+
+      await rename(native, savedNative);
+      try {
+        await assertSetupFailure("Grit executable unavailable");
+        await assertStructure();
+        await writeFile(native, executionTrap, { flag: "wx", mode: 0o755 });
+        await assertSetupFailure("Grit executable size mismatch");
+        // Grow only the fixture file. This must pass the size check and fail the digest.
+        await truncate(native, (await lstat(savedNative)).size);
+        await assertSetupFailure("Grit executable SHA-256 mismatch");
+      } finally {
+        await rm(native, { force: true });
+        await rename(savedNative, native);
+      }
+    } finally {
+      await rm(wrapper, { force: true });
+      await rename(savedWrapper, wrapper);
+    }
+  }, 120_000);
 
   it("distinguishes directory and file subjects for the packed service client-lineage law", async () => {
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
