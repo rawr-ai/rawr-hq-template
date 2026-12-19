@@ -662,9 +662,10 @@ describe("installed Habitat products", () => {
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.66.0",
+        "@types/node": "24.19.5",
         eslint: "10.0.3",
         husky: "9.1.7",
-        typescript: "5.9.3",
+        typescript: "6.0.3",
       },
       trustedDependencies: ["@getgrit/cli"],
     });
@@ -1221,8 +1222,9 @@ describe("installed Habitat products", () => {
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.66.0",
+        "@types/node": "24.19.5",
         eslint: "10.0.3",
-        typescript: "5.9.3",
+        typescript: "6.0.3",
       },
     });
     expect(JSON.parse(firstPackage)).not.toHaveProperty("scripts.prepare");

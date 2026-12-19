@@ -44,7 +44,7 @@
   },
   "devDependencies": {
     "@getgrit/cli": "0.1.0-alpha.1743007075",
-    "typescript": "^5.9.3",
+    "typescript": "~6.0.3",
     "bun-types": "1.5.0"
   },
   "nx": {

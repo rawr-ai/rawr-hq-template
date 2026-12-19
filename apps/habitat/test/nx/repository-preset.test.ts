@@ -105,11 +105,11 @@ describe("Habitat Bun repository preset", () => {
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.66.0",
-        "@types/node": "24.13.3",
+        "@types/node": "24.19.5",
         "bun-types": "1.5.0",
         eslint: "10.0.3",
         nx: "24.1.1",
-        typescript: "5.9.3",
+        typescript: "6.0.3",
       },
     });
     expect(readJson<{ readonly plugins: readonly unknown[] }>(tree, "nx.json").plugins).toEqual([
@@ -208,7 +208,74 @@ describe("Habitat Bun repository preset", () => {
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(readJson(tree, "package.json")).toMatchObject({
       packageManager: "bun@1.3.14",
-      devDependencies: { nx: "23.1.1", "bun-types": "1.3.14" },
+      devDependencies: {
+        nx: "23.1.1",
+        "bun-types": "1.3.14",
+        "@types/node": "24.13.3",
+        typescript: "5.9.3",
+      },
+    });
+  });
+
+  describe.each([
+    "devDependencies",
+    "overrides",
+    "resolutions",
+  ] as const)("existing %s type selections", (bucket) => {
+    it.each([
+      ["typescript", "5.9.3", "@types/node", "24.19.5"],
+      ["@types/node", "24.13.3", "typescript", "6.0.3"],
+    ] as const)("preserves exact %s@%s independently of %s", (name, version, other, otherVersion) => {
+      const selection = { [name]: version };
+      const tree = bunRepository({
+        ...(bucket === "devDependencies" ? {} : { [bucket]: selection }),
+        devDependencies: {
+          nx: "24.1.1",
+          "@nx/workspace": "24.1.1",
+          ...(bucket === "devDependencies" ? selection : {}),
+        },
+      });
+
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      const packageJson = readJson(tree, "package.json");
+      expect(packageJson).toMatchObject({ [bucket]: selection });
+      expect(packageJson).toMatchObject({
+        devDependencies: { [name]: version, [other]: otherVersion },
+      });
+      const before = tree.listChanges();
+      expect(
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+      ).toEqual({ packageChanged: false });
+      expect(tree.listChanges()).toEqual(before);
+    });
+  });
+
+  it("keeps matching legacy pins declared in multiple dependency controls", () => {
+    const pins = { "@types/node": "24.13.3", typescript: "5.9.3" };
+    const tree = bunRepository({
+      devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1", ...pins },
+      overrides: pins,
+      resolutions: pins,
+    });
+
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject({
+      devDependencies: pins,
+      overrides: pins,
+      resolutions: pins,
+    });
+  });
+
+  it.each([
+    ["typescript", "6.0.3", "@types/node", "24.13.3"],
+    ["@types/node", "24.19.5", "typescript", "5.9.3"],
+  ] as const)("preserves explicit Nx 23.1.1 %s@%s with the historical default for %s", (name, version, other, otherVersion) => {
+    const tree = bunRepository({ overrides: { [name]: version } });
+
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject({
+      overrides: { [name]: version },
+      devDependencies: { nx: "23.1.1", [name]: version, [other]: otherVersion },
     });
   });
 
@@ -572,6 +639,47 @@ describe("Habitat Bun repository preset", () => {
       tree: () => bunRepository({ resolutions: { typescript: "4.9.5" } }),
       options: { packageManager: "bun" },
       message: "found incompatible resolutions selection for tool 'typescript'",
+    },
+    {
+      label: "TypeScript version range",
+      tree: () => bunRepository({ devDependencies: { typescript: "^5.9.3" } }),
+      options: { packageManager: "bun" },
+      message: "found incompatible tool dependency 'typescript@^5.9.3'",
+    },
+    {
+      label: "Node types version range",
+      tree: () => bunRepository({ overrides: { "@types/node": "~24.19.5" } }),
+      options: { packageManager: "bun" },
+      message: "found incompatible overrides selection for tool '@types/node'",
+    },
+    {
+      label: "conflicting exact TypeScript pins",
+      tree: () =>
+        bunRepository({
+          devDependencies: { typescript: "5.9.3" },
+          overrides: { typescript: "6.0.3" },
+        }),
+      options: { packageManager: "bun" },
+      message: "found incompatible overrides selection for tool 'typescript'",
+    },
+    {
+      label: "conflicting exact Node types pins",
+      tree: () =>
+        bunRepository({
+          overrides: { "@types/node": "24.19.5" },
+          resolutions: { "@types/node": "24.13.3" },
+        }),
+      options: { packageManager: "bun" },
+      message: "found incompatible resolutions selection for tool '@types/node'",
+    },
+    {
+      label: "patched Node types foundation tool",
+      tree: () =>
+        bunRepository({
+          patchedDependencies: { "@types/node@24.19.5": "patches/@types+node@24.19.5.patch" },
+        }),
+      options: { packageManager: "bun" },
+      message: "refuses patched foundation tool '@types/node@24.19.5'",
     },
     {
       label: "patched foundation tool",

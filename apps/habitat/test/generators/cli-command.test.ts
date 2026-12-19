@@ -126,6 +126,20 @@ describe("official CLI command generator", () => {
     expect(snapshot(tree)).toEqual(before);
   });
 
+  it.each([
+    "index.ts",
+    "commands/other.ts",
+  ])("refuses a syntax error in %s before staging a command", (file) => {
+    const tree = fixture();
+    const prefix = file === "index.ts" ? index : "";
+    tree.write(`${root}/src/${file}`, `${prefix}\nexport const broken = ;\n`);
+    const before = snapshot(tree);
+    expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
+      "Cannot update malformed TypeScript"
+    );
+    expect(snapshot(tree)).toEqual(before);
+  });
+
   it("emits a compilable command and an executable native Effect behavior test", async () => {
     const tree = fixture();
     createCliCommand(tree, { topic: "foundation", name: "echo" });

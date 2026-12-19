@@ -41,8 +41,8 @@
   "devDependencies": {
     "@orpc/effect": "2.0.0-beta.51",
     "@types/bun": "1.5.0",
-    "@types/node": "^24.13.3",
-    "typescript": "^5.9.3",
+    "@types/node": "^24.19.5",
+    "typescript": "~6.0.3",
     "vitest": "^4.0.18"
   },
   "nx": {
