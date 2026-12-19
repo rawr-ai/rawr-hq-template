@@ -50,7 +50,7 @@ export const GritRuleEvaluationProviderConfigSchema = ReadonlyObject(
               },
               { additionalProperties: false }
             ),
-            Type.Null({ description: "No supported executable for this host" }),
+            Type.Null({ description: "No supported executable available for this installation" }),
           ]),
           repair: Type.String({ minLength: 1 }),
         },

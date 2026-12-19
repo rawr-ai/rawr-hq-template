@@ -507,7 +507,10 @@ describe("grit-effect-platform-node rule evaluation", () => {
       },
     };
     const evaluator = makeNodeGritRuleEvaluationResource(config);
-    const rejected = { reason: "SetupFailed", detail: expect.stringContaining(config.binary.repair) };
+    const rejected = {
+      reason: "SetupFailed",
+      detail: expect.stringContaining(config.binary.repair),
+    };
     expect(await evaluationFailure(evaluator.evaluate(request))).toMatchObject(rejected);
     await writeExecutable(root, "grit", source);
     await Effect.runPromise(evaluator.evaluate(request));

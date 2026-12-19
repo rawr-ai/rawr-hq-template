@@ -25,13 +25,15 @@ export function runtimeSources(appRoot: string, workspaceRoot: string): StartApp
       },
       "habitat.source-inventory": {},
       "habitat.telemetry": telemetryConfiguration(),
-      "habitat.rule-evaluation": gritConfiguration(timeoutMs),
+      "habitat.rule-evaluation": gritConfiguration(appRoot, timeoutMs),
     },
   };
 }
 
 // SHA-256 covers the executable inside each checksum-verified release archive.
 // The native --version string (0.1.1) does not identify this particular build.
+// Hash the extracted executables from the release below after verifying each
+// vendor archive against its .sha256 file. The CLI's --version omits the build.
 const gritRelease = "@getgrit/cli@0.1.0-alpha.1743007075";
 const windowsGrit = {
   bytes: 79_118_336,
@@ -59,25 +61,37 @@ const gritBinaries: Readonly<Record<string, { bytes: number; sha256: string }>> 
   "win32-x64": windowsGrit,
 };
 
-function gritConfiguration(timeoutMs: number) {
+function gritConfiguration(appRoot: string, timeoutMs: number) {
   const host = `${process.platform}-${process.arch}`;
-  const expected = gritBinaries[host] ?? null;
-  const packageRoot = dirname(require.resolve("@getgrit/cli/package.json"));
+  const supported = gritBinaries[host];
+  const packageRoot = installedGritRoot();
   return {
     command: resolve(
-      packageRoot,
+      packageRoot ?? resolve(appRoot, "node_modules/@getgrit/cli"),
       "node_modules/.bin_real",
       process.platform === "win32" ? "grit.exe" : "grit"
     ),
     args: [],
     timeoutMs,
     binary: {
-      expected,
-      repair: expected
-        ? `Reinstall ${gritRelease} for ${host} with @getgrit/cli explicitly trusted by Bun before running checks offline.`
+      expected: packageRoot && supported ? supported : null,
+      repair: supported
+        ? `${packageRoot ? "" : "Grit package unavailable. "}Reinstall ${gritRelease} for ${host} with @getgrit/cli explicitly trusted by Bun before running checks offline.`
         : `No pinned ${gritRelease} binary for ${host}. Run Grit checks on a supported host.`,
     },
   };
+}
+
+// Defer installation failures to rule evaluation so structure checks still work.
+function installedGritRoot(): string | undefined {
+  try {
+    return dirname(require.resolve("@getgrit/cli/package.json"));
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "MODULE_NOT_FOUND") {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 function telemetryConfiguration(): unknown {
