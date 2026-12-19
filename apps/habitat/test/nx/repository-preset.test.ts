@@ -104,10 +104,10 @@ describe("Habitat Bun repository preset", () => {
         "@biomejs/biome": "2.5.3",
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
-        "@typescript-eslint/parser": "8.66.0",
+        "@typescript-eslint/parser": "8.76.0",
         "@types/node": "24.19.5",
         "bun-types": "1.5.0",
-        eslint: "10.0.3",
+        eslint: "10.17.0",
         nx: "24.1.1",
         typescript: "5.9.3",
       },
@@ -203,7 +203,7 @@ describe("Habitat Bun repository preset", () => {
     expect(tree.listChanges()).toEqual(before);
   });
 
-  it("keeps the original Bun and Node types defaults for an unpinned Nx 23.1.1 foundation", () => {
+  it("keeps the original tool versions for an unpinned Nx 23.1.1 foundation", () => {
     const tree = bunRepository();
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(readJson(tree, "package.json")).toMatchObject({
@@ -212,6 +212,8 @@ describe("Habitat Bun repository preset", () => {
         nx: "23.1.1",
         "bun-types": "1.3.14",
         "@types/node": "24.13.3",
+        "@typescript-eslint/parser": "8.66.0",
+        eslint: "10.0.3",
         typescript: "5.9.3",
       },
     });
@@ -250,6 +252,31 @@ describe("Habitat Bun repository preset", () => {
       ).toEqual({ packageChanged: false });
       expect(tree.listChanges()).toEqual(before);
     });
+  });
+
+  it.each([
+    ["24.1.1", "10.0.3", "8.66.0"],
+    ["24.1.1", "10.0.3", "8.76.0"],
+    ["23.1.1", "10.17.0", "8.66.0"],
+    ["23.1.1", "10.17.0", "8.76.0"],
+  ])("honors Nx %s with ESLint %s and parser %s from overrides and resolutions", (nx, eslint, parser) => {
+    const pins = { eslint, "@typescript-eslint/parser": parser };
+    const tree = bunRepository({
+      devDependencies: { nx, "@nx/workspace": nx },
+      overrides: { eslint },
+      resolutions: { "@typescript-eslint/parser": parser },
+    });
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject({
+      devDependencies: pins,
+      overrides: { eslint },
+      resolutions: { "@typescript-eslint/parser": parser },
+    });
+    const before = tree.listChanges();
+    expect(
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toEqual({ packageChanged: false });
+    expect(tree.listChanges()).toEqual(before);
   });
 
   it("keeps matching legacy Node types pins declared in multiple dependency controls", () => {
@@ -628,6 +655,22 @@ describe("Habitat Bun repository preset", () => {
       tree: () => bunRepository({ resolutions: { typescript: "4.9.5" } }),
       options: { packageManager: "bun" },
       message: "found incompatible resolutions selection for tool 'typescript'",
+    },
+    {
+      label: "conflicting ESLint pins",
+      tree: () =>
+        bunRepository({
+          devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1", eslint: "10.0.3" },
+          overrides: { eslint: "10.17.0" },
+        }),
+      options: { packageManager: "bun" },
+      message: "found incompatible overrides selection for tool 'eslint'",
+    },
+    {
+      label: "parser version range",
+      tree: () => bunRepository({ resolutions: { "@typescript-eslint/parser": "^8.76.0" } }),
+      options: { packageManager: "bun" },
+      message: "found incompatible resolutions selection for tool '@typescript-eslint/parser'",
     },
     {
       label: "Node types version range",

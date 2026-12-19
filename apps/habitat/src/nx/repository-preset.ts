@@ -29,10 +29,12 @@ export const DEFAULT_BUN_VERSION = "1.5.0";
 const LEGACY_BUN_VERSION = "1.3.14";
 const ADMITTED_BUN_VERSIONS = [LEGACY_BUN_VERSION, "1.4.5", DEFAULT_BUN_VERSION];
 const BIOME_VERSION = "2.5.3";
-const ESLINT_VERSION = "10.0.3";
+const ESLINT_VERSION = "10.17.0";
+const PREVIOUS_ESLINT_VERSION = "10.0.3";
 const NX_VERSION = "24.1.1";
 const PREVIOUS_NX_VERSION = "23.1.1";
-const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
+const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.76.0";
+const PREVIOUS_TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
 const NODE_TYPES_VERSION = "24.19.5";
 const PREVIOUS_NODE_TYPES_VERSION = "24.13.3";
 
@@ -192,14 +194,25 @@ function standardDevDependencies(
   bunVersion: string,
   nxVersion: string
 ): Readonly<Record<string, string>> {
+  // Existing projects keep their exact pin. assertBunPackage rejects unsupported
+  // or conflicting declarations before the preset writes any files.
+  function pin(name: string, current: string, previous: string): string {
+    const selected = selectedToolVersion(packageJson, name);
+    if (selected === previous || selected === current) return selected;
+    return nxVersion === PREVIOUS_NX_VERSION ? previous : current;
+  }
   return {
     "@biomejs/biome": BIOME_VERSION,
     "@nx/eslint": nxVersion,
     "@nx/eslint-plugin": nxVersion,
-    "@typescript-eslint/parser": TYPESCRIPT_ESLINT_PARSER_VERSION,
-    "@types/node": nodeTypesVersion(packageJson, nxVersion),
+    "@typescript-eslint/parser": pin(
+      "@typescript-eslint/parser",
+      TYPESCRIPT_ESLINT_PARSER_VERSION,
+      PREVIOUS_TYPESCRIPT_ESLINT_PARSER_VERSION
+    ),
+    "@types/node": pin("@types/node", NODE_TYPES_VERSION, PREVIOUS_NODE_TYPES_VERSION),
     "bun-types": bunVersion,
-    eslint: ESLINT_VERSION,
+    eslint: pin("eslint", ESLINT_VERSION, PREVIOUS_ESLINT_VERSION),
     nx: nxVersion,
     typescript: "5.9.3",
   };
@@ -211,13 +224,6 @@ function selectedToolVersion(packageJson: RootPackage, name: string): unknown {
     packageJson.overrides?.[name] ??
     packageJson.resolutions?.[name]
   );
-}
-
-function nodeTypesVersion(packageJson: RootPackage, nxVersion: string): string {
-  const selected = selectedToolVersion(packageJson, "@types/node");
-  if (selected === PREVIOUS_NODE_TYPES_VERSION || selected === NODE_TYPES_VERSION) return selected;
-  // assertBunPackage rejects unsupported or conflicting declarations.
-  return nxVersion === PREVIOUS_NX_VERSION ? PREVIOUS_NODE_TYPES_VERSION : NODE_TYPES_VERSION;
 }
 
 const standardNamedInputs: NonNullable<NxJsonConfiguration["namedInputs"]> = {
