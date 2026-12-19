@@ -3,7 +3,7 @@ import { fork } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Inngest } from "inngest";
+import { Inngest, version as sdkVersion } from "inngest";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import { freePort, startDevServer, until } from "./async-native/dev-server.js";
@@ -146,7 +146,7 @@ const dev = await (async () => {
   try {
     await mkdir(executionRoot);
     await writeFile(requiredResource, "real async backing resource");
-    return await startDevServer();
+    return await startDevServer(sdkVersion);
   } catch (error) {
     await prepared.cleanup();
     throw error;

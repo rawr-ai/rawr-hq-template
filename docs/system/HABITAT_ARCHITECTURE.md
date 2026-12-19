@@ -3029,7 +3029,7 @@ process-runtime materialization. The async plugin owns workflow projection, its 
 domain meaning, Habitat owns async surface-plan compilation, registration
 factory derivation, and the dispatcher runtime bridge, and Inngest owns durable
 async execution semantics. The future harness selects native
-`inngest@4.18.0`; `effect-inngest` is not admitted. The complete contract and
+`inngest@4.28.0`; `effect-inngest` is not admitted. The complete contract and
 mode specifications are defined in the runtime realization specification,
 section 21.2.
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -39,14 +40,52 @@ export interface NativeRun {
 }
 
 /** Real disposable Dev Server. Its API is a test oracle, not a production Habitat contract. */
-export async function startDevServer() {
+export async function startDevServer(sdkVersion: string) {
+  const manifest = JSON.parse(await readFile("package.json", "utf8")) as {
+    packageManager: string;
+    devDependencies: { inngest: string; "inngest-cli": string };
+  };
+  assert.equal(
+    `bun@${Bun.version}`,
+    manifest.packageManager,
+    "Bun version must match the root pin"
+  );
+  assert.match(sdkVersion, /^\d+\.\d+\.\d+$/, "Invalid installed Inngest SDK version");
+  assert.equal(
+    sdkVersion,
+    manifest.devDependencies.inngest,
+    "Inngest SDK version must match the root pin"
+  );
+
+  const binary = resolve("node_modules/inngest-cli/bin/inngest");
+  const binaryFile = Bun.file(binary);
+  assert(await binaryFile.exists(), `Missing Inngest Dev Server executable: ${binary}`);
+  assert.notEqual(
+    await binaryFile.slice(0, 2).text(),
+    "#!",
+    `Expected a native Inngest executable, found a script: ${binary}`
+  );
+  const env = { ...process.env, INNGEST_DEV: "1", DO_NOT_TRACK: "1" };
+  const reportedVersion = execFileSync(binary, ["version"], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env,
+  }).trim();
+  const version = /^(\d+\.\d+\.\d+)(?:-[0-9a-f]+)?$/.exec(reportedVersion);
+  assert(version, `Invalid Inngest Dev Server version: ${reportedVersion}`);
+  const devServerVersion = version[1]!;
+  assert.equal(
+    devServerVersion,
+    manifest.devDependencies["inngest-cli"],
+    "Inngest Dev Server version must match the root pin"
+  );
+
   const root = await mkdtemp(join(tmpdir(), "habitat-inngest-dev-"));
   const port = await freePort();
   const gateway = await freePort();
   const gatewayGrpc = await freePort();
   const executorGrpc = await freePort();
   assert.equal(new Set([port, gateway, gatewayGrpc, executorGrpc]).size, 4);
-  const binary = resolve("node_modules/inngest-cli/bin/inngest");
   const base = `http://127.0.0.1:${port}`;
   const log = join(root, "dev-server.log");
   const child = Bun.spawn(
@@ -72,7 +111,7 @@ export async function startDevServer() {
       cwd: root,
       stdout: Bun.file(log),
       stderr: Bun.file(join(root, "dev-server-stderr.log")),
-      env: { ...process.env, INNGEST_DEV: "1", DO_NOT_TRACK: "1" },
+      env,
     }
   );
   async function query<T>(query: string, variables: unknown = {}): Promise<T> {
@@ -123,6 +162,8 @@ export async function startDevServer() {
   }
   return {
     base,
+    sdkVersion,
+    devServerVersion,
     query,
     eventRun,
     stop,
@@ -145,7 +186,7 @@ export async function startDevServer() {
           }),
         (value) => value.run.output !== null
       );
-      // Dev Server 1.44's current run API carries checkpointed RunComplete operation data.
+      // The Dev Server's run API carries checkpointed RunComplete operation data.
       const operations = JSON.parse(result.run.output!) as { op: string; data: unknown }[];
       return operations.find((operation) => operation.op === "RunComplete")?.data;
     },

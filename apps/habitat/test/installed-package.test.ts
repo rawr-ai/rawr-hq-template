@@ -4218,7 +4218,7 @@ function assertPackedManifestExcludesVendors(
     ).toEqual({ optional: true });
     expect(
       isRecord(manifest.peerDependencies) ? manifest.peerDependencies.inngest : undefined
-    ).toBe("4.18.0");
+    ).toBe("4.28.0");
     expect(
       isRecord(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta.inngest : undefined
     ).toEqual({ optional: true });
@@ -4246,7 +4246,7 @@ function assertPackedManifestExcludesVendors(
           field === "peerDependencies"
             ? vendorPackage === "elysia"
               ? "1.4.30"
-              : "4.18.0"
+              : "4.28.0"
             : { optional: true }
         );
         continue;

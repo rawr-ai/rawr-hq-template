@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { openapi } from "@orpc/openapi";
 import { os } from "@orpc/server";
 import { Effect } from "effect";
-import { Inngest, Middleware } from "inngest";
+import { Inngest, Middleware, version as sdkVersion } from "inngest";
 import { serve } from "inngest/bun";
 import { ReadonlyObject, Type } from "typebox";
 import { Check } from "typebox/value";
@@ -40,7 +40,7 @@ let runtime: Awaited<ReturnType<typeof startApp>> | undefined;
 let failure: unknown;
 let receipt: unknown;
 try {
-  const dev = await startDevServer();
+  const dev = await startDevServer(sdkVersion);
   stopDev = dev.stop;
   const eventName = "workflow-admission/requested";
   const nativeObserver = new Inngest({

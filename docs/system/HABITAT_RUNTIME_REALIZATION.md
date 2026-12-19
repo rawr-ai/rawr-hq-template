@@ -7810,11 +7810,11 @@ Boundary rule: Elysia owns HTTP host lifecycle and request routing. It does not 
 
 Placement: `packages/core/runtime/harnesses/inngest`.
 
-The harness selects native `inngest@4.18.0` as an exact optional SDK peer and
+The harness selects native `inngest@4.28.0` as an exact optional SDK peer and
 conditionally loads it at selected mounting, not cold authoring/import.
 `effect-inngest` is rejected. Habitat integrates the native client, function,
 step, Serve, and Connect APIs directly behind its runtime boundaries. The local
-acceptance cohort is SDK 4.18.0, Bun 1.3.14, and disposable Dev Server 1.44.0;
+acceptance cohort is SDK 4.28.0, Bun 1.5.0, and disposable Dev Server 1.57.0;
 it establishes no Cloud or production-deployment guarantee. Serve and Connect
 qualification use separate native Inngest app IDs, never simultaneous
 registration of one native app through both transports.
@@ -8919,7 +8919,7 @@ exact descriptor bridge, and standard-JSON result contract.
 
 Effect local retry, timeout, process queue, process pubsub, process cache, schedule, fiber, stream, and concurrency primitives do not become durable async ownership.
 
-The harness uses native `inngest@4.18.0`; `effect-inngest` is forbidden.
+The harness uses native `inngest@4.28.0`; `effect-inngest` is forbidden.
 Native step replay re-enters the function and `step.run(...)` registration,
 not an Effect fiber. A completed memoized step returns native memoized state
 without invoking `ProcessExecutionRuntime`; a failed or otherwise un-memoized
@@ -9085,7 +9085,7 @@ Gate families are:
 | Registry gates | Effect descriptor table is present; full structural ref lookup returns the exact matching operational descriptor or throws `TypeError`; frozen readonly tuple snapshots use canonical ref order; every Effect ref resolves to one descriptor and one compiled plan; descriptor and plan identities match before invocation; full structural web ref lookup returns the exact preserved loader or throws `TypeError`; frozen web-entry snapshots use `(ownerId, routeId, path)`; web refs never enter `ExecutionRegistry` |
 | Fixture/plan gates | selected identity agreement; process-scoped coverage and inert provider supersets; explicit required-source policy; deduplicated topology with complete named bindings; equal/divergent diamonds and bounded DAG work; deterministic identities/data; distinct Effect/web refs; portable decoder checks; cohesive compiler input with exact complete service references, structural/relation/lowering refusal, and no re-derivation; trusted-data bootgraph shape, dependency order, reverse release, duplicate/dangling/cycle refusal and input non-mutation; no declared executable work in cold phases; real constructor handoff, invocation separation, rollback, and finalization |
 | Execution terminal gates | native `.handler(...)` for sync/Promise oRPC; official `.effect(...)` for Effect-backed oRPC; no direct `handlerGen` authoring; no oRPC `ProcessExecutionRuntime`/manual/custom runner; no inline async step executable body hidden inside workflow invocation; native `step.run(...)` delegates pre-derived step execution to `ProcessExecutionRuntime` |
-| Inngest harness gates | exact native `inngest@4.18.0`, Bun 1.3.14, Dev Server 1.44.0 local cohort; no `effect-inngest` or Cloud claim; same client for registration and selected host, separate native app IDs for Serve/Connect qualification; explicit run/trigger/membership and standard-JSON results; native replay skips memoized callbacks; no synthetic step `AbortSignal`; Serve handler admission, finite native request/managed-step drain, default-worker Connect with `handleShutdownSignals: []` and single-flight close; no outer authored-Promise drain or delivery inference |
+| Inngest harness gates | exact native `inngest@4.28.0`, Bun 1.5.0, Dev Server 1.57.0 local cohort; no `effect-inngest` or Cloud claim; same client for registration and selected host, separate native app IDs for Serve/Connect qualification; explicit run/trigger/membership and standard-JSON results; native replay skips memoized callbacks; no synthetic step `AbortSignal`; Serve handler admission, finite native request/managed-step drain, default-worker Connect with `handleShutdownSignals: []` and single-flight close; no outer authored-Promise drain or delivery inference |
 | Provider separation gates | exact provider face inventories; `ProviderFx<TValue, TError> = HabitatEffect<TValue, TError, never>`; required synchronous build and release; exact build context and resource-map type optionality; definition-owned cold construction with no callback invocation, exact public plan/boundary enumerability, recursive fresh-container freeze, opaque body identity, and private accessor witness rejection; substrate-owned concrete requirement-reference map behavior, real beta.101 `Effect.acquireRelease(acquire, release)` construction/use with native-default acquisition masking and immediate post-success finalizer registration; explicit authored interruption retains native meaning and leaves partial/unreturned work provider-owned; sync-throw/rejection typed mapping, typed failure without registration, and build/forgery/Effect defect classification; finalization cleanup recovery/observation, unexpected release-defect continuation, rollback, reverse order, inert repeated disposal/release, and runtime close; derivation/compiler zero-build proof; bootgraph carries no plan or body; no Promise-valued acquisition result, raw runtime-authority export, public plan accessor, or runner |
 | Private dependency-boundary gates | exact §4 graph only; no private owner imports SDK; no upstream owner imports observation-owned projection types; runtime mounting alone starts, invokes and stops harnesses, and coordinates cross-owner finalization; runtime observation alone projects observation read models |
 
