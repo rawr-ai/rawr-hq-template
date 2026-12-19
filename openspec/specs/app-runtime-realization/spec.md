@@ -907,8 +907,11 @@ classification, cancellation, stop ordering and no surviving handles. It MUST
 NOT substitute an alternate launcher. Elysia acceptance MUST prove graceful
 stop with an admitted gated request, refused new connection and no early release.
 
-Native Inngest Serve/Connect acceptance MUST use SDK 4.18.0, Bun 1.3.14, and
-disposable Dev Server 1.44.0 with separate native app IDs for each transport.
+Native Inngest Serve/Connect acceptance MUST use SDK 4.28.0, Bun 1.5.0, and
+disposable Dev Server 1.57.0 with separate native app IDs for each transport.
+Before startup the fixture MUST check the executing Bun version, the SDK
+resolved by the native client and the native server's reported release against
+the repository pins. The receipt MUST use observed versions.
 It MUST prove actual retry, memoization, history, replay re-entry and real
 cancellation semantics. A memoized step does
 not rerun its Effect callback; an un-memoized attempt may. Native cancellation
@@ -946,6 +949,13 @@ admitted; absence does not block the core runtime.
 - **WHEN** no qualified independent external MCP artifact exists
 - **THEN** its condition is recorded unsatisfied without an MCP release claim or internal substitute
 - **AND** the required import-safe generic companion-harness interface and core release proceed independently
+
+#### Scenario: The local native tools differ from the pinned versions
+
+- **WHEN** Bun, the resolved SDK or the native server reports a different release,
+  or the executable is absent or a launcher script
+- **THEN** acceptance fails before the server starts
+- **AND** no successful native receipt is issued
 
 ### Requirement: Habitat distributes accepted interfaces with sealed private owners
 

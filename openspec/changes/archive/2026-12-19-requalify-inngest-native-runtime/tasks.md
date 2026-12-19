@@ -11,7 +11,7 @@
 
 ## 3. Verify delivery
 
-- [ ] 3.1 Reject mismatched tools and a script in place of the native server.
-- [ ] 3.2 Pass real native transport, telemetry, workflow, web and strict process tests.
-- [ ] 3.3 Pass public SDK, installed CLI and optional peer checks.
-- [ ] 3.4 Validate the specification and run the repository check.
+- [x] 3.1 Reject mismatched tools and a script in place of the native server.
+- [x] 3.2 Pass real native transport, telemetry, workflow, web and strict process tests.
+- [x] 3.3 Pass public SDK, installed CLI and optional peer checks.
+- [x] 3.4 Validate the specification and run the repository check.
