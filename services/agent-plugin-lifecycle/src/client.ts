@@ -56,6 +56,7 @@ export {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+  SSH_SYNC_STDIN_FLAG,
 } from "./service/modules/providers/model/dto/provider-lifecycle";
 
 type RouterInitialContext = InferRouterInitialContext<typeof router>;

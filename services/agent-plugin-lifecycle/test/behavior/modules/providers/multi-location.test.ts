@@ -15,6 +15,7 @@ import {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+  SSH_SYNC_STDIN_FLAG,
 } from "../../../../src/service/modules/providers/model/dto/provider-lifecycle";
 import {
   buildRemoteCliCommand,
@@ -40,6 +41,7 @@ interface RecordedSshSpawn {
   readonly remoteCommand: string;
   readonly remoteArgv: readonly string[];
   readonly subcommand: "status" | "sync";
+  readonly stdin: ChildProcess.CommandOptions["stdin"];
   readonly planOnly: boolean;
 }
 
@@ -142,6 +144,7 @@ function makeFakeSshChildProcess(
         remoteCommand,
         remoteArgv,
         subcommand,
+        stdin: command.options.stdin,
         planOnly:
           remoteArgv.includes("--dry-run") ||
           remoteArgv.includes(`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`),
@@ -195,6 +198,7 @@ async function executeRemoteClientCli(
     const token = argv[index]!;
     if (token === "--json" || token === `--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`) continue;
     if (token === `--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`) continue;
+    if (token === `--${SSH_SYNC_STDIN_FLAG}`) continue;
     if (token === "--dry-run") {
       dryRun = true;
       continue;
@@ -705,6 +709,27 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(
       observedStatus.targets.map((entry) => entry.target.location?.destination ?? "local")
     ).toEqual(["local", "alpha-host", "beta-host"]);
+
+    // Every dispatched sync phase requires the receiver protocol and keeps SSH stdin open.
+    for (const call of calls) {
+      const marker = `--${SSH_SYNC_STDIN_FLAG}`;
+      const stdin = call.stdin;
+      if (call.subcommand === "status") {
+        expect(call.remoteArgv).not.toContain(marker);
+        if (!Stream.isStream(stdin)) throw new Error("Expected status stdin stream.");
+        expect(await Effect.runPromise(Stream.runCollect(stdin))).toEqual([]);
+      } else {
+        expect(call.remoteArgv.filter((arg) => arg === marker)).toHaveLength(1);
+        expect(stdin).toMatchObject({ endOnDone: false });
+        if (stdin === undefined || typeof stdin === "string" || Stream.isStream(stdin)) {
+          throw new Error("Expected sync stdin configuration.");
+        }
+        if (!Stream.isStream(stdin.stream)) throw new Error("Expected sync stdin stream.");
+        expect(await Effect.runPromise(Stream.runCollect(stdin.stream))).toEqual([
+          Uint8Array.of(1),
+        ]);
+      }
+    }
   });
 
   it("rejects equal-content different-tag selection before any local or remote writes", async () => {
@@ -1284,6 +1309,7 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
       "--selection-pin",
       pin,
       "--json",
+      `--${SSH_SYNC_STDIN_FLAG}`,
       "--dry-run",
       "--target",
       "codex=/Users/Jane's Box/.codex $(touch /tmp/pwn)",

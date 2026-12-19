@@ -22,6 +22,7 @@ import {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+  SSH_SYNC_STDIN_FLAG,
 } from "../dto/provider-lifecycle";
 import {
   hasPossibleConfirmedOperationHistory,
@@ -144,6 +145,7 @@ export function buildRemoteCliCommand(input: {
     "--selection-pin",
     input.expectedSelectionPin,
     "--json",
+    ...(input.subcommand === "sync" ? [`--${SSH_SYNC_STDIN_FLAG}`] : []),
     ...(input.dryRun === true ? ["--dry-run"] : []),
     ...(input.codexPreview === "apply-preflight" ? [`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`] : []),
     ...(input.codexPreview === "read-only" ? [`--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`] : []),
@@ -517,7 +519,7 @@ export function remoteApplyTargets(
 }
 
 function stillRunningNotice(group: RemoteSshTargetGroup): string {
-  return `The remote sync on ${group.location.destination} may still be running and was not stopped; confirm it has exited there and run status before retrying.`;
+  return `The remote sync on ${group.location.destination} may still be running and was not confirmed stopped; confirm it has exited there and run status before retrying.`;
 }
 
 function remoteRequest(location: ProviderSshLocation, remoteCommand: string): RemoteSshRequest {

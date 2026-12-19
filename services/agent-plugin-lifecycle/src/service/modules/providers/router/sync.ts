@@ -227,7 +227,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
             const child = yield* childProcess.spawn(
               ChildProcess.make("ssh", request.args, {
                 extendEnv: true,
-                stdin: Stream.empty,
+                // The remote sync observes EOF as cancellation. Keep the pipe open until SSH exits.
+                stdin: { stream: Stream.make(Uint8Array.of(1)), endOnDone: false },
                 forceKillAfter: SSH_FORCE_KILL_AFTER,
               })
             );

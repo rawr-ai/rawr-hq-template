@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import type { Readable } from "node:stream";
 import {
   type Client,
   MAX_CODEX_SKILL_OBSERVATION_BYTES,
@@ -16,6 +17,7 @@ import {
   parseSshDestination,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { Flags } from "@oclif/core";
+import { Deferred, Effect } from "effect";
 
 function scalar(parse: (value: unknown) => string | undefined) {
   return Flags.custom<string>({
@@ -512,6 +514,69 @@ export async function readCodexSkillObservation(
       "--codex-skills-observation-stdin requires a valid Codex skills/list observation."
     );
   return observation;
+}
+
+/** Admits the one-byte SSH handshake and interrupts sync if its stdin transport closes. */
+export function withSshSyncStdin<A, E, R>(
+  stdin: Readable,
+  isTTY: boolean | undefined,
+  sync: Effect.Effect<A, E, R>
+): Effect.Effect<A, E | Error, R> {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      if (isTTY === true) return yield* Effect.fail(new Error("SSH sync requires piped stdin."));
+      const ready = yield* Deferred.make<void>();
+      const disconnected = yield* Deferred.make<never, Error>();
+      const isClosed = () => !stdin.readable || stdin.destroyed || stdin.readableEnded;
+      const reject = (message: string) => {
+        Deferred.doneUnsafe(disconnected, Effect.fail(new Error(message)));
+      };
+      const onClose = () => reject("SSH sync stdin closed.");
+      const onError = () => reject("SSH sync stdin failed.");
+      let receivedHandshake = false;
+      let admission: ReturnType<typeof setImmediate> | undefined;
+      const onData = (chunk: unknown) => {
+        if (
+          receivedHandshake ||
+          !(chunk instanceof Uint8Array) ||
+          chunk.byteLength !== 1 ||
+          chunk[0] !== 1
+        ) {
+          reject("Invalid SSH sync stdin handshake.");
+          return;
+        }
+        receivedHandshake = true;
+        // Let an already-ending stream report its EOF before dispatching provider work.
+        admission = setImmediate(() => {
+          if (isClosed()) onClose();
+          else Deferred.doneUnsafe(ready, Effect.void);
+        });
+      };
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          stdin.on("end", onClose);
+          stdin.on("close", onClose);
+          stdin.on("error", onError);
+          stdin.on("data", onData);
+          if (isClosed()) onClose();
+          else stdin.resume();
+        }),
+        () =>
+          Effect.sync(() => {
+            if (admission !== undefined) clearImmediate(admission);
+            stdin.off("data", onData);
+            stdin.off("end", onClose);
+            stdin.off("close", onClose);
+            stdin.off("error", onError);
+            stdin.pause();
+          })
+      );
+      return yield* Effect.raceFirst(
+        Deferred.await(disconnected),
+        Deferred.await(ready).pipe(Effect.andThen(sync))
+      );
+    })
+  );
 }
 
 function recordBytes(value: string): Uint8Array {

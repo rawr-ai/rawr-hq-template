@@ -3,6 +3,7 @@ import {
   SSH_SYNC_APPLY_PREFLIGHT_FLAG,
   SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
+  SSH_SYNC_STDIN_FLAG,
   serviceRuntimeExport,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { readOclifCommandSource } from "@habitat-ai/sdk/plugins/cli/oclif";
@@ -891,6 +892,35 @@ test("status and sync project mixed local and SSH targets with explicit remote w
       },
     ]);
   }
+});
+
+test("native SSH sync stdin is hidden and refuses status, missing pin, competing stdin and SSH targets", async () => {
+  const flag = `--${SSH_SYNC_STDIN_FLAG}`;
+  const pin = ["--selection-pin", `sp1_${"a".repeat(64)}`];
+  const base = ["--channel", "current-main", ...locatorArgv];
+  const local = [...base, ...targetArgv];
+  const { flags } = readOclifCommandSource(syncCommand.source);
+  expect(flags[SSH_SYNC_STDIN_FLAG]?.hidden).toBe(true);
+  await expect(parse(statusCommand, [...local, ...pin, flag])).rejects.toThrow(flag);
+  await expect(parse(syncCommand, [...local, flag])).rejects.toThrow("--selection-pin");
+  await expect(
+    parse(syncCommand, [...local, ...pin, flag, "--dry-run", "--codex-skills-observation-stdin"])
+  ).rejects.toThrow();
+  const recording = recordingBoundary();
+  const remote = await parse(syncCommand, [
+    ...base,
+    ...pin,
+    flag,
+    "--target",
+    "codex=ssh://host-a/homes/codex",
+    "--remote-workspace",
+    "host-a=/content",
+  ]);
+  await expect(Effect.runPromise(program(syncCommand, remote, recording))).rejects.toThrow(
+    "requires local targets"
+  );
+  expect(recording.calls).toEqual([]);
+  expect(recording.invocations).toEqual([]);
 });
 
 test("pinned sync passes hidden SSH preservation digests to the service in flag order", async () => {

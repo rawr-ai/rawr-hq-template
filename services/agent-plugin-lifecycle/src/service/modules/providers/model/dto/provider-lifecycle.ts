@@ -36,6 +36,8 @@ const MAX_TARGETS = 64;
 export const SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG = "require-read-only-codex-preview";
 export const SSH_SYNC_APPLY_PREFLIGHT_FLAG = "ssh-apply-preflight";
 export const SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG = "ssh-codex-disabled-preservation";
+/** Requires the remote sync to observe the SSH session through standard input. */
+export const SSH_SYNC_STDIN_FLAG = "ssh-sync-stdin-v1";
 export const MAX_CONFIRMED_NATIVE_OPERATIONS =
   MAX_NATIVE_PROVIDER_PLUGINS +
   MAX_NATIVE_PROVIDER_MCP_SERVERS +
