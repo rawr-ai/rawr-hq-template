@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { createFixture, type Fixture, type GraphiteProtocol } from "../support/service/fixture";
 
 const fixtures: Fixture[] = [];
