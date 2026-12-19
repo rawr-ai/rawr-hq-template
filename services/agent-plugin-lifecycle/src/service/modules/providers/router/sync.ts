@@ -52,6 +52,7 @@ import {
   type VerificationFact,
 } from "../model/dto/provider-lifecycle";
 import type { SelectedContent } from "../model/dto/selected-content";
+import { withClaudeRegistrationObservations } from "../model/policy/claude-registration-observation";
 import type { CodexSkillPreviewScope } from "../model/policy/codex-skill-discovery";
 import {
   hasCanonicalProviderHomes,
@@ -608,7 +609,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         });
       }
 
-      const assessment = yield* assessInventory(
+      const nativeAssessment = yield* assessInventory(
         content,
         target,
         session,
@@ -617,6 +618,9 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         true,
         previous
       );
+      const assessment = dryRun
+        ? withClaudeRegistrationObservations(nativeAssessment, inventory)
+        : nativeAssessment;
       const available = { kind: "Available" as const, session, assessment };
       const { identity, source } = content.marketplace;
       if (
@@ -644,14 +648,17 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         (admission.success.kind === "RotatePinnedUserRef" &&
           admission.success.previousRevision !== priorRevision)
       ) {
+        const unavailable = unavailableNativeTarget(
+          target,
+          Result.isFailure(admission)
+            ? `Claude marketplace preflight failed: ${admission.failure.detail}`
+            : "Claude returned an invalid marketplace add plan."
+        );
         return Object.freeze({
           kind: "Unavailable" as const,
-          assessment: unavailableNativeTarget(
-            target,
-            Result.isFailure(admission)
-              ? `Claude marketplace preflight failed: ${admission.failure.detail}`
-              : "Claude returned an invalid marketplace add plan."
-          ),
+          assessment: dryRun
+            ? withClaudeRegistrationObservations(unavailable, inventory)
+            : unavailable,
         });
       }
 

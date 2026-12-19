@@ -75,7 +75,7 @@ const decisiveIssueCodes = new Set<ProviderIssue["code"]>([
   "NotAttempted",
 ]);
 
-/** Preserves decisive findings and counts omitted issues at either response boundary. */
+/** Preserves decisive findings and counts omissions at either response boundary. */
 export function boundProviderIssues(
   issues: readonly ProviderIssue[],
   omitted = 0
@@ -105,7 +105,7 @@ export function boundProviderIssues(
     Object.freeze({
       ...providerIssue(
         "ProviderObservationsOmitted",
-        `${omittedCount} further provider issues omitted.`
+        `${omittedCount} further provider observation${omittedCount === 1 ? "" : "s"} omitted.`
       ),
       omittedCount,
     }),

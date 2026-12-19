@@ -276,6 +276,46 @@ describe("provider sync", () => {
     expect(codex.mutationCalls()).toEqual([]);
   });
 
+  it("retains Claude registration evidence when marketplace inspection fails during preview", async () => {
+    const content = selectedContent();
+    const target = { provider: "claude" as const, home: "/tmp/claude-marketplace-home" };
+    const session = fakeNativeSession({
+      target,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+    });
+    Object.assign(session, {
+      inspectMarketplaceAdd: () =>
+        Effect.succeed({
+          kind: "RotatePinnedUserRef" as const,
+          previousRevision: "unverified-revision",
+        }),
+    });
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+
+    const result = await client.providers.sync(
+      { ...channelRequest, targets: [target], dryRun: true },
+      testInvocation
+    );
+
+    expect(result.classification).toBe("Failed");
+    expect(result.targets[0]).toMatchObject({
+      target,
+      classification: "Failed",
+      operations: [],
+      plannedSteps: [],
+      facts: [
+        {
+          kind: "plugin-installed",
+          subject: "cognition@rawr-hq",
+          detail: expect.stringContaining("Claude registration. Scope: unobserved. Installed: yes."),
+        },
+      ],
+    });
+    expect(session.mutationCalls()).toEqual([]);
+  });
+
   it("reports an unsupported Antigravity hook before mutating any target", async () => {
     const content = selectedContentWithClaudeHook("Bash");
     const antigravity = { provider: "antigravity" as const, home: "/private/tmp/antigravity-home" };

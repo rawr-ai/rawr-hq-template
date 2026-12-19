@@ -1,7 +1,17 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { type Static, type TSchema, Type } from "typebox";
@@ -9,6 +19,7 @@ import { Value } from "typebox/value";
 import { expect } from "vitest";
 import {
   type AgentPluginNativeBinaries,
+  type AgentPluginNativeFixture,
   createAgentPluginNativeFixture,
 } from "./agent-plugin-native-fixture";
 import {
@@ -76,6 +87,7 @@ const ClaudeInventorySchema = Type.Array(
     enabled: Type.Boolean(),
     version: Type.String(),
     installPath: Type.String(),
+    readFromFolder: Type.Optional(Type.Unknown()),
   })
 );
 
@@ -647,6 +659,21 @@ export async function verifyAgentPluginNativeLifecycle(input: {
       ])
     ).toEqual({ kind: "CURRENT_ELIGIBLE", selection: channelBody });
 
+    await verifyClaudeRegistrationPreview({
+      fixture,
+      claude: input.binaries.claude,
+      signal: input.signal,
+      preview: (home) =>
+        json("sync", "providers.sync", [
+          "--dry-run",
+          "--channel",
+          "current-main",
+          ...locatorFlags,
+          "--target",
+          `claude=${home}`,
+        ]),
+    });
+
     const drifted = checked(
       ProviderResultSchema,
       await json("status", "providers.status", channelFlags, 1)
@@ -738,6 +765,174 @@ export async function verifyAgentPluginNativeLifecycle(input: {
     return Object.freeze({ receipts: Object.freeze(receipts), processInstances: instances.size });
   } finally {
     await telemetry.close();
+  }
+}
+
+async function verifyClaudeRegistrationPreview(input: {
+  readonly fixture: AgentPluginNativeFixture;
+  readonly claude: string;
+  readonly signal?: AbortSignal;
+  readonly preview: (home: string) => Promise<unknown>;
+}) {
+  const { fixture } = input;
+  const home = join(fixture.disposableRoot, "claude-registration-preview");
+  await mkdir(home, { mode: 0o700 });
+  const claude = async (...args: string[]) => {
+    input.signal?.throwIfAborted();
+    const result = await execFileAsync(input.claude, args, {
+      cwd: home,
+      env: { ...fixture.env, CLAUDE_CONFIG_DIR: home },
+      encoding: "utf8",
+      timeout: 15_000,
+      maxBuffer: 1024 * 1024,
+      killSignal: "SIGKILL",
+    });
+    input.signal?.throwIfAborted();
+    return result.stdout;
+  };
+  const install = async (identity: string, version: string, skill: string) => {
+    const source = join(home, identity);
+    const selector = `${fixture.pluginName}@${identity}`;
+    const description = "Inert Claude registration fixture";
+    const files = {
+      ".claude-plugin/marketplace.json": JSON.stringify({
+        name: identity,
+        owner: { name: "Habitat Native Fixture" },
+        plugins: [{ name: fixture.pluginName, source: "./plugin", description }],
+      }),
+      "plugin/.claude-plugin/plugin.json": JSON.stringify({
+        name: fixture.pluginName,
+        version,
+        description,
+      }),
+      [`plugin/skills/${skill}/SKILL.md`]:
+        `---\nname: ${skill}\ndescription: ${description}.\n---\n\nReturn the fixture marker.\n`,
+    };
+    for (const [name, bytes] of Object.entries(files)) {
+      input.signal?.throwIfAborted();
+      const path = join(source, name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, bytes);
+    }
+    await claude("plugin", "marketplace", "add", source, "--scope", "user");
+    await claude("plugin", "install", selector, "--scope", "user");
+    return { selector, source, version, skill };
+  };
+  const incumbent = await install("foreign-incumbent", "3.1.4", "incumbent-only");
+  const independent = await install("foreign-independent", "2.7.1", "independent-only");
+  await claude("plugin", "disable", independent.selector, "--scope", "user");
+  const inventory = async () =>
+    checked(ClaudeInventorySchema, JSON.parse(await claude("plugin", "list", "--json")));
+  const installed = await inventory();
+  expect(installed).toHaveLength(2);
+  const aliased = installed.find(({ id }) => id === incumbent.selector);
+  if (aliased === undefined) {
+    throw new Error(`Missing Claude fixture selector ${incumbent.selector}`);
+  }
+  const runtimePath = aliased.readFromFolder ?? aliased.installPath;
+  if (typeof runtimePath !== "string" || !isAbsolute(runtimePath)) {
+    throw new Error("Claude did not report an absolute runtime path for the incumbent.");
+  }
+  const runtimeRoot = await realpath(runtimePath);
+  const pathFromHome = relative(home, runtimeRoot);
+  if (!pathFromHome || isAbsolute(pathFromHome) || pathFromHome.split(sep)[0] === "..") {
+    throw new Error("Claude fixture runtime root escaped the disposable home.");
+  }
+  const runtimeFile = join(runtimeRoot, "skills", incumbent.skill, "SKILL.md");
+  const sourceFile = join(fixture.disposableRoot, "aliased-incumbent-skill.md");
+  expect(await realpath(runtimeFile)).toBe(runtimeFile);
+  await rename(runtimeFile, sourceFile);
+  await symlink(sourceFile, runtimeFile);
+
+  const before = await inventory();
+  expect(before).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: incumbent.selector,
+        scope: "user",
+        enabled: true,
+        version: incumbent.version,
+      }),
+      expect.objectContaining({
+        id: independent.selector,
+        scope: "user",
+        enabled: false,
+        version: independent.version,
+      }),
+    ])
+  );
+  expect(before.some(({ id }) => id === fixture.selector)).toBe(false);
+  const registrationState = () =>
+    Promise.all(
+      ["settings.json", "plugins/known_marketplaces.json", "plugins/installed_plugins.json"].map(
+        async (name) => {
+          const path = join(home, name);
+          const [bytes, info] = await Promise.all([readFile(path), lstat(path, { bigint: true })]);
+          return { bytes, inode: info.ino, modified: info.mtimeNs, changed: info.ctimeNs };
+        }
+      )
+    );
+  const registrationBefore = await registrationState();
+  const preview = await input.preview(home);
+  expect(await registrationState()).toEqual(registrationBefore);
+  expect(await readlink(runtimeFile)).toBe(sourceFile);
+  expect(await inventory()).toEqual(before);
+
+  expect(preview).toMatchObject({
+    operation: "sync",
+    dryRun: true,
+    classification: "Planned",
+    managedOperationCount: 3,
+    targets: [
+      {
+        target: { provider: "claude", home },
+        classification: "Planned",
+        operations: [],
+      },
+    ],
+  });
+  expect(preview).toHaveProperty("targets.0.plannedSteps", [
+    {
+      kind: "command",
+      action: "marketplace-add",
+      condition: "Always",
+      identity: fixture.marketplaceIdentity,
+    },
+    {
+      kind: "command",
+      action: "plugin-install",
+      condition: "IfMissing",
+      selector: fixture.selector,
+    },
+    {
+      kind: "command",
+      action: "plugin-enable",
+      condition: "IfPluginNotEnabled",
+      selector: fixture.selector,
+    },
+    { kind: "verify-member", selector: fixture.selector },
+    {
+      kind: "retire-omitted",
+      identity: fixture.marketplaceIdentity,
+      observedPluginSelectors: [],
+      observedMcpNames: [],
+    },
+  ]);
+  const result = checked(ProviderResultSchema, preview);
+  const registrations = result.targets[0]!.facts.filter(({ kind }) => kind === "plugin-installed");
+  expect(registrations.map(({ subject }) => subject).sort()).toEqual([
+    incumbent.selector,
+    independent.selector,
+  ]);
+  for (const [registration, enabled, runtime] of [
+    [incumbent, "yes", "incomplete"],
+    [independent, "no", "observed"],
+  ] as const) {
+    const fact = registrations.find(({ subject }) => subject === registration.selector)!;
+    expect(fact.detail).toContain("Claude registration. Scope: user. Installed: yes.");
+    expect(fact.detail).toContain(`Enabled: ${enabled}. Version: ${registration.version}.`);
+    expect(fact.detail).toContain(`Observed marketplace source: ${registration.source}.`);
+    expect(fact.detail).toContain(`Runtime declaration evidence: ${runtime}.`);
   }
 }
 
