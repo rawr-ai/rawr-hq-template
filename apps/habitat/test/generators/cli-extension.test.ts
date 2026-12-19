@@ -3,6 +3,8 @@ import { createTree } from "@nx/devkit/testing";
 import { describe, expect, it, vi } from "vitest";
 import createCliExtension from "../../src/generators/cli-extension";
 
+import { core4Manifest, core4Readme } from "../support/core4-extension";
+
 const destination = "extensions/example";
 const outputPaths = [
   ".gitignore",
@@ -13,40 +15,17 @@ const outputPaths = [
   "tsconfig.json",
 ];
 
-const legacyManifest = `{
-  "name": "habitat-extension-example",
-  "version": "0.1.0",
-  "description": "A standalone native Oclif extension",
-  "license": "UNLICENSED",
-  "type": "module",
-  "files": [
-    "dist",
-    "README.md"
-  ],
-  "engines": {
-    "node": "^24.18.1"
-  },
-  "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test test/commands.test.mjs"
-  },
-  "dependencies": {
-    "@oclif/core": "4.13.3"
-  },
-  "devDependencies": {
-    "@types/node": "24.13.3",
-    "typescript": "5.9.3"
-  },
-  "oclif": {
-    "commands": {
-      "strategy": "explicit",
-      "target": "./dist/commands.js",
-      "identifier": "COMMANDS"
-    }
-  }
-}
-`;
+const originalCore4Manifest = core4Manifest("example", "24.13.3");
+const laterCore4Manifest = core4Manifest("example", "24.19.5");
+const core5Manifest = laterCore4Manifest.replace("4.13.3", "5.1.18");
+const legacyManifests = [
+  ["Core 4 / Node types 24.13.3", originalCore4Manifest],
+  ["Core 4 / Node types 24.19.5", laterCore4Manifest],
+] as const;
+const admittedManifests = [
+  ...legacyManifests,
+  ["Core 5 / Node types 24.19.5", core5Manifest],
+] as const;
 
 function snapshot(tree: Tree) {
   return tree.listChanges().map((change) => ({
@@ -65,11 +44,15 @@ describe("native CLI extension generator", () => {
       ...initialPaths,
       ...outputPaths.map((path) => `${destination}/${path}`),
     ]);
+    expect(tree.read(`${destination}/package.json`, "utf8")).toBe(core5Manifest);
     const manifest = JSON.parse(tree.read(`${destination}/package.json`, "utf8") ?? "");
+    const readme = tree.read(`${destination}/README.md`, "utf8");
+    expect(readme).toContain("bun install\nbun run build\nbun run test");
+    expect(readme).not.toContain("npm install");
     expect(manifest).toMatchObject({
       name: "habitat-extension-example",
       type: "module",
-      dependencies: { "@oclif/core": "4.13.3" },
+      dependencies: { "@oclif/core": "5.1.18" },
       devDependencies: { "@types/node": "24.19.5", typescript: "5.9.3" },
       oclif: {
         commands: {
@@ -111,10 +94,12 @@ describe("native CLI extension generator", () => {
     }
   });
 
-  it("preserves the exact previous manifest without any Tree writes", () => {
+  it.each(legacyManifests)("preserves exact %s bytes without writes", (_label, manifest) => {
     const tree = createTree();
+    const readme = `${destination}/README.md`;
     createCliExtension(tree, { id: "example", destination });
-    tree.write(`${destination}/package.json`, legacyManifest);
+    tree.write(`${destination}/package.json`, manifest);
+    tree.write(readme, core4Readme("example"));
     const before = snapshot(tree);
     const write = vi.spyOn(tree, "write");
     try {
@@ -129,17 +114,22 @@ describe("native CLI extension generator", () => {
   it.each([
     [
       "changed description",
-      legacyManifest.replace("A standalone native Oclif extension", "Edited"),
+      originalCore4Manifest.replace("A standalone native Oclif extension", "Edited"),
     ],
-    ["unsupported compiler pin", legacyManifest.replace("5.9.3", "6.0.3")],
+    ["unshipped Core 4 / TS6 with old Node types", originalCore4Manifest.replace("5.9.3", "6.0.3")],
     [
-      "unsupported compiler pin with current Node types",
-      legacyManifest.replace("5.9.3", "6.0.3").replace("24.13.3", "24.19.5"),
+      "unshipped Core 4 / TS6 with current Node types",
+      laterCore4Manifest.replace("5.9.3", "6.0.3"),
     ],
-    ["Node types range", legacyManifest.replace("24.13.3", "~24.19.5")],
-    ["malformed JSON", legacyManifest.slice(0, -3)],
-    ["changed whitespace", legacyManifest.trimEnd()],
-  ] as const)("refuses a previous manifest with %s before writes", (_label, manifest) => {
+    ["unshipped Core 5 / TS6", core5Manifest.replace("5.9.3", "6.0.3")],
+    ["Core 5 with old Node types", core5Manifest.replace("24.19.5", "24.13.3")],
+    ["Core version range", core5Manifest.replace("5.1.18", "^5.1.18")],
+    ["Node types range", core5Manifest.replace("24.19.5", "~24.19.5")],
+    ["malformed JSON", core5Manifest.slice(0, -3)],
+    ["changed original Core 4 whitespace", originalCore4Manifest.trimEnd()],
+    ["changed later Core 4 whitespace", laterCore4Manifest.trimEnd()],
+    ["changed Core 5 whitespace", core5Manifest.trimEnd()],
+  ] as const)("refuses a manifest with %s before writes", (_label, manifest) => {
     const tree = createTree();
     tree.write(`${destination}/package.json`, manifest);
     const before = snapshot(tree);
@@ -155,16 +145,12 @@ describe("native CLI extension generator", () => {
     }
   });
 
-  it.each([
-    "current",
-    "legacy",
-  ] as const)("fills only missing exact output from an existing %s extension", (version) => {
+  it.each(admittedManifests)("fills only missing exact output for %s", (_label, manifest) => {
     const tree = createTree();
     createCliExtension(tree, { id: "example", destination });
     const manifestPath = `${destination}/package.json`;
     const missingPath = `${destination}/src/commands.ts`;
-    if (version === "legacy") tree.write(manifestPath, legacyManifest);
-    const manifest = tree.read(manifestPath, "utf8");
+    tree.write(manifestPath, manifest);
     const contents = tree.read(missingPath, "utf8");
     tree.delete(missingPath);
     const write = vi.spyOn(tree, "write");

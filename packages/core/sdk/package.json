@@ -234,12 +234,12 @@
     "typebox": "1.4.9"
   },
   "devDependencies": {
-    "@oclif/core": "4.13.3",
+    "@oclif/core": "5.1.18",
     "@types/node": "^24.19.5",
     "typescript": "^5.9.3"
   },
   "peerDependencies": {
-    "@oclif/core": "^4.13.3",
+    "@oclif/core": "^4.13.3 || ^5.1.18",
     "elysia": "1.4.32",
     "inngest": "4.28.0"
   },

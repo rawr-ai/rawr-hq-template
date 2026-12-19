@@ -12,6 +12,7 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect } from "vitest";
+import { core4Manifest, core4Readme } from "./core4-extension";
 
 interface RunOptions {
   readonly cwd?: string;
@@ -23,6 +24,7 @@ interface MatrixInput {
   readonly acceptanceRoot: string;
   readonly consumerRoot: string;
   readonly version: string;
+  readonly assertCandidateLockfile: (root: string) => Promise<void>;
   readonly run: (
     executable: string,
     args: readonly string[],
@@ -34,22 +36,44 @@ interface MatrixInput {
 export async function assertInstalledQualifiedGenerators(input: MatrixInput): Promise<void> {
   const root = path.join(input.acceptanceRoot, "generator-habitat");
   const topic = "plugins/cli/topics/foundation";
-  async function files(values: Readonly<Record<string, string>>) {
+  async function files(values: Readonly<Record<string, string>>, destination = root) {
     for (const [relative, contents] of Object.entries(values)) {
-      await mkdir(path.dirname(path.join(root, relative)), { recursive: true });
-      await writeFile(path.join(root, relative), contents);
+      await mkdir(path.dirname(path.join(destination, relative)), { recursive: true });
+      await writeFile(path.join(destination, relative), contents);
     }
   }
-  async function command(executable: string, args: readonly string[], cwd = root) {
-    return input.run(executable, args, { cwd, timeoutMs: 120_000 });
+  // Carry only the acceptance registry configuration, never repository modules.
+  async function configureRegistry(destination: string) {
+    try {
+      await copyFile(path.join(input.consumerRoot, ".npmrc"), path.join(destination, ".npmrc"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
-  async function succeeds(executable: string, args: readonly string[], cwd = root) {
-    const result = await command(executable, args, cwd);
+  async function command(
+    executable: string,
+    args: readonly string[],
+    cwd = root,
+    env?: NodeJS.ProcessEnv
+  ) {
+    return input.run(executable, args, { cwd, env, timeoutMs: 120_000 });
+  }
+  async function succeeds(
+    executable: string,
+    args: readonly string[],
+    cwd = root,
+    env?: NodeJS.ProcessEnv
+  ) {
+    const result = await command(executable, args, cwd, env);
     expect(result.exitCode, result.stdout + result.stderr).toBe(0);
     return result;
   }
+  async function installWorkspace(ownerRoot: string) {
+    await succeeds("bun", ["install", "--ignore-scripts", "--linker=isolated"], ownerRoot);
+    await input.assertCandidateLockfile(ownerRoot);
+  }
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
-  await files({
+  const workspaceFiles = (oclifVersion: string, nodeTypesVersion: string) => ({
     "package.json": json({
       name: "habitat-workspace",
       private: true,
@@ -60,13 +84,13 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       dependencies: {
         "@habitat-ai/cli": input.version,
         "@habitat-ai/sdk": input.version,
-        "@oclif/core": "4.13.3",
+        "@oclif/core": oclifVersion,
         effect: "4.1.7",
       },
       devDependencies: {
         nx: "24.1.1",
         typescript: "5.9.3",
-        "@types/node": "24.19.5",
+        "@types/node": nodeTypesVersion,
         "bun-types": "1.5.0",
       },
       oclif: {
@@ -83,6 +107,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
         moduleResolution: "NodeNext",
         strict: true,
         skipLibCheck: true,
+        types: ["node", "bun-types"],
       },
     }),
     "apps/habitat/project.json": json({ name: "@habitat-ai/cli" }),
@@ -95,7 +120,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       name: "@habitat-ai/plugin-foundation",
       private: true,
       type: "module",
-      dependencies: { "@habitat-ai/sdk": input.version, "@oclif/core": "4.13.3" },
+      dependencies: { "@habitat-ai/sdk": input.version, "@oclif/core": oclifVersion },
       scripts: { build: "tsc -p tsconfig.build.json" },
     }),
     [`${topic}/project.json`]: json({
@@ -116,13 +141,9 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       include: ["src"],
     }),
   });
-  // Carry only the acceptance registry configuration, never repository modules.
-  try {
-    await copyFile(path.join(input.consumerRoot, ".npmrc"), path.join(root, ".npmrc"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  await succeeds("bun", ["install", "--ignore-scripts"]);
+  await files(workspaceFiles("4.13.3", "24.13.3"));
+  await configureRegistry(root);
+  await installWorkspace(root);
   const nx = path.join(root, "node_modules/.bin/nx");
   const generate = (kind: string, args: readonly string[]) => [
     "generate",
@@ -150,9 +171,6 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   expect(await snapshot(root)).toEqual(dryBefore);
   await succeeds(nx, echo);
   await succeeds(nx, extension);
-  expect(JSON.parse(await readFile(path.join(root, topic, "package.json"), "utf8"))).toMatchObject({
-    devDependencies: { "bun-types": "1.5.0", effect: "4.1.7" },
-  });
   const commandSource = await readFile(path.join(root, topic, "src/commands/echo.ts"), "utf8");
   expect(commandSource).toContain('id: "foundation:echo"');
   expect(commandSource).toContain("@habitat-ai/sdk/plugins/cli/oclif");
@@ -181,7 +199,8 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   expect(
     JSON.parse(await readFile(path.join(root, "extensions/sample/package.json"), "utf8"))
   ).toMatchObject({
-    devDependencies: { "@types/node": "24.19.5", typescript: "5.9.3" },
+    dependencies: { "@oclif/core": "5.1.18" },
+    devDependencies: { typescript: "5.9.3", "@types/node": "24.19.5" },
   });
   const complete = await snapshot(root);
   await succeeds(nx, echo);
@@ -275,6 +294,9 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       await readFile(path.join(root, "extensions/sample", file), "utf8")
     );
   }
+  expect(await readFile(path.join(foreignRoot, "plugin/README.md"), "utf8")).toContain(
+    "bun install\nbun run build\nbun run test"
+  );
   await writeFile(path.join(foreignRoot, "plugin/tsconfig.json"), '{"divergent":true}\n');
   const divergentExternal = await snapshot(foreignRoot);
   const refusedExtension = await command(habitat, cliExtension, foreignRoot);
@@ -286,31 +308,253 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     path.join(foreignRoot, "plugin/tsconfig.json")
   );
   // Installation/build/testing here belongs to the proof, never either generator.
-  await succeeds("bun", ["install", "--ignore-scripts"]);
-  const topicRequire = createRequire(path.join(root, topic, "package.json"));
-  const sdkRequire = createRequire(
-    await realpath(topicRequire.resolve("@habitat-ai/sdk/plugins/cli"))
-  );
-  expect(await realpath(topicRequire.resolve("effect/package.json"))).toBe(
-    await realpath(sdkRequire.resolve("effect/package.json"))
-  );
-  await succeeds("bun", ["run", "build"], path.join(root, topic));
-  await succeeds("bun", ["run", "test:cli-commands"], path.join(root, topic));
-  const extensionRoot = path.join(input.acceptanceRoot, "generator-extension-portable");
-  await cp(path.join(foreignRoot, "plugin"), extensionRoot, { recursive: true });
-  await succeeds("bun", ["install", "--ignore-scripts"], extensionRoot);
-  await succeeds("bun", ["run", "build"], extensionRoot);
-  await succeeds("bun", ["run", "test"], extensionRoot);
-  await files({ "discovery.mjs": discoverySource, "invoke.mjs": invocationSource });
-  for (const [args, expected] of [
-    [["foundation:echo", "Hello"], "Hello\n"],
-    [["foundation:echo", "Hello", "--uppercase"], "HELLO\n"],
-    [["foundation:created", "Hello", "--uppercase"], "HELLO\n"],
-  ] as const) {
-    const result = await succeeds("node", ["invoke.mjs", ...args]);
+  await installWorkspace(root);
+  async function qualifyTopic(ownerRoot: string, coreVersion: string, nodeTypesVersion: string) {
+    const topicRoot = path.join(ownerRoot, topic);
+    const sourceFile = path.join(topicRoot, "src/commands/echo.ts");
+    const testFile = path.join(topicRoot, "test/commands/echo.test.ts");
+    const appPackage = path.join(ownerRoot, "package.json");
+    const topicPackage = path.join(topicRoot, "package.json");
+    expect(JSON.parse(await readFile(topicPackage, "utf8"))).toMatchObject({
+      devDependencies: { "bun-types": "1.5.0", effect: "4.1.7" },
+    });
+    const fixtureCore = await assertInstalledVersion(
+      ownerRoot,
+      appPackage,
+      "@oclif/core",
+      coreVersion
+    );
+    for (const caller of [sourceFile, testFile]) {
+      expect(await assertInstalledVersion(ownerRoot, caller, "@oclif/core", coreVersion)).toBe(
+        fixtureCore
+      );
+    }
+    await assertInstalledVersion(ownerRoot, sourceFile, "@types/node", nodeTypesVersion);
+    const bunTypes = await assertInstalledVersion(ownerRoot, sourceFile, "bun-types", "1.5.0");
+    expect(await assertInstalledVersion(ownerRoot, testFile, "bun-types", "1.5.0")).toBe(bunTypes);
+    const compilerRoot = await assertInstalledVersion(ownerRoot, sourceFile, "typescript", "5.9.3");
+
+    const topicRequire = createRequire(topicPackage);
+    const sourceRequire = createRequire(sourceFile);
+    const sdk = await assertInstalledVersion(
+      ownerRoot,
+      sourceFile,
+      "@habitat-ai/sdk",
+      input.version
+    );
+    const sdkCliEntry = await realpath(topicRequire.resolve("@habitat-ai/sdk/plugins/cli"));
+    const sdkOclifEntry = await realpath(
+      sourceRequire.resolve("@habitat-ai/sdk/plugins/cli/oclif")
+    );
+    const sdkEffectEntry = await realpath(sourceRequire.resolve("@habitat-ai/sdk/effect"));
+    await assertInstalledVersion(ownerRoot, appPackage, "@habitat-ai/cli", input.version);
+    const hostEntry = await realpath(createRequire(appPackage).resolve("@habitat-ai/cli/host"));
+    for (const caller of [testFile, appPackage]) {
+      expect(
+        await assertInstalledVersion(ownerRoot, caller, "@habitat-ai/sdk", input.version)
+      ).toBe(sdk);
+      expect(
+        await realpath(createRequire(caller).resolve("@habitat-ai/sdk/plugins/cli/oclif"))
+      ).toBe(sdkOclifEntry);
+    }
+    expect(await assertInstalledVersion(ownerRoot, sdkOclifEntry, "@oclif/core", coreVersion)).toBe(
+      fixtureCore
+    );
+    await assertInstalledVersion(ownerRoot, hostEntry, "@oclif/core", "5.1.18");
+
+    // Generated Bun tests and SDK command bodies must use the same physical Effect package.
+    const topicEffect = await assertInstalledVersion(ownerRoot, topicPackage, "effect", "4.1.7");
+    for (const caller of [
+      sourceFile,
+      testFile,
+      appPackage,
+      hostEntry,
+      sdkCliEntry,
+      sdkOclifEntry,
+      sdkEffectEntry,
+    ]) {
+      expect(await assertInstalledVersion(ownerRoot, caller, "effect", "4.1.7")).toBe(topicEffect);
+    }
+
+    const compiler = path.join(compilerRoot, "bin/tsc");
+    async function checkGeneratedTopic() {
+      await succeeds("node", [compiler, "-p", "tsconfig.json", "--noEmit"], topicRoot);
+      await succeeds("node", [compiler, "-p", "tsconfig.build.json"], topicRoot);
+      await succeeds("bun", ["run", "test:cli-commands"], topicRoot);
+    }
+
+    await checkGeneratedTopic();
+    if (coreVersion === "4.13.3") {
+      // The optional SDK peer supports Core 4 authoring. An integrated topic must share
+      // the host's Core pin so Bun resolves one SDK command source in this process.
+      const sources = () =>
+        Promise.all(["src", "test"].map((dir) => snapshot(path.join(topicRoot, dir))));
+      const original = await sources();
+      for (const file of [appPackage, topicPackage]) {
+        const manifest = JSON.parse(await readFile(file, "utf8"));
+        expect(manifest.dependencies["@oclif/core"]).toBe(coreVersion);
+        manifest.dependencies["@oclif/core"] = "5.1.18";
+        await writeFile(file, json(manifest));
+      }
+      await installWorkspace(ownerRoot);
+      await checkGeneratedTopic();
+      expect(await sources()).toEqual(original);
+    }
+    await files({ "discovery.mjs": discoverySource, "invoke.mjs": invocationSource }, ownerRoot);
+    await assertTopicInvocation(ownerRoot, ["foundation:echo", "Hello"], "Hello\n");
+    await assertTopicInvocation(ownerRoot, ["foundation:echo", "Hello", "--uppercase"], "HELLO\n");
+  }
+  async function assertTopicInvocation(
+    ownerRoot: string,
+    args: readonly string[],
+    expected: string
+  ) {
+    const result = await succeeds("node", ["invoke.mjs", ...args], ownerRoot);
     expect(result.stdout).toBe(expected);
     expect(result.stderr).toBe("");
   }
+  await qualifyTopic(root, "4.13.3", "24.13.3");
+  await assertTopicInvocation(root, ["foundation:created", "Hello", "--uppercase"], "HELLO\n");
+
+  for (const [label, coreVersion, nodeTypes] of [
+    ["original", "4.13.3", "24.13.3"],
+    ["legacy", "4.13.3", "24.19.5"],
+    ["current", "5.1.18", "24.19.5"],
+  ] as const) {
+    const authoringRoot = path.join(input.acceptanceRoot, "generator-extension-" + label);
+    const extensionRoot = path.join(authoringRoot, "plugin");
+    await mkdir(authoringRoot);
+    await cp(path.join(foreignRoot, "plugin"), extensionRoot, { recursive: true });
+    if (coreVersion === "4.13.3") {
+      await writeFile(path.join(extensionRoot, "package.json"), core4Manifest("sample", nodeTypes));
+      await writeFile(path.join(extensionRoot, "README.md"), core4Readme("sample"));
+    }
+    const beforeGeneration = await snapshot(authoringRoot);
+    if (coreVersion === "4.13.3") {
+      // Hash the unchanged files of the 0.13.0 sample before treating it as a legacy consumer.
+      const originalFiles = beforeGeneration.filter(
+        ({ file }) => file !== "plugin/package.json" && file !== "plugin/README.md"
+      );
+      expect(Object.fromEntries(originalFiles.map(({ file, hash }) => [file, hash]))).toEqual({
+        "plugin/.gitignore": "790e3169bc19b046fe55ba1da6d13b976c28363c8c00462a2195fe5faf260910",
+        "plugin/src/commands.ts":
+          "3f176dac18c9c7a36c8b4bfbc38cf301d2adb53e5a19b50af7cfdca51819c153",
+        "plugin/test/commands.test.mjs":
+          "a1342214c77c209a93ee6d8bbc660b2a6642fb8af39a9d55c8577d6081b01755",
+        "plugin/tsconfig.json": "865a5bfcdf15fe1b8a5fa196436faaa5077f113cdfd147341693940e0eeddf14",
+      });
+    }
+    expect(JSON.parse((await succeeds(habitat, cliExtension, authoringRoot)).stdout)).toEqual({
+      status: "converged",
+      paths: [],
+    });
+    expect(await snapshot(authoringRoot)).toEqual(beforeGeneration);
+
+    await succeeds("bun", ["install", "--ignore-scripts", "--linker=isolated"], extensionRoot);
+    const extensionCommand = path.join(extensionRoot, "src/commands.ts");
+    const extensionTest = path.join(extensionRoot, "test/commands.test.mjs");
+    const extensionCore = await assertInstalledVersion(
+      extensionRoot,
+      extensionCommand,
+      "@oclif/core",
+      coreVersion
+    );
+    expect(
+      await assertInstalledVersion(extensionRoot, extensionTest, "@oclif/core", coreVersion)
+    ).toBe(extensionCore);
+    await assertInstalledVersion(extensionRoot, extensionCommand, "typescript", "5.9.3");
+    await assertInstalledVersion(extensionRoot, extensionCommand, "@types/node", nodeTypes);
+    const extensionRequire = createRequire(extensionCommand);
+    for (const name of ["@habitat-ai/cli", "@habitat-ai/sdk"]) {
+      expect(() => extensionRequire.resolve(`${name}/package.json`)).toThrow();
+    }
+    // The standalone extension is a Node package. Compile its generated TypeScript and run its
+    // generated Node test against its own native Core before linking it to the candidate host.
+    await succeeds("bun", ["run", "build"], extensionRoot);
+    await succeeds("bun", ["run", "test"], extensionRoot);
+    const builtExtension = await realpath(path.join(extensionRoot, "dist/commands.js"));
+    expect(
+      await assertInstalledVersion(extensionRoot, builtExtension, "@oclif/core", coreVersion)
+    ).toBe(extensionCore);
+
+    const hostRuntime = path.join(input.acceptanceRoot, "runtime", "generator-extension-" + label);
+    const hostEnv = {
+      HABITAT_DATA_DIR: path.join(hostRuntime, "data"),
+      HABITAT_CONFIG_DIR: path.join(hostRuntime, "config"),
+      HABITAT_CACHE_DIR: path.join(hostRuntime, "cache"),
+    };
+    await Promise.all(Object.values(hostEnv).map((dir) => mkdir(dir, { recursive: true })));
+    const extensionManifest = path.join(extensionRoot, "package.json");
+    const extensionLock = path.join(extensionRoot, "bun.lock");
+    const manifestBeforeLink = await readFile(extensionManifest);
+    const lockBeforeLink = await readFile(extensionLock);
+    await succeeds(
+      habitat,
+      ["plugins", "link", extensionRoot, "--no-install"],
+      foreignRoot,
+      hostEnv
+    );
+    const registration = JSON.parse(
+      await readFile(path.join(hostEnv.HABITAT_DATA_DIR, "package.json"), "utf8")
+    );
+    expect(registration.oclif.plugins).toEqual([
+      expect.objectContaining({ name: "habitat-extension-sample", type: "link" }),
+    ]);
+    expect(await realpath(registration.oclif.plugins[0].root)).toBe(await realpath(extensionRoot));
+    const invoked = await succeeds(
+      habitat,
+      ["sample", "hello", "Ada", "--uppercase"],
+      foreignRoot,
+      hostEnv
+    );
+    expect(invoked.stdout).toBe("HELLO, ADA!\n");
+    expect(invoked.stderr).toBe("");
+    const help = await succeeds(habitat, ["sample", "hello", "--help"], foreignRoot, hostEnv);
+    expect(help.stdout).toContain("Greet someone");
+    expect(help.stdout).toContain("--uppercase");
+    for (const caller of [extensionCommand, builtExtension]) {
+      expect(await assertInstalledVersion(extensionRoot, caller, "@oclif/core", coreVersion)).toBe(
+        extensionCore
+      );
+    }
+    expect(await readFile(extensionManifest)).toEqual(manifestBeforeLink);
+    expect(await readFile(extensionLock)).toEqual(lockBeforeLink);
+  }
+
+  // A separate installed topic author uses the current native and compiler versions.
+  const currentRoot = path.join(input.acceptanceRoot, "generator-habitat-oclif5");
+  await files(workspaceFiles("5.1.18", "24.19.5"), currentRoot);
+  await configureRegistry(currentRoot);
+  await installWorkspace(currentRoot);
+  await succeeds(path.join(currentRoot, "node_modules/.bin/nx"), echo, currentRoot);
+  const currentTopic = path.join(currentRoot, topic);
+  expect(await readFile(path.join(currentTopic, "src/index.ts"), "utf8")).toContain(
+    "commands: [echoCommand]"
+  );
+  await installWorkspace(currentRoot);
+  for (const file of ["src/commands/echo.ts", "test/commands/echo.test.ts"]) {
+    expect(await readFile(path.join(currentTopic, file))).toEqual(
+      await readFile(path.join(root, topic, file))
+    );
+  }
+  await qualifyTopic(currentRoot, "5.1.18", "24.19.5");
+}
+
+async function assertInstalledVersion(
+  root: string,
+  caller: string,
+  name: string,
+  version: string
+): Promise<string> {
+  const require = createRequire(caller);
+  const manifest = await realpath(require.resolve(`${name}/package.json`));
+  const relative = path.relative(await realpath(root), manifest);
+  const segments = relative.split(path.sep);
+  expect(path.isAbsolute(relative), manifest).toBe(false);
+  expect(segments, manifest).not.toContain("..");
+  expect(segments, manifest).toContain("node_modules");
+  expect(JSON.parse(await readFile(manifest, "utf8")), manifest).toMatchObject({ name, version });
+  return path.dirname(manifest);
 }
 
 async function listFiles(root: string, relative = ""): Promise<string[]> {
@@ -339,11 +583,23 @@ async function snapshot(root: string) {
   );
 }
 
-const discoverySource = `import { defineApp, defineEntrypoint, defineProcessCatalog } from "@habitat-ai/sdk/app";
+// Check the installed identities from the new Node process. The test runner may still
+// resolve the old peer through its module cache after an in-place upgrade.
+const discoverySource = `import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { defineApp, defineEntrypoint, defineProcessCatalog } from "@habitat-ai/sdk/app";
 import { defineRuntimeProfile } from "@habitat-ai/sdk/runtime/profiles";
 import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";
 import { createOclifSourceBundle } from "@habitat-ai/cli/host";
 import { createPlugin } from "./plugins/cli/topics/foundation/dist/index.js";
+const appRequire = createRequire(import.meta.url);
+const hostRequire = createRequire(appRequire.resolve("@habitat-ai/cli/host"));
+const topicRequire = createRequire(new URL("./plugins/cli/topics/foundation/package.json", import.meta.url));
+assert.equal(appRequire("@oclif/core/package.json").version, "5.1.18");
+for (const name of ["@habitat-ai/sdk/plugins/cli/oclif", "@oclif/core", "effect"]) {
+  assert.equal(topicRequire.resolve(name), appRequire.resolve(name), name);
+  assert.equal(hostRequire.resolve(name), appRequire.resolve(name), name);
+}
 const app = defineApp({id:"fixture", plugins:[createPlugin()]});
 const processes = defineProcessCatalog({cli:{id:"cli",roles:["cli"],harness:"fixture.oclif"}});
 const profile = defineRuntimeProfile({id:"local",providers:[],configSources:[],harnesses:["fixture.oclif"]});

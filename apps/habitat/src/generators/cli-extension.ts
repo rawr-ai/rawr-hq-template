@@ -34,11 +34,15 @@ export default function createCliExtension(
   const name = `habitat-extension-${options.id}`;
   stageVerifiedWrites(tree, { root: options.destination }, [
     { path: ".gitignore", contents: "node_modules/\ndist/\n" },
-    { path: "README.md", contents: readme(name, options.id) },
+    {
+      path: "README.md",
+      contents: readme(name, options.id, "bun install\nbun run build\nbun run test"),
+      legacyContents: [readme(name, options.id, "npm install\nnpm run build\nnpm test")],
+    },
     {
       path: "package.json",
-      contents: manifest(name, "24.19.5"),
-      legacyContents: manifest(name, "24.13.3"),
+      contents: manifest(name, "5.1.18", "24.19.5"),
+      legacyContents: [manifest(name, "4.13.3", "24.13.3"), manifest(name, "4.13.3", "24.19.5")],
     },
     { path: "src/commands.ts", contents: commandSource(options.id) },
     { path: "test/commands.test.mjs", contents: commandTests(options.id) },
@@ -63,7 +67,7 @@ export default function createCliExtension(
   ]);
 }
 
-function manifest(name: string, nodeTypesVersion: string): string {
+function manifest(name: string, coreVersion: string, nodeTypesVersion: string): string {
   return json({
     name,
     version: "0.1.0",
@@ -77,7 +81,7 @@ function manifest(name: string, nodeTypesVersion: string): string {
       typecheck: "tsc -p tsconfig.json --noEmit",
       test: "node --test test/commands.test.mjs",
     },
-    dependencies: { "@oclif/core": "4.13.3" },
+    dependencies: { "@oclif/core": coreVersion },
     devDependencies: { "@types/node": nodeTypesVersion, typescript: "5.9.3" },
     oclif: {
       commands: {
@@ -175,7 +179,7 @@ test("native parser refuses an unknown flag", () => {
 `;
 }
 
-function readme(name: string, id: string): string {
+function readme(name: string, id: string, commands: string): string {
   return `# ${name}
 
 A standalone Oclif extension with the \`${id}:hello\` command.
@@ -185,9 +189,7 @@ A standalone Oclif extension with the \`${id}:hello\` command.
 Use Node.js 24.18.1 or a later compatible Node.js 24 release.
 
 \`\`\`sh
-npm install
-npm run build
-npm test
+${commands}
 \`\`\`
 
 The native command accepts an optional name (default: \`world\`) and an
