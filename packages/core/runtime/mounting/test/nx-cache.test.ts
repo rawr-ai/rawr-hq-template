@@ -145,7 +145,6 @@ async function createFixture(): Promise<string> {
       "elysia",
       "dotenv",
       "nx",
-      "rou3",
       "tsdown",
       "inngest",
       "typebox",

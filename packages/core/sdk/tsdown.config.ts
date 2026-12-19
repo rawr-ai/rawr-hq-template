@@ -104,7 +104,6 @@ export default defineConfig({
       "inngest/connect",
       "inngest/types",
       "dotenv",
-      "rou3",
       "typebox",
     ],
   },

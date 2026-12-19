@@ -39,7 +39,6 @@ export default defineConfig({
       "inngest/bun",
       "inngest/connect",
       "elysia",
-      "rou3",
       "typebox",
     ],
   },

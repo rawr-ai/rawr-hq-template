@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { oc } from "@orpc/contract";
-import { openapi, populateRouterContractOpenAPIPaths } from "@orpc/openapi";
+import { getDynamicPathParams, openapi, populateRouterContractOpenAPIPaths } from "@orpc/openapi";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { OpenAPIMatcher } from "@orpc/openapi/standard";
 import { os } from "@orpc/server";
@@ -67,17 +67,41 @@ function config(port: number) {
   };
 }
 
-function publicPayload(path: `/${string}`, method: "GET" | "POST" = "GET"): ElysiaRoutePayload {
-  const router = { operation: os.meta(openapi({ path, method })).handler(() => "public") };
+function publicPayload(
+  path: `/${string}`,
+  method: "GET" | "POST" = "GET",
+  respond: (input: unknown) => unknown = () => "public",
+  routeBase: `/${string}` = "/api"
+): ElysiaRoutePayload {
+  const required = (getDynamicPathParams(path) ?? []).map(({ parameterName }) => parameterName);
+  const schema = () => ({
+    type: "object",
+    required,
+    properties: Object.fromEntries(required.map((name) => [name, { type: "string" }])),
+  });
+  const params = {
+    "~standard": {
+      version: 1 as const,
+      vendor: "fixture",
+      validate: (value: unknown) => ({ value }),
+      jsonSchema: { input: schema, output: schema },
+    },
+  };
+  const router = {
+    operation: os
+      .input(params)
+      .meta(openapi({ path, method }))
+      .handler(({ input }) => respond(input)),
+  };
   const matcher = new OpenAPIMatcher(router);
   const handler = new OpenAPIHandler(router);
   return {
     kind: "server/api",
-    routeBase: "/api",
+    routeBase,
     document: async () =>
-      oc.meta(openapi.prefix("/api")).router(populateRouterContractOpenAPIPaths(router)),
-    matches: async (method, path) => (await matcher.match(method, path, "/api")) !== undefined,
-    handle: (request) => handler.handle(request, { prefix: "/api", context: {} }),
+      oc.meta(openapi.prefix(routeBase)).router(populateRouterContractOpenAPIPaths(router)),
+    matches: async (method, path) => (await matcher.match(method, path, routeBase)) !== undefined,
+    handle: (request) => handler.handle(request, { prefix: routeBase, context: {} }),
   };
 }
 
@@ -104,36 +128,125 @@ function cohost(payloads: readonly ElysiaRoutePayload[]) {
     mountReadyPayloads: payloads.map((payload, index) => ({
       ...input(payload).mountReadyPayloads[0]!,
       surfacePlanId: `surface:${index}`,
+      pluginOwnerId: `plugin:${index}`,
     })),
   };
 }
 
 test("native cross-owner overlap refuses aliases, mixed dynamic paths and conflicting RPC ownership", async () => {
+  const left = publicPayload("/files/{+left}/x/y");
+  const right = publicPayload("/files/a/b/{+right}");
+  const witness = "/api/files/a/b/x/y";
+  expect(await left.matches("GET", witness)).toBe(true);
+  expect(await right.matches("GET", witness)).toBe(true);
+
   for (const payloads of [
     [publicPayload("/items/{id}"), publicPayload("/items/{slug}")],
+    [publicPayload("/items/{item-id}"), publicPayload("/items/{item-slug}")],
+    [publicPayload("/items/{item-id}"), publicPayload("/items/42")],
     [publicPayload("/{x}/a"), publicPayload("/b/{y}")],
     [publicPayload("/files/{+rest}"), publicPayload("/files/a/b")],
+    [publicPayload("/files/{+file-path}/download"), publicPayload("/files/a/b/download")],
+    [publicPayload("/files/{+file-path}/download"), publicPayload("/files/{item-id}/download")],
+    [left, right],
+    [publicPayload("/catalog/%61/{id}"), publicPayload("/catalog/a/{slug}")],
+    [publicPayload("/files/{+p}"), publicPayload("/{x}/{y}//")],
+    [
+      publicPayload("/items/{id}", "GET", undefined, "/api:v1"),
+      publicPayload("/items/{slug}.json", "GET", undefined, "/api:v1"),
+    ],
+    [publicPayload("/{id}", "GET", undefined, "/api/"), publicPayload("//{slug}")],
+    [publicPayload("/%62/{id}"), publicPayload("/{key}", "GET", undefined, "/api/b")],
+    [publicPayload("/foo", "GET", undefined, "/api/"), publicPayload("//{slug}")],
+    [publicPayload("/%62/42"), publicPayload("/{key}", "GET", undefined, "/api/b")],
+    [publicPayload("/", "GET", undefined, "/api/admin/"), publicPayload("/{id}")],
     [internalPayload("read"), internalPayload("read")],
     [publicPayload("/read", "POST"), internalPayload("read")],
   ]) {
-    await expect(createElysiaHarness(config(0)).mount(cohost(payloads))).rejects.toBeInstanceOf(
-      TypeError
-    );
+    const attempt = createElysiaHarness(config(await freePort()))
+      .mount(cohost(payloads))
+      .then((host) => host.stop());
+    await expect(attempt).rejects.toBeInstanceOf(TypeError);
+    await expect(attempt).rejects.toThrow(/Native (public|HTTP) route ownership conflicts/);
   }
 });
 
 test("a multi-segment parameter honors its trailing literal across public surfaces", async () => {
-  const download = publicPayload("/files/{+path}/download");
-  const list = publicPayload("/files/list");
-  const request = new Request("http://localhost/api/files/list");
-  expect((await download.handle(request)).matched).toBe(false);
-  expect((await list.handle(request)).matched).toBe(true);
-  expect(await download.matches("GET", "/api/files/a/b")).toBe(false);
-  const result = await download.handle(new Request("http://localhost/api/files/a/b/download"));
-  expect(result.matched && (await result.response.json())).toBe("public");
-  await expect(
-    createElysiaHarness(config(0)).mount(cohost([download, publicPayload("/files/a/b/download")]))
-  ).rejects.toThrow("Native public route ownership conflicts");
+  const port = await freePort();
+  const download = publicPayload("/files/{+file-path}/download", "GET", (input) => input);
+  const list = publicPayload("/files/list", "GET", () => "list");
+  const status = publicPayload("/files/{item-id}/status", "GET", (input) => input);
+  const host = await createElysiaHarness(config(port)).mount(cohost([download, list, status]));
+  try {
+    const result = await fetch(`http://127.0.0.1:${port}/api/files/a/b/download`);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ "file-path": "a/b" });
+
+    const listed = await fetch(`http://127.0.0.1:${port}/api/files/list`);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toBe("list");
+
+    const details = await fetch(`http://127.0.0.1:${port}/api/files/42/status`);
+    expect(await details.json()).toEqual({ "item-id": "42" });
+    const doc = await fetch(`http://127.0.0.1:${port}/openapi.json`).then((r) => r.json());
+    expect(doc).toMatchObject({
+      paths: {
+        "/api/files/{file-path}/download": {
+          get: { parameters: [{ in: "path", name: "file-path" }] },
+        },
+        "/api/files/{item-id}/status": { get: { parameters: [{ in: "path", name: "item-id" }] } },
+      },
+    });
+
+    expect(await download.matches("GET", "/api/files/a/b")).toBe(false);
+    expect(await fetch(`http://127.0.0.1:${port}/api/files/a/b`).then((r) => r.status)).toBe(404);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("a catch-all with a literal suffix cohosts with an unrelated dynamic route", async () => {
+  const port = await freePort();
+  const files = publicPayload("/files/{+file-path}.json", "GET", (input) => input);
+  const users = publicPayload("/users/{id}", "GET", (input) => input);
+  const host = await createElysiaHarness(config(port)).mount(cohost([files, users]));
+  try {
+    const file = await fetch(`http://127.0.0.1:${port}/api/files/a/b.json`);
+    expect(file.status).toBe(200);
+    expect(await file.json()).toEqual({ "file-path": "a/b" });
+
+    const user = await fetch(`http://127.0.0.1:${port}/api/users/42`);
+    expect(user.status).toBe(200);
+    expect(await user.json()).toEqual({ id: "42" });
+
+    const encoded = await fetch(`http://127.0.0.1:${port}/api/%75sers/43`);
+    expect(encoded.status).toBe(200);
+    expect(await encoded.json()).toEqual({ id: "43" });
+
+    expect(await fetch(`http://127.0.0.1:${port}/api/files/a/b`).then((r) => r.status)).toBe(404);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("disjoint literal suffixes on single-segment parameters retain separate owners", async () => {
+  const port = await freePort();
+  const raw = publicPayload("/files/{id}raw", "GET", (input) => ({ raw: input }));
+  const data = publicPayload("/files/{id}data", "GET", (input) => ({ data: input }));
+  const host = await createElysiaHarness(config(port)).mount(cohost([raw, data]));
+  try {
+    const rawResult = await fetch(`http://127.0.0.1:${port}/api/files/42raw`);
+    expect(rawResult.status).toBe(200);
+    expect(await rawResult.json()).toEqual({ raw: { id: "42" } });
+
+    const dataResult = await fetch(`http://127.0.0.1:${port}/api/files/42data`);
+    expect(dataResult.status).toBe(200);
+    expect(await dataResult.json()).toEqual({ data: { id: "42" } });
+
+    expect(await fetch(`http://127.0.0.1:${port}/api/files/42`).then((r) => r.status)).toBe(404);
+  } finally {
+    await host.stop();
+  }
 });
 
 test("same base, disjoint methods and literal RPC stars retain native meaning", async () => {

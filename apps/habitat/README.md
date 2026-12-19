@@ -242,10 +242,12 @@ to `1.4.9`. Align any existing direct oRPC pins on the same beta and Effect
 packages on `4.1.7`. Use `elysia@1.4.32` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
 
-The root migration does not rewrite a service's manifest. Keep its source and
+The root migration leaves service manifests alone. Keep generated source and
 any current service@5 or service@6 policy selection. Plain generated services
-need no new Effect dependency. If an Effect service and its host load different
-copies of the server, the implementation can lose its `.effect()` method.
+need no new Effect dependency. In custom code importing `AugmentedContractRouter`
+from `@orpc/contract`, use its new name, `AugmentedRouterContract`. If an Effect
+service and its host load different copies of the server, the implementation
+can lose its `.effect()` method.
 
 ```sh
 bun install

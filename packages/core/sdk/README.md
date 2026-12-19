@@ -109,7 +109,7 @@ Version 1 resolves from `dist/blueprints/<id>/blueprint.toml`; later versions
 resolve from `dist/blueprints/<id>/versions/<version>/blueprint.toml`. Presence in
 `dist/blueprints` alone grants no authority.
 
-### Service authoring on the beta.54 oRPC cohort
+### Service authoring and oRPC upgrades
 
 Read the service's `habitat.toml`, not the first README found under
 `dist/blueprints/service/`. That unversioned directory, including its

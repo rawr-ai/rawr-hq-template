@@ -12,7 +12,7 @@ The SDK imports the official Effect extension for its side effect on the oRPC im
 
 Use Effect and its adapters at 4.1.7, oRPC beta.54 and OpenTelemetry SDK 2.12.1 with instrumentation and exporters 0.223.2. Inngest 4.28 requires instrumentation below 0.300 and trace-base below 3. The next oRPC bridge requires instrumentation 0.302 or newer, and the next Effect telemetry adapter requires the 3.x SDK. Retest together when those ranges overlap.
 
-Select Elysia 1.4.32 and the same rou3 1.0.0 as the native matcher. A route containing a multi-segment parameter followed by a literal must still match that literal. Exercise the actual handler, a disjoint owner and a conflicting owner.
+Select Elysia 1.4.32. oRPC beta.54 uses `@openapi-spec/router` for native matching. Remove the independent rou3 dependency because it interprets hyphens and literal suffixes differently. Derive a possible shared request path from each pair of cross-surface templates and require both native matchers to claim it before refusing ownership. Never call a procedure during this check. Verify disjoint and conflicting owners, raw mount prefixes, encoded segments, literal RPC names, and a multi-segment parameter with a required suffix. Check that dispatch and the OpenAPI document preserve the original parameter names.
 
 Preserve native TypeBox conversion on detached input and assert the closed provider schema before any unknown key can be dropped. TypeBox 1.4.9 escapes slashes, but a numeric key and array index can still produce the same issue path. Keep message-only issues. Delegate export and flush to the native providers while retaining diagnostics for callbacks that the batch processor absorbs.
 
