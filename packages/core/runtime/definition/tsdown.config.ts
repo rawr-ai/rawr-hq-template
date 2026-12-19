@@ -8,7 +8,7 @@ export default defineConfig({
   target: "es2022",
   fixedExtension: false,
   dts: {
-    build: true,
+    tsc: { build: true },
     resolver: "tsc",
   },
   deps: {

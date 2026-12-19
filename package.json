@@ -127,7 +127,7 @@
     "oclif": "4.23.29",
     "picomatch": "4.0.7",
     "smol-toml": "1.9.1",
-    "tsdown": "0.22.14",
+    "tsdown": "0.23.10",
     "typescript": "^5.9.3",
     "verdaccio": "6.3.2",
     "vitest": "^4.0.18"
