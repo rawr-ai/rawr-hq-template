@@ -208,6 +208,16 @@ request or fails to confirm the requested mode, sync stops before applying
 the plan. Upgrade the peer before retrying. Habitat does not retry with a
 different mode.
 
+If an SSH target reports `Unavailable` with reason `RemoteTarget`, open a
+separate shell on that destination and run the local check below for each
+Codex home. Keep the grouped SSH input stream available for cancellation.
+Codex needs write access during native discovery. Leave the Habitat preview
+write guard enabled.
+
+The grouped preview can show zero managed operations and still report
+`Incomplete`. Each local check supplies evidence for one home. It cannot
+change the grouped result.
+
 To check one local Codex home, collect the native result separately from
 preview. Use a Codex app-server client on the same host, with the exact
 `HOME` and `CODEX_HOME` you intend to inspect. With a stdio client, use
@@ -276,6 +286,23 @@ with its local target syntax.
   which actions apply actually takes. Loose skill entries do not add commands
   to the plan. Any decision to remove one requires separately verified
   ownership, exact identity, and separate operator action.
+
+### Why discovery runs separately
+
+On macOS, Codex 0.177.1 opens the
+[installation ID](https://github.com/openai/codex/blob/68bee04c62461278e97c4b88a9b04770aaa8539b/codex-rs/runtime-agent-instance/src/installation_id.rs#L17-L69)
+for writing during app-server startup, even when the ID already exists.
+A file listing cannot establish what Codex discovered.
+
+To reproduce the startup limit, use a temporary repository and temporary
+`HOME` and `CODEX_HOME` directories with sample skills and a test
+configuration. Keep network access disabled throughout. Deny writes to
+both homes, then start the stdio server and request `skills/list` as above.
+Startup fails before the server can answer. Allow writes to both test
+homes for one control run and verify that the request succeeds. Protect
+them again and repeat with the state the control created. Startup still
+fails, even with `sqlite_home` and `log_dir` set to separate writable
+temporary directories.
 
 ## Recover a blocked Codex plugin retirement
 
