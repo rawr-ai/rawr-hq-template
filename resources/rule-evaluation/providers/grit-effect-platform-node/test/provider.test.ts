@@ -1,13 +1,33 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
 import type { RuleEvaluationFailure } from "@habitat-ai/resource-rule-evaluation";
-import { Cause, Effect, Exit, Fiber, FileSystem, type Layer, Path, PlatformError } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  type Layer,
+  Path,
+  PlatformError,
+} from "effect";
 import { ChildProcessSpawner } from "effect/process";
 
 import { makeGritRuleEvaluationResource, makeNodeGritRuleEvaluationResource } from "../index";
@@ -663,41 +683,48 @@ describe("grit-effect-platform-node rule evaluation", () => {
     const fixture = await makeFixture();
     const subject = path.join(fixture, "subject.ts");
     await writeFile(subject, "allowed();\n");
-    const baseline = await temporaryCatalogs();
+    const malformedCatalogs = await observeCatalogs();
 
     const malformedExecutable = await writeExecutable(
       fixture,
       "malformed-grit",
       "#!/bin/sh\nprintf 'not-json\\n' >&2\n"
     );
-    await evaluationFailure(
-      makeNodeGritRuleEvaluationResource({
-        command: malformedExecutable,
-        args: [],
-        timeoutMs: 1_000,
-      }).evaluate(
-        evaluationRequest("malformed", "language js(typescript)\n`forbidden()`", [subject])
+    const malformed = await evaluationFailure(
+      malformedCatalogs.observe(
+        makeGritRuleEvaluationResource({
+          command: malformedExecutable,
+          args: [],
+          timeoutMs: 1_000,
+        }).evaluate(
+          evaluationRequest("malformed", "language js(typescript)\n`forbidden()`", [subject])
+        )
       )
     );
-    expect(await temporaryCatalogs()).toEqual(baseline);
+    expect(malformed.reason).toBe("InvalidOutput");
+    expect(malformed.detail).toContain("no valid stderr JSON report");
+    await expectCatalogsRemoved(malformedCatalogs.roots, 1);
 
     const slowExecutable = await writeExecutable(fixture, "slow-grit", "#!/bin/sh\nsleep 10\n");
+    const timeoutCatalogs = await observeCatalogs();
     const timedOut = await evaluationFailure(
-      makeNodeGritRuleEvaluationResource({
-        command: slowExecutable,
-        args: [],
-        timeoutMs: 50,
-      }).evaluate({
-        programs: [
-          { id: "timeout-a", program: "language js(typescript)\n`first()`" },
-          { id: "timeout-b", program: "language js(typescript)\n`second()`" },
-        ],
-        subjectPaths: [subject],
-      })
+      timeoutCatalogs.observe(
+        makeGritRuleEvaluationResource({
+          command: slowExecutable,
+          args: [],
+          timeoutMs: 50,
+        }).evaluate({
+          programs: [
+            { id: "timeout-a", program: "language js(typescript)\n`first()`" },
+            { id: "timeout-b", program: "language js(typescript)\n`second()`" },
+          ],
+          subjectPaths: [subject],
+        })
+      )
     );
     expect(timedOut.reason).toBe("TimedOut");
     expect(timedOut.detail).toContain("50ms timeout");
-    expect(await temporaryCatalogs()).toEqual(baseline);
+    await expectCatalogsRemoved(timeoutCatalogs.roots, 1);
   });
 
   test("retains bounded output independently for each program", async () => {
@@ -770,8 +797,8 @@ process.stderr.write(JSON.stringify({ paths: subjects, results: [] }));
     const fixture = await makeFixture();
     const subject = path.join(fixture, "subject.ts");
     await writeFile(subject, "allowed();\n");
-    const baseline = await temporaryCatalogs();
     for (const channel of ["stderr", "stdout"] as const) {
+      const catalogs = await observeCatalogs();
       const executable = await writeExecutable(
         fixture,
         `overflow-${channel}-grit`,
@@ -779,14 +806,16 @@ process.stderr.write(JSON.stringify({ paths: subjects, results: [] }));
       );
 
       const overflow = await evaluationFailure(
-        makeNodeGritRuleEvaluationResource({
-          command: executable,
-          args: [],
-          timeoutMs: 5_000,
-        }).evaluate(
-          evaluationRequest(`overflow-${channel}`, "language js(typescript)\n`forbidden()`", [
-            subject,
-          ])
+        catalogs.observe(
+          makeGritRuleEvaluationResource({
+            command: executable,
+            args: [],
+            timeoutMs: 5_000,
+          }).evaluate(
+            evaluationRequest(`overflow-${channel}`, "language js(typescript)\n`forbidden()`", [
+              subject,
+            ])
+          )
         )
       );
       expect(overflow).toMatchObject({
@@ -795,8 +824,8 @@ process.stderr.write(JSON.stringify({ paths: subjects, results: [] }));
       });
       expect(overflow.detail).toContain(`Grit ${channel} exceeded`);
       expect(overflow.detail).toContain("output limit");
+      await expectCatalogsRemoved(catalogs.roots, 1);
     }
-    expect(await temporaryCatalogs()).toEqual(baseline);
   });
 
   test("cleans its scoped catalog when evaluation is interrupted", async () => {
@@ -809,29 +838,72 @@ process.stderr.write(JSON.stringify({ paths: subjects, results: [] }));
       "slow-grit",
       `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));\nprocess.on("SIGTERM", () => process.exit(0));\nsetInterval(() => {}, 30_000);\n`
     );
-    const resource = makeNodeGritRuleEvaluationResource({
+    const resource = makeGritRuleEvaluationResource({
       command: slowExecutable,
       args: [],
       timeoutMs: 30_000,
     });
-    const baseline = await temporaryCatalogs();
+    const allocationRequested = await Effect.runPromise(Deferred.make<void>());
+    const allowAllocation = await Effect.runPromise(Deferred.make<void>());
+    const catalogs = await observeCatalogs(
+      Deferred.succeed(allocationRequested, undefined).pipe(
+        Effect.andThen(Deferred.await(allowAllocation))
+      )
+    );
+    const foreignRoots = new Set<string>();
     const fiber = Effect.runFork(
-      resource.evaluate(
-        evaluationRequest("interrupted", "language js(typescript)\n`forbidden()`", [subject])
+      catalogs.observe(
+        resource.evaluate(
+          evaluationRequest("interrupted", "language js(typescript)\n`forbidden()`", [subject])
+        )
       )
     );
 
-    await waitForTemporaryCatalog(baseline);
-    const pid = await waitForPid(pidPath);
-    await Effect.runPromise(Fiber.interrupt(fiber));
-    const exit = await Effect.runPromise(Fiber.await(fiber));
+    try {
+      await Effect.runPromise(
+        Deferred.await(allocationRequested).pipe(Effect.timeout("5 seconds"))
+      );
+      const disappearing = await mkdtemp(path.join(tmpdir(), "habitat-rule-evaluation-foreign-"));
+      foreignRoots.add(disappearing);
+      expect(await Effect.runPromise(Deferred.isDone(catalogs.ready))).toBe(false);
+      const surviving = await mkdtemp(path.join(tmpdir(), "habitat-rule-evaluation-foreign-"));
+      foreignRoots.add(surviving);
+      const marker = path.join(surviving, "foreign-marker");
+      await writeFile(marker, "foreign evaluation");
+      expect(await Effect.runPromise(Deferred.isDone(catalogs.ready))).toBe(false);
 
-    expect(Exit.isFailure(exit)).toBe(true);
-    if (!Exit.isFailure(exit)) throw new Error("Expected evaluation interruption");
-    expect(exit.cause.reasons.some(Cause.isInterruptReason)).toBe(true);
-    await waitForProcessExit(pid);
-    expect(await temporaryCatalogs()).toEqual(baseline);
-  });
+      await Effect.runPromise(Deferred.succeed(allowAllocation, undefined));
+      const root = await Effect.runPromise(
+        Deferred.await(catalogs.ready).pipe(Effect.timeout("5 seconds"))
+      );
+      const pid = await waitForPid(pidPath);
+      expect(catalogs.roots).toEqual([root]);
+      expect((await lstat(root)).isDirectory()).toBe(true);
+
+      await rm(disappearing, { recursive: true, force: true });
+      foreignRoots.delete(disappearing);
+      await expect(expectCatalogsRemoved(catalogs.roots, 1)).rejects.toThrow(
+        `Temporary Grit catalog remained: ${root}`
+      );
+
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      const exit = await Effect.runPromise(Fiber.await(fiber));
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (!Exit.isFailure(exit)) throw new Error("Expected evaluation interruption");
+      expect(exit.cause.reasons.some(Cause.isInterruptReason)).toBe(true);
+      await waitForProcessExit(pid);
+      await expectCatalogsRemoved(catalogs.roots, 1);
+      expect(await readFile(marker, "utf8")).toBe("foreign evaluation");
+    } finally {
+      try {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      } finally {
+        await Promise.all(
+          Array.from(foreignRoots, (root) => rm(root, { recursive: true, force: true }))
+        );
+      }
+    }
+  }, 20_000);
 });
 
 async function makeFixture(): Promise<string> {
@@ -925,21 +997,46 @@ async function evaluationFailure<A>(
   return result.failure;
 }
 
-async function temporaryCatalogs(): Promise<readonly string[]> {
-  const entries = await readdir(tmpdir());
-  return entries.filter((entry) => entry.startsWith("habitat-rule-evaluation-")).sort();
+async function observeCatalogs(beforeAllocation: Effect.Effect<void> = Effect.void) {
+  const roots: string[] = [];
+  const ready = await Effect.runPromise(Deferred.make<string>());
+
+  function observe<A, E>(
+    evaluation: Effect.Effect<A, E, Layer.Success<typeof NodeServices.layer>>
+  ) {
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* evaluation.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          makeTempDirectoryScoped: (options) =>
+            beforeAllocation.pipe(
+              Effect.andThen(fs.makeTempDirectoryScoped(options)),
+              Effect.tap((root) =>
+                Effect.sync(() => {
+                  roots.push(root);
+                }).pipe(Effect.andThen(Deferred.succeed(ready, root)))
+              )
+            ),
+        })
+      );
+    }).pipe(Effect.provide(NodeServices.layer));
+  }
+
+  return { roots, ready, observe };
 }
 
-async function waitForTemporaryCatalog(baseline: readonly string[]): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    const current = await temporaryCatalogs();
-    if (current.length > baseline.length || current.some((entry) => !baseline.includes(entry))) {
-      return;
+async function expectCatalogsRemoved(roots: readonly string[], expected: number): Promise<void> {
+  expect(roots).toHaveLength(expected);
+  for (const root of roots) {
+    try {
+      await lstat(root);
+    } catch (cause) {
+      if (isErrnoException(cause) && cause.code === "ENOENT") continue;
+      throw cause;
     }
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    throw new Error(`Temporary Grit catalog remained: ${root}`);
   }
-  throw new Error("Rule-evaluation provider did not allocate its temporary catalog");
 }
 
 async function waitForPid(pidPath: string): Promise<number> {
