@@ -81,12 +81,40 @@ root; this does not change the global installation.
 Install the local CLI and its dependencies while connected. Grit-backed rules
 use the native executable installed by
 [`@getgrit/cli@0.1.0-alpha.1743007075`](https://github.com/getgrit/gritql/releases/tag/v0.1.0-alpha.1743007075).
-The Habitat preset includes that package in `trustedDependencies`. In an
-existing Bun project, review the hook and add only `@getgrit/cli` to the
-project's existing trust list if needed. Commit that change and its lockfile.
-Run `bun install --frozen-lockfile` in a clean checkout with scripts enabled
-on the target OS and architecture. An install with `--ignore-scripts` alone
-does not provision Grit.
+After the preset creates the workspace and Git is initialized, review the
+Grit install hook. Run `bunx nx generate @habitat-ai/cli:init --no-interactive`
+to add `@getgrit/cli` to `trustedDependencies` and install it. In an existing
+workspace, `nx add` runs this initializer. Keep existing trust entries and
+commit `package.json` and `bun.lock`.
+In a clean checkout on the target OS and architecture, run
+`bun install --frozen-lockfile` with install scripts enabled.
+
+If the install succeeds but the binary is missing, inspect
+[`install.ignoreScripts`](https://bun.com/docs/runtime/bunfig#install-ignorescripts)
+in the project and user Bun settings and check the install command
+for `--ignore-scripts`. Either can skip even a trusted package.
+`bun pm untrusted` alone cannot tell you whether the hook ran.
+A [frozen retry](https://bun.com/docs/pm/lifecycle) can skip a package
+already present in `node_modules`.
+
+If you intend to allow scripts for this install, review the root hooks and
+all trusted packages first. For a one-time repair of the generated workspace,
+copy its `bunfig.toml` outside the checkout and set `ignoreScripts = false`
+in the copy's existing `[install]` section. Use that copy for one connected
+install, then discard it. Choose one of the following commands.
+
+```sh
+# In a fresh checkout
+bun install --frozen-lockfile --config=/path/to/reviewed-bunfig.toml
+
+# To repair an incomplete tree in place, reinstall the entire dependency graph
+bun install --frozen-lockfile --force --config=/path/to/reviewed-bunfig.toml
+```
+
+For a project that explicitly permits these scripts on every install,
+review the same setting in the project's `bunfig.toml`. This can override
+the user's default for that project. An explicit `--ignore-scripts` still
+prevents provisioning.
 
 Before disconnecting, run a Grit rule that selects at least one tracked file.
 Replace the two placeholders with an instance and rule from `habitat resolve --json`.

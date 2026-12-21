@@ -717,11 +717,12 @@ describe("installed Habitat products", () => {
     await assertCandidateLockfile(consumerRoot);
   }, 360_000);
 
-  it("fails closed for missing and mismatched installed Grit binaries", async () => {
-    const cliRoot = await realpath(path.join(consumerRoot, "node_modules/@habitat-ai/cli"));
+  async function installedGrit(root: string) {
+    const modules = path.join(root, "node_modules");
+    const cliRoot = await realpath(path.join(modules, "@habitat-ai/cli"));
     const cliRequire = createRequire(path.join(cliRoot, "package.json"));
     const gritRoot = await realpath(path.dirname(cliRequire.resolve("@getgrit/cli/package.json")));
-    const packageRelative = path.relative(path.join(consumerRoot, "node_modules"), gritRoot);
+    const packageRelative = path.relative(modules, gritRoot);
     expect(packageRelative).not.toBe("");
     expect(path.isAbsolute(packageRelative)).toBe(false);
     expect(packageRelative).not.toBe("..");
@@ -733,6 +734,32 @@ describe("installed Habitat products", () => {
     expect(await realpath(nativeDirectory)).toBe(nativeDirectory);
     expect((await lstat(native)).isFile()).toBe(true);
     expect((await lstat(wrapper)).isFile()).toBe(true);
+    return { gritRoot, native, wrapper };
+  }
+
+  async function assertGritEvaluation(root: string) {
+    const habitat = path.join(root, "node_modules/.bin/habitat");
+    const valid = await run(habitat, ["check", "--instance", "grit-acceptance"], {
+      cwd: root,
+    });
+    expect(valid, valid.stderr || valid.stdout).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(JSON.parse(valid.stdout)).toMatchObject({
+      ok: true,
+      applications: [
+        {
+          instanceId: "grit-acceptance",
+          ruleId: "grit_acceptance_no_forbidden",
+          runner: "grit",
+          status: "pass",
+          disposition: { kind: "evaluated" },
+          findings: [],
+        },
+      ],
+    });
+  }
+
+  it("fails closed for missing and mismatched installed Grit binaries", async () => {
+    const { gritRoot, native, wrapper } = await installedGrit(consumerRoot);
 
     const backupRoot = await mkdtemp(path.join(acceptanceRoot, "grit-offline-"));
     const savedNative = path.join(backupRoot, path.basename(native));
@@ -771,6 +798,7 @@ describe("installed Habitat products", () => {
           },
         ],
       });
+      expect(checked.stdout).toContain("install.ignoreScripts");
       await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
     };
 
@@ -805,23 +833,7 @@ describe("installed Habitat products", () => {
     await rename(wrapper, savedWrapper);
     try {
       await writeFile(wrapper, executionTrap, { flag: "wx", mode: 0o755 });
-      const valid = await run(habitat, ["check", "--instance", "grit-acceptance"], {
-        cwd: consumerRoot,
-      });
-      expect(valid, valid.stderr || valid.stdout).toMatchObject({ exitCode: 0, stderr: "" });
-      expect(JSON.parse(valid.stdout)).toMatchObject({
-        ok: true,
-        applications: [
-          {
-            instanceId: "grit-acceptance",
-            ruleId: "grit_acceptance_no_forbidden",
-            runner: "grit",
-            status: "pass",
-            disposition: { kind: "evaluated" },
-            findings: [],
-          },
-        ],
-      });
+      await assertGritEvaluation(consumerRoot);
       await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 
       await rename(native, savedNative);
@@ -1234,7 +1246,10 @@ describe("installed Habitat products", () => {
         typescript: "5.9.3",
       },
     });
-    expect(JSON.parse(firstPackage)).not.toHaveProperty("scripts.prepare");
+    expect(presetPackage).not.toHaveProperty("scripts.prepare");
+    expect(presetPackage).not.toMatchObject({
+      trustedDependencies: expect.arrayContaining(["@getgrit/cli"]),
+    });
     expect(JSON.parse(firstNx)).toMatchObject({
       plugins: [
         "@habitat-ai/cli/nx-plugin",
@@ -1287,6 +1302,13 @@ describe("installed Habitat products", () => {
     );
     expect(initialized, initialized.stderr || initialized.stdout).toMatchObject({ exitCode: 0 });
     const activatedPackage = await readFile(packagePath, "utf8");
+    const lockPath = path.join(root, "bun.lock");
+    const lock = ts.parseConfigFileTextToJson(lockPath, await readFile(lockPath, "utf8"));
+    expect(lock.error).toBeUndefined();
+    const trust = { trustedDependencies: ["@getgrit/cli"] };
+    expect(JSON.parse(activatedPackage)).toMatchObject(trust);
+    expect(lock.config).toMatchObject(trust);
+    await installedGrit(root);
     const activeHooks = await runPresetStage(
       "inspect active Git hooks",
       "git",
@@ -1389,6 +1411,24 @@ describe("installed Habitat products", () => {
     expect(generatedAuthority).not.toContain(workspaceRoot);
     await assertBunLockVersion(root, 2);
     await assertCandidateLockfile(root);
+
+    // Use one tracked subject from the same rule as the offline integrity controls.
+    const blueprint = ".habitat/blueprints/grit-acceptance";
+    const owner = "packages/grit-acceptance";
+    await cp(path.join(consumerRoot, blueprint), path.join(root, blueprint), { recursive: true });
+    await mkdir(path.join(root, owner, "src"), { recursive: true });
+    await cp(
+      path.join(consumerRoot, owner, "project.json"),
+      path.join(root, owner, "project.json")
+    );
+    await writeFile(
+      path.join(root, owner, "habitat.toml"),
+      gritAcceptanceInstanceToml(["example"])
+    );
+    await writeFile(path.join(root, owner, "src/example.ts"), "allowed();\n");
+    const staged = await run("git", ["add", "--", blueprint, owner], { cwd: root });
+    expect(staged, staged.stderr || staged.stdout).toMatchObject({ exitCode: 0 });
+    await assertGritEvaluation(root);
   }
 
   it.each([
