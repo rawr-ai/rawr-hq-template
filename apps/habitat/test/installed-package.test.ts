@@ -799,6 +799,9 @@ describe("installed Habitat products", () => {
         ],
       });
       expect(checked.stdout).toContain("install.ignoreScripts");
+      expect(checked.stdout).toContain(".npmrc");
+      expect(checked.stdout).toContain("NPM_CONFIG_IGNORE_SCRIPTS");
+      expect(checked.stdout).toContain("npm_config_ignore_scripts");
       await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
     };
 
