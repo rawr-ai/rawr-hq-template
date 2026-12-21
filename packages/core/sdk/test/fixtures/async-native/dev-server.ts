@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { launchDevServer, spawnDevServer } from "./dev-server-startup";
+
+export { freePort } from "./dev-server-startup";
 
 export async function until<T>(
   label: string,
@@ -25,13 +27,6 @@ export async function until<T>(
   throw new Error(`${label} did not converge: ${JSON.stringify(last)}`);
 }
 
-export async function freePort() {
-  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = listener.port;
-  listener.stop(true);
-  return port;
-}
-
 export interface NativeRun {
   id: string;
   status: string;
@@ -40,7 +35,7 @@ export interface NativeRun {
 }
 
 /** Real disposable Dev Server. Its API is a test oracle, not a production Habitat contract. */
-export async function startDevServer(sdkVersion: string) {
+export async function startDevServer(sdkVersion: string, spawn = spawnDevServer) {
   const manifest = JSON.parse(await readFile("package.json", "utf8")) as {
     packageManager: string;
     devDependencies: { inngest: string; "inngest-cli": string };
@@ -80,85 +75,13 @@ export async function startDevServer(sdkVersion: string) {
     "Inngest Dev Server version must match the root pin"
   );
 
-  const root = await mkdtemp(join(tmpdir(), "habitat-inngest-dev-"));
-  const port = await freePort();
-  const gateway = await freePort();
-  const gatewayGrpc = await freePort();
-  const executorGrpc = await freePort();
-  assert.equal(new Set([port, gateway, gatewayGrpc, executorGrpc]).size, 4);
-  const base = `http://127.0.0.1:${port}`;
-  const log = join(root, "dev-server.log");
-  const child = Bun.spawn(
-    [
-      binary,
-      "dev",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--connect-gateway-port",
-      String(gateway),
-      "--connect-gateway-grpc-port",
-      String(gatewayGrpc),
-      "--connect-executor-grpc-port",
-      String(executorGrpc),
-      "--no-discovery",
-      "--no-poll",
-      "--retry-interval",
-      "1",
-    ],
-    {
-      cwd: root,
-      stdout: Bun.file(log),
-      stderr: Bun.file(join(root, "dev-server-stderr.log")),
-      env,
-    }
-  );
-  async function query<T>(query: string, variables: unknown = {}): Promise<T> {
-    const response = await fetch(`${base}/v0/gql`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(3000),
-    });
-    const body = (await response.json()) as { data: T; errors?: unknown };
-    if (!response.ok || body.errors) throw new Error(JSON.stringify(body));
-    return body.data;
-  }
+  const { base, query, stop } = await launchDevServer(binary, env, spawn);
   async function eventRun(eventId: string): Promise<NativeRun | undefined> {
     const result = await query<{ event: { functionRuns: NativeRun[] } | null }>(
       "query($id:ID!){event(query:{eventId:$id}){functionRuns{id status output history{attempt stepName type}}}}",
       { id: eventId }
     );
     return result.event?.functionRuns[0];
-  }
-  let stopping: Promise<void> | undefined;
-  const stop = () =>
-    (stopping ??= (async () => {
-      if (child.exitCode === null) child.kill("SIGTERM");
-      const escalator = setTimeout(() => {
-        if (child.exitCode === null) child.kill("SIGKILL");
-      }, 5000);
-      try {
-        await child.exited;
-      } finally {
-        clearTimeout(escalator);
-      }
-      await rm(root, { recursive: true, force: true });
-    })());
-  try {
-    await until(
-      "native Dev Server startup",
-      async () => {
-        if (child.exitCode !== null)
-          throw new Error(`Dev Server exited ${child.exitCode}: ${await readFile(log, "utf8")}`);
-        return query<{ functions: { slug: string }[] }>("{functions{slug}}");
-      },
-      () => true
-    );
-  } catch (error) {
-    await stop();
-    throw error;
   }
   return {
     base,
