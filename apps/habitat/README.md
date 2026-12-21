@@ -394,3 +394,84 @@ NX_MIGRATE_CLI_VERSION=23.1.1 NX_SKIP_PROVENANCE_CHECK=true \
 
 Only the historical Nx `23.1.0` upgrade needs that compatibility scope. Nx
 `23.1.1` and later verify provenance normally.
+
+## Require inherited policy coverage in CI
+
+A deleted service manifest can leave CI green. Discovery may find only the
+remaining owners or no applications at all. An empty catalog is valid during
+bootstrap. To require coverage, give CI an independent expectation and run
+the job even when no policy target exists.
+
+For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
+matching CLI and SDK pair at 0.14.0 or 0.15.0. On 0.14.0 apply the global
+`dist` exclusion [above](#adopt-an-existing-bun-nx-repository) first.
+
+1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
+   from a reviewed revision to `scripts/required-policy.mjs`. Merge this key
+   into `targetDefaults` in `nx.json`. Leave the preset scripts and the
+   `check` dependencies in place.
+
+   ```json
+   {
+     "check:policy": [
+       {
+         "filter": { "plugin": "@habitat-ai/cli/nx-plugin" },
+         "inputs": ["...", "{workspaceRoot}/scripts/required-policy.mjs"],
+         "options": { "command": "bun scripts/required-policy.mjs capture" }
+       }
+     ]
+   }
+   ```
+
+   Check `bunx nx show project <owner> --json`. The [scoped default](https://nx.dev/docs/reference/nx-json#target-defaults)
+   must preserve the inferred inputs and append the script. Project settings
+   can override the command. Commit these changes.
+
+2. Start from a clean, known-good checkout with a reviewed lockfile and
+   installed tools. Write the proposed inventory **outside the checkout**.
+
+   ```sh
+   bun scripts/required-policy.mjs propose > ../proposed.json
+   ```
+
+   Compare the proposal with the services you intend to govern. Check each
+   owner, instance, version, manifest, root and selection against the source
+   of that requirement. Inspect `./node_modules/.bin/habitat resolve --json`
+   for the selected definitions, their origin, runner inputs and overlays.
+   `bindingSha256` covers the resolved declarations and referenced rule files
+   across install locations. If it changes, compare the resolved catalogs and
+   rule files against the reviewed revision. The digest cannot tell you whether
+   a policy was already missing when you made the proposal.
+
+   Protect the approved file, job, helper, Nx configuration and package pins
+   under consumer review. Require a reviewed inventory change to add, replace
+   or remove coverage. An explicit empty inventory permits an empty bootstrap.
+   Keep proposal generation out of CI.
+
+3. Require this job for every candidate, including changes that only delete
+   files. Check out the exact revision under review. Supply the approved
+   inventory from the protected source as `APPROVED_POLICY`.
+
+   ```sh
+   bun install --frozen-lockfile
+   bun scripts/required-policy.mjs require "$APPROVED_POLICY"
+   ```
+
+   This job replaces the preset CI invocation. It runs one uncached Nx graph
+   for build, check, test and policy. Each owner forwards the installed check's
+   output and exit status. The job compares fresh reports before accepting
+   success. Run it at the workspace root with a private system temporary
+   directory outside the workspace. A missing report usually means the
+   owner task was overridden, skipped or restored from cache. Inspect the
+   effective command before changing the inventory.
+
+All selected applications must be evaluated. Advisory findings are allowed
+on advisory rules. For a compatibility Grit rule whose exact paths may be
+absent, add its `["owner", "rule-id"]` pair to `allowNoMatch`. This permits
+only `no-matched-acquisition-roots` for that rule. Its registration and report
+are still required. Unselected definitions create no obligations.
+
+A passing report establishes application-level evaluation. It cannot show
+every file the rule examined. Use a trusted runner and a fixed checkout.
+A job that can rewrite its own requirements or fabricate its reports
+cannot attest to itself.

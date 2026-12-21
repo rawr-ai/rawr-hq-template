@@ -1456,6 +1456,82 @@ describe("installed Habitat products", () => {
     const staged = await run("git", ["add", "--", blueprint, owner], { cwd: root });
     expect(staged, staged.stderr || staged.stdout).toMatchObject({ exitCode: 0 });
     await assertGritEvaluation(root);
+    await assertRequiredCoverage(root, fixturePath, owner);
+  }
+
+  async function assertRequiredCoverage(root: string, fixturePath: string, owner: string) {
+    // Exercise the consumer example with the installed CLI through the existing preset.
+    const nxPath = path.join(root, "nx.json");
+    const script = "scripts/required-policy.mjs";
+    await cp(
+      path.join(workspaceRoot, "apps/habitat/test/fixtures/required-policy.mjs"),
+      path.join(root, script)
+    );
+    const nxConfig = JSON.parse(await readFile(nxPath, "utf8"));
+    nxConfig.targetDefaults["check:policy"] = [
+      {
+        filter: { plugin: "@habitat-ai/cli/nx-plugin" },
+        inputs: ["...", "{workspaceRoot}/scripts/required-policy.mjs"],
+        options: { command: "bun scripts/required-policy.mjs capture" },
+      },
+    ];
+    await writeFile(nxPath, JSON.stringify(nxConfig, null, 2) + "\n");
+    const runExample = (args: string[]) =>
+      run("bun", [script, ...args], { cwd: root, env: { PATH: fixturePath }, timeoutMs: 60_000 });
+    const commit = async (message: string) => {
+      const added = await run("git", ["add", "--all"], { cwd: root });
+      expect(added, added.stderr).toMatchObject({ exitCode: 0 });
+      const saved = await run(
+        "git",
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgSign=false",
+          "commit",
+          "-m",
+          message,
+        ],
+        { cwd: root }
+      );
+      expect(saved, saved.stderr).toMatchObject({ exitCode: 0 });
+    };
+    await commit("Adopt protected policy job");
+    const proposal = await runExample(["propose"]);
+    expect(proposal, proposal.stderr).toMatchObject({ exitCode: 0 });
+    const inventory = path.join(acceptanceRoot, "approved.json");
+    await writeFile(inventory, proposal.stdout, { flag: "wx" });
+    const check = () => runExample(["require", inventory]);
+    const covered = await check();
+    expect(covered, covered.stderr + covered.stdout).toMatchObject({ exitCode: 0 });
+    expect(covered.stdout).toContain("Verified Habitat policy for 1 owner");
+
+    const pattern = path.join(root, ".habitat/blueprints/grit-acceptance/no-forbidden.md");
+    const rule = await readFile(pattern, "utf8");
+    await writeFile(pattern, rule.replace("forbidden()", "differentCall()"));
+    await commit("Substitute the rule body at the same path");
+    const changed = await check();
+    expect(changed.exitCode).toBe(1);
+    expect(changed.stderr).toContain("bindingSha256");
+    await writeFile(pattern, rule);
+
+    const project = path.join(root, owner, "project.json");
+    const original = await readFile(project, "utf8");
+    const config = JSON.parse(original);
+    config.targets = { ...config.targets, "check:policy": { executor: "nx:noop" } };
+    await writeFile(project, JSON.stringify(config, null, 2) + "\n");
+    await commit("Substitute a zero-exit policy task");
+    const skipped = await check();
+    expect(skipped.exitCode, skipped.stdout + skipped.stderr).toBe(1);
+    expect(skipped.stderr).toContain("Missing current report for @fixture/grit-acceptance");
+    await writeFile(project, original);
+    await rm(path.join(root, owner, "habitat.toml"));
+    await commit("Lose the final manifest");
+    const missing = await check();
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toContain("grit-acceptance");
   }
 
   it.each([
