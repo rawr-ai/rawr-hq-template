@@ -76,7 +76,7 @@ function gritConfiguration(appRoot: string, timeoutMs: number) {
     binary: {
       expected: packageRoot && supported ? supported : null,
       repair: supported
-        ? `${packageRoot ? "" : "Grit package unavailable. "}Reinstall ${gritRelease} for ${host} with @getgrit/cli explicitly trusted by Bun before running checks offline.`
+        ? `${packageRoot ? "" : "Grit package unavailable. "}Verify @getgrit/cli in trustedDependencies. Check Bun's install.ignoreScripts setting and --ignore-scripts flag. Reinstall ${gritRelease} for ${host} in a clean, connected checkout with scripts enabled. A frozen retry can skip an existing package.`
         : `No pinned ${gritRelease} binary for ${host}. Run Grit checks on a supported host.`,
     },
   };
