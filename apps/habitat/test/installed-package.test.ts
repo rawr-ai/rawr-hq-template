@@ -1501,6 +1501,29 @@ describe("installed Habitat products", () => {
     await commit("Adopt protected policy job");
     const proposal = await runExample(["propose"]);
     expect(proposal, proposal.stderr).toMatchObject({ exitCode: 0 });
+    expect(JSON.parse(proposal.stdout)).toEqual({
+      pack: ["@habitat-ai/sdk", installVersion, 1],
+      instances: [
+        {
+          id: "grit-acceptance",
+          ownerProject: "@fixture/grit-acceptance",
+          blueprint: "grit-acceptance",
+          blueprintVersion: 1,
+          manifestPath: owner + "/habitat.toml",
+          roots: [{ id: "project", required: true, kind: "directory", path: owner }],
+          selections: [
+            {
+              id: "subjects",
+              root: "project",
+              members: [{ id: "example", kind: "file", path: owner + "/src/example.ts" }],
+            },
+          ],
+        },
+      ],
+      ownerRoots: {},
+      bindingSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      allowNoMatch: [],
+    });
     const inventory = path.join(acceptanceRoot, "approved.json");
     await writeFile(inventory, proposal.stdout, { flag: "wx" });
     const check = () => runExample(["require", inventory]);
@@ -1532,6 +1555,15 @@ describe("installed Habitat products", () => {
     const missing = await check();
     expect(missing.exitCode).toBe(1);
     expect(missing.stderr).toContain("grit-acceptance");
+
+    // The same candidate is valid after the consumer reviews an empty inventory.
+    const empty = await runExample(["propose"]);
+    expect(empty, empty.stderr).toMatchObject({ exitCode: 0 });
+    expect(JSON.parse(empty.stdout)).toMatchObject({ instances: [], ownerRoots: {} });
+    await writeFile(inventory, empty.stdout);
+    const bootstrap = await check();
+    expect(bootstrap, bootstrap.stderr + bootstrap.stdout).toMatchObject({ exitCode: 0 });
+    expect(bootstrap.stdout).toContain("Verified Habitat policy for 0 owners");
   }
 
   it.each([

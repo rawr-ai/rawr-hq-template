@@ -60,13 +60,16 @@ function requirements({ instances, policyPack, blueprints, applications, compati
     return source;
   });
   // Hash the actual runner files in place of their machine-specific locations.
-  const bindings = JSON.stringify([definitions, applications, compatibility], (key, value) => {
+  // Project names in ownerRoots are data, even names like "absolutePath".
+  const { ownerRoots, ...overlays } = compatibility;
+  const bindings = JSON.stringify([definitions, applications, overlays], (key, value) => {
     if (key === "packageRoot" || key === "authorityRoot") return undefined;
     return key === "absolutePath" ? digest(readFileSync(value)) : value;
   });
   const inventory = {
     pack: [policyPack.name, policyPack.version, policyPack.protocolVersion],
     instances,
+    ownerRoots,
     bindingSha256: digest(bindings),
   };
   // Check the public resolver projected every selected rule exactly once.

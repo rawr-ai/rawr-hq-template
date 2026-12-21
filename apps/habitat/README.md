@@ -407,9 +407,10 @@ matching CLI and SDK pair at 0.14.0 or 0.15.0. On 0.14.0 apply the global
 `dist` exclusion [above](#adopt-an-existing-bun-nx-repository) first.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
-   from a reviewed revision to `scripts/required-policy.mjs`. Merge this key
-   into `targetDefaults` in `nx.json`. Leave the preset scripts and the
-   `check` dependencies in place.
+   to `scripts/required-policy.mjs`. On GitHub, use the file history to open
+   a reviewed commit and copy the raw file at that revision. Keep its permalink.
+   Merge this key into `targetDefaults` in `nx.json`. Leave the preset scripts
+   and the `check` dependencies in place.
 
    ```json
    {
@@ -446,7 +447,11 @@ matching CLI and SDK pair at 0.14.0 or 0.15.0. On 0.14.0 apply the global
    Protect the approved file, job, helper, Nx configuration and package pins
    under consumer review. Require a reviewed inventory change to add, replace
    or remove coverage. An explicit empty inventory permits an empty bootstrap.
-   Keep proposal generation out of CI.
+   Record the approved revision and lockfile alongside the inventory so you
+   can reproduce the comparison. When upgrading the CLI and SDK, review a
+   new proposal even if the selections stay the same. It pins the package
+   version and starts with no exceptions. Reapply any reviewed exceptions
+   that still belong. Keep proposal generation out of CI.
 
 3. Require this job for every candidate, including changes that only delete
    files. Check out the exact revision under review. Supply the approved
@@ -466,10 +471,13 @@ matching CLI and SDK pair at 0.14.0 or 0.15.0. On 0.14.0 apply the global
    effective command before changing the inventory.
 
 All selected applications must be evaluated. Advisory findings are allowed
-on advisory rules. For a compatibility Grit rule whose exact paths may be
-absent, add its `["owner", "rule-id"]` pair to `allowNoMatch`. This permits
-only `no-matched-acquisition-roots` for that rule. Its registration and report
-are still required. Unselected definitions create no obligations.
+on advisory rules. A compatibility Grit rule can have an existing acquisition
+root such as `services/alpha` and no files matching
+`services/alpha/test/support/service/*.ts`.
+To allow that case, add its `["owner", "rule-id"]` pair to `allowNoMatch`.
+This permits only `no-matched-acquisition-roots` for that rule. Its registration,
+declared roots and report are still required. Unselected definitions create no
+obligations.
 
 A passing report establishes application-level evaluation. It cannot show
 every file the rule examined. Use a trusted runner and a fixed checkout.
