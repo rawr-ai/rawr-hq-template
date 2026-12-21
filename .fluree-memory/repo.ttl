@@ -65,6 +65,20 @@ mem:constraint-01m8g09yspa7ecsny54kj43ys2 a mem:Constraint ;
     mem:branch "main" ;
     mem:createdAt "2026-11-28T02:38:47.094068+00:00"^^xsd:dateTime .
 
+mem:constraint-01m97bsgc1b5vspgr2a702ngvf a mem:Constraint ;
+    mem:content "Review subagents that run bun, npm or habitat probes must work only in scratch and fail closed on the working directory. Each command starts with an explicit cd into its own scratch fixture in the same shell line, or the script asserts pwd is under scratch before every package-manager call. An instruction to 'pin cwd' alone did not prevent two incidents: bun pm pack and later bun remove ran in the primary checkout after a wrapped line dropped the cd, rewriting bun.lock and regenerating node_modules/.bin and .husky/_." ;
+    mem:tag "bun" ;
+    mem:tag "primary-checkout" ;
+    mem:tag "probes" ;
+    mem:tag "review" ;
+    mem:tag "scratch" ;
+    mem:tag "workflow" ;
+    mem:scope mem:repo ;
+    mem:severity "must" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-07T04:22:02.881024+00:00"^^xsd:dateTime ;
+    mem:rationale "Probe commands that lose their cd default to the session's primary checkout, which other agents own and which must stay untouched." .
+
 mem:decision-01m7qrnstmn6wwwvr0tc64dzp2 a mem:Decision ;
     mem:content "Habitat recovery uses one integrating director and a separate staffing-and-challenge director on the other runtime; the owner keeps product intent and admission of repairs and releases. Each working lane pairs a lead who owns the artifact with a lead on the other runtime who challenges it independently before the design is settled. A second runtime agreeing is not an independent verdict, and a director's agreement is not a method review. Current names, topics and routing live in the recovery workstream record, not here." ;
     mem:tag "agent-bus" ;
@@ -138,6 +152,40 @@ mem:decision-01m8g09yqkr5jyv6vzkccgaj7c a mem:Decision ;
     mem:updatedAt "2026-11-28T02:52:25.663277+00:00"^^xsd:dateTime ;
     mem:rationale "The owner judged the Windows setup stall not worth further delay; the policy behaviour Habitat owns passes on hosted Windows while the stalls are in third-party install steps." ;
     mem:alternatives "hold the release until the full Windows suite is green,run the stall down on a disposable Windows machine first" .
+
+mem:decision-01m96njn098ht20qf24x969dmp a mem:Decision ;
+    mem:content "HAB-17 extension install-script trust: habitat plugins install follows Bun's default trust rules. An extension, or a dependency of it, that needs lifecycle scripts runs them only after the user explicitly trusts it; Habitat does not auto-trust the requested extension or its transitive dependencies and must report scripts that Bun blocked. Oclif stays the loader with the same command IDs, extension registrations and homes." ;
+    mem:tag "bun" ;
+    mem:tag "hab-17" ;
+    mem:tag "install-scripts" ;
+    mem:tag "oclif" ;
+    mem:tag "owner-decision" ;
+    mem:tag "plugins" ;
+    mem:tag "trusted-dependencies" ;
+    mem:scope mem:repo ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-06T21:53:49.577453+00:00"^^xsd:dateTime ;
+    mem:rationale "Owner decision: keep Bun's normal security default instead of npm-parity script execution; extension authors needing scripts get an explicit trust step." ;
+    mem:alternatives "Auto-trust only the explicitly requested extension's own scripts; full npm parity trusting every transitive dependency." .
+
+mem:decision-01m96tsxaevxar6bjb6jfyv24p a mem:Decision ;
+    mem:content "The documented global Habitat CLI install and update command is bun add --global @habitat-ai/cli@latest --no-cache. globalCliInstallArgs() in apps/habitat/src/lib/version-check.ts is the single source: habitat version check prints it and the installed-package global stage runs the same argv. On pinned Bun 1.3.14 the bare command stalled until a 180 s cap on Linux when the whole Bun manifest cache had aged (hundreds of outbound HTTPS sockets stuck connecting); --no-cache refetches metadata and still reuses downloaded archives. The flagged command also installs the published CLI on Bun 1.4.5 in about a second. Dropping the flag requires a bare-form aged-cache re-test on the target Bun first. --network-concurrency=6 is a measured fallback for constrained networks, not the default." ;
+    mem:tag "bun" ;
+    mem:tag "bun-global" ;
+    mem:tag "global-cli" ;
+    mem:tag "hab-14" ;
+    mem:tag "install" ;
+    mem:tag "no-cache" ;
+    mem:tag "version-check" ;
+    mem:scope mem:repo ;
+    mem:artifactRef "UPDATING.md" ;
+    mem:artifactRef "apps/habitat/src/lib/version-check.ts" ;
+    mem:artifactRef "apps/habitat/test/installed-package.test.ts" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-06T23:25:10.350345+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-07T00:07:01.839034+00:00"^^xsd:dateTime ;
+    mem:rationale "Keeps the printed, documented and tested commands identical and fixes a real operator stall instead of hiding it in the test harness." ;
+    mem:alternatives "Bare bun add --global (stalls on an aged cache); a test-only network limit (proves a different command than users run); BUN_CONFIG_MAX_HTTP_REQUESTS (ineffective on Bun 1.3.14); --no-cache --network-concurrency=6 as default (kept as fallback)." .
 
 mem:fact-01m7qsab9edfzxd3h6emtvsy07 a mem:Fact ;
     mem:content "Habitat invocation continuation fails open: when the Effect fiber carries no continuation, assertAdmission falls back to assertOpen, which passes while the process is open. A lost effect/context lease therefore leaves ordinary oRPC traffic correct. Compatibility oracles for the oRPC-Effect bridge must also witness retained-view expiry or drain, and carry a marker through an authored Effect Context tag." ;
@@ -374,3 +422,139 @@ mem:fact-01m8n8stwr6dqt9ttt6qv5s14c a mem:Fact ;
     mem:artifactRef "services/agent-plugin-lifecycle/src/service/modules/vendors/model/policy/vendor-source-policy.ts" ;
     mem:branch "main" ;
     mem:createdAt "2026-11-30T03:43:28.152952+00:00"^^xsd:dateTime .
+
+mem:fact-01m96g7zja26z10hwwh4tm6efr a mem:Fact ;
+    mem:content "bun publish (through Bun 1.4.5) has no npm OIDC trusted publishing and no provenance: Bun before 1.4.4 silently drops a provenance request, 1.4.4+ refuses it (oven-sh/bun#22423, #15601, PR #44968). Upload Bun-packed archives with npm publish ./<tgz> --provenance --access public: for a file spec npm uploads the bytes unchanged, runs no lifecycle scripts or pkg fix, and computes dist.integrity and the provenance subject over those bytes. Pass both flags explicitly: automatic provenance swallows errors, and npm's null access default overrides libnpmpublish's public default. Node 24.18.1 bundles npm 11.16.0, above the 11.5.1 trusted-publishing minimum, so no npm install is needed; bunx npm@X has no proven end-to-end OIDC plus provenance path. npm still normalizes the sent manifest (bin ./bin/run.js becomes bin/run.js; bugs, homepage and readme are added)." ;
+    mem:tag "bun" ;
+    mem:tag "npm" ;
+    mem:tag "oidc" ;
+    mem:tag "provenance" ;
+    mem:tag "publish-habitat" ;
+    mem:tag "release" ;
+    mem:tag "trusted-publishing" ;
+    mem:scope mem:repo ;
+    mem:artifactRef ".github/workflows/publish-habitat.yml" ;
+    mem:artifactRef "nx.json" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-06T20:20:37.066821+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-06T22:00:59.207509+00:00"^^xsd:dateTime .
+
+mem:fact-01m96g7zmfbtmn2h5nmyfg981e a mem:Fact ;
+    mem:content "The Habitat release publisher (scripts/dev/publish-habitat-release.sh, run by publish-habitat.yml) uploads each Bun-packed archive with the npm 11.16.0 bundled in Node 24.18.1 (the workflow asserts npm --version) via npm publish <tgz> --provenance --access public. It runs no npm dist-tag and no Nx release publish, so the old npm 12.0.2 dist-tag OIDC gap does not apply. A rerun after a partial publish is decided by the script's pre-publish probe: a version that is clearly absent uploads; a version that is already published is read back and byte-verified; ambiguous registry absence exits 1 without uploading." ;
+    mem:tag "npm" ;
+    mem:tag "oidc" ;
+    mem:tag "publish-habitat" ;
+    mem:tag "publisher" ;
+    mem:tag "release" ;
+    mem:tag "rerun" ;
+    mem:tag "trusted-publishing" ;
+    mem:scope mem:repo ;
+    mem:artifactRef ".github/workflows/publish-habitat.yml" ;
+    mem:artifactRef "scripts/dev/publish-habitat-release.sh" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-06T20:20:37.135321+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-06T23:41:09.144051+00:00"^^xsd:dateTime .
+
+mem:fact-01m96m8tkemsk3h38sktdq45c3 a mem:Fact ;
+    mem:content "Bun 1.3.14 takes a scoped (@habitat-ai) registry only from the cwd/global-project .npmrc and $XDG_CONFIG_HOME/.npmrc. It ignores NPM_CONFIG_USERCONFIG and lowercase npm_config_userconfig, and for scoped packages bun publish --registry does not override the scope route. A loopback publish or install fixture must pin the scope in a fixture-owned cwd .npmrc and XDG_CONFIG_HOME; asserting the --registry string proves nothing. bun publish <tgz> uploads the archive bytes unchanged but checks bin paths against cwd, so an isolated publish cwd needs the bin files present." ;
+    mem:tag "acceptance" ;
+    mem:tag "bun" ;
+    mem:tag "bun-publish" ;
+    mem:tag "npmrc" ;
+    mem:tag "scoped-registry" ;
+    mem:tag "xdg" ;
+    mem:scope mem:repo ;
+    mem:artifactRef "apps/habitat/test/installed-package.test.ts" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-06T21:30:59.054507+00:00"^^xsd:dateTime .
+
+mem:fact-01m96m8tnqpgw1jd5pf4gtgqxe a mem:Fact ;
+    mem:content "A PATH-only npm/npx guard (failing shims first on PATH) is blind inside single-package fixtures with no workspaces and no bunfig. Bun uses the hoisted linker there, so @habitat-ai/cli -> @oclif/plugin-plugins -> npm links real npm and npx into <root>/node_modules/.bin, and bunx or bun run in that cwd put that dir ahead of the shims. Npm-free claims for migration fixtures need the guard dir prepended after node_modules/.bin, or an assertion that no npm bin precedes it. The shipped CLI also carries npm at runtime through @oclif/plugin-plugins (lib/npm.js runs npm-cli.js directly)." ;
+    mem:tag "acceptance" ;
+    mem:tag "bun" ;
+    mem:tag "false-green" ;
+    mem:tag "hoisted-linker" ;
+    mem:tag "npm" ;
+    mem:tag "npm-guard" ;
+    mem:tag "oclif" ;
+    mem:scope mem:repo ;
+    mem:artifactRef ".github/workflows/publish-habitat.yml" ;
+    mem:artifactRef "apps/habitat/test/installed-package.test.ts" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-06T21:30:59.127664+00:00"^^xsd:dateTime .
+
+mem:fact-01m96nzxhse1jnhprg81zy7vqs a mem:Fact ;
+    mem:content "Verify an npm release without installing: compare dist.integrity from registry.npmjs.org/<name>/<version> with the sha512 SRI of the downloaded dist.tarball, then verify the https://slsa.dev/provenance/v1 bundle from /-/npm/v1/attestations/<name>@<version> with 'gh attestation verify <tgz> --bundle <bundle.json> --digest-alg sha512 --repo <owner/repo> --signer-workflow <owner/repo>/.github/workflows/<file> --source-ref refs/tags/<tag> --source-digest <sha>'. Against @habitat-ai/sdk@0.8.1 it exits 0 and rejects a wrong ref, wrong commit, wrong workflow or tampered tarball. npm's verifier and npm audit signatures apply no identity policy." ;
+    mem:tag "npm" ;
+    mem:tag "provenance" ;
+    mem:tag "publish-habitat" ;
+    mem:tag "release" ;
+    mem:tag "sigstore" ;
+    mem:tag "trusted-publishing" ;
+    mem:tag "verification" ;
+    mem:scope mem:repo ;
+    mem:artifactRef ".github/workflows/publish-habitat.yml" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-06T22:01:04.313045+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-06T22:15:04.262158+00:00"^^xsd:dateTime .
+
+mem:fact-01m96x6j09hdv4pjdvrxvdk1cv a mem:Fact ;
+    mem:content "A global bun add of @habitat-ai/cli runs the nested nx dependency's postinstall only when Bun trusts nx. nx is on Bun's built-in default-trusted list, but an explicit trustedDependencies array in the global Bun manifest (~/.bun/install/global/package.json) replaces that list, so on such a home Bun reports one blocked postinstall (bun pm -g untrusted lists nx). The nx postinstall is wrapped in try/catch and optional: the CLI and nx's native binding still load. Do not add nx to the global trust list to silence it; that is the operator's trust decision under Bun's normal trust rules. This is the default-list replacement trap that the HAB-17 spec requires warnings for." ;
+    mem:tag "bun" ;
+    mem:tag "bun-global" ;
+    mem:tag "hab-17" ;
+    mem:tag "install" ;
+    mem:tag "nx-postinstall" ;
+    mem:tag "trust" ;
+    mem:tag "trusteddependencies" ;
+    mem:scope mem:repo ;
+    mem:artifactRef "apps/habitat/package.json" ;
+    mem:artifactRef "openspec/changes/replace-external-cli-plugins-with-bun/specs/external-cli-extension-boundary/spec.md" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-07T00:07:01.897227+00:00"^^xsd:dateTime .
+
+mem:fact-01m96zq7pej77zd1b9wp1bstr0 a mem:Fact ;
+    mem:content "Bun 1.3.14 cannot resolve git+file:// or git:// dependencies. While a package.json in the working directory still lists one (for example an npm-era Habitat plugin dataDir with dependencies.<name> = git+file://... and an installed node_modules copy), every bun add and bun update there exits 1 with 'no commit matching \"\" found for \"<name>\" (but repository exists)', even when the command targets other packages. bun remove -- <name> succeeds only when no other such dependency remains; with two or more, remove them in one call (bun remove -- a b), because removing one alone fails on the other. Bun 1.4.5 does not fail this way. Leaving such an entry out of the specifier list is not enough: it must also be removed from the manifest that Bun sees for the operation, or the operation must be refused." ;
+    mem:tag "bun" ;
+    mem:tag "bun-1-3-14" ;
+    mem:tag "git-dependency" ;
+    mem:tag "hab-17" ;
+    mem:tag "legacy-state" ;
+    mem:tag "plugins" ;
+    mem:scope mem:repo ;
+    mem:artifactRef "apps/habitat/src/external-plugins/manager.ts" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-07T00:51:05.550782+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-07T01:18:54.737764+00:00"^^xsd:dateTime .
+
+mem:fact-01m973jbamja84t5794y0z1d47 a mem:Fact ;
+    mem:content "Bun 1.3.14 passes a Git dependency's #ref unchecked to its internal 'git log' call, so a ref that starts with '-' is read as a git option. For example, 'bun add -- git@host:o/r#--output=<path>' writes <path>. Bun takes the committish after the LAST '#', so 'url#main#--output=<path>' also injects; a check of only the text after the first '#' is bypassable. The '--' end-of-options marker before Bun positionals does not help, because the ref sits inside one positional. Habitat must reject Git refs that start with '-' in new input, saved url/tag/name fields and manifest values. Also on Bun 1.3.14: name@git+https://, name@ssh:// and name@gitlab: alias forms fail ('unrecognised dependency format', or a clone of the wrong host); gitlab:/bitbucket: shortcuts are locked as git+ssh://gitlab:o/r and fail on a cold-cache update; an SCP host that starts with a digit (git@1h.test:o/r, git@127.0.0.1:o/r) is resolved as npm package 'git' at a version range; a bare 'name.git' is an npm lookup, not Git. github: works when normalized to https://github.com/o/r." ;
+    mem:tag "bun" ;
+    mem:tag "bun-1-3-14" ;
+    mem:tag "git-dependency" ;
+    mem:tag "hab-17" ;
+    mem:tag "option-injection" ;
+    mem:tag "scp" ;
+    mem:tag "security" ;
+    mem:tag "specifier" ;
+    mem:scope mem:repo ;
+    mem:artifactRef "apps/habitat/src/external-plugins/specifier.ts" ;
+    mem:branch "main" ;
+    mem:createdAt "2026-12-07T01:58:19.732360+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-07T03:35:10.552360+00:00"^^xsd:dateTime .
+
+mem:fact-01m96h21s4hxasfzg35fqbt07s a mem:Fact ;
+    mem:content "Prepublication installed-package acceptance (apps/habitat/test/installed-package.test.ts) packs candidates with bun pm pack, publishes them with bun publish from a fixture-owned cwd to loopback Verdaccio, and asserts the consumer bun.lock entries carry the loopback origin and the packed archives' SRI. Its CI step puts failing npm/npx shims first on PATH and allows only the known create-nx-workspace probes. Real npm (11.16.0, bundled with Node 24.18.1) is used only in the published-registry and publish jobs. Separately, bun add --global @habitat-ai/cli runs the nx dependency's postinstall with node, so a global-install fixture PATH must include node or Bun exits 127." ;
+    mem:tag "acceptance" ;
+    mem:tag "bun-global" ;
+    mem:tag "bun-pack" ;
+    mem:tag "installed-package" ;
+    mem:tag "loopback" ;
+    mem:tag "npm-guard" ;
+    mem:tag "nx-postinstall" ;
+    mem:scope mem:repo ;
+    mem:artifactRef ".github/workflows/publish-habitat.yml" ;
+    mem:artifactRef "apps/habitat/test/installed-package.test.ts" ;
+    mem:branch "recovery/HAB-14-global-cli" ;
+    mem:createdAt "2026-12-06T20:34:51.300168+00:00"^^xsd:dateTime ;
+    mem:updatedAt "2026-12-06T23:41:09.196654+00:00"^^xsd:dateTime .

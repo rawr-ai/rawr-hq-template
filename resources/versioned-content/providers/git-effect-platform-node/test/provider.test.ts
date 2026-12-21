@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -509,13 +509,13 @@ describe("Git Effect Platform Node versioned-content provider", () => {
       wrapper,
       [
         "#!/bin/sh",
-        'child=""',
         `stopped=${JSON.stringify(stopped)}`,
-        'trap \'if test -n "$child"; then kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; fi; printf "stopped\\n" > "$stopped"; exit 143\' TERM INT',
         'if [ "$1" = "fetch" ]; then',
+        // Fork before setting the trap so the child cannot inherit it and swallow TERM.
         "  sleep 30 &",
         "  child=$!",
-        `  printf 'started\\n' > ${JSON.stringify(started)}`,
+        '  trap \'kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; printf "stopped\\n" > "$stopped"; exit 143\' TERM INT',
+        `  printf '%s\\n' "$child" > ${JSON.stringify(started)}`,
         '  wait "$child"',
         "  exit 1",
         "fi",
@@ -525,7 +525,7 @@ describe("Git Effect Platform Node versioned-content provider", () => {
     );
     await chmod(wrapper, 0o755);
 
-    await withIsolatedProviderTemp(root, async () => {
+    await withIsolatedProviderTemp(root, async (providerTemp) => {
       const fiber = Effect.runFork(
         makeNodeVersionedContentResource({ gitExecutable: wrapper }).observeRemote({
           repositoryIdentity: root,
@@ -534,9 +534,18 @@ describe("Git Effect Platform Node versioned-content provider", () => {
           maxEntries: 10,
         })
       );
-      await waitForFile(started);
-      await Effect.runPromise(Fiber.interrupt(fiber));
+      let child: number;
+      try {
+        child = await waitForChild(started);
+        const privateRoots = readdirSync(providerTemp);
+        expect(privateRoots).toHaveLength(1);
+        expect(privateRoots[0]?.startsWith(PRIVATE_GIT_PREFIX)).toBe(true);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
       expect(readFileSync(stopped, "utf8")).toBe("stopped\n");
+      expect(() => process.kill(child, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      expect(readdirSync(providerTemp)).toEqual([]);
       const exit = await Effect.runPromise(Fiber.await(fiber));
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     });
@@ -554,14 +563,17 @@ function runVersionedContent<A>(
   );
 }
 
-async function withIsolatedProviderTemp<A>(fixtureRoot: string, use: () => Promise<A>): Promise<A> {
+async function withIsolatedProviderTemp<A>(
+  fixtureRoot: string,
+  use: (providerTemp: string) => Promise<A>
+): Promise<A> {
   const providerTemp = path.join(fixtureRoot, "provider-temp");
   await mkdir(providerTemp);
   const canonicalProviderTemp = await realpath(providerTemp);
   const previousTmp = process.env.TMPDIR;
   process.env.TMPDIR = canonicalProviderTemp;
   try {
-    return await use();
+    return await use(canonicalProviderTemp);
   } finally {
     restoreEnvironment("TMPDIR", previousTmp);
     const privateRoots = (await readdir(canonicalProviderTemp))
@@ -604,9 +616,17 @@ async function removeOwnedFixture(owner: FixtureOwner): Promise<void> {
   await rm(owner.root, { recursive: true, force: false });
 }
 
-async function waitForFile(candidate: string): Promise<void> {
+async function waitForChild(candidate: string): Promise<number> {
   const deadline = Date.now() + 5_000;
-  while (!(await Bun.file(candidate).exists())) {
+  while (true) {
+    if (await Bun.file(candidate).exists()) {
+      const ready = readFileSync(candidate, "utf8");
+      if (/^[1-9]\d*\n$/.test(ready)) {
+        const child = Number(ready);
+        expect(process.kill(child, 0)).toBe(true);
+        return child;
+      }
+    }
     if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${candidate}`);
     await Bun.sleep(10);
   }
