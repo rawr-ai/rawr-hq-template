@@ -84,15 +84,23 @@ use the native executable installed by
 After the preset creates the workspace and Git is initialized, review the
 Grit install hook. Run `bunx nx generate @habitat-ai/cli:init --no-interactive`
 to add `@getgrit/cli` to `trustedDependencies` and install it. In an existing
-workspace, `nx add` runs this initializer. Keep existing trust entries and
-commit `package.json` and `bun.lock`.
+workspace, `nx add` runs this initializer. Keep existing trust entries.
+[An explicit trust list replaces Bun's defaults](https://github.com/oven-sh/bun/blob/bun-v1.5.0/docs/pm/lifecycle.mdx).
+When adding the first list, review which other packages need hooks and include
+only those you trust. Commit `package.json` and `bun.lock`.
+
 In a clean checkout on the target OS and architecture, run
 `bun install --frozen-lockfile` with install scripts enabled.
 
-If the install succeeds but the binary is missing, inspect
-[`install.ignoreScripts`](https://bun.com/docs/runtime/bunfig#install-ignorescripts)
-in the project and user Bun settings and check the install command
-for `--ignore-scripts`. Either can skip even a trusted package.
+If the install succeeds but the binary is missing, check whether Bun skipped
+install scripts even for trusted packages.
+
+- Check the command for `--ignore-scripts` and the environment for
+  `NPM_CONFIG_IGNORE_SCRIPTS=true` or `npm_config_ignore_scripts=true`.
+- Inspect [`install.ignoreScripts`](https://bun.com/docs/runtime/bunfig#install-ignorescripts)
+  in project and user Bun settings and [`ignore-scripts`](https://bun.com/docs/pm/npmrc#ignore-scripts-skip-lifecycle-scripts)
+  in the project and user `.npmrc` files.
+
 `bun pm untrusted` alone cannot tell you whether the hook ran.
 A [frozen retry](https://bun.com/docs/pm/lifecycle) can skip a package
 already present in `node_modules`.
@@ -113,8 +121,8 @@ bun install --frozen-lockfile --force --config=/path/to/reviewed-bunfig.toml
 
 For a project that explicitly permits these scripts on every install,
 review the same setting in the project's `bunfig.toml`. This can override
-the user's default for that project. An explicit `--ignore-scripts` still
-prevents provisioning.
+the user's default for that project. If the command or its environment
+disables scripts, Bun still skips the hook. Check both before retrying.
 
 Before disconnecting, run a Grit rule that selects at least one tracked file.
 Replace the two placeholders with an instance and rule from `habitat resolve --json`.
