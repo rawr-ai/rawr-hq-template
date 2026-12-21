@@ -292,7 +292,7 @@ test("terminal startup drives real HTTP work, truthful draining, and release aft
   }
 });
 
-test("registration refusal precedes acquisition and does not change selection", async () => {
+test("descriptor and registration refusals precede acquisition and preserve selection", async () => {
   const root = await mkdtemp(join(tmpdir(), "habitat-start-admission-"));
   const f = fixture(root);
   const harness: NativeIntegrationHarness<AgentToolMountRecord> = {
@@ -306,6 +306,26 @@ test("registration refusal precedes acquisition and does not change selection", 
   };
   const valid: NativeIntegration = { surface: "agent/tools", harness };
   try {
+    const entrypoint = f.entrypoint("descriptor");
+    const provider = defineRuntimeProvider({
+      ...entrypoint.profile.providers[0].provider,
+      provides: { ...f.file },
+    });
+    const profile = defineRuntimeProfile({
+      ...entrypoint.profile,
+      providers: [providerSelection({ provider })],
+      // A later config preflight failure cannot explain the descriptor refusal.
+      configSources: [{ kind: "file", path: "missing.json" }],
+    });
+    await expect(
+      startApp(defineEntrypoint({ ...entrypoint, profile }), {
+        sources: { appRoot: root },
+        integrations: [valid],
+        finalization: { policy: "waitForNativeStop", deadlineMs: 100 },
+      })
+    ).rejects.toThrow(/plugin requirement for "start.file".*different resource descriptors/);
+    expect(f.calls).toEqual([]);
+
     for (const integrations of [
       [],
       [valid, valid],

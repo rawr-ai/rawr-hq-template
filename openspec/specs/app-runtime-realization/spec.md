@@ -555,6 +555,14 @@ unique-record, named-slot completeness, selected role/lifetime, cold-reference
 identity and output-consistency checks. Provider relations retain dangling,
 conflicting-identity and cycle refusal. No fatal mismatch returns partial success.
 Compilation reads/decodes no config, builds no provider and executes no body.
+
+For each bound process, plugin, service or provider requirement, the compiler
+MUST verify that the consumer's resource descriptor and the selected provider's
+`provides` are the same object in this process. This includes every service
+slot sharing a selection and every bound optional requirement. The check MUST
+use the existing cold handoff and MUST NOT change portable identities or
+require supply for an absent optional dependency.
+
 The compiled process plan MUST retain the selected profile's data-only source
 declarations in authored order independently of selected value refs. A process
 with no config refs still carries its explicitly required source policy; later
@@ -575,6 +583,13 @@ effective request and retain divergent-diamond refusal.
 - **WHEN** the real derivation result includes selected services and providers
 - **THEN** compilation emits complete selected recipes and exact cold references without re-normalizing authoring
 - **AND** missing ids, wrong references or inconsistent compiler-owned relations refuse without executable work
+
+#### Scenario: A selected provider and a consumer use distinct descriptors with the same ID
+
+- **WHEN** a provider selection names its own descriptor and a bound consumer uses a different object with the same ID, lifetime, role and instance
+- **THEN** compilation refuses with `TypeError` before provider build, acquisition or service construction
+- **AND** another consumer sharing that selection cannot mask the disagreement
+- **AND** an alternate provider using the shared descriptor can satisfy the same demand
 
 #### Scenario: No selected value refers to an explicitly required source
 

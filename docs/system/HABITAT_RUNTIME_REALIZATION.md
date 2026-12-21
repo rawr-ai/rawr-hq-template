@@ -1091,7 +1091,8 @@ composition, execute `HabitatEffect`, or mount native hosts.
 `HabitatEffect` values are lazy execution descriptions. They are not running work.
 
 Provider configuration and its `RuntimeSchema` are provider-local. App profiles
-select the direct resource and provider faces through the generic SDK helper.
+select providers through the SDK helper and may require a specific resource
+descriptor (§13.5).
 
 Ordinary authoring modules must not construct an Effect runtime or call a manual
 Effect runner. Effect-backed oRPC operation leaves may import native Effect
@@ -2192,9 +2193,8 @@ must belong to that process's selected roles. This is not plugin capability
 membership and does not grant a plugin access to process infrastructure.
 
 Runtime profiles live under `apps/<app>/runtime/profiles/*`. They select
-providers and config sources for the app. The profile field that holds generic
-`providerSelection({ resource, provider, config })` results is `providers`,
-never `resources`.
+providers and config sources for the app. Store `providerSelection(...)`
+results in the profile's `providers` field.
 
 Resources, providers, and profiles are separate layers.
 
@@ -2203,10 +2203,10 @@ A resource declares a capability contract. A provider implements that capability
 File (independent downstream Rawr repository): `apps/rawr/runtime/profiles/production.ts`  
 Layer: app-owned runtime profile selection  
 Exactness: normative for the `providers` field, app ownership,
-config-source-binding mechanism, direct resource/provider public imports, and
-generic `providerSelection({ resource, provider, config })` calls; illustrative
-for the Rawr profile id, selected providers and resources, config sources and
-keys, provider names, and non-`@habitat-ai/sdk` imports.
+config-source binding, direct public imports, and `providerSelection(...)`
+calls as defined in §13.5. The profile id, providers, explicit resource
+expectations, config sources, keys and non-`@habitat-ai/sdk` imports illustrate
+one application.
 
 The config ref spelling and the five config-source variants are exact. A
 normalized profile defaults an authored `env` prefix to `""`, a `dotenv` path
@@ -2219,13 +2219,10 @@ import {
   defineRuntimeProfile,
   providerSelection,
 } from "@habitat-ai/sdk/runtime/profiles";
-import { ClockResource } from "@habitat-ai/resource-clock";
 import { systemClockProvider } from "@habitat-ai/resource-clock/providers/system";
 import { EmailSenderResource } from "@habitat-ai/resource-email";
 import { resendEmailProvider } from "@habitat-ai/resource-email/providers/resend";
-import { InngestClientResource } from "@habitat-ai/resource-inngest";
 import { cloudInngestProvider } from "@habitat-ai/resource-inngest/providers/cloud";
-import { LoggerResource } from "@habitat-ai/resource-logger";
 import { openTelemetryLoggerProvider } from "@habitat-ai/resource-logger/providers/open-telemetry";
 import { SqlPoolResource } from "@habitat-ai/resource-sql";
 import { postgresSqlProvider } from "@habitat-ai/resource-sql/providers/postgres";
@@ -2233,12 +2230,8 @@ import { postgresSqlProvider } from "@habitat-ai/resource-sql/providers/postgres
 export const productionProfile = defineRuntimeProfile({
   id: "rawr.production",
   providers: [
+    providerSelection({ provider: systemClockProvider }),
     providerSelection({
-      resource: ClockResource,
-      provider: systemClockProvider,
-    }),
-    providerSelection({
-      resource: LoggerResource,
       provider: openTelemetryLoggerProvider,
       config: { kind: "runtime.config", key: "telemetry" },
     }),
@@ -2253,7 +2246,6 @@ export const productionProfile = defineRuntimeProfile({
       config: { kind: "runtime.config", key: "email.primary" },
     }),
     providerSelection({
-      resource: InngestClientResource,
       provider: cloudInngestProvider,
       config: { kind: "runtime.config", key: "inngest.primary" },
     }),
@@ -2265,9 +2257,9 @@ export const productionProfile = defineRuntimeProfile({
 });
 ```
 
-The direct resource contract face and direct provider public face are the two
-inputs to the generic SDK `providerSelection(...)` helper. Its output populates
-the profile's `providers` field.
+The clock, logger and Inngest selections use their providers' own descriptors.
+The SQL and email selections also name the contracts this profile expects.
+All five records carry both references.
 
 The clock, logger, SQL, email, and Inngest packages in this Rawr profile are
 generic reusable Habitat platform resources and providers. Rawr owns only this
@@ -3810,8 +3802,8 @@ public faces; it does not become their resource or provider owner.
 
 Resources declare provisionable capability contracts and own closed provider
 families. Each provider implements one contract and exposes one direct package
-public face. Profiles import the resource and provider faces and select them
-with generic `providerSelection({ resource, provider, config })`. Runtime
+public face. Profiles select a provider through that face and import the
+resource contract when they name an independent expectation. Runtime
 derivation derives resource requirements and provider selections behind the
 SDK facade, refuses missing or ambiguous required authored selection, and emits
 the sole optional-provider finding. The runtime compiler validates normalized-
@@ -3826,10 +3818,9 @@ Resources may expose value operations that return `HabitatEffect`. Raw Effect im
 
 A `RuntimeResource` names a provisionable capability contract consumed by services, plugins, harnesses, providers, or runtime plans. A `RuntimeProvider` implements that contract. A `RuntimeProfile` is app-owned selection of provider implementations, config sources, process defaults, harness choices, and environment-shaped wiring.
 
-Profiles place generic
-`providerSelection({ resource, provider, config, lifetime?, role?, instance? })`
-results in `providers`. A profile field named `resources` is reserved for
-required capabilities, not provider selection.
+Profiles place `providerSelection(...)` results in `providers`. The constructor
+requires a provider. The resource expectation, config reference, lifetime,
+role and instance are optional (§13.5).
 
 Resources do not acquire themselves. Providers do not select themselves. Runtime profiles do not acquire anything. Plugins do not acquire providers.
 
@@ -4180,9 +4171,9 @@ not service semantic observability.
 
 ### 13.5 `ProviderSelection`
 
-Selections choose supply.
-
-A `ProviderSelection` is the app-owned normalized selection of a provider for a resource at a lifetime, role, and optional instance.
+The app chooses a provider for a resource at a lifetime, role and optional
+instance. The authoring constructor returns a frozen record carrying both
+references. Complete derivation produces the normalized data record (§15.2).
 
 File: `packages/core/runtime/definition/src/profile.ts`  
 Layer: private `runtime-definition` provider-selection grammar exposed through the SDK facade  
@@ -4201,7 +4192,7 @@ export interface ProviderSelection<
   TProvider extends RuntimeProvider = RuntimeProvider,
 > {
   readonly provider: TProvider;
-  readonly resource: RuntimeResource;
+  readonly resource: TProvider["provides"];
   readonly lifetime?: ResourceLifetime;
   readonly role?: AppRole;
   readonly instance?: string;
@@ -4211,18 +4202,34 @@ export interface ProviderSelection<
   };
 }
 
-export function providerSelection(input: {
-  resource: RuntimeResource;
-  provider: RuntimeProvider;
-  lifetime?: ResourceLifetime;
-  role?: AppRole;
-  instance?: string;
-  config?: {
-    readonly kind: "runtime.config";
-    readonly key: string;
-  };
-}): ProviderSelection;
+type ProviderSelectionOptions = Pick<ProviderSelection, "config" | "instance" | "lifetime" | "role">;
+
+export function providerSelection<
+  TResource extends RuntimeResource,
+  TProvider extends RuntimeProvider<TResource>,
+>(
+  input: ProviderSelectionOptions & {
+    readonly provider: TProvider;
+    readonly resource?: TResource & TProvider["provides"];
+  }
+): ProviderSelection<TProvider>;
 ```
+
+With `providerSelection({ provider })`, replacing the provider changes the
+supply. The constructor takes the exact descriptor from `provider.provides`
+only when the `resource` key is absent. With
+`providerSelection({ resource, provider })`, the caller independently names
+the expected resource. The constructor retains that reference and rejects an
+explicit `null` or `undefined` with `TypeError`.
+
+TypeScript can reject incompatible descriptor types at the call, including
+different literal IDs with identical value shapes. Widened types and unions
+can lose that information. Even equal IDs cannot establish object identity.
+Complete derivation checks every authored record, including unused supply,
+for both references and `resource === provider.provides` before building or
+acquiring any provider. A missing or mismatched reference is a `TypeError`.
+Compilation separately checks each bound consumer against its selected
+provider as specified in §16.4.
 
 The config key is an opaque nonempty case-sensitive ECMAScript string. A
 provider reached by the selected process with `configSchema` must normalize
@@ -4341,9 +4348,8 @@ export const EmailSenderResource = defineRuntimeResource<
 
 File (independent downstream Rawr repository): `apps/rawr/runtime/profiles/production.ts`  
 Layer: app-owned provider selection  
-Exactness: normative for direct package public faces and generic
-`providerSelection({ resource, provider, config })`; illustrative for provider
-names and non-`@habitat-ai/sdk` imports.
+Exactness: normative for direct package public faces and the explicit resource
+check in §13.5. The provider names and non-`@habitat-ai/sdk` imports are illustrative.
 
 ```ts
 import { providerSelection } from "@habitat-ai/sdk/runtime/profiles";
@@ -6454,6 +6460,22 @@ required dependency on an unselected identity throws `TypeError` before result.
 `BootgraphInput` copies only the accepted nodes and direct edges; bootgraph
 remains the later ordering owner.
 
+For every bound requirement, the compiler compares the consumer's original
+resource descriptor with the selected provider's `provides` by reference.
+The derivation handoff carries the authored process, plugin and provider
+requirements and the complete service exports. Each service slot supplies
+its descriptor through `service.definition.deps[localName].resource`. Every
+demand must agree, even when several share a selection or a bound requirement
+is optional. The compiler throws `TypeError` for a distinct descriptor,
+including an independently loaded copy with the same ID. This check
+establishes a shared declaration within the selected process. It performs
+no value validation and adds no object reference to portable data.
+
+An absent optional requirement has no binding to check. Unused profile supply
+introduces no consumer check. Separate processes may load their own copies
+of a contract. The check leaves process and role resource lookup by ID and
+instance unchanged.
+
 Compilation copies `EffectExecutionPolicy` data only after the preserved
 selected cold policy reference agrees with the exact §15
 `ExecutionDescriptorRef`. It does not retain or execute the descriptor.
@@ -8560,7 +8582,7 @@ apps/rawr/rawr.app.ts
   selects workItems public API plugin
 
 apps/rawr/runtime/profiles/production.ts
-  imports the direct SQL, clock, and logger resource/provider public faces
+  imports the SQL, clock and logger providers and the expected SQL resource
   places generic providerSelection(...) results only in profile.providers
 
 apps/rawr/server.ts
@@ -8641,7 +8663,7 @@ apps/rawr/rawr.app.ts
   selects both projection packages
 
 apps/rawr/runtime/profiles/production.ts
-  imports the direct InngestClientResource and cloud-provider public faces
+  imports the cloud provider from its direct public face
   places the generic providerSelection(...) result only in profile.providers
 
 apps/rawr/server.ts
@@ -8808,10 +8830,10 @@ Runtime and package boundaries may initialize `provided: {}` only. Only service 
 
 ### 25.3 Resource/provider/profile
 
-Services and plugins declare resource requirements. Apps import resource and
-provider package public faces, call the generic SDK
-`providerSelection({ resource, provider, config })` helper, and place its
-results only in the runtime profile's `providers` field.
+Services and plugins declare resource requirements. Apps import the provider
+and any independently expected resource from their public faces. The SDK
+`providerSelection(...)` helper (§13.5) produces the two-reference records
+for the runtime profile's `providers` field.
 
 A profile field named `resources` is not the provider-selection field.
 
@@ -9227,7 +9249,7 @@ the substrate before that provider is claimed to work in a started process.
 | `ResourceRequirement` | `runtime-definition`, exposed by the resource SDK face | Flat `packages/core/runtime/definition/src/resource.ts` | `requireResource(...)` preserving the whole inferred input type | Runtime derivation/compiler/providers; later exact-reference lookup | Definition through provisioning | Optional-selection finding remains derivation-owned | Literal-preserving optional true/false/absence and exact-reference handoff gate |
 | `RuntimeProvider` | Nested provider; cold contract owned by `runtime-definition` | Direct public face under `resources/<capability>/providers/<provider>`; contract in flat `packages/core/runtime/definition/src/provider.ts` | Nested provider `defineRuntimeProvider(...)` call with required synchronous build | Runtime derivation/compiler preserve the cold reference without build; substrate alone supplies the exact context and calls build | Definition through provisioning | Derivation-owned selection coverage plus owner-local provider dependency/config findings; build throw is a provisioning defect | Unknown/unknown interface erasure defaults, helper-only undefined/never inference, required build, exact context, and zero-early-build gate |
 | `RuntimeResourceMap` | Type contract: `runtime-definition`; private concrete assembly: `runtime-substrate-effect` | Type in flat `packages/core/runtime/definition/src/provider.ts`; no public constructor or definition-owned factory | Runtime definition type contract; substrate-owned private frozen instance | `ProviderBuildContext` during provisioning | Definition contract; live use only in provisioning | Optional miss returns `undefined`; required miss throws built-in `TypeError`; no finding API | Definition overload/optionality proof and substrate exact-reference/copy-miss/has/get behavior gate |
-| `ProviderSelection` | App/runtime profile, normalized by runtime derivation | `providers` field in `apps/<app>/runtime/profiles/*`; normalized contract in `packages/core/runtime/derivation` | Generic SDK `providerSelection({ resource, provider, config, lifetime?, role?, instance? })`, then complete derivation | Runtime compiler | Selection/compilation | A selected optional requirement without coverage is the sole finding; required selected coverage or config-iff violations are `TypeError` | Selected closure, inert provider supersets, exact normalized selection and config-ref iff-schema gate |
+| `ProviderSelection` | App/runtime profile, normalized by runtime derivation | `providers` field in `apps/<app>/runtime/profiles/*`; normalized contract in `packages/core/runtime/derivation` | SDK `providerSelection(...)` (§13.5), then complete derivation | Runtime compiler | Selection/compilation | A selected optional requirement without coverage is the sole finding. Incompatible references, missing required supply or invalid config selection cause `TypeError` | Selected closure, inert provider supersets, exact normalized selection and config-ref iff-schema gate |
 | `ProviderEffectPlan` | `runtime-definition` operational interior, selectively re-exported by SDK; not a kind/project/package | `packages/core/runtime/definition/src/provider-effect-plan.ts` | Selected provider's synchronous `build(...)` during provisioning after config preflight and dependency readiness | Future `runtime-substrate-effect` through the private witness; never derivation, compiler, bootgraph, catalog, or SDK accessor | Definition contract; live use only in provisioning | Typed acquire error only from the acquire Effect; build/forgery/Effect defects remain defects; release is typed infallible and observes expected cleanup failure internally | Definition nominal type/cold construction/enumerability/body-identity/witness-accessor gate; substrate native acquireRelease/default-masking/explicit-interruption/registration/failure-classification gate; finalization cleanup/defect-continuation/rollback/reverse-order/inert-repeated-disposal-release/runtime-close gate |
 | `HabitatEffect` | `runtime-definition`, re-exported by SDK | `packages/core/runtime/definition/src/effect/habitat-effect.ts` | Definition-owned curated `Effect` facade | Execution descriptors, resource values, and the selected native execution bridge | Definition through invocation | Raw runtime-authority import, yieldability, and owner-local execution findings | `habitat-effect.execution` gate |
 | `EffectExecutionDescriptor` | `runtime-definition`, exposed by SDK | `packages/core/runtime/definition/src/execution/descriptor.ts` | Cold `.effect(...)` terminal bodies through the SDK facade; complete derivation lowers each `AsyncStepEffectDescriptor` occurrence into a frozen operational value | Runtime compiler/process execution runtime | Derivation through invocation | Owner-local Effect descriptor findings | Effect descriptor gate |

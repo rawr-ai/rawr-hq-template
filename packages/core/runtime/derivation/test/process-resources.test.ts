@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 
 import { defineEntrypoint, defineProcessCatalog } from "../../definition/src/app";
+import {
+  defineRuntimeProfile,
+  type ProviderSelection,
+  providerSelection,
+} from "../../definition/src/profile";
 import { requireResource } from "../../definition/src/resource";
 import { readRuntimeDerivationHandoff } from "../src/derivation-handoff";
 import { deriveRuntimeArtifacts } from "../src/derive-runtime-artifacts";
@@ -8,6 +13,52 @@ import {
   processResourceFixture,
   zeroProcessResourceCalls,
 } from "./helpers/process-resource-fixture";
+
+function deriveWithProviders(
+  fixture: ReturnType<typeof processResourceFixture>,
+  providers: readonly unknown[]
+) {
+  const profile = defineRuntimeProfile({ ...fixture.entrypoint.profile, providers });
+  const entrypoint = defineEntrypoint({ ...fixture.entrypoint, profile });
+  return deriveRuntimeArtifacts({ entrypoint, profileId: profile.id });
+}
+
+test("provider-only selections derive the same qualified supply and transitive dependencies", () => {
+  const fixture = processResourceFixture({ roots: "primary" });
+  const primary = providerSelection({
+    provider: fixture.provider,
+    instance: "primary",
+    config: { kind: "runtime.config", key: "primary.config" },
+  });
+  const dependency = providerSelection({ provider: fixture.dependencyProvider });
+
+  const result = deriveWithProviders(fixture, [primary, dependency]);
+  expect(result.graph).toEqual(fixture.derive().graph);
+  expect(result.graph.profile.providerSelections).toHaveLength(2);
+  expect(() => deriveWithProviders(fixture, [primary, primary, dependency])).toThrow(TypeError);
+  expect(() => deriveWithProviders(fixture, [dependency])).toThrow(TypeError);
+  expect(fixture.calls).toEqual(zeroProcessResourceCalls);
+});
+
+test("derivation rejects erased and copied resource mismatches even without selected demand", () => {
+  const fixture = processResourceFixture({ roots: "none" });
+  const swapped: ProviderSelection = {
+    resource: fixture.resource,
+    provider: fixture.dependencyProvider,
+  };
+  const copy = { ...fixture.resource };
+  const copied = providerSelection({ resource: copy, provider: fixture.provider });
+  expect(copied.resource).toBe(copy);
+
+  for (const selection of [swapped, providerSelection(swapped), copied]) {
+    expect(() => deriveWithProviders(fixture, [selection])).toThrow(
+      "A provider selection must use the provider's exact resource."
+    );
+  }
+  // Raw profile records still need both references. Only the constructor infers one.
+  expect(() => deriveWithProviders(fixture, [{ provider: fixture.provider }])).toThrow(TypeError);
+  expect(fixture.calls).toEqual(zeroProcessResourceCalls);
+});
 
 test("selected process demand reaches named provider instances without widening plugin capabilities", () => {
   const fixture = processResourceFixture();

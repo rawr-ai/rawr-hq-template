@@ -306,6 +306,16 @@ const corruptions: readonly [string, Parameters<typeof alterHandoff>[1]][] = [
     }),
   ],
   [
+    "provider requires a separate copy of the admitted requirement",
+    (h) => ({
+      ...h,
+      providers: h.providers.map(
+        ([id, p]) =>
+          [id, { ...p, requires: p.requires.map((requirement) => ({ ...requirement })) }] as const
+      ),
+    }),
+  ],
+  [
     "provider missing dependency",
     (h) => ({
       ...h,
@@ -380,6 +390,7 @@ for (const cycle of ["self", "transitive"] as const)
       const leaf = h.providers.find(([, p]) => p.id === "leaf.provider")!;
       const owner = { kind: "provider" as const, providerId: leaf[1].id };
       const resource = { resourceId: root[1].provides.id, lifetime: "process" as const };
+      const declaration = requireResource({ resource: root[1].provides, reason: "cycle" });
       const requirement = {
         kind: "normalized.resource-requirement" as const,
         requirementId: resourceRequirementId({ owner, resource, optional: false }),
@@ -400,17 +411,12 @@ for (const cycle of ["self", "transitive"] as const)
           ...h.resourceBindings,
           [requirement.requirementId, root[0]] as const,
         ].sort(([a], [b]) => a.localeCompare(b)),
+        resourceReferences: [
+          ...h.resourceReferences,
+          [requirement.requirementId, declaration] as const,
+        ].sort(([a], [b]) => a.localeCompare(b)),
         providers: h.providers.map(
-          ([id, p]) =>
-            [
-              id,
-              p === leaf[1]
-                ? {
-                    ...p,
-                    requires: [requireResource({ resource: root[1].provides, reason: "cycle" })],
-                  }
-                : p,
-            ] as const
+          ([id, p]) => [id, p === leaf[1] ? { ...p, requires: [declaration] } : p] as const
         ),
       };
     });

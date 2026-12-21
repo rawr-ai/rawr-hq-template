@@ -2,7 +2,10 @@ import { Check } from "typebox/value";
 
 import { readExecutionProjection } from "../../definition/src/execution";
 import type { RuntimeProvider } from "../../definition/src/provider";
-import type { ResourceRequirement as AuthoredResourceRequirement } from "../../definition/src/resource";
+import type {
+  ResourceRequirement as AuthoredResourceRequirement,
+  RuntimeResource,
+} from "../../definition/src/resource";
 import type { ServiceRuntimeExport } from "../../definition/src/service";
 import { readRuntimeDerivationHandoff } from "../../derivation/src/derivation-handoff";
 import type { RuntimeDerivationResult } from "../../derivation/src/derive-runtime-artifacts";
@@ -157,16 +160,6 @@ function providerClosure(
     }
     return { selectionId, reachableSelectionIds: [...reached].sort(compare) };
   });
-}
-
-function checkProviderRequirement(
-  provider: RuntimeProvider,
-  requirement: ResourceRequirement
-): void {
-  const matches = provider.requires.filter((declaration) =>
-    matchesRequirement(declaration, requirement)
-  );
-  if (matches.length !== 1) refuse("provider requirement reference agreement");
 }
 
 function matchesRequirement(
@@ -366,6 +359,18 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
     "complete execution policy references"
   );
 
+  // A selection may satisfy several demands. Check each original descriptor
+  // before lowering their common normalized identity to a provider binding.
+  function checkBoundResource(requirement: ResourceRequirement, resource: RuntimeResource): void {
+    const selectionId = resourceBindings.get(requirement.requirementId);
+    if (selectionId === undefined) return;
+    const provider = required(providers, selectionId, "resource requirement provider");
+    if (provider.provides !== resource)
+      refuse(
+        `the ${requirement.owner.kind} requirement for "${resource.id}" and provider "${provider.id}" use different resource descriptors. Import the same contract export or deduplicate its package`
+      );
+  }
+
   const requirementsByProvider = new Map<string, ResourceRequirement[]>();
   const satisfiedBySelection = new Map<string, string[]>();
   for (const requirement of requirements.values()) {
@@ -377,6 +382,16 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
       }) !== requirement.requirementId
     )
       refuse("requirement identity");
+    if (requirement.owner.kind !== "service") {
+      const declaration = required(
+        resourceReferences,
+        requirement.requirementId,
+        "resource requirement reference"
+      );
+      if (!matchesRequirement(declaration, requirement))
+        refuse("resource requirement reference agreement");
+      checkBoundResource(requirement, declaration.resource);
+    }
     if (requirement.owner.kind === "provider") {
       const owned = requirementsByProvider.get(requirement.owner.providerId) ?? [];
       owned.push(requirement);
@@ -431,7 +446,15 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
     const dependencies = requirementsByProvider.get(provider.id) ?? [];
     if (dependencies.length !== provider.requires.length)
       refuse("provider dependency completeness");
-    for (const requirement of dependencies) checkProviderRequirement(provider, requirement);
+    for (const requirement of dependencies) {
+      const declaration = required(
+        resourceReferences,
+        requirement.requirementId,
+        "provider dependency"
+      );
+      if (!provider.requires.includes(declaration))
+        refuse("provider requirement reference agreement");
+    }
   }
 
   const coldServiceIds = new Map<string, ServiceRuntimeExport>();
@@ -500,6 +523,7 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
           !dependency.resource.allowedLifetimes.includes(requirement.resource.lifetime)
         )
           refuse("service resource reference");
+        checkBoundResource(requirement, dependency.resource);
         expectedResources.push(requirement.requirementId);
       } else {
         const id = semanticDependencyId({
@@ -555,20 +579,6 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
       (requirement.resource.role !== undefined && !roles.has(requirement.resource.role))
     )
       refuse("process requirement owner");
-    const declaration = required(
-      resourceReferences,
-      requirement.requirementId,
-      "process requirement reference"
-    );
-    if (!matchesRequirement(declaration, requirement))
-      refuse("process requirement reference agreement");
-    const selectionId = resourceBindings.get(requirement.requirementId);
-    if (
-      selectionId !== undefined &&
-      required(providers, selectionId, "process requirement provider").provides !==
-        declaration.resource
-    )
-      refuse("process requirement resource identity");
     reachedRequirements.add(requirement.requirementId);
     processResourceEdges.add(
       canonicalJson({
