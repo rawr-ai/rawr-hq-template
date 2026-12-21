@@ -634,9 +634,12 @@ describe("runtime definition", () => {
       instance: "primary",
       config: providerConfig,
     });
-    const defaultProviderSelection = providerSelection({ resource, provider });
-    const providerSelectionTypeMatches: TypesEqual<typeof selectedProvider, ProviderSelection> =
-      true;
+    const defaultProviderSelection = providerSelection({ provider });
+    const providerSelectionTypeMatches: TypesEqual<
+      typeof selectedProvider,
+      ProviderSelection<typeof provider>
+    > = true;
+    const reusable: ProviderSelection = selectedProvider;
     const service = defineService({
       id: "work",
       deps: { clock: resourceDep(resource) },
@@ -696,6 +699,7 @@ describe("runtime definition", () => {
     expect(service.deps.clock.resource).toBe(resource);
     expect(pluginServiceKeysMatch).toBe(true);
     expect(providerSelectionTypeMatches).toBe(true);
+    expect(providerSelection(reusable)).toEqual(selectedProvider);
     expect(plugin.services.workItems.serviceId).toBe(service.id);
     expect(readServiceUse(plugin.services.workItems).service.definition).toBe(service);
     expect(provider.configSchema?.redaction).toEqual({ paths: ["zone"] });
@@ -755,6 +759,15 @@ describe("runtime definition", () => {
         config: { kind: "runtime.config", key: "" },
       })
     ).toThrow(TypeError);
+    const invalidConfig = { ...providerConfig, unexpected: true };
+    expect(() => providerSelection({ provider, config: invalidConfig })).toThrow(TypeError);
+    for (const invalid of [undefined, null]) {
+      // A dynamic caller supplied the key. Treating it as absent would hide a bad binding.
+      const input = { provider };
+      Object.defineProperty(input, "resource", { value: invalid });
+      expect(() => providerSelection(input)).toThrow(TypeError);
+    }
+    expect(providerBuildCalls).toBe(0);
   });
 
   test("keeps service-use witnesses private while preserving contract and map inference", () => {

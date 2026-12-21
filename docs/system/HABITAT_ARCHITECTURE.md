@@ -1572,12 +1572,21 @@ selected provider at the relevant lifetime and instance unless explicitly
 optional. Selected provider dependencies close before provisioning. Ambiguous
 coverage requires explicit app-owned selection; unused profile supply is inert.
 
-App profiles import the direct resource contract face and direct provider
-public face and call the sole public SDK selection-record constructor,
-`providerSelection(...)`. Its author option may spell an optional instance as
-`instance`; normalized public identity uses the exact resource/provider
-identities and the canonical optional instance projection defined by the
-runtime realization specification.
+App profiles import a provider from its direct public face and call
+`providerSelection({ provider })`. This sole SDK constructor records the
+provider and its exact `provides` descriptor. When the profile independently
+requires a particular resource, it imports the contract face and passes
+`providerSelection({ resource, provider })`. The supplied descriptor must be
+the same object as `provider.provides`. Complete derivation checks that
+identity before provisioning, including for unused selections.
+
+Within a selected process, each bound consumer and its provider share the
+same exported resource descriptor. Compilation checks every such binding
+against the original declarations, as specified in runtime realization §16.4.
+
+Both forms accept the same config reference, lifetime, role and `instance`.
+Normalized public identity uses the exact resource and provider identities
+and the canonical instance projection in the runtime realization specification.
 
 The normalized `ProviderSelection` is data only. It carries `configRef` exactly
 when the selected provider declares a config schema. Complete derivation uses
@@ -1688,10 +1697,10 @@ resources/<capability>/
       <provider-face>
 ```
 
-The provider imports the resource contract face; the contract does not import
-the provider. Apps select the two faces through the selected profile's
-`providerSelection(...)` records. The exact authoring signature and normalized
-projection are owned by the runtime realization specification.
+The provider imports the resource contract face. The contract stays
+provider-neutral. Apps select the provider in a profile and may name the
+expected resource explicitly (§7.5). The runtime realization specification
+owns the exact authoring signature and normalized projection.
 Concrete filenames, export maps, and private provider interiors are selected
 and enforced by the resource/provider Habitat blueprints rather than by this
 system specification.
@@ -2016,7 +2025,7 @@ Resources, providers, and profiles are separate layers:
 ```text
 resource declares capability contract
 provider implements capability contract
-profile imports the direct resource contract face and direct provider public face
+profile imports the provider public face and any independently required resource contract
 profile calls providerSelection(...) and owns the ordered config-source declarations
 and selects process defaults and harness defaults
 ```

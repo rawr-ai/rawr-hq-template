@@ -97,6 +97,212 @@ ordinary `package.json` metadata. The blueprint files are copied during the
 build directly from the repository's canonical `.habitat/blueprints` tree;
 there is no second tracked authority tree in this package.
 
+## Select providers for a service
+
+Use `providerSelection({ provider })` when the provider alone expresses your
+choice. The helper fills in `resource` with the provider's exact `provides`
+descriptor. If the app requires a particular contract, use
+`providerSelection({ resource, provider })`. TypeScript can check the pair
+while both inputs retain their specific descriptor types. Both forms accept
+the same `config`, `instance`, `role` and `lifetime` options.
+
+Export each resource descriptor once and import it from the same contract
+module in consumers and providers. Within a process, startup checks every
+bound requirement against the provider's `provides` by reference. Even a
+second copy of the same contract with the same ID fails before acquisition.
+If a dependency or bundle loads two copies, deduplicate the contract package
+or share its export. A separately supervised worker can load its own copy
+as long as its consumers and providers share that copy.
+
+### Start with one resource
+
+The following snippets work together. In a package, keep the descriptor in
+the resource contract, the factory in its provider and the selection in the
+app profile. The clock value type belongs to the contract.
+
+```ts
+import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
+import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
+import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
+import { defineRuntimeResource } from "@habitat-ai/sdk/runtime/resources";
+
+const clock = defineRuntimeResource<"clock", { now(): Date }>({
+  id: "clock",
+  title: "Clock",
+  purpose: "Read the current time",
+});
+
+function clockProvider(id: string, now: () => Date) {
+  return defineRuntimeProvider({
+    id,
+    title: id,
+    provides: clock,
+    requires: [],
+    build: () =>
+      providerFx.acquireRelease({
+        acquire: providerFx.succeed({ now }),
+        release: () => providerFx.succeed(undefined),
+      }),
+  });
+}
+
+const systemClock = clockProvider("system", () => new Date());
+const selectedClock = providerSelection({ provider: systemClock });
+```
+
+### Add a second provider and service dependency
+
+The date formatter constructs its native value only during acquisition.
+The `catch` callback supplies its acquisition error type. The service declares
+each dependency once, using the two contracts. The app selects implementations.
+
+```ts
+import { defineService, resourceDep, type ServiceConstructorInput } from "@habitat-ai/sdk/service";
+
+const dates = defineRuntimeResource<"dates", { format(date: Date): string }>({
+  id: "dates",
+  title: "Dates",
+  purpose: "Format a date for display",
+});
+const englishDates = defineRuntimeProvider({
+  id: "dates.en",
+  title: "English dates",
+  provides: dates,
+  requires: [],
+  build: () =>
+    providerFx.acquireRelease({
+      acquire: providerFx.tryPromise({
+        try: () => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC" }),
+        catch: (cause) => new Error("Cannot create the date formatter", { cause }),
+      }),
+      release: () => providerFx.succeed(undefined),
+    }),
+});
+
+const definition = defineService({
+  id: "today",
+  deps: { clock: resourceDep(clock), dates: resourceDep(dates) },
+});
+type Deps = ServiceConstructorInput<typeof definition>["deps"];
+const profile = defineRuntimeProfile({
+  id: "local",
+  providers: [selectedClock, providerSelection({ provider: englishDates })],
+});
+```
+
+### Connect the service to the app
+
+The service uses the two values through `deps`. Its implementation adds the
+Effect context to the five service fields. Forward all native client options
+so the runtime's interceptors can keep admitted work alive during shutdown.
+
+```ts
+import type { EffectContext } from "@habitat-ai/sdk/effect/context";
+import "@habitat-ai/sdk/plugins/server/effect";
+import { sealService, type ServiceBoundaryContext } from "@habitat-ai/sdk/service";
+import { type as schemaType } from "@orpc/contract";
+import { createRouterClient, implement } from "@orpc/server";
+
+type Empty = Readonly<Record<string, never>>;
+type Context = ServiceBoundaryContext<Deps, Empty, Empty, Empty, Empty>;
+type ImplContext = Context & { readonly "effect/context": EffectContext<never> };
+const contract = {
+  read: definition.oc.input(schemaType<void>()).output(schemaType<string>()),
+};
+const impl = implement(contract).$context<ImplContext>();
+const router = impl.router({
+  read: impl.read.effect(function* ({ context: { deps } }) {
+    return deps.dates.format(deps.clock.now());
+  }),
+});
+const today = sealService(definition, {
+  contract,
+  construct: ({ clients, deps }) => ({
+    kind: "service.client.construction-bound",
+    serviceId: definition.id,
+    withInvocation: () => clients.bind({
+      context: () => ({ deps, scope: {}, config: {}, invocation: {}, provided: {} }) satisfies Context,
+      createNativeClient: (options) => createRouterClient(router, options),
+    }),
+  }),
+});
+```
+
+The CLI topic uses the sealed service. Selecting the topic in the CLI process
+makes both dependencies required. The profile supplies their providers.
+
+```ts
+import { defineApp, defineEntrypoint, defineProcessCatalog } from "@habitat-ai/sdk/app";
+import { defineCliTopicPlugin, useService } from "@habitat-ai/sdk/plugins/cli";
+import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
+
+const services = { today: useService(today) };
+const command = createOclifCommand({
+  id: "today",
+  args: {},
+  flags: {},
+  effect: ({ clients }: OclifCommandContext<{}, {}, typeof services>) =>
+    clients.today.withInvocation({}).read(),
+  present: (value, cli) => cli.log(value),
+});
+const topic = defineCliTopicPlugin.factory()({
+  capability: "calendar",
+  services,
+  commands: [command],
+})();
+const app = defineApp({ id: "calendar", plugins: [topic] });
+const { cli } = defineProcessCatalog({ cli: { id: "cli", roles: ["cli"], harness: "argv" } });
+const entrypoint = defineEntrypoint({
+  id: "today",
+  app,
+  profile,
+  process: cli,
+  identity: { app: app.id, process: cli.id, entrypoint: "today", deployment: "local", source: "cli" },
+});
+```
+
+These definitions are cold. The host supplies the `argv` harness to
+`startApp(entrypoint, options)` and awaits its own stop handle. Adding a
+service dependency needs no new startup hook.
+
+### Switch implementations or upgrade an existing profile
+
+To use deterministic time, replace `selectedClock` in the profile with
+`providerSelection({ resource: clock, provider: clockProvider("fixed", () => new Date(0)) })`.
+With the types inferred above, TypeScript rejects substituting `englishDates`
+in that call because `"dates"` and `"clock"` differ. Omitting `resource`
+changes what you supply when you switch providers. Remove `selectedClock`
+from the example profile and derivation rejects the missing clock before
+either provider acquires a value.
+
+Broad `RuntimeProvider` or `ProviderSelection` annotations and unions can
+erase the link between a provider and its descriptor. Call the helper before
+combining branches. Only the helper fills in an omitted resource. Raw entries
+in `profile.providers` require both references. Direct and deserialized data
+can bypass the type check. Resolve external IDs to the original objects
+before creating selections. Derivation checks
+`selection.resource === selection.provider.provides` for every selection,
+including unused ones and descriptors with matching IDs.
+
+Existing explicit pairs remain supported. The more precise return type can
+expose mistakes and change inference for mixed collections.
+
+- If a conditional chooses between different resource/provider pairs, bind
+  each branch first. Use `flag ? providerSelection(a) : providerSelection(b)`
+  in place of `providerSelection(flag ? a : b)`.
+- If `rows` already holds selections, pass `providers: rows` directly.
+  Calling `rows.map(providerSelection)` can lose the link between each
+  resource and its provider.
+- If you push different selections into a mutable array, annotate the array
+  as `ProviderSelection[]` from `@habitat-ai/sdk/runtime/profiles`. Call
+  `providerSelection` for each entry so TypeScript checks the individual
+  inputs before the array widens them.
+- For a generic factory, accept `R extends RuntimeResource` and derive its
+  value as `RuntimeResourceValue<R>` from `@habitat-ai/sdk/runtime/resources`.
+  A separate key-to-value map can leave the value type unresolved.
+- Omit the `resource` key to infer the descriptor. Explicit `null` and
+  `undefined` throw, including with exact optional property checks disabled.
+
 ## Ownership boundary
 
 The service, resources, concrete providers, runtime-schema adapter, and cold

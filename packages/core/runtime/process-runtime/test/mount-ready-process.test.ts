@@ -15,6 +15,7 @@ import {
   defineService,
   defineTool,
   Effect,
+  type ProviderSelection,
   providerFx,
   providerSelection,
   requireResource,
@@ -142,7 +143,7 @@ function fixture(
       })(),
     ],
   });
-  const providers = [providerSelection({ resource, provider })];
+  const providers: ProviderSelection[] = [providerSelection({ resource, provider })];
   if (options.unusedRequiredHealth === true) {
     const unused = defineRuntimeResource<"mount.unused", number>({
       id: "mount.unused",

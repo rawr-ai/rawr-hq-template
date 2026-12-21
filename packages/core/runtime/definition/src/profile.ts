@@ -19,7 +19,7 @@ export type RuntimeConfigSource =
 
 export interface ProviderSelection<TProvider extends RuntimeProvider = RuntimeProvider> {
   readonly provider: TProvider;
-  readonly resource: RuntimeResource;
+  readonly resource: TProvider["provides"];
   readonly lifetime?: ResourceLifetime;
   readonly role?: AppRole;
   readonly instance?: string;
@@ -54,22 +54,34 @@ function copyProviderConfigRef(value: unknown): NonNullable<ProviderSelection["c
   return Object.freeze({ kind: "runtime.config", key: value.key });
 }
 
-export function providerSelection(input: {
-  resource: RuntimeResource;
-  provider: RuntimeProvider;
-  lifetime?: ResourceLifetime;
-  role?: AppRole;
-  instance?: string;
-  config?: {
-    readonly kind: "runtime.config";
-    readonly key: string;
-  };
-}): ProviderSelection {
+type ProviderSelectionOptions = Pick<
+  ProviderSelection,
+  "config" | "instance" | "lifetime" | "role"
+>;
+
+/**
+ * Select a provider for its own resource. Supply a resource to check an
+ * independent requirement. Derivation checks the exact descriptor reference.
+ */
+export function providerSelection<
+  TResource extends RuntimeResource,
+  TProvider extends RuntimeProvider<TResource>,
+>(
+  input: ProviderSelectionOptions & {
+    readonly provider: TProvider;
+    readonly resource?: TResource & TProvider["provides"];
+  }
+): ProviderSelection<TProvider> {
+  const provider = input.provider;
+  const resource = "resource" in input ? input.resource : provider.provides;
+  if (resource === undefined || resource === null) {
+    throw new TypeError("A provider selection requires a resource.");
+  }
   const config = input.config === undefined ? undefined : copyProviderConfigRef(input.config);
 
   return Object.freeze({
-    provider: input.provider,
-    resource: input.resource,
+    provider,
+    resource,
     ...(input.lifetime === undefined ? {} : { lifetime: input.lifetime }),
     ...(input.role === undefined ? {} : { role: input.role }),
     ...(input.instance === undefined ? {} : { instance: input.instance }),
