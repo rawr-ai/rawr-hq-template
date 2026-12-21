@@ -275,6 +275,20 @@ Keep `node_modules/`, `dist/`, `.nx/` and `.habitat/cache/` out of Git.
 Habitat checks the files Git can see. Unignored installation directories can
 appear as unexpected children of a generated service.
 
+If your existing `eslint.config.mjs` has `"**/dist/**"` in the boundary
+rule's `ignores`, move that one pattern to a standalone entry in the
+exported array. Keep all other rules, ignores and parsers in place.
+
+```js
+{ ignores: ["**/dist/**"] },
+```
+
+This [global ignore](https://eslint.org/docs/latest/use/configure/ignore)
+keeps ESLint out of directories that parallel builds remove and recreate.
+The preset preserves nonempty consumer configurations. After editing, run
+`bun run ci --skip-nx-cache` twice so the second run starts with build
+output present.
+
 Start an upgrade by selecting the paired CLI and SDK with Nx.
 
 ```sh

@@ -1397,6 +1397,30 @@ describe("installed Habitat products", () => {
       await rm(mixedCaseSource);
     }
 
+    const boundaryRoot = await mkdtemp(path.join(root, "boundary-"));
+    try {
+      const output = path.join(boundaryRoot, "dist");
+      const source = path.join(boundaryRoot, "src", "nested");
+      await mkdir(output);
+      await mkdir(source, { recursive: true });
+      const invalid = "export const broken = ;\n";
+      await writeFile(path.join(output, "generated.ts"), invalid);
+      await writeFile(path.join(source, "source.ts"), invalid);
+      const report = path.join(boundaryRoot, "report.json");
+      const boundaries = await runPresetStage(
+        "exclude generated output from project boundary checks",
+        path.join(root, "node_modules/.bin/eslint"),
+        [".", "--format", "json", "--output-file", report],
+        { cwd: boundaryRoot, env: { PATH: fixturePath }, timeoutMs: 60_000 }
+      );
+      expect(boundaries, boundaries.stderr || boundaries.stdout).toMatchObject({ exitCode: 1 });
+      expect(JSON.parse(await readFile(report, "utf8"))).toMatchObject([
+        { filePath: expect.stringMatching(/[/\\]nested[/\\]source\.ts$/u), fatalErrorCount: 1 },
+      ]);
+    } finally {
+      await rm(boundaryRoot, { recursive: true, force: true });
+    }
+
     const generatedAuthority = [
       await readFile(nxPath, "utf8"),
       await readFile(packagePath, "utf8"),

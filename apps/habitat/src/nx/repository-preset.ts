@@ -308,12 +308,12 @@ const eslintConfig = `import nxPlugin from "@nx/eslint-plugin";
 import tsParser from "@typescript-eslint/parser";
 
 export default [
+  { ignores: ["**/dist/**"] },
   ...nxPlugin.configs["flat/base"],
   {
     files: ["**/*.{js,jsx,cjs,mjs,ts,tsx,cts,mts}"],
     ignores: [
       "**/node_modules/**",
-      "**/dist/**",
       "**/coverage/**",
       "**/.nx/**",
       "**/.habitat/cache/**",
