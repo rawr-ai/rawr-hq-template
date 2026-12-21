@@ -147,6 +147,7 @@ describe("Habitat Bun repository preset", () => {
     expect(readJson(tree, "biome.json")).toMatchObject({
       files: { includes: expect.arrayContaining(["!**/.venv/**"]) },
     });
+    expect(tree.read("eslint.config.mjs", "utf8")).toContain('{ ignores: ["**/dist/**"] }');
     expect(tree.read("eslint.config.mjs", "utf8")).toContain('...nxPlugin.configs["flat/base"]');
     expect(tree.read("eslint.config.mjs", "utf8")).toContain('files: ["**/*.{ts,tsx,cts,mts}"]');
     expect(tree.read("bunfig.toml", "utf8")).toContain('linker = "isolated"');
@@ -594,6 +595,8 @@ describe("Habitat Bun repository preset", () => {
       2
     )}\n`;
     tree.write("scripts/habitat/project.json", habitatProject);
+    const eslint = 'export default [{ ignores: ["**/compiled/**"] }];\n';
+    tree.write("eslint.config.mjs", eslint);
     writeJson(tree, "tsconfig.base.json", {
       compilerOptions: {
         paths: { "#consumer/*": ["consumer/*"] },
@@ -604,6 +607,7 @@ describe("Habitat Bun repository preset", () => {
 
     initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
     expect(tree.read("biome.json", "utf8")).toBe(biome);
+    expect(tree.read("eslint.config.mjs", "utf8")).toBe(eslint);
     expect(readJson(tree, "package.json")).toMatchObject({
       nx: { includedScripts: ["docs"] },
       scripts: {
