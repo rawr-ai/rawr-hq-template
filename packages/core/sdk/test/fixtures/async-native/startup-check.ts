@@ -1,10 +1,12 @@
 /// <reference types="bun-types" />
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version } from "inngest";
 import { startDevServer } from "./dev-server";
-import { spawnDevServer } from "./dev-server-startup";
+import { spawnDevServer, waitForServer } from "./dev-server-startup";
 
 // On Vitest cancellation allow the normal failure and finally paths to reap
 // the native children and delete the roots before this driver exits.
@@ -93,6 +95,49 @@ async function verifyConflict(flag: string, permanent: boolean) {
     for (const rival of rivals) await rival.stop(true);
   }
 }
+
+// Model the ordering where procfs denies a scan before Bun reports the exit.
+// Only a confirmed exit and the child's own terminal bind error permit a retry.
+async function verifyPendingExit() {
+  const root = await mkdtemp(join(tmpdir(), "habitat-inngest-exit-"));
+  const pid = 1234;
+  const denied = { code: "EACCES", syscall: "scandir", path: "/proc/" + pid + "/fd" };
+  const bind = "service api errored: listen tcp 127.0.0.1:43100: bind: address already in use";
+  async function check(fault: typeof denied, status: number | null, expected?: string) {
+    const error = Object.assign(new Error("inspection failed"), fault);
+    const exit = Promise.withResolvers<number>();
+    const child = { pid, exitCode: null as number | null, signalCode: null, exited: exit.promise };
+    const inspect = () => {
+      if (status !== null)
+        queueMicrotask(() => {
+          child.exitCode = status;
+          exit.resolve(status);
+        });
+      throw error;
+    };
+    await assert.rejects(
+      waitForServer(child, root, [43100, 43101, 43102, 43103], performance.now() + 3000, inspect),
+      (cause) =>
+        expected === undefined
+          ? cause === error
+          : cause instanceof Error && cause.message === expected
+    );
+  }
+  try {
+    await writeFile(join(root, "dev-server.log"), bind);
+    await writeFile(join(root, "dev-server-stderr.log"), "terminal marker");
+    await check(denied, 1, bind);
+    await check(denied, 2, "Dev Server exited 2: " + bind + "\nterminal marker");
+    await check(denied, null);
+    await check({ ...denied, path: "/proc/1235/fd" }, 1);
+    await check({ ...denied, syscall: "readlink" }, 1);
+    await check({ ...denied, code: "EIO" }, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+await verifyPendingExit();
 
 const one = attempt();
 const two = attempt();

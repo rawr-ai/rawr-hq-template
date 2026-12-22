@@ -83,18 +83,26 @@ function excerpt(log: string) {
   return log.length > 4096 ? log.slice(0, 2048) + "\n...\n" + log.slice(-2048) : log;
 }
 
-function running(child: Child) {
+type StartupChild = Pick<Child, "pid" | "exitCode" | "signalCode" | "exited">;
+
+function running(child: StartupChild) {
   return child.exitCode === null && child.signalCode === null;
 }
 
-async function waitForServer(child: Child, root: string, ports: number[], deadline: number) {
+export async function waitForServer(
+  child: StartupChild,
+  root: string,
+  ports: number[],
+  deadline: number,
+  inspect = devServerListeners
+) {
   const base = "http://" + host + ":" + ports[0];
   const remaining = () => Math.max(0, Math.ceil(deadline - performance.now()));
   const active = () => running(child) && remaining() > 0;
   function ownsListeners() {
     const budget = remaining();
     if (!budget) return false;
-    const result = devServerListeners(child.pid, ports, Math.min(3000, budget));
+    const result = inspect(child.pid, ports, Math.min(3000, budget));
     // A busy port cannot explain an unrelated CLI failure before binding.
     if (result.occupied && result.started)
       throw new OccupiedPort("Competing listener on Dev Server port " + result.occupied);
@@ -166,8 +174,14 @@ async function waitForServer(child: Child, root: string, ports: number[], deadli
       break;
     }
   } catch (error) {
-    // procfs can disappear one turn before Bun delivers the exit.
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && active())
+    // Linux can deny the child's descriptor scan or remove procfs entries
+    // before Bun delivers the exit. A live child still fails inspection.
+    const errno = error as NodeJS.ErrnoException;
+    const denied =
+      errno?.code === "EACCES" &&
+      errno.syscall === "scandir" &&
+      errno.path === "/proc/" + child.pid + "/fd";
+    if ((errno?.code === "ENOENT" || denied) && active())
       await Promise.race([child.exited, Bun.sleep(Math.min(75, remaining()))]);
     if (running(child)) throw error;
   }
