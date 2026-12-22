@@ -80,7 +80,7 @@ export function devServerListeners(pid: number, ports: number[], timeout: number
 }
 
 export function classifyListeners(ports: number[], listeners: Listener[]) {
-  // Only the API uses --host on 1.57.0 (inngest/inngest#4988). An embedded
+  // Only the API honors --host (inngest/inngest#4988). An embedded
   // Redis loopback socket can shadow a wildcard even under this same PID.
   const expected = ports.filter((port, index) =>
     listeners.some(

@@ -434,7 +434,7 @@ qualification obligations remain separately owned and unretired.
 The Inngest harness MUST use native `inngest@4.28.0` and MUST NOT use
 `effect-inngest`. It MUST keep Serve and Connect as explicit native modes.
 The local acceptance cohort MUST use Bun 1.5.0 and disposable Dev Server
-1.57.0, with separate native Inngest app IDs for Serve and Connect. One native
+1.59.0, with separate native Inngest app IDs for Serve and Connect. One native
 app MUST NOT be registered concurrently through both transports. Local
 evidence MUST NOT claim Cloud or production-deployment qualification.
 Private `FunctionBundle` registration factories MUST receive the same native

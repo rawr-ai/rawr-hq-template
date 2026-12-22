@@ -923,7 +923,7 @@ NOT substitute an alternate launcher. Elysia acceptance MUST prove graceful
 stop with an admitted gated request, refused new connection and no early release.
 
 Native Inngest Serve/Connect acceptance MUST use SDK 4.28.0, Bun 1.5.0, and
-disposable Dev Server 1.57.0 with separate native app IDs for each transport.
+disposable Dev Server 1.59.0 with separate native app IDs for each transport.
 Before startup the fixture MUST check the executing Bun version, the SDK
 resolved by the native client and the native server's reported release against
 the repository pins. The receipt MUST use observed versions.
