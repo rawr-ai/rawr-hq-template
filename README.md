@@ -11,6 +11,9 @@ repository that owns agent-plugin source, provenance, policy/evaluation inputs,
 and governed content lifecycle records. Neither downstream owner inherits,
 mirrors, or merges Habitat implementation.
 
+[Build your first command](apps/habitat/README.md#build-your-first-command)
+from an empty directory with Bun and the published packages.
+
 ## Global CLI
 
 Install or update the released global CLI with Bun (`--no-cache` refreshes

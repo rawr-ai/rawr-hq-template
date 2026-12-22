@@ -3,6 +3,101 @@
 Habitat's Oclif CLI and native Nx integration. The package owns the portable
 repository preset, Habitat policy projection, and the public `habitat` command.
 
+## Build your first command
+
+Start in an empty directory on macOS or Linux. Put Git, Bun 1.5.0 and Node
+24.19.0 on `PATH`. You'll create a local workspace, run `hello` in two
+languages and teach it a third. You can do this without a global Habitat
+install or a separate server.
+
+### Create a repository
+
+Use this command if you trust the pinned Habitat preset to run in the new
+directory. It skips Nx Cloud, GitHub push and optional agent setup.
+
+```sh
+bunx --bun create-nx-workspace@24.1.1 my-workspace \
+  --preset=@habitat-ai/cli@0.17.0 --packageManager=bun \
+  --aiAgents=none --nxCloud=skip --interactive=false \
+  --skipGitHubPush=true --trustThirdPartyPreset=true
+cd my-workspace
+```
+
+Nx initializes Git after the preset runs. Review the
+[Grit install hook](#run-policy-checks-offline) before continuing. The
+initializer trusts `@getgrit/cli` in this project, installs the policy
+executable and activates the Git and Codex hooks.
+
+```sh
+bunx nx generate @habitat-ai/cli:init --no-interactive
+```
+
+### Run a first command
+
+If you [adopted Habitat in an existing workspace](#adopt-an-existing-bun-nx-repository),
+start here after `nx add`. Preview the example, then generate it once. The
+generator installs the workspace dependencies with Bun.
+
+```sh
+bunx nx generate @habitat-ai/cli:example --dry-run --no-interactive
+bunx nx generate @habitat-ai/cli:example --no-interactive
+bunx nx run @example/greeting-app:build
+bun apps/greeting/dist/src/index.js hello
+GREETING_LANGUAGE=ro bun apps/greeting/dist/src/index.js hello
+```
+
+Look for `Hello` and then `Bună`. The command in `plugins/cli/topics/greeting`
+calls the service in `services/greeting`. Its `resourceDep(words)` asks for
+a dictionary. The contract in `resources/words` defines its `say()` method.
+The provider in `resources/words/providers/dictionary` implements that
+method. The app profile selects the provider, so you can add a language
+without changing the service.
+
+### Add French
+
+In `apps/greeting/runtime/profiles/local.ts`, replace the block from
+`const language` through `const provider`. Keep both imports and the
+`profile` export, including `providerSelection({ provider })`.
+
+```ts
+const language = process.env.GREETING_LANGUAGE ?? "en";
+if (language !== "en" && language !== "ro" && language !== "fr") {
+  throw new Error(
+    `Invalid GREETING_LANGUAGE ${JSON.stringify(language)}. Expected "en", "ro" or "fr".`
+  );
+}
+
+const greetings = { en: "Hello", ro: "Bună", fr: "Bonjour" };
+const provider = dictionary(`words.${language}`, greetings[language]);
+```
+
+```sh
+bunx nx run @example/greeting-app:build
+GREETING_LANGUAGE=fr bun apps/greeting/dist/src/index.js hello
+bunx nx run @example/greeting-service:check:policy --skip-nx-cache
+```
+
+Expect `Bonjour` and a passing policy check. To test the guard, try the
+same `hello` command with `GREETING_LANGUAGE=zz`. It must exit with an invalid
+language error before it prints a greeting.
+
+### If a step fails
+
+- **Occupied destination or project name** — Keep your files. If the example
+  already exists, rebuild it. Generation refuses conflicts before writing.
+- **Dependency mismatch** — Check the reported package in the workspace and
+  service manifests, including overrides and resolutions. [Upgrade the CLI
+  and SDK together](#upgrade-the-cli-and-sdk) and preview again. Keep one
+  oRPC version throughout the project.
+- **Missing dictionary** — Check that the profile selects the provider and
+  that its `provides` matches the service's `words` contract. Rebuild and
+  rerun the greeting.
+- **Grit setup failed** — A working command doesn't prove the policy ran.
+  [Repair the trusted install](#run-policy-checks-offline) and repeat the
+  policy check.
+
+To add just a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#customize-a-generated-service).
+
 ## Install Globally
 
 This section is the canonical guide to installing and updating the released
@@ -248,70 +343,6 @@ operator or workstream verifies actual merge completion, use Graphite's native
 repository-wide update/cleanup scope; protect unrelated work before invoking it.
 Habitat does not implement a polling, resubmission or automatic cleanup loop.
 
-## Create A Repository
-
-Fresh repositories use Bun 1.5.0 and Nx 24.1.1. The preset rejects Bun
-overrides and resolutions that replace a pinned root tool, including rules
-that select its exact version through a range. Rules for other parents or
-disjoint versions can stay in place.
-
-Nx 23.1.1 requires a version 1 lockfile. Bun 1.4 and later normally retain
-that file, but a new install creates version 2 and nested or versioned
-rules require version 3. Upgrade Nx before adding these rules or rebuilding
-a legacy lockfile.
-
-Nx invokes the package's Bun-only `preset` generator while creating the workspace:
-
-```sh
-bunx create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli \
-  --packageManager=bun \
-  --aiAgents=none
-```
-
-The last flag skips Nx's optional agent setup even when Nx detects a coding agent.
-
-Nx initializes Git after the preset returns. Activate the repository hooks once
-that boundary exists:
-
-```sh
-cd my-workspace
-bunx nx generate @habitat-ai/cli:init --no-interactive
-```
-
-The preset creates generic Bun, Nx, TypeScript, Biome, and Habitat scheduler
-configuration. It does not copy blueprints, select product policy, or author the
-repository's `AGENTS.md` hierarchy.
-
-## Run A First Command
-
-After `init` or `nx add`, run these commands from the workspace root.
-
-```sh
-bunx nx generate @habitat-ai/cli:example --dry-run --no-interactive
-bunx nx generate @habitat-ai/cli:example --no-interactive
-bunx nx run @example/greeting-app:build
-bun apps/greeting/dist/src/index.js hello
-GREETING_LANGUAGE=ro bun apps/greeting/dist/src/index.js hello
-```
-
-The first invocation prints `Hello`. The second prints `Bună`. The app's
-`apps/greeting/runtime/profiles/local.ts` selects a dictionary. The command
-in `plugins/cli/topics/greeting` calls the service in `services/greeting`,
-which asks that dictionary for the text through the `resources/words`
-contract. To try your own greeting, edit the words in the profile and
-repeat the build and command.
-
-The example is optional. The dry run previews the files. Generation installs
-the workspace dependencies once with Bun. If a destination is occupied,
-a project name is taken, or a required version conflicts with a root pin,
-the generator stops before writing. Keep your changes and run the build
-again when the example already exists.
-
-To add just a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#customize-a-generated-service).
-It shows how to pass one dependency to an operation and check the selected
-service policy.
-
 ## Adopt An Existing Bun Nx Repository
 
 ```sh
@@ -339,6 +370,19 @@ keeps ESLint out of directories that parallel builds remove and recreate.
 The preset preserves nonempty consumer configurations. After editing, run
 `bun run ci --skip-nx-cache` twice so the second run starts with build
 output present.
+
+The preset creates Bun, Nx, TypeScript, Biome and Habitat scheduler
+configuration. You still choose product policy and write any `AGENTS.md`
+files your project needs. The preset rejects Bun overrides and resolutions
+that replace a pinned root tool, including matches through version ranges.
+Rules for other parents or disjoint versions can stay in place.
+
+Nx 23.1.1 requires a version 1 lockfile. Bun 1.4 and later normally retain
+that file, but a new install creates version 2 and nested or versioned
+rules require version 3. Upgrade Nx before adding these rules or rebuilding
+a legacy lockfile.
+
+### Upgrade the CLI and SDK
 
 Start an upgrade by selecting the paired CLI and SDK with Nx.
 
@@ -381,7 +425,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.16.2.** Installed-package acceptance runs on
+**Windows is not supported in 0.17.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -446,7 +490,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
-matching CLI and SDK pair at 0.14.0, 0.15.0 or 0.16.0 through 0.16.2.
+matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 through 0.16.2 or 0.17.0.
 On 0.14.0 apply the global `dist` exclusion
 [above](#adopt-an-existing-bun-nx-repository) first.
 
