@@ -81,7 +81,7 @@ projects bounded evidence. It cannot start work or select resources.
 | --- | --- | --- |
 | [App and telemetry provider](../../../packages/core/sdk/test/telemetry-provisioning.test.ts) | A profile selects the provider. The process shares one acquisition across cohosted roles and owns release. | A cold declaration makes no network call. An app selection grants no product data rights. |
 | [Telemetry resource](../../../resources/telemetry/contract.ts) and [exporters](../../../resources/telemetry/providers/opentelemetry-node/exporters.ts) | An Effect can emit a bounded technical log, inspect availability, diagnostics and per-signal callback counts, or flush to a monotonic deadline. | A callback counts items presented, including repeated cumulative points. Queue loss and partial rejection escape that count. Even `flushed` permits missing rows. |
-| [Node provider](../../../resources/telemetry/providers/opentelemetry-node/enabled.ts) and [record filter](../../../resources/telemetry/providers/opentelemetry-node/records.ts) | The provider selects flat attributes and attaches active context. The author minimizes message content. | Filtering keys and [redacting configuration headers](../../../resources/telemetry/providers/opentelemetry-node/runtime.ts) leave native exception text, stack and span status to qualify. |
+| [Node provider](../../../resources/telemetry/providers/opentelemetry-node/enabled.ts) and [record filter](../../../resources/telemetry/providers/opentelemetry-node/records.ts) | At the 0.9.4 baseline the provider selects flat attributes and attaches active context. The author minimizes message content. | Filtering keys and [redacting configuration headers](../../../resources/telemetry/providers/opentelemetry-node/runtime.ts) leave native exception text, stack and span status to qualify. |
 | [Oclif command](../../../openspec/specs/runtime-harness-boundary/spec.md#requirement-oclif-telemetry-is-app-selected-and-process-scoped) | The caller retains command output and exit classification. The [installed CLI assertion](../../../apps/habitat/test/support/agent-plugin-telemetry-matrix.ts) follows one command trace through execution, procedure and service, then `oclif.finally` and `oclif.flush`. | A parse refusal can precede acquisition. The command span cannot attest that every service change committed. |
 | [oRPC procedure and Effect exit](../../../packages/core/runtime/process-runtime/src/server-request.ts) | The [reader](../../../packages/core/runtime/observation/src/server-procedure.ts) checks launch, surface, path and returned/rejected outcome. It admits optional error code, trace ID and separate typed failure, defect and interruption flags. | Process correlation repeats. A path can run concurrently. A procedure return can precede stream drain. Missing flags say nothing about an Effect exit. |
 | [SDK service middleware](../../../packages/core/sdk/src/service/middleware/observability/index.ts) | The service can enrich a span and observe duration through [advisory callbacks](../../../packages/core/sdk/src/service/middleware/observability/types.ts). | A callback has no commit authority. Rejected promises can still end a 0.9.4 process. The procedure publisher has its own rejection containment. |
@@ -176,7 +176,11 @@ function observeLookup(t: TelemetryResource, hit: boolean) {
 Derivation and compilation resolve demand. Provisioning acquires the selected
 provider once. A bound consumer obtains the value with `resources.get(need)`
 and yields the returned Effect in its existing execution. Include
-`catalog.hit` in `exportedAttributePaths` to export that attribute. Disabled
+`catalog.hit` in `exportedAttributePaths` to export that boolean. From
+0.16.0, include `catalog.lookup` in `exportedNames` to retain the event name.
+The Node provider omits the message body. See the
+[SDK export policy](../../../packages/core/sdk/README.md#choose-what-the-node-provider-can-export)
+for literal string values and names. Disabled
 telemetry can drop this observation without changing the lookup. On stop the
 runtime releases the provider under the sampled deadline. See the
 [public surface](../../../packages/core/sdk/src/telemetry.ts) and
@@ -327,8 +331,16 @@ and the later step result belong to different keys.
 
 ### 2. Qualify export safety, then read the stored records
 
-**Uncommissioned · proposed owners are the Node provider owner and a
-local operator.** First send a synthetic native exception to a captive local
+The [installed provider fixture](../../../apps/habitat/test/fixtures/telemetry-privacy.mjs)
+for [HAB-119](https://linear.app/mateic/issue/HAB-119) checks the wire and
+diagnostics. It runs against the installed CLI and its matching SDK with
+generated data only. To reproduce the unsafe positive control, run that
+same fixture with `--raw-reference` from a consumer containing the published
+0.15.0 pair. The normal installed-package check runs the protected path.
+[HAB-120](https://linear.app/mateic/issue/HAB-120) owns separate proof of
+collector processing and stored records. Keep external destinations closed.
+
+First send a synthetic native exception to a captive local
 receiver. The provider owns sanitization before bytes leave the process.
 Plant distinct synthetic canaries in exception events, status text, stack,
 attributes and log bodies. Pass an unsanitized local control through the

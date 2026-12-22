@@ -67,7 +67,9 @@ export async function receiveAgentPluginTelemetry() {
     configuration: JSON.stringify({
       enabled: true,
       defaultAttributes: {},
-      exportedAttributePaths: [],
+      exportedAttributePaths: ["rpc.method"],
+      exportedAttributeValues: { "rpc.method": ["releases.releaseInputRecord"] },
+      exportedNames: ["oclif agent:plugins:check", "oclif.finally", "oclif.flush"],
       traces: exporter("traces"),
       metrics: exporter("metrics"),
       logs: exporter("logs"),

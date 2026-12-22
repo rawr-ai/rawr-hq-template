@@ -59,7 +59,7 @@ export function emitTechnicalLog(
 /** Selects configured bounded scalar paths and omits protected or sensitive names. */
 export function selectFlatAttributes(
   exportedPaths: readonly string[],
-  ...sources: readonly TelemetryAttributes[]
+  ...sources: readonly Readonly<Record<string, unknown>>[]
 ): TelemetryAttributes {
   const selected: Record<string, string | number | boolean> = {};
   for (const source of sources) {

@@ -4,7 +4,7 @@ import type {
   FlushTelemetryResult,
   TelemetryResource,
 } from "@habitat-ai/resource-telemetry";
-import { context, metrics, propagation, trace } from "@opentelemetry/api";
+import { context, diag, metrics, propagation, trace } from "@opentelemetry/api";
 import { logs } from "@opentelemetry/api-logs";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -16,15 +16,20 @@ import {
   AggregationTemporalityPreference,
   OTLPMetricExporterBase,
 } from "@opentelemetry/exporter-metrics-otlp-http";
-import { CompressionAlgorithm, OTLPExporterBase } from "@opentelemetry/otlp-exporter-base";
 import {
-  createOtlpHttpExportDelegate,
+  CompressionAlgorithm,
+  createOtlpNetworkExportDelegate,
+  OTLPExporterBase,
+} from "@opentelemetry/otlp-exporter-base";
+import {
+  createOtlpHttpExporterMetrics,
   httpAgentFactoryFromOptions,
 } from "@opentelemetry/otlp-exporter-base/node-http";
 import {
   type IExportLogsServiceResponse,
   type IExportMetricsServiceResponse,
   type IExportTraceServiceResponse,
+  type ISerializer,
   JsonLogsSerializer,
   JsonMetricsSerializer,
   JsonTraceSerializer,
@@ -64,6 +69,7 @@ import { getTracer } from "@orpc/shared";
 import { Effect } from "effect";
 
 import { constructionDiagnostic, makeDegradedOpenTelemetryNodeLease } from "./degraded.js";
+import { makeExportPolicy } from "./export-policy.js";
 import { accountingExporters } from "./exporters.js";
 import type { EnabledOpenTelemetryNodeConfig, OpenTelemetryNodeLease } from "./index.js";
 import {
@@ -85,6 +91,7 @@ import {
   type TelemetryRecordState,
 } from "./neutral.js";
 import { emitTechnicalLog, selectFlatAttributes } from "./records.js";
+import { ExportLifetime, makeTransport } from "./transport.js";
 
 const DEFAULT_ATTRIBUTE_COUNT_LIMIT = 128;
 const DEFAULT_ATTRIBUTE_VALUE_LENGTH_LIMIT = Number.POSITIVE_INFINITY;
@@ -108,7 +115,8 @@ export interface OpenTelemetryNodeExporterSet {
 
 /** Provider-private factory used only to install native in-memory exporters in tests. */
 export type OpenTelemetryNodeExporterFactory = (
-  config: EnabledOpenTelemetryNodeConfig
+  config: EnabledOpenTelemetryNodeConfig,
+  lifetime: ExportLifetime
 ) => OpenTelemetryNodeExporterSet;
 
 /** Exact provider-owned OTLP HTTP configuration exposed only to focused provider tests. */
@@ -122,6 +130,7 @@ export interface OpenTelemetryNodeOtlpHttpConfiguration {
 }
 
 interface EnabledRuntime extends TelemetryRuntimeLifecycle {
+  readonly lifetime: ExportLifetime;
   readonly tracerProvider: NodeTracerProvider;
   readonly meterProvider: MeterProvider;
   readonly loggerProvider: LoggerProvider;
@@ -158,6 +167,7 @@ export async function acquireEnabledOpenTelemetryNode(
     const state = makeTelemetryRecordState();
     runtime = await constructRuntime(config, state, createExporters);
     if (!registerRuntime(runtime)) {
+      runtime.lifetime.close();
       unregisterOwnedGlobals(runtime);
       await containPartialConstruction(runtime, config.constructionCleanupTimeoutMilliseconds);
       return makeDegradedOpenTelemetryNodeLease(
@@ -168,6 +178,7 @@ export async function acquireEnabledOpenTelemetryNode(
     }
     return makeEnabledLease(config, runtime, state, releaseClaim);
   } catch {
+    runtime?.lifetime.close();
     await containPartialConstruction(runtime, config.constructionCleanupTimeoutMilliseconds);
     return makeDegradedOpenTelemetryNodeLease(
       config,
@@ -191,9 +202,11 @@ async function constructRuntime(
   let loggerProvider: LoggerProvider | undefined;
   let contextManager: AsyncLocalStorageContextManager | undefined;
 
+  const lifetime = new ExportLifetime();
   try {
-    rawExporters = createExporters(config);
-    const exporters = accountingExporters(rawExporters, state);
+    rawExporters = createExporters(config, lifetime);
+    const policy = makeExportPolicy(config);
+    const exporters = accountingExporters(rawExporters, state, policy);
     spanProcessor = new BatchSpanProcessor(exporters.traces, {
       exportTimeoutMillis: config.traces.timeoutMilliseconds,
       maxQueueSize: DEFAULT_BATCH_MAX_QUEUE_SIZE,
@@ -245,7 +258,11 @@ async function constructRuntime(
       },
       spanProcessors: [spanProcessor],
     });
-    meterProvider = new MeterProvider({ resource, readers: [metricReader] });
+    meterProvider = new MeterProvider({
+      resource,
+      readers: [metricReader],
+      views: [{ instrumentName: "*", attributesProcessors: [{ process: policy.attributes }] }],
+    });
     loggerProvider = new LoggerProvider({
       resource,
       logRecordLimits: {
@@ -283,6 +300,7 @@ async function constructRuntime(
     let installedORPC: ReturnType<typeof getTracer>;
 
     return {
+      lifetime,
       tracerProvider: activeTracerProvider,
       meterProvider: activeMeterProvider,
       loggerProvider: activeLoggerProvider,
@@ -321,6 +339,7 @@ async function constructRuntime(
       ] satisfies LifecycleOwner[]),
     };
   } catch (error) {
+    lifetime.close();
     await cleanupIncompleteConstruction(
       config.constructionCleanupTimeoutMilliseconds,
       contextManager,
@@ -397,15 +416,18 @@ function makeEnabledLease(
       Effect.promise(() => {
         releasePromise ??= releaseRuntime(runtime, input, state, () => {
           intakeOpen = false;
+          runtime.lifetime.deadline = input.deadlineMonotonicMilliseconds;
           releaseClaim();
-        }).catch(() => {
-          retainDiagnostic(state, recordDiagnostic("shutdown", "PROVIDER_RELEASE_FAILED"));
-          return Object.freeze({
-            outcome: "degraded",
-            accounting: exportCallbackAccountingSnapshot(state),
-            diagnostics: diagnosticsSnapshot(state),
+        })
+          .finally(() => runtime.lifetime.close())
+          .catch(() => {
+            retainDiagnostic(state, recordDiagnostic("shutdown", "PROVIDER_RELEASE_FAILED"));
+            return Object.freeze({
+              outcome: "degraded",
+              accounting: exportCallbackAccountingSnapshot(state),
+              diagnostics: diagnosticsSnapshot(state),
+            });
           });
-        });
         return releasePromise;
       }),
   });
@@ -413,7 +435,8 @@ function makeEnabledLease(
 
 /** Constructs exact-pinned native OTLP HTTP exporters without environment fallback. */
 export function makeOtlpExporters(
-  config: EnabledOpenTelemetryNodeConfig
+  config: EnabledOpenTelemetryNodeConfig,
+  lifetime = new ExportLifetime()
 ): OpenTelemetryNodeExporterSet {
   const traceConfiguration = makeOtlpHttpConfiguration(config.traces);
   const metricConfiguration = makeOtlpHttpConfiguration(config.metrics);
@@ -422,31 +445,43 @@ export function makeOtlpExporters(
   // self-observation disabled.
   return Object.freeze({
     traces: new OTLPExporterBase<ReadableSpan[]>(
-      createOtlpHttpExportDelegate<ReadableSpan[], IExportTraceServiceResponse>(
+      createOtlpNetworkExportDelegate<ReadableSpan[], IExportTraceServiceResponse>(
         traceConfiguration,
-        JsonTraceSerializer,
-        "otlp_http_span_exporter",
-        TraceExporterMetricsHelper,
-        undefined
+        safeResponses(JsonTraceSerializer),
+        createOtlpHttpExporterMetrics(
+          "otlp_http_span_exporter",
+          TraceExporterMetricsHelper,
+          traceConfiguration.url,
+          undefined
+        ),
+        makeTransport(traceConfiguration, lifetime)
       )
     ),
     metrics: new OTLPMetricExporterBase(
-      createOtlpHttpExportDelegate<ResourceMetrics, IExportMetricsServiceResponse>(
+      createOtlpNetworkExportDelegate<ResourceMetrics, IExportMetricsServiceResponse>(
         metricConfiguration,
-        JsonMetricsSerializer,
-        "otlp_http_metric_exporter",
-        MetricsExporterMetricsHelper,
-        undefined
+        safeResponses(JsonMetricsSerializer),
+        createOtlpHttpExporterMetrics(
+          "otlp_http_metric_exporter",
+          MetricsExporterMetricsHelper,
+          metricConfiguration.url,
+          undefined
+        ),
+        makeTransport(metricConfiguration, lifetime)
       ),
       { temporalityPreference: AggregationTemporalityPreference.CUMULATIVE }
     ),
     logs: new OTLPExporterBase<ReadableLogRecord[]>(
-      createOtlpHttpExportDelegate<ReadableLogRecord[], IExportLogsServiceResponse>(
+      createOtlpNetworkExportDelegate<ReadableLogRecord[], IExportLogsServiceResponse>(
         logConfiguration,
-        JsonLogsSerializer,
-        "otlp_http_log_exporter",
-        LogsExporterMetricsHelper,
-        undefined
+        safeResponses(JsonLogsSerializer),
+        createOtlpHttpExporterMetrics(
+          "otlp_http_log_exporter",
+          LogsExporterMetricsHelper,
+          logConfiguration.url,
+          undefined
+        ),
+        makeTransport(logConfiguration, lifetime)
       )
     ),
   });
@@ -461,7 +496,7 @@ export function makeOtlpHttpConfiguration(config: {
   const headers = Object.freeze({ ...config.headers, "Content-Type": JSON_CONTENT_TYPE });
   return Object.freeze({
     url: absoluteHttpUrl(config.url),
-    // The native transport adds User-Agent; each send needs its own mutable copy.
+    // Each HTTP request gets a fresh copy of the configured headers.
     headers: async () => ({ ...headers }),
     timeoutMillis: config.timeoutMilliseconds,
     concurrencyLimit: DEFAULT_OTLP_CONCURRENCY_LIMIT,
@@ -515,4 +550,32 @@ function absoluteHttpUrl(value: string): string {
     throw new TypeError("OTLP endpoints must use HTTP or HTTPS");
   }
   return url.toString();
+}
+
+// Only a bounded warning belongs in the native delegate's diagnostics.
+// Its JSON decoders can log input fragments on parse error and the default
+// response handler logs the entire partialSuccess object, including free text.
+function safeResponses<T>(
+  serializer: ISerializer<T, unknown>
+): ISerializer<T, { partialSuccess?: { errorMessage: string } }> {
+  return {
+    serializeRequest: (records) => serializer.serializeRequest(records),
+    deserializeResponse: (bytes) => {
+      if (!bytes.length) return {};
+      try {
+        const response: unknown = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+        );
+        if (typeof response === "object" && response !== null && "partialSuccess" in response) {
+          const partial = response.partialSuccess;
+          if (typeof partial === "object" && partial !== null && Object.keys(partial).length) {
+            return { partialSuccess: { errorMessage: "OTLP reported partial success" } };
+          }
+        }
+      } catch {
+        diag.warn("Unparseable OTLP export response");
+      }
+      return {};
+    },
+  };
 }

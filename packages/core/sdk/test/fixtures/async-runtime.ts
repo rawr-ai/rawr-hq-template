@@ -66,6 +66,7 @@ function telemetryConfiguration(enabled: boolean) {
           processIdentity,
           defaultAttributes: {},
           exportedAttributePaths: [],
+          exportedNames: ["async.authored.child", "inngest.execution"],
           traces: exporter("traces"),
           metrics: exporter("metrics"),
           logs: exporter("logs"),

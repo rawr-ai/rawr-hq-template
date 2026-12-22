@@ -1895,6 +1895,33 @@ describe("installed Habitat products", () => {
     await assertInstalledRuntimeStart(root);
   }, 360_000);
 
+  it("protects the installed pair's native telemetry wire and diagnostics through bounded release", async () => {
+    await assertCandidateLockfile(consumerRoot);
+    const fixture = path.join(workspaceRoot, "apps/habitat/test/fixtures/telemetry-privacy.mjs");
+    // The fixture's default is the protected contract, including registry acceptance.
+    const result = await run("node", [fixture], { cwd: consumerRoot, timeoutMs: 60_000 });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr === "").toBe(true);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      policy: "protected",
+      reports: [
+        "healthy",
+        "disabled",
+        "unreachable",
+        "stalled",
+        "rejected",
+        "retrying",
+        "recovered",
+        "response",
+      ].map((mode) => ({
+        mode,
+        wireMarkers: 0,
+        diagnosticMarkers: 0,
+        naturalExit: true,
+      })),
+    });
+  }, 70_000);
+
   it("exports a connected agent-plugin native telemetry trace from the installed pair", async () => {
     await withInstalledOperation(async (signal) => {
       const receiver = await receiveAgentPluginTelemetry();

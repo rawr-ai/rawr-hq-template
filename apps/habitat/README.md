@@ -206,6 +206,13 @@ only after native command admission; help and parser refusals acquire nothing.
 Telemetry configures transport, not a HyperDX/ClickHouse backend or product
 analytics pipeline.
 
+When upgrading to the 0.16.0 pair, review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#choose-what-the-node-provider-can-export).
+Select literal command span and event names in `exportedNames`. To keep a
+method label, include `rpc.method` in `exportedAttributePaths` and list
+its declared values in `exportedAttributeValues`. Do not copy arguments or
+error messages into these lists. To stop export, unset `HABITAT_TELEMETRY`
+before starting a new process. Keep it unset if you restore an older pair.
+
 ## Development Operations
 
 The four generic operations use native Git and Graphite through the selected

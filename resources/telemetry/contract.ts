@@ -108,7 +108,7 @@ export const EmitTechnicalLogInputSchema = ReadonlyObject(
     message: Type.String({
       minLength: 1,
       maxLength: MAX_TELEMETRY_LOG_MESSAGE_LENGTH,
-      description: "Bounded human-readable technical-log message",
+      description: "Bounded human-readable input. Providers may omit the message from export.",
     }),
     attributes: TelemetryAttributesSchema,
   }),

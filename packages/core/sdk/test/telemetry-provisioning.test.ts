@@ -75,6 +75,7 @@ function configuration(endpoint: string, enabled = true) {
           processIdentity,
           defaultAttributes: {},
           exportedAttributePaths: [],
+          exportedNames: ["sdk.rollback", "sdk.telemetry", "sdk.process-telemetry"],
           traces: exporter("traces"),
           metrics: exporter("metrics"),
           logs: exporter("logs"),

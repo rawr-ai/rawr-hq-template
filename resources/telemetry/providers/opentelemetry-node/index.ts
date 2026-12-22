@@ -6,9 +6,11 @@ import type {
 } from "@habitat-ai/resource-telemetry";
 import {
   MAX_TELEMETRY_ATTRIBUTE_KEY_LENGTH,
+  MAX_TELEMETRY_ATTRIBUTE_STRING_LENGTH,
   MAX_TELEMETRY_ATTRIBUTES,
   TelemetryAttributeKeySchema,
   TelemetryAttributesSchema,
+  TelemetryIdentityTextSchema,
   TelemetryProcessIdentitySchema,
 } from "@habitat-ai/resource-telemetry";
 import { Effect } from "effect";
@@ -95,6 +97,30 @@ export const EnabledOpenTelemetryNodeConfigSchema = Refine(
         maxItems: MAX_TELEMETRY_ATTRIBUTES,
         uniqueItems: true,
       }),
+      exportedNames: Type.Optional(
+        ReadonlyObject(Type.Array(TelemetryIdentityTextSchema), {
+          maxItems: 256,
+          uniqueItems: true,
+          description: "Exact public instrumentation, operation, event, metric and unit names",
+        })
+      ),
+      exportedAttributeValues: Type.Optional(
+        ReadonlyObject(
+          Type.Record(
+            TelemetryAttributeKeySchema,
+            Type.Array(Type.String({ maxLength: MAX_TELEMETRY_ATTRIBUTE_STRING_LENGTH }), {
+              maxItems: 256,
+              uniqueItems: true,
+            })
+          ),
+          {
+            additionalProperties: false,
+            maxProperties: MAX_TELEMETRY_ATTRIBUTES,
+            propertyNames: TelemetryAttributeKeySchema,
+            description: "Exact public string values for selected runtime attribute keys",
+          }
+        )
+      ),
       traces: OtlpHttpExporterSchema,
       metrics: OtlpHttpExporterSchema,
       logs: OtlpHttpExporterSchema,
