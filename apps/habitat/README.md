@@ -345,7 +345,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.15.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.16.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -410,7 +410,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
-matching CLI and SDK pair at 0.14.0 or 0.15.0. On 0.14.0 apply the global
+matching CLI and SDK pair at 0.14.0, 0.15.0 or 0.16.0. On 0.14.0 apply the global
 `dist` exclusion [above](#adopt-an-existing-bun-nx-repository) first.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
