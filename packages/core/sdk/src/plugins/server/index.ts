@@ -17,6 +17,14 @@ export {
   defineServerInternalPlugin,
 } from "../../../../runtime/definition/src/plugin";
 export type {
+  ServerMcpPluginBuilder,
+  ServerMcpPluginContext,
+  ServerMcpPluginDefinition,
+  ServerMcpPluginInput,
+  ServerMcpRegistrations,
+} from "../../../../runtime/definition/src/server-mcp-plugin";
+export { defineServerMcpPlugin } from "../../../../runtime/definition/src/server-mcp-plugin";
+export type {
   ServiceContractOf,
   ServiceUse,
   ServiceUses,

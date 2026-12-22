@@ -58,6 +58,7 @@ export default defineConfig({
     "runtime/harnesses/index": "src/runtime/harnesses/index.ts",
     "runtime/harnesses/elysia": "src/runtime/harnesses/elysia.ts",
     "runtime/harnesses/inngest": "src/runtime/harnesses/inngest.ts",
+    "runtime/harnesses/mcp": "src/runtime/harnesses/mcp.ts",
     "runtime/harnesses/web": "src/runtime/harnesses/web.ts",
     "runtime/observation/index": "src/runtime/observation/index.ts",
     "runtime/schema": "src/runtime/schema.ts",

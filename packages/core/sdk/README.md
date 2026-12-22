@@ -39,8 +39,11 @@ inferred command and topic factory in a library’s declarations. Packages
 that read those declarations need a compatible SDK with that type export.
 
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
-trusted-internal server plugin builders, their native oRPC implementers, and
-the shared `useService(...)` declaration. Native `.handler(...)` remains the
+trusted-internal server plugin builders, their native oRPC implementers,
+`defineServerMcpPlugin` and the shared `useService(...)` declaration.
+Pair the MCP builder with `@habitat-ai/sdk/runtime/harnesses/mcp` to
+[serve a service over MCP](#serve-a-service-over-mcp).
+Native `.handler(...)` remains the
 synchronous and Promise terminal, while Effect-backed operations use the
 official implementation-owned Effect-oRPC `.effect(...)` extension.
 `@habitat-ai/sdk/plugins/server/effect` installs that official extension once
@@ -459,6 +462,209 @@ expose mistakes and change inference for mixed collections.
   A separate key-to-value map can leave the value type unresolved.
 - Omit the `resource` key to infer the descriptor. Explicit `null` and
   `undefined` throw, including with exact optional property checks disabled.
+
+## Serve a service over MCP
+
+Give an MCP client one tool that reads the date. Use the same sealed
+`today` service, providers and catalogue for both launchers. Run this in a
+Bun package with the matching SDK and Effect versions. Stdio uses the
+platform's own Stdio layer. The HTTP launcher can omit that dependency.
+
+```sh
+bun add --exact @habitat-ai/sdk@0.18.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+  @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
+```
+
+### Declare the catalogue once
+
+Start `calendar.ts` with the first three TypeScript blocks from
+[Start with one resource](#start-with-one-resource) through the declaration
+of `today`. Stop before the CLI topic. Append this code.
+
+```ts
+import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
+import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/server";
+import { createMcpHarness, type McpHarnessConfig } from "@habitat-ai/sdk/runtime/harnesses/mcp";
+import { Effect, Layer, Schema } from "effect";
+import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
+
+const tools = Toolkit.make(
+  Tool.make("read_date", {
+    description: "Read today's date in UTC.",
+    success: Schema.Struct({ date: Schema.String }),
+    failure: Schema.Struct({ message: Schema.String }),
+  })
+);
+const calendar = defineServerMcpPlugin.factory()({
+  capability: "calendar",
+  services: { today: useService(today) },
+  register({ clients }) {
+    const handlers = tools.toLayer({
+      read_date: () => clients.today.withInvocation({}).read().pipe(
+        Effect.map((date) => ({ date })),
+        Effect.mapError(() => ({ message: "The date is unavailable." }))
+      ),
+    });
+    return McpServer.toolkit(tools).pipe(Layer.provide(handlers));
+  },
+})();
+
+const app = defineApp({ id: "calendar", plugins: [calendar] });
+const { server } = defineProcessCatalog({
+  server: { id: "server", roles: ["server"], harness: "mcp" },
+});
+
+export function launch(transport: McpHarnessConfig["transport"]) {
+  const entrypoint = defineEntrypoint({
+    id: transport.kind,
+    app,
+    profile,
+    process: server,
+    identity: {
+      app: app.id, process: server.id, entrypoint: transport.kind,
+      deployment: "local", source: "calendar",
+    },
+  });
+  const harness = createMcpHarness({
+    id: "mcp", name: "calendar", version: "1.0.0",
+    protocols: [McpProtocol.v2026_07_28],
+    transport,
+  });
+  return startApp(entrypoint, {
+    sources: { appRoot: import.meta.dir },
+    integrations: [{ surface: "server/mcp", harness }],
+    finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
+  });
+}
+```
+
+The process selects the app's server plugins. Keep exactly one MCP catalogue
+in that selection. Compose multiple native registration layers inside it
+when they share an audience. The harness ID must match the selected process
+or profile. A mismatched integration or two catalogues fail before providers
+start. The SDK never publishes a whole service router automatically.
+
+Bind `withInvocation` inside the handler. The call then uses the current
+admission and the selected service's in-process router client. Registration
+runs before a caller exists. For a service requiring an actor, resolve the
+caller in trusted launcher context or native request middleware and pass the
+verified identity in the service invocation. Ignore claims in tool arguments.
+
+### Launch over stdio
+
+Save this as `stdio.ts`. Have a local MCP client launch `bun stdio.ts` from
+the package directory. Reserve stdout for protocol frames. Habitat sends
+default Effect logs to stderr. Application code must also keep custom logs,
+banners and direct writes off stdout.
+
+```ts
+import { NodeStdio } from "@effect/platform-node";
+import { launch } from "./calendar";
+
+const closed = Promise.withResolvers<void>();
+const started = await launch({
+  kind: "stdio",
+  stdio: NodeStdio.layer,
+  onClose: closed.resolve,
+});
+await closed.promise;
+await started.stop();
+```
+
+EOF interrupts active work by default. Use `onStdinEnd: "drain"` when the
+caller expects finite in-flight operations to complete. The entrypoint still
+awaits process stop after the transport closes.
+
+### Launch over guarded Streamable HTTP
+
+Save this as `http.ts`. For a local check, supply a private, nonempty
+`MCP_LOCAL_TOKEN` in the environment and run `bun http.ts`. Send the client
+to the printed loopback URL with `Authorization: Bearer <token>`. This
+single-user example grants only access to the calendar.
+
+```ts
+import { launch } from "./calendar";
+
+const token = process.env.MCP_LOCAL_TOKEN;
+if (!token?.trim()) throw new Error("Set MCP_LOCAL_TOKEN before starting.");
+const closed = Promise.withResolvers<void>();
+process.once("SIGTERM", () => closed.resolve());
+process.once("SIGINT", () => closed.resolve());
+const started = await launch({
+  kind: "http", hostname: "127.0.0.1", port: 0, path: "/mcp",
+  admit: (request) =>
+    request.headers.get("authorization") === `Bearer ${token}`
+      ? true
+      : new Response(null, { status: 401 }),
+  onListening: (url) => console.error(url.href),
+});
+await closed.promise;
+await started.stop();
+```
+
+The HTTP host checks the path, Host and Origin before calling `admit` for
+every request, including discovery. Only `true` forwards the request. A
+returned `Response` ends it. The default accepts the listener's own Host and
+requests without an Origin. Use exact `allowedHosts` and `allowedOrigins` for
+a trusted ingress. Subscriptions are disabled.
+
+### Verify the client and deploy
+
+Use a client that supports the configured `2026-07-28` revision. List tools,
+check that `read_date` advertises an object output schema and call it with
+`{}`. Expect `structuredContent.date` in UTC. On HTTP, also check that a
+request with no credential gets 401 before discovery or execution.
+
+With `@modelcontextprotocol/client@2.6.0`, pass
+`{ versionNegotiation: { mode: "auto" } }` as the second argument to
+`new Client`. Both launchers also accept an explicit
+[`2026-07-28` pin](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions).
+The client's default `2025-11-25` handshake fails against the example.
+
+For a client that requires that handshake, add `McpProtocol.v2025_11_25`
+after `McpProtocol.v2026_07_28` in the harness's `protocols` array. This
+enables stateful sessions for the older revision. Authenticate each HTTP
+request, including DELETE. Set `allowSessionTermination: true` only when
+your policy authorizes session termination. Otherwise DELETE returns 405
+and the client can close locally while its session remains on the server.
+
+Check `isError` before consuming structured success. Effect's default toolkit
+can return a declared failure as text with `website.effect/toolError`
+metadata and no `structuredContent`. A typed Effect client can inspect the
+`ToolError` result. Keep private fields out of the failure schema.
+With `failureMode: "return"`, Effect can serialize every declared field
+into a text block, including fields omitted from an Error's message.
+The result still reports a tool error. When clients require an explicit
+error object, use the
+[native server result API](https://effect.website/docs/v4/api/effect/ai/McpServer)
+and test that contract. Arbitrary text need not be JSON.
+
+| Feature | Verified with Effect 4.2.1 and Bun 1.5.0 |
+| --- | --- |
+| Tools | Discovery, invalid input, structured success, declared failure and interrupted work on stdio and HTTP with MCP `2026-07-28` |
+| TypeScript client 2.6.0 | Calendar discovery and calls on both transports with automatic negotiation, the July 2026 pin and the optional November 2025 handshake. HTTP session termination leaves a sibling session usable. |
+| Resources | Native skill discovery and skill resource reads over HTTP with the skills extension enabled |
+| Prompts and sessions | No prompt, subscription or resumable session guarantee. This example needs none of them. |
+| Lifecycle and diagnostics | Readiness and liveness for the mounted listener, HTTP drain, EOF interruption, stderr logging and ordered provider release. Collector delivery requires independent verification. |
+| Another server in the same process | Elysia API and MCP on separate listeners shared one provider. A shared port requires a separate integration. |
+
+| Target | Operator responsibility |
+| --- | --- |
+| Local process | Supervise the stdio child or restrict loopback access. Supply trusted local identity. |
+| Self-hosted HTTP | Assign a deployment identity, configure a stable private address, enforce TLS at ingress, validate credentials and grants, and limit request size and duration. |
+| ChatGPT tunnel | Run the [official outbound client](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) separately against a private target. Verify connector authentication, negotiated revision, discovery and a permitted call through the actual connector. |
+
+The tunnel changes reachability. Keep authorization at the target. A different
+endpoint alone cannot isolate private tools, code or a stateful writer.
+Use separate application selections and artifacts when those must differ.
+The [transport fixture](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/mcp-runtime.ts)
+covers local stdio and loopback HTTP. Qualify other clients, additional
+protocol revisions and live connectors separately.
+
+To roll back, stop routing new calls, detach any connector, await the
+entrypoint's `stop()` and restore the previous application artifact and
+its pinned dependencies. Verify its listener and grants before restoring
+traffic. A finalization deadline reports a delay while cleanup continues.
 
 ## Decide who owns cleanup
 

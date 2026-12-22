@@ -21,6 +21,7 @@ import { createResourceMap } from "./resource-map";
 
 export interface ProvisionProcessInput {
   readonly compilation: RuntimeCompilationResult;
+  readonly logToStderr?: boolean;
   readonly bootgraph: Bootgraph;
   readonly sources: RuntimeSourceInput;
   readonly observation?: RuntimeObservationPort;
@@ -53,6 +54,7 @@ export async function provisionProcess(input: ProvisionProcessInput): Promise<Pr
   }));
   const managedRuntime = await createManagedRuntimeHandle({
     processId: plan.identity.process,
+    logToStderr: input.logToStderr,
     providers,
     observation,
   });

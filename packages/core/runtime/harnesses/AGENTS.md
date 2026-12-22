@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Own import-safe native harness contracts, selected native Elysia, Inngest and Bun web hosts,
+Own import-safe native harness contracts, selected Elysia, Effect MCP, Inngest and Bun web hosts,
 bounded owner-local health evidence and idempotent stop mechanics.
 
 ## Scope
@@ -24,6 +24,10 @@ Applies to this private package-less `runtime-harnesses` Nx owner.
   `runtime/harnesses/elysia` face delegates the cold descriptor factory and
   exact configuration/payload types; it loads no optional Elysia peer until
   mount. No live handle, Oclif loader or generic drain/controller is exported.
+- Native MCP mounts a single process-lowered catalogue through Effect's stdio
+  or HTTP layer. Require positive HTTP admission even for discovery. Keep
+  stdout for protocol frames. The process owns invocation and provider lifetimes.
+  The entrypoint owns stop on EOF. Deployment owns any external connector.
 - Native Elysia serves process-lowered callbacks and one public-only native
   OpenAPI document. It does not reconstruct plugins, run Effect programs or
   own providers/instrumentation globals. The original Request and signal reach

@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { os } from "@orpc/server";
+import { Layer } from "effect";
 
-import { defineServerApiPlugin, defineServerInternalPlugin } from "../../definition/src/index";
+import {
+  defineServerApiPlugin,
+  defineServerInternalPlugin,
+  defineServerMcpPlugin,
+} from "../../definition/src/index";
 import { readRuntimeDerivationHandoff } from "../../derivation/src/index";
 import { deriveServerFixture } from "../../derivation/test/helpers/server-source-fixture";
 import { compileRuntimePlan, readRuntimeCompilationServerSources } from "../src/index";
@@ -65,6 +70,7 @@ for (const corruption of [
     const { derivation, factories } = fixture();
     const changed = alterHandoff(derivation, (handoff) => {
       const [id, source] = handoff.serverSources[0]!;
+      if (source.kind === "server/mcp") throw new Error("Expected a server router source.");
       const invalidSource = { ...source };
       if (corruption === "nonfunction") Reflect.set(invalidSource, "createRouter", undefined);
       if (corruption === "invalid base") Reflect.set(invalidSource, "routeBase", "not-a-path");
@@ -95,3 +101,60 @@ for (const corruption of [
     expect(factories()).toBe(0);
   });
 }
+
+function mcpFixture() {
+  let registrations = 0;
+  const factory = defineServerMcpPlugin.factory<{ instance: string }>()(({ instance }) => ({
+    capability: "native",
+    instance,
+    services: {},
+    register: () => {
+      registrations++;
+      return Layer.empty;
+    },
+  }));
+  const derivation = deriveServerFixture([
+    factory({ instance: "one" }),
+    factory({ instance: "two" }),
+  ]);
+  return { derivation, registrations: () => registrations };
+}
+
+test("compiled MCP sources remain exact and private", () => {
+  const { derivation, registrations } = mcpFixture();
+  const handoff = readRuntimeDerivationHandoff(derivation);
+  const compiled = compileRuntimePlan({ derivation });
+  const sources = readRuntimeCompilationServerSources(compiled.references);
+  expect(sources).toHaveLength(2);
+  sources.forEach(([id, source], index) => {
+    expect(source).toBe(handoff.serverSources[index]![1]);
+    expect(compiled.plan.surfaces.find((surface) => surface.surfacePlanId === id)?.surface).toBe(
+      "server/mcp"
+    );
+  });
+  expect(Object.keys(compiled.references)).not.toContain("serverSources");
+  expect(JSON.stringify(compiled)).not.toContain("register");
+  expect(registrations()).toBe(0);
+});
+
+test("compiler refuses missing, malformed, foreign and swapped MCP sources", () => {
+  const { derivation, registrations } = mcpFixture();
+  const handoff = readRuntimeDerivationHandoff(derivation);
+  const [first, second] = handoff.serverSources;
+  const [id, source] = first!;
+  if (source.kind !== "server/mcp") throw new Error("Expected an MCP registration source.");
+  const foreign = readRuntimeDerivationHandoff(mcpFixture().derivation).serverSources[0]!;
+  expect(foreign[0]).toBe(id);
+  const malformed = { ...source };
+  Reflect.set(malformed, "register", undefined);
+  for (const serverSources of [
+    [second!],
+    [[id, malformed], second!],
+    [foreign, second!],
+    [[id, second![1]], second!],
+  ] as const) {
+    const invalid = alterHandoff(derivation, (original) => ({ ...original, serverSources }));
+    expect(() => compileRuntimePlan({ derivation: invalid })).toThrow("selected native MCP source");
+  }
+  expect(registrations()).toBe(0);
+});

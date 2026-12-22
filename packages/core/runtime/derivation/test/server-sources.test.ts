@@ -1,9 +1,19 @@
 import { expect, test } from "bun:test";
 import { os } from "@orpc/server";
+import { Layer } from "effect";
 
-import { defineServerApiPlugin, defineServerInternalPlugin } from "../../definition/src/index";
+import {
+  defineRuntimeResource,
+  defineServerApiPlugin,
+  defineServerInternalPlugin,
+  defineServerMcpPlugin,
+  defineService,
+  requireResource,
+  useService,
+} from "../../definition/src/index";
 import { readRuntimeDerivationHandoff } from "../src/index";
 import { deriveServerFixture } from "./helpers/server-source-fixture";
+import { coldService } from "./support/cold-service";
 
 test("selected native server factories and route bases remain exact, cold and nonportable", () => {
   let factories = 0;
@@ -47,6 +57,7 @@ test("selected native server factories and route bases remain exact, cold and no
     result.graph.surfaceRuntimePlans.map(({ surfacePlanId }) => surfacePlanId)
   );
   for (const [id, source] of handoff.serverSources) {
+    if (source.kind === "server/mcp") throw new Error("Expected a server router source.");
     const plan = result.graph.surfaceRuntimePlans.find((surface) => surface.surfacePlanId === id)!;
     expect(plan.surface).toBe(source.kind);
     expect(source.createRouter).toBe(source.kind === "server/api" ? api : internal);
@@ -64,4 +75,63 @@ test("selected native server factories and route bases remain exact, cold and no
   const sibling = deriveServerFixture(plugins, ["cli"]);
   expect(readRuntimeDerivationHandoff(sibling).serverSources).toEqual([]);
   expect({ factories, bodies }).toEqual({ factories: 0, bodies: 0 });
+});
+
+test("MCP retains its exact selected registration and ordinary capability references", () => {
+  const service = coldService(defineService({ id: "mcp-source-service", deps: {} }));
+  const resource = defineRuntimeResource({
+    id: "mcp-source-resource",
+    title: "MCP resource",
+    purpose: "Source selection proof",
+  });
+  const requirement = requireResource({
+    resource,
+    instance: "primary",
+    optional: true,
+    reason: "Read optional fixture data",
+  });
+  let registrations = 0;
+  const register = () => {
+    registrations++;
+    return Layer.empty;
+  };
+  const plugin = defineServerMcpPlugin.factory()({
+    capability: "native",
+    services: { selected: useService(service) },
+    resourceRequirements: [requirement],
+    register,
+  })();
+  const result = deriveServerFixture([plugin]);
+  const handoff = readRuntimeDerivationHandoff(result);
+  const surface = result.graph.surfaceRuntimePlans[0]!;
+  const [id, source] = handoff.serverSources[0]!;
+  if (source.kind !== "server/mcp") throw new Error("Expected an MCP registration source.");
+  expect(id).toBe(surface.surfacePlanId);
+  expect(source.register).toBe(register);
+  expect(Object.keys(source)).toEqual(["kind", "register"]);
+  expect(Object.isFrozen(source)).toBe(true);
+  expect(surface.serviceBindings.map(({ localName }) => localName)).toEqual(["selected"]);
+  expect(surface.resourceRequirementIds).toHaveLength(1);
+  expect(new Map(handoff.resourceReferences).get(surface.resourceRequirementIds[0]!)).toBe(
+    requirement
+  );
+  expect(result.executionDescriptorTable.entries()).toEqual([]);
+  expect(JSON.stringify(result)).not.toContain("register");
+  const sibling = deriveServerFixture([plugin], ["cli"]);
+  expect(readRuntimeDerivationHandoff(sibling).serverSources).toEqual([]);
+  expect(registrations).toBe(0);
+});
+
+test("derivation refuses selected MCP definitions with a missing or malformed callback", () => {
+  const plugin = defineServerMcpPlugin.factory()({
+    capability: "native",
+    services: {},
+    register: () => Layer.empty,
+  })();
+  const { register, ...missing } = plugin;
+  expect(() => deriveServerFixture([missing])).toThrow(TypeError);
+  const malformed = { ...missing, register: {} };
+  expect(() => deriveServerFixture([malformed])).toThrow(TypeError);
+  const wrongRole = { ...missing, role: "cli" as const, register };
+  expect(() => deriveServerFixture([wrongRole], ["cli"])).toThrow(TypeError);
 });

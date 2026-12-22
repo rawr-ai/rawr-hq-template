@@ -8,6 +8,7 @@ import type { WebRouteModuleTable } from "../../derivation/src/web-route-module-
 import type { InngestMountPayload } from "./async-payload";
 import type { ExecutionRegistry } from "./execution-registry";
 import type { ProcessExecutionRuntime } from "./execution-runtime";
+import type { McpMountPayload } from "./mcp-payload";
 import type { ProcessRuntimeAccess, RoleRuntimeAccess } from "./runtime-access";
 import type { NativeServerRequestAssembly } from "./server-request";
 
@@ -50,8 +51,12 @@ export interface SurfaceAdapter<
     readonly webRouteModuleTable?: WebRouteModuleTable;
     readonly nativeAsync?: { bundle(): InngestMountPayload };
     readonly nativeServer?: {
-      readonly source: RuntimeServerSource;
+      readonly source: Exclude<RuntimeServerSource, { kind: "server/mcp" }>;
       readonly requests: NativeServerRequestAssembly;
+    };
+    readonly nativeMcp?: {
+      readonly plan: CompiledSurfacePlan;
+      readonly payload: McpMountPayload;
     };
   }): AdapterLoweringResult<TPayload>;
 }

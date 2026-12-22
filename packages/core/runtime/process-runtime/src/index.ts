@@ -13,6 +13,7 @@ export {
   createInngestScheduleAdapter,
   createInngestWorkflowAdapter,
 } from "./adapters/inngest";
+export { createMcpAdapter } from "./adapters/mcp";
 export { createOclifAdapter, type LoweredCliCommand } from "./adapters/oclif";
 export {
   createWebAdapter,
@@ -33,6 +34,7 @@ export {
   type ExecutionRegistry,
 } from "./execution-registry";
 export type { ProcessExecutionRuntime } from "./execution-runtime";
+export type { McpMountPayload } from "./mcp-payload";
 export {
   createMountPreparation,
   type MountReadyProcess,

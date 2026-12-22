@@ -201,6 +201,7 @@ The same capability can be realized across multiple output shapes without changi
 | --- | --- | --- | --- |
 | Public server API | Service + declared resource and service dependencies | `plugins/server/api/<capability>` | App selects plugin, profile, entrypoint, and `server` role; server harness mounts the callable surface |
 | Trusted server internal API | Service clients or workflow event-admission dispatcher access | `plugins/server/internal/<capability>` | App selects internal projection and `server` role; trusted first-party callable surface stays distinct from public API |
+| MCP server | Selected service clients and declared resources | `plugins/server/mcp/<capability>` | The app selects one catalogue in a server process. The entrypoint supplies its stdio or HTTP harness. |
 | Durable workflow | Service clients + async resource requirements | `plugins/async/workflows/<capability>` | App selects workflow projection and `async` role; durable execution mounts through the async harness |
 | Durable schedule | Service clients + schedule definition | `plugins/async/schedules/<capability>` | App selects schedule projection and `async` role; scheduled durable work mounts through the async harness |
 | Durable consumer | Service clients + schema-backed event payload | `plugins/async/consumers/<capability>` | App selects consumer projection and `async` role; durable event consumption mounts through the async harness |
@@ -1742,6 +1743,7 @@ No generic projection-classification field declares projection identity.
 | --- | --- | --- |
 | `plugins/server/api/<capability>` | `defineServerApiPlugin(...)` | Public server API projection |
 | `plugins/server/internal/<capability>` | `defineServerInternalPlugin(...)` | Trusted first-party server internal API projection |
+| `plugins/server/mcp/<capability>` | `defineServerMcpPlugin.factory()` | Native Effect MCP catalogue |
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
@@ -1830,6 +1832,24 @@ It does not own service invariants.
 surfaces. It may wrap `WorkflowDispatcher` for event admission. Run status and
 cancellation require a separately selected workflow-control capability; event
 admission identity is not run identity. This lane is not a public API projection.
+
+### 8.6.1 MCP server projection
+
+A service owns the operation. A `server/mcp` plugin decides which operations an
+MCP client can use and how to present them. It declares service uses, maps
+verified caller identity to invocation inputs and registers native Effect
+tools or resources. It may compose several registration layers in one
+catalogue. No client automatically gains the rest of a service router.
+
+The app selects the plugin. A process with the `server` role selects its
+providers through a profile. Its entrypoint supplies the matching MCP
+harness. Local stdio and guarded Streamable HTTP can present the same
+catalogue. A tunnel connects to a running target at the deployment boundary.
+When audiences require different grants or different executable contents,
+the application must select and verify each boundary separately.
+
+See the [runtime contract](HABITAT_RUNTIME_REALIZATION.md#1261-native-mcp-server)
+and the [SDK example](../../packages/core/sdk/README.md#serve-a-service-over-mcp).
 
 ### 8.7 Async projection
 

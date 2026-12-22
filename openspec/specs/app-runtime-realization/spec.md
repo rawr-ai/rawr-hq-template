@@ -942,10 +942,21 @@ No mock worker, protocol emulator, effect-inngest or custom retry engine substit
 
 Web acceptance MUST exercise real build output and its native mount handoff.
 No browser managed runtime exists without a selected browser resource.
-An external MCP companion is conditional on an independent package artifact
-attached through the public generic harness contract. No vendored Magic
-artifact, direct Habitat MCP SDK server, new MCP kind/role or prompts claim is
-admitted; absence does not block the core runtime.
+Native MCP acceptance MUST exercise one declared server plugin and selected
+service on real stdio and Streamable HTTP entrypoints from installed public
+faces. It MUST verify tool discovery, argument refusal before the service,
+a successful operation returning a selected provider value, a declared
+failure and ordered release on each transport. HTTP MUST prove overlapping
+caller isolation and cancellation inside the service. Stdio MUST prove an
+active operation observes interruption under the selected interrupt-on-EOF policy.
+Each claimed protocol and transport combination MUST have direct evidence.
+Standalone acceptance MUST NOT imply shared-listener, hosted authentication
+or live connector acceptance.
+
+External MCP companion acceptance remains conditional on an independent
+package artifact attached through the public generic harness contract.
+A copied application artifact, a second protocol implementation or a new
+MCP kind or role MUST NOT be introduced.
 
 #### Scenario: A real oRPC request aborts
 
@@ -962,8 +973,23 @@ admitted; absence does not block the core runtime.
 #### Scenario: A companion package is unavailable
 
 - **WHEN** no qualified independent external MCP artifact exists
-- **THEN** its condition is recorded unsatisfied without an MCP release claim or internal substitute
+- **THEN** the companion remains unqualified and the native MCP path is assessed separately
 - **AND** the required import-safe generic companion-harness interface and core release proceed independently
+
+#### Scenario: A tool calls a selected service over two transports
+
+- **WHEN** the same plugin runs as a stdio child and as an HTTP listener
+- **THEN** clients discover the selected tool and a valid call obtains the selected provider result
+- **AND** each host uses its own verified caller context, even if arguments claim another identity
+- **AND** invalid arguments never enter the service and declared failures remain tool failures
+- **AND** stdio diagnostics leave every protocol frame readable and EOF permits ordered process release
+
+#### Scenario: Two callers overlap during cancellation
+
+- **WHEN** one HTTP client cancels after its tool enters the selected service while another call is active
+- **THEN** that service invocation runs its interruption finalizer and the sibling returns its own result
+- **AND** unauthorized HTTP discovery and a direct tool call both fail without entering the service
+- **AND** providers remain available until native cleanup and admitted operations settle
 
 #### Scenario: The local native tools differ from the pinned versions
 

@@ -18,6 +18,7 @@ export interface ReadyProvider {
 
 export interface ProviderLifecycleInput {
   readonly processId: string;
+  readonly logToStderr?: boolean;
   readonly providers: readonly ReadyProvider[];
   readonly observation: RuntimeObservationPort;
 }

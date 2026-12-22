@@ -54,9 +54,9 @@ vendor law, proves and releases the Habitat artifact, migrates the consumer,
 and then removes only the superseded prototype. Magic demonstrates that one
 semantic app may lower into independently started processes, each with its
 own process identity, resource leases, admission boundary, and stop. Its MCP
-endpoint is a `server` surface hosted by one such process and an external
-companion seam, not a Habitat role or kind. No native Habitat MCP adapter is
-implemented or implied by that evidence.
+endpoint uses an independent external companion. Its compatibility evidence
+applies only to that companion. Section 12.6.1 specifies Habitat's native
+Effect MCP surface within the same `server` role.
 
 Habitat blueprints enforce kind-identifying topology and source law. OpenSpec
 change records track implementation and migration state. Neither implementation status
@@ -3177,12 +3177,14 @@ Plugin declarations may produce Effect execution descriptors. They do not execut
 
 ### 12.3 Topology and builder agreement
 
-Public server API, trusted server internal, async, CLI, web, agent, desktop, and shell projection status is implied by topology plus matching builder. No generic projection-classification object declares status.
+Topology and the matching builder define each projection, including public
+server API, trusted server internal, MCP, async, CLI, web, agent, desktop and shell.
 
 | Topology | Matching builder family | Projection |
 | --- | --- | --- |
 | `plugins/server/api/<capability>` | `defineServerApiPlugin(...)` | Public server API projection |
 | `plugins/server/internal/<capability>` | `defineServerInternalPlugin(...)` | Trusted first-party/internal server API projection |
+| `plugins/server/mcp/<capability>` | `defineServerMcpPlugin.factory()` | Native Effect MCP catalogue |
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
@@ -3445,6 +3447,38 @@ where `client` is the existing required native-client resource reference. That
 use is stored under `workflows.workItems`; it implies the client's ordinary
 resource requirement without selecting the target's async execution closure.
 The dispatcher remains durable async integration, not local Effect orchestration.
+
+### 12.6.1 Native MCP server
+
+`defineServerMcpPlugin.factory()` declares a cold `server/mcp` occurrence.
+The plugin names each service with `useService` and supplies a `register`
+callback that returns an Effect layer requiring `McpServer.McpServer`.
+The app selects the plugin and the process selects the `server` role.
+Derivation preserves the exact executable reference privately. Compilation
+checks the occurrence. The portable plan carries identities and requirements.
+Integration resolution rejects multiple selected catalogues before acquisition.
+
+The process provisions the profile's providers and binds the declared clients.
+Its adapter hands the native harness a scoped operation to serve the selected
+registrations. The callback can acquire and release declared resources. Bind
+`withInvocation` inside an active handler so the service inherits the caller's
+own admission and cancellation. A binding made during registration is invalid.
+Effect owns the registry, protocol negotiation, schemas and result envelopes.
+The application owns tool selection, access policy and safe failure content.
+
+`createMcpHarness` mounts one transport. Stdio consumes a supplied Effect
+Stdio layer. The default logger uses stderr throughout the selected lifetime.
+The entrypoint responds to EOF by awaiting process stop. Streamable HTTP
+checks the exact path, authority and Origin policy, then requires application
+admission on every request, including discovery. The listener stops taking
+work before native drain. The process retains resources through registration
+cleanup and admitted service finalizers. A diagnostic deadline cannot release
+resources still in use.
+
+Deployment chooses local launch, independent hosting or a separately managed
+connector. A tunnel changes reachability. The app must still verify caller
+identity and grants. Each supported protocol revision and connector needs
+its own interoperability evidence. See the [public MCP example](../../packages/core/sdk/README.md#serve-a-service-over-mcp).
 
 ### 12.7 Async workflow plugin with step-local Effect execution
 
@@ -7729,9 +7763,10 @@ This fills the reserved native mounting policy input; profile process defaults
 do not silently supply a competing finalization setting.
 
 An integration resolves an already-selected harness ID against one implemented
-surface adapter. The initial discriminants are `agent/tools`,
-`desktop/background`, `cli/commands`, `server/api`, `server/internal`, and an
-explicit empty-payload `none` registration.
+surface adapter. The discriminants are `agent/tools`, `desktop/background`,
+`cli/commands`, `server/api`, `server/internal`, `server/mcp`, `async/workflow`,
+`async/schedule`, `async/consumer`, `web/app` and the explicit empty-payload
+`none` registration.
 Registrations cannot select processes, roles, providers or new surface plans.
 Before acquisition, refuse duplicate surface/harness pairs, conflicting descriptor
 objects under one ID, uncovered selected surfaces, missing selected harnesses,
@@ -8795,7 +8830,11 @@ The following rules prevent likely architectural drift.
 
 Plugin projection identity is classified by topology plus lane-specific builder.
 
-A plugin under `plugins/server/api/*` must use `defineServerApiPlugin(...)`. A plugin under `plugins/server/internal/*` must use `defineServerInternalPlugin(...)`. Equivalent topology/builder agreement is required for async, CLI, web, agent, and desktop lanes.
+A plugin under `plugins/server/api/*` must use `defineServerApiPlugin(...)`.
+A plugin under `plugins/server/internal/*` must use `defineServerInternalPlugin(...)`.
+A plugin under `plugins/server/mcp/*` must use `defineServerMcpPlugin.factory()`.
+Equivalent topology and builder agreement is required for async, CLI, web,
+agent and desktop lanes.
 
 A capability needing both public and trusted internal callable surfaces authors two projection packages.
 

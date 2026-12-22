@@ -1,0 +1,362 @@
+import { expect, test } from "bun:test";
+import { request } from "node:http";
+import { Cause, Effect, Exit, Layer, Stdio } from "effect";
+import { McpProtocol, McpServer } from "effect/ai";
+
+import type { ServerMcpRegistrations } from "../../definition/src/server-mcp-plugin";
+import type { McpMountPayload } from "../../process-runtime/src/mcp-payload";
+import type { MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
+import { createMcpHarness, type McpHarnessConfig } from "../mcp/index";
+import type { HarnessMountInput } from "../src/harness-descriptor";
+
+type McpMountInput = HarnessMountInput<MountReadySurfaceRuntimeRecord<McpMountPayload>>;
+type HttpTransport = Extract<McpHarnessConfig["transport"], { kind: "http" }>;
+
+const id = "mcp-host";
+const hostname = "127.0.0.1";
+const protocol = McpProtocol.v2026_07_28;
+const origin = "https://allowed.example";
+
+function config(transport: Partial<HttpTransport> = {}): McpHarnessConfig {
+  return {
+    id,
+    name: "test-server",
+    version: "1",
+    protocols: [protocol],
+    transport: {
+      kind: "http",
+      hostname,
+      port: 0,
+      path: "/mcp",
+      admit: () => true,
+      ...transport,
+    },
+  };
+}
+
+function mountInput(payload: McpMountPayload): McpMountInput {
+  return {
+    launchIdentity: Object.freeze({
+      app: "mcp-test",
+      process: "server",
+      entrypoint: "main",
+      deployment: "test",
+      source: "mcp-test",
+    }),
+    roles: ["server"],
+    mountReadyPayloads: [
+      {
+        kind: "runtime.mount-ready-surface",
+        surfacePlanId: "mcp-surface",
+        pluginOwnerId: "mcp-plugin",
+        role: "server",
+        surface: "server/mcp",
+        capability: "mcp-test",
+        harnessId: id,
+        serviceBindings: [],
+        payload,
+        payloadSchemas: [],
+        findings: [],
+        observations: [],
+      },
+    ],
+    processAccess: {
+      appId: "mcp-test",
+      processId: "server",
+      entrypointId: "main",
+      profileId: "test",
+      roles: ["server"],
+      resource() {
+        throw new Error("MCP must use the mount-ready payload.");
+      },
+      optionalResource() {
+        return undefined;
+      },
+    },
+    requiredResources: { ready: true, resources: [] },
+    reports: { report() {} },
+  };
+}
+
+function nativePayload(
+  registrations: ServerMcpRegistrations,
+  onAbort?: () => void
+): McpMountPayload {
+  return {
+    kind: "server/mcp",
+    async serve(host, signal) {
+      if (onAbort) signal.addEventListener("abort", onAbort, { once: true });
+      const exit = await Effect.runPromiseExit(host(registrations), { signal });
+      if (Exit.isFailure(exit) && !(signal.aborted && Cause.hasInterruptsOnly(exit.cause)))
+        throw Cause.squash(exit.cause);
+    },
+  };
+}
+
+function discover(url: URL, headers: Record<string, string> = {}) {
+  const method = "tools/list";
+  const version = protocol.protocolVersion;
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method,
+    params: {
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    },
+  });
+  return new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+    const client = request(
+      url,
+      {
+        method: "POST",
+        agent: false,
+        signal: AbortSignal.timeout(2500),
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+          "mcp-protocol-version": version,
+          "mcp-method": method,
+          ...headers,
+        },
+      },
+      (response) => {
+        response.setEncoding("utf8");
+        let body = "";
+        response.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        response.on("end", () => resolve({ status: response.statusCode, body }));
+        response.on("error", reject);
+      }
+    );
+    client.on("error", reject);
+    client.end(body);
+  });
+}
+
+test("HTTP and stdio descriptors stay cold and validate explicit transport settings", async () => {
+  const reservation = Bun.serve({ hostname, port: 0, fetch: () => new Response() });
+  let started = 0;
+  try {
+    if (!reservation.port) throw new Error("The test requires a reserved TCP port.");
+    const http = createMcpHarness(config({ port: reservation.port, onListening: () => started++ }));
+    const stdio = createMcpHarness({
+      ...config(),
+      transport: {
+        kind: "stdio",
+        stdio: Layer.unwrap(
+          Effect.sync(() => {
+            started++;
+            return Stdio.layerTest({});
+          })
+        ),
+        onClose: () => started++,
+      },
+    });
+    for (const descriptor of [http, stdio]) {
+      expect(descriptor.id).toBe(id);
+      expect(descriptor.roles).toEqual(["server"]);
+      expect(descriptor.surfaces).toEqual(["server/mcp"]);
+    }
+    expect(started).toBe(0);
+    for (const transport of [
+      { port: -1 },
+      { path: "/mcp/*" },
+      { path: "/mcp/../tools" },
+      { allowedHosts: ["*"] },
+      { allowedOrigins: ["*"] },
+    ] as const)
+      expect(() => createMcpHarness(config(transport))).toThrow(TypeError);
+  } finally {
+    await reservation.stop(true);
+  }
+});
+
+test("rejects unready resources and wrong, mixed, or duplicate catalogues before mounting", async () => {
+  let serveCalls = 0;
+  let listenerCalls = 0;
+  const harness = createMcpHarness(config({ onListening: () => listenerCalls++ }));
+  const mount = mountInput({
+    kind: "server/mcp",
+    async serve() {
+      serveCalls++;
+    },
+  });
+  const selected = mount.mountReadyPayloads[0]!;
+  const foreign = { ...selected, harnessId: "another-harness" };
+  await expect(
+    harness.mount({ ...mount, requiredResources: { ready: false, resources: [] } })
+  ).rejects.toThrow("Required resource readiness");
+  await expect(
+    harness.mount({
+      ...mount,
+      requiredResources: {
+        ready: true,
+        resources: [{ resource: "mcp-dependency", ready: false, findings: [] }],
+      },
+    })
+  ).rejects.toThrow("A required resource is not ready");
+  for (const mountReadyPayloads of [
+    [{ ...selected, surface: "server/api" }],
+    [foreign],
+    [selected, foreign],
+    [selected, selected],
+  ]) {
+    await expect(harness.mount({ ...mount, mountReadyPayloads })).rejects.toThrow(
+      "exactly one selected server/mcp catalogue"
+    );
+  }
+  expect(serveCalls).toBe(0);
+  expect(listenerCalls).toBe(0);
+});
+
+test("checks the exact path, Host and Origin before admission and protects discovery", async () => {
+  const listening = Promise.withResolvers<URL>();
+  let admissions = 0;
+  let discoveries = 0;
+  const harness = createMcpHarness(
+    config({
+      allowedOrigins: [origin],
+      onListening: listening.resolve,
+      admit(request) {
+        admissions++;
+        return request.headers.has("x-test-admission")
+          ? true
+          : new Response("Discovery denied", { status: 401 });
+      },
+    })
+  );
+  const host = await harness.mount(
+    mountInput(
+      nativePayload(
+        McpServer.toolSource({
+          list: Effect.sync(() => {
+            discoveries++;
+            return [];
+          }),
+          call: () => Effect.die("Unexpected tool call"),
+        })
+      )
+    )
+  );
+  try {
+    const url = await listening.promise;
+    expect(url.pathname).toBe("/mcp");
+    const admitted = { "x-test-admission": "yes" };
+    expect((await discover(new URL("/mcp/", url), admitted)).status).toBe(404);
+    expect((await discover(url, { ...admitted, host: "wrong.example" })).status).toBe(403);
+    expect((await discover(url, { ...admitted, origin: "https://wrong.example" })).status).toBe(
+      403
+    );
+    expect(admissions).toBe(0);
+    expect(await discover(url, { origin })).toEqual({ status: 401, body: "Discovery denied" });
+    expect(admissions).toBe(1);
+    expect(discoveries).toBe(0);
+    for (const headers of [admitted, { ...admitted, origin }]) {
+      const reply = await discover(url, headers);
+      expect(reply.status).toBe(200);
+      expect(JSON.parse(reply.body)).toMatchObject({ result: { tools: [] } });
+    }
+    expect(admissions).toBe(3);
+    expect(discoveries).toBe(2);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("a throwing listener callback releases registration and the bound port before rejecting", async () => {
+  const events: string[] = [];
+  let bound: URL | undefined;
+  const error = new Error("Listener callback failed");
+  const harness = createMcpHarness(
+    config({
+      onListening(url) {
+        bound = url;
+        throw error;
+      },
+    })
+  );
+  const registrations = Layer.effectDiscard(
+    Effect.acquireRelease(
+      Effect.sync(() => events.push("registered")),
+      () =>
+        Effect.sync(() => {
+          events.push("released");
+        })
+    )
+  );
+  await expect(harness.mount(mountInput(nativePayload(registrations)))).rejects.toBe(error);
+  expect(events).toEqual(["registered", "released"]);
+  if (!bound?.port) throw new Error("The callback must observe the bound TCP port.");
+  const replacement = Bun.serve({
+    hostname,
+    port: Number(bound.port),
+    fetch: () => new Response(),
+  });
+  await replacement.stop(true);
+});
+
+test("stop shares one native drain and health follows the mounted listener", async () => {
+  const listening = Promise.withResolvers<URL>();
+  const closing = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const releaseRegistration = Effect.sync(() => {
+    events.push("released");
+  });
+  const registrations = Layer.merge(
+    Layer.effectDiscard(Effect.addFinalizer(() => releaseRegistration)),
+    McpServer.toolSource({
+      list: Effect.promise(async () => {
+        events.push("discovery entered");
+        entered.resolve();
+        await finish.promise;
+        events.push("discovery completed");
+        return [];
+      }),
+      call: () => Effect.die("Unexpected tool call"),
+    })
+  );
+  const mount = mountInput(nativePayload(registrations, closing.resolve));
+  const host = await createMcpHarness(config({ onListening: listening.resolve })).mount(mount);
+  const url = await listening.promise;
+  const listing = discover(url);
+  try {
+    const readiness = await host.readiness?.();
+    const liveness = await host.liveness?.();
+    expect(readiness?.launchIdentity).toBe(mount.launchIdentity);
+    expect(liveness?.launchIdentity).toBe(mount.launchIdentity);
+    expect(readiness).toMatchObject({ harnessId: id, kind: "readiness", status: "passing" });
+    expect(liveness).toMatchObject({ harnessId: id, kind: "liveness", status: "passing" });
+    await Promise.race([
+      entered.promise,
+      listing.then(({ status }) => {
+        throw new Error(`Discovery returned ${status} before entering the hold.`);
+      }),
+    ]);
+
+    const stopping = host.stop();
+    expect(host.stop()).toBe(stopping);
+    await closing.promise;
+    expect((await host.readiness?.())?.status).toBe("failing");
+    expect((await host.liveness?.())?.status).toBe("failing");
+    expect(events).toEqual(["discovery entered"]);
+    finish.resolve();
+    const reply = await listing;
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body)).toMatchObject({ result: { tools: [] } });
+    await stopping;
+    expect(events).toEqual(["discovery entered", "discovery completed", "released"]);
+    expect(host.stop()).toBe(stopping);
+    await expect(discover(url)).rejects.toThrow();
+  } finally {
+    finish.resolve();
+    await host.stop();
+    await listing.catch(() => {});
+  }
+});

@@ -1389,21 +1389,6 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
       .map((state) => buildSurfacePlan(state, executionDescriptorRefs, webRouteModuleRefs))
       .sort((left, right) => compareStrings(left.surfacePlanId, right.surfacePlanId))
   );
-  const serverSources = Object.freeze(
-    pluginStates
-      .flatMap((state) => {
-        const source = readServerSource(state.definition);
-        if (source === undefined) return [];
-        const id = surfacePlanId({
-          pluginOwnerId: state.ownerId,
-          role: state.definition.role,
-          surface: state.definition.surface,
-          capability: state.definition.capability,
-        });
-        return [Object.freeze([id, source] as const)];
-      })
-      .sort(([left], [right]) => compareStrings(left, right))
-  );
   const asyncSources = Object.freeze(
     pluginStates
       .flatMap((state) => {
@@ -1524,6 +1509,21 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
   if (!decodedGraph.success)
     throw new TypeError("Complete runtime derivation emitted an invalid graph.");
 
+  const serverSources = Object.freeze(
+    pluginStates
+      .flatMap((state) => {
+        const id = surfacePlanId({
+          pluginOwnerId: state.ownerId,
+          role: state.definition.role,
+          surface: state.definition.surface,
+          capability: state.definition.capability,
+        });
+        const source = readServerSource(state.definition, graph, id);
+        if (source === undefined) return [];
+        return [Object.freeze([id, source] as const)];
+      })
+      .sort(([left], [right]) => compareStrings(left, right))
+  );
   const portableArtifact = buildPortableRuntimePlanArtifact(
     topology,
     graph.executionDescriptorRefs

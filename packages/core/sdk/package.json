@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/sdk",
-  "version": "0.17.2",
+  "version": "0.18.0",
   "private": false,
   "repository": {
     "type": "git",
@@ -150,6 +150,11 @@
       "types": "./dist/runtime/harnesses/inngest.d.ts",
       "import": "./dist/runtime/harnesses/inngest.js",
       "default": "./dist/runtime/harnesses/inngest.js"
+    },
+    "./runtime/harnesses/mcp": {
+      "types": "./dist/runtime/harnesses/mcp.d.ts",
+      "import": "./dist/runtime/harnesses/mcp.js",
+      "default": "./dist/runtime/harnesses/mcp.js"
     },
     "./runtime/harnesses/web": {
       "types": "./dist/runtime/harnesses/web.d.ts",

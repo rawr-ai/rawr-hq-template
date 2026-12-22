@@ -15,6 +15,7 @@ export * from "./provider";
 export * from "./provider-effect-plan";
 export * from "./resource";
 export type { RuntimeSchema } from "./schema";
+export * from "./server-mcp-plugin";
 export * from "./service";
 export * from "./tool-schema";
 export * from "./web";

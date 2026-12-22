@@ -112,6 +112,7 @@ function lowerFixture(
       observation: options.observation,
     });
     const source = sources.get(surface.surfacePlanId)!;
+    if (source.kind === "server/mcp") throw new TypeError("Expected a native HTTP fixture.");
     const adapter =
       source.kind === "server/api"
         ? createElysiaApiAdapter({ harness: "native-test" })

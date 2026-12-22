@@ -71,6 +71,7 @@ const expectedRuntimeExports = [
   "./runtime/harnesses",
   "./runtime/harnesses/elysia",
   "./runtime/harnesses/inngest",
+  "./runtime/harnesses/mcp",
   "./runtime/harnesses/web",
   "./runtime/observation",
   "./runtime/profiles",
@@ -177,6 +178,10 @@ describe("runtime authoring public faces", () => {
     expect(descriptor.id).toBe("native");
     expect(descriptor.roles).toEqual(["async"]);
     expect(descriptor.surfaces).toEqual(["async/workflow", "async/schedule", "async/consumer"]);
+  });
+  test("projects only the cold MCP descriptor factory on its explicit companion face", async () => {
+    const face = await import("../src/runtime/harnesses/mcp");
+    expect(Object.keys(face)).toEqual(["createMcpHarness"]);
   });
   test("projects the exact cold tool/background authoring families without native hosts", async () => {
     const agent = await import("../src/plugins/agent");
@@ -577,6 +582,7 @@ describe("runtime authoring public faces", () => {
     expect(Object.keys(server).sort()).toEqual([
       "defineServerApiPlugin",
       "defineServerInternalPlugin",
+      "defineServerMcpPlugin",
       "implementServerApiPlugin",
       "implementServerInternalPlugin",
       "useService",

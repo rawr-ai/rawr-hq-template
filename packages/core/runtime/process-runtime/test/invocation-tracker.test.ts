@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
 import { getEventMeta, withEventMeta } from "@orpc/client";
-import { createEffectClient } from "@orpc/effect";
+import { createEffectClient, type WithEffectContext } from "@orpc/effect";
 import "@orpc/effect/extensions/effect";
 import { AsyncIteratorClass, createRouterClient, os } from "@orpc/server";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Context, Effect, Exit, Logger } from "effect";
 
 import {
   type Continuation,
   createInvocationTracker,
   invocationContinuationContext,
 } from "../src/invocation-tracker";
+import { createServiceClientAssembly } from "../src/service-client-assembly";
 
 function gate() {
   let resolve: () => void = () => {};
@@ -23,6 +24,66 @@ async function microtasks() {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
+test("native service bridges preserve only stderr logging and a fresh invocation lease", async () => {
+  const admission = createInvocationTracker();
+  const assembly = createServiceClientAssembly(admission);
+  const route = os.$context<WithEffectContext<never>>();
+  const ambient = Context.Service<string>("test/service-client/ambient");
+  const continuations: (Continuation | undefined)[] = [];
+  const observe = Effect.gen(function* () {
+    continuations.push(admission.captureContinuation());
+    return {
+      stderr: yield* Logger.LogToStderr,
+      ambient: Context.getOrUndefined(yield* Effect.context(), ambient) !== undefined,
+    };
+  });
+  const child = {
+    read: route.effect(function* () {
+      return yield* observe;
+    }),
+  };
+  const parent = {
+    read: route.effect(function* () {
+      const outer = yield* observe;
+      const client = assembly.bind({
+        context: () => ({}),
+        createNativeClient: (options) => createRouterClient(child, options),
+      });
+      return { outer, inner: yield* client.read() };
+    }),
+  };
+  const invoke = Effect.suspend(() =>
+    assembly
+      .bind({
+        context: () => ({}),
+        createNativeClient: (options) => createRouterClient(parent, options),
+      })
+      .read()
+  );
+  try {
+    expect(
+      await Effect.runPromise(
+        invoke.pipe(
+          Effect.provideService(ambient, "caller only"),
+          Effect.provideService(Logger.LogToStderr, true)
+        )
+      )
+    ).toEqual({
+      outer: { stderr: true, ambient: false },
+      inner: { stderr: true, ambient: false },
+    });
+    expect(await Effect.runPromise(invoke)).toEqual({
+      outer: { stderr: false, ambient: false },
+      inner: { stderr: false, ambient: false },
+    });
+    expect(continuations).toHaveLength(4);
+    expect(continuations.every((continuation) => continuation !== undefined)).toBe(true);
+    expect(new Set(continuations).size).toBe(4);
+  } finally {
+    await admission.closeAndDrain();
+  }
+});
+
 test("native groups close only their roots and drain their inherited descendants", async () => {
   const tracker = createInvocationTracker();
   const first = tracker.group();
@@ -32,9 +93,14 @@ test("native groups close only their roots and drain their inherited descendants
   const releaseSibling = gate();
   const childEntered = gate();
   let child: Promise<void> | undefined;
+  let root: Continuation | undefined;
   const parent = first.run(async (own) => {
+    root = own;
+    expect(first.owns(own)).toBe(true);
+    expect(sibling.owns(own)).toBe(false);
     await releaseParent.promise;
-    child = tracker.run(async () => {
+    child = tracker.run(async (continuation) => {
+      expect(first.owns(continuation)).toBe(true);
       childEntered.resolve();
       await releaseChild.promise;
     }, own);
@@ -53,6 +119,8 @@ test("native groups close only their roots and drain their inherited descendants
     releaseParent.resolve();
     await childEntered.promise;
     await parent;
+    expect(first.owns(root)).toBe(false);
+    expect(first.owns(undefined)).toBe(false);
     await microtasks();
     expect(drained).toBe(false);
     releaseChild.resolve();

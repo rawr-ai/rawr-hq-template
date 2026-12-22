@@ -86,6 +86,11 @@
   `createElysiaHarness` factory and exact companion types. Only native mount
   dynamically imports the optional Elysia peer. The factory adds no host
   selector, registration singleton, or second integration representation.
+- `@habitat-ai/sdk/plugins/server` exposes the cold `defineServerMcpPlugin`
+  builder. `@habitat-ai/sdk/runtime/harnesses/mcp` exposes the matching
+  `createMcpHarness` factory and configuration. Select one catalogue through
+  `server/mcp`. Keep the native transport, process bindings, application
+  grants and deployment connector with their respective owners.
 - `@habitat-ai/sdk/runtime/harnesses/inngest` exposes the cold native Serve or
   Connect companion. Its configuration selects an existing process resource
   holding the native client. The same client materializes and mounts exact
@@ -183,9 +188,9 @@
   Shipped files are not members merely by being present.
   `runtime-harnesses@1` remains immutable; its complete version-2 successor
   admits the owner-local `elysia/` native host beside generic contracts.
-  Version 3 independently carries that closure plus `inngest/`. Selected
-  version 4 preserves all three predecessors and admits `web/` with matching
-  source acquisition and the same ownership boundary.
+  Version 3 independently carries that closure plus `inngest/`.
+  Version 4 admits `web/`. Selected version 5 adds `mcp/` to that complete
+  closure with matching source acquisition. Earlier versions stay immutable.
 - The selected package owns reusable definitions, versions, runner assets, and
   policy-pack provenance. Repository manifests alone select instances and
   qualified overlays remain repository-owned.
