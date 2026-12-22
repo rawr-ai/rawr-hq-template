@@ -26,14 +26,12 @@ import { withNativeEffectTracing } from "./native-effect-tracing";
 import type { createSurfaceCapabilities } from "./surface-capabilities";
 
 export const ExecutionTraceParentSchema = ReadonlyObject(
-  Type.Object(
-    {
-      traceId: Type.String({ pattern: "^(?!0{32}$)[0-9a-f]{32}$" }),
-      spanId: Type.String({ pattern: "^(?!0{16}$)[0-9a-f]{16}$" }),
-      sampled: Type.Optional(Type.Boolean()),
-    },
-    { additionalProperties: false }
-  )
+  Type.Object({
+    traceId: Type.String({ pattern: "^(?!0{32}$)[0-9a-f]{32}$" }),
+    spanId: Type.String({ pattern: "^(?!0{16}$)[0-9a-f]{16}$" }),
+    sampled: Type.Optional(Type.Boolean()),
+  }),
+  { additionalProperties: false }
 );
 export type ExecutionTraceParent = Static<typeof ExecutionTraceParentSchema>;
 
@@ -63,6 +61,24 @@ export interface ProcessExecutionAssembly {
     parent: Continuation,
     input: ProcessExecutionInput<I, A, E, C>
   ): Promise<A>;
+}
+
+function nativeTraceParent(parent: ExecutionTraceParent | undefined) {
+  if (parent === undefined) return undefined;
+  // Check own names before projection, then validate the exact values Effect will see.
+  if (
+    typeof parent === "object" &&
+    parent !== null &&
+    !Array.isArray(parent) &&
+    Object.getOwnPropertyNames(parent).every((key) =>
+      Object.hasOwn(ExecutionTraceParentSchema.properties, key)
+    )
+  ) {
+    const { traceId, spanId, sampled } = parent;
+    const identity = sampled === undefined ? { traceId, spanId } : { traceId, spanId, sampled };
+    if (Check(ExecutionTraceParentSchema, identity)) return Tracer.externalSpan(identity);
+  }
+  throw new TypeError("Execution received an invalid native trace parent.");
 }
 
 const telemetry: BoundaryTelemetry = Object.freeze({
@@ -107,12 +123,7 @@ export function createProcessExecutionRuntime(input: {
     if (boundary.ref.boundary === "plugin.async-step" && invocation.signal !== undefined) {
       throw new TypeError("Native async steps do not accept a synthetic interruption signal.");
     }
-    if (
-      invocation.parentSpan !== undefined &&
-      !Check(ExecutionTraceParentSchema, invocation.parentSpan)
-    ) {
-      throw new TypeError("Execution received an invalid native trace parent.");
-    }
+    const parent = nativeTraceParent(invocation.parentSpan);
     const { identity, profileId } = input.compilation.plan;
     const program = Effect.gen(function* () {
       const span = yield* Effect.orDie(Effect.currentSpan);
@@ -158,7 +169,7 @@ export function createProcessExecutionRuntime(input: {
         "habitat.process": identity.process,
         "habitat.execution": boundary.ref.executionId,
       },
-      invocation.parentSpan === undefined ? undefined : Tracer.externalSpan(invocation.parentSpan)
+      parent
     );
     // The cold descriptor table erases R. Native Effect still refuses any unavailable requirement.
     return traced as Effect.Effect<A, E | HabitatTimeoutError, ProvisionedResourceValues>;
