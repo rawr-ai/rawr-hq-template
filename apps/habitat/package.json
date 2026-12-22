@@ -64,7 +64,7 @@
     "acceptance:oclif-native-runtime": "vitest run --config ../../vitest.config.ts --project habitat-cli-native-runtime-acceptance",
     "acceptance:oclif-native-telemetry": "HABITAT_NATIVE_AGENT_ACCEPTANCE=1 vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|protects the installed pair|connected agent-plugin native telemetry|real native agent-plugin lifecycle|qualifies Codex skill overlap preview\"",
     "acceptance:dev-native": "HABITAT_NATIVE_DEV_ACCEPTANCE=1 vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|installed developer\"",
-    "acceptance:generators-installed-package": "vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|checks the documented generated service context|fails closed for missing and mismatched installed Grit binaries|creates the portable Bun repository\"",
+    "acceptance:generators-installed-package": "vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|checks the documented generated service context|fails closed for missing and mismatched installed Grit binaries|creates the portable Bun repository|runs the installed greeting example\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:test": "tsc -p test/tsconfig.json --noEmit",
     "test": "vitest run --config ../../vitest.config.ts --project habitat-cli"

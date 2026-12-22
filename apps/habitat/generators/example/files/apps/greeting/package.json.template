@@ -1,0 +1,31 @@
+{
+  "name": "@example/greeting-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@example/greeting-topic": "workspace:*",
+    "@example/words": "workspace:*",
+    "@habitat-ai/cli": "<%= cliVersion %>",
+    "@habitat-ai/sdk": "<%= sdkVersion %>",
+    "@oclif/core": "<%= oclifVersion %>",
+    "effect": "<%= effectVersion %>"
+  },
+  "oclif": {
+    "bin": "greeting",
+    "commands": {
+      "strategy": "explicit",
+      "target": "./dist/cli.js",
+      "identifier": "COMMANDS"
+    },
+    "hooks": {
+      "finally": {
+        "target": "./dist/cli.js",
+        "identifier": "FINALLY_HOOK"
+      }
+    }
+  }
+}

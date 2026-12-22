@@ -374,6 +374,50 @@ export function assertHabitatBunConsumer(tree: Tree): string {
   return packageManager;
 }
 
+/** Check the initialized foundation and any existing selections before staging an example. */
+export function assertExampleFoundation(
+  tree: Tree,
+  binding: HabitatConsumerBinding,
+  packageNames: ReadonlySet<string>,
+  versions: Readonly<Record<string, string>>
+): void {
+  assertHabitatBunConsumer(tree);
+  const root = readRootPackage(tree);
+  if (
+    !(root.dependencies?.["@habitat-ai/cli"] ?? root.devDependencies?.["@habitat-ai/cli"]) ||
+    !readTypeScriptConfig(tree) ||
+    getProjects(tree).get("habitat")?.root !== "scripts/habitat" ||
+    planHabitatNxRegistration(requireNxJson(tree), binding).changed
+  ) {
+    throw new Error(
+      "Run bunx nx generate @habitat-ai/cli:init --no-interactive at the workspace root before generating the greeting example."
+    );
+  }
+  const parents = new Set([...packageNames, ...Object.keys(versions)]);
+  for (const [name, version] of Object.entries(versions)) {
+    for (const field of [
+      "dependencies",
+      "devDependencies",
+      "optionalDependencies",
+      "peerDependencies",
+    ] as const) {
+      const selector = root[field]?.[name];
+      if (selector !== undefined && !semver.satisfies(version, selector)) {
+        throw new Error(
+          `The greeting example requires ${name}@${version}. Align package.json ${field} entry '${name}@${selector}' and run bun install first.`
+        );
+      }
+    }
+    for (const control of ["overrides", "resolutions"] as const) {
+      if (replacesDependency(root, control, name, version, parents, versions)) {
+        throw new Error(
+          `The greeting example requires ${name}@${version}. Align the conflicting package.json ${control} entry and run bun install first.`
+        );
+      }
+    }
+  }
+}
+
 const biomeSettings = {
   vcs: {
     enabled: true,
@@ -660,17 +704,19 @@ function withoutGlobPrefix(key: string): string {
   return key.replace(/^(?:\*\*\/)+/, "");
 }
 
-// Only the root's direct tool is reserved. A child rule for another package
-// can legitimately pin a different version of the same tool.
-function replacesTool(
+// The preset protects direct root tools. The example also protects its own
+// packages and selected runtime dependencies. Rules for unrelated parents stay intact.
+function replacesDependency(
   packageJson: RootPackage,
   control: "overrides" | "resolutions",
   name: string,
-  version: string
+  version: string,
+  parents: ReadonlySet<string> = new Set(),
+  versions: Readonly<Record<string, string>> = {}
 ): boolean {
   const rules = packageJson[control];
   if (!rules) return false;
-  const root = packageJson.name;
+  const owners = packageJson.name ? [packageJson.name, ...parents] : parents;
 
   function conflicts(key: string, rule: unknown): boolean {
     if (key !== name) {
@@ -687,11 +733,19 @@ function replacesTool(
     // Bun accepts object rules only in overrides. Keep rejecting malformed
     // bare tool resolutions without interpreting their properties as rules.
     if (control === "resolutions" && bunRuleObject(rule)) return selector === name;
-    if (root && key === root && bunRuleObject(rule)) {
-      return Object.entries(rule).some(([child, value]) => conflicts(child, value));
-    }
-    if (root && (key.startsWith(`${root}>`) || key.startsWith(`${root}/`))) {
-      return conflicts(withoutGlobPrefix(key.slice(root.length + 1)), rule);
+    for (const owner of owners) {
+      if (key.startsWith(`${owner}>`) || key.startsWith(`${owner}/`)) {
+        return conflicts(withoutGlobPrefix(key.slice(owner.length + 1)), rule);
+      }
+      if (!bunRuleObject(rule)) continue;
+      if (
+        key === owner ||
+        (key.startsWith(`${owner}@`) &&
+          versions[owner] &&
+          semver.satisfies(versions[owner], key.slice(owner.length + 1)))
+      ) {
+        if (Object.entries(rule).some(([child, value]) => conflicts(child, value))) return true;
+      }
     }
     return conflicts(key, rule);
   });
@@ -752,7 +806,7 @@ function assertBunPackage(
       );
     }
     for (const control of ["overrides", "resolutions"] as const) {
-      if (replacesTool(packageJson, control, name, version)) {
+      if (replacesDependency(packageJson, control, name, version)) {
         throw new Error(
           `Habitat repository preset found incompatible ${control} selection for tool '${name}'.`
         );

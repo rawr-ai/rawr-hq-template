@@ -4,10 +4,7 @@ import { fileURLToPath } from "node:url";
 import { addProjectConfiguration, readJson, type Tree, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { describe, expect, it } from "vitest";
-import createService, {
-  SERVICE_GENERATOR_DEPENDENCY_VERSIONS,
-  type ServiceGeneratorOptions,
-} from "../../src/generators/service";
+import createService, { type ServiceGeneratorOptions } from "../../src/generators/service";
 
 const options = {
   name: "jobs-service",
@@ -76,7 +73,9 @@ describe("Habitat service generator", () => {
       },
       dependencies: {
         "@habitat-ai/sdk": cliManifest.version,
-        ...SERVICE_GENERATOR_DEPENDENCY_VERSIONS,
+        "@orpc/contract": cliManifest.dependencies["@orpc/contract"],
+        "@orpc/server": cliManifest.dependencies["@orpc/server"],
+        typebox: cliManifest.dependencies.typebox,
       },
       nx: { tags: ["type:service", "role:servicepackage"] },
     });

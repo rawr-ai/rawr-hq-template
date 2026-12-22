@@ -1,0 +1,15 @@
+{
+  "name": "provider-words-dictionary",
+  "projectType": "library",
+  "tags": [
+    "type:provider"
+  ],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  },
+  "implicitDependencies": [
+    "@example/words"
+  ]
+}

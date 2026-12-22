@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@example/words"
+ownerProject = "@example/words"
+blueprint = "resource"
+blueprintVersion = 3
+
+[roots]
+project = "resources/words"
+
+[selections]

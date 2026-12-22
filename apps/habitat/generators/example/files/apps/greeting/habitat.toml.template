@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@example/greeting-app"
+ownerProject = "@example/greeting-app"
+blueprint = "app"
+blueprintVersion = 2
+
+[roots]
+project = "apps/greeting"
+
+[selections]

@@ -1,0 +1,4 @@
+import { greeting } from "@example/greeting-topic";
+import { defineApp } from "@habitat-ai/sdk/app";
+
+export const app = defineApp({ id: "greeting", plugins: [greeting()] });

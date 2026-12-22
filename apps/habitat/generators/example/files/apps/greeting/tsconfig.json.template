@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": ".",
+    "noUnusedLocals": true,
+    "exactOptionalPropertyTypes": true
+  },
+  "include": [
+    "*.ts",
+    "src",
+    "runtime"
+  ]
+}

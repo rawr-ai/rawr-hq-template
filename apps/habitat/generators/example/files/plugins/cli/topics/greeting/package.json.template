@@ -1,0 +1,21 @@
+{
+  "name": "@example/greeting-topic",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@example/greeting-service": "workspace:*",
+    "@habitat-ai/sdk": "<%= sdkVersion %>",
+    "@oclif/core": "<%= oclifVersion %>",
+    "effect": "<%= effectVersion %>"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

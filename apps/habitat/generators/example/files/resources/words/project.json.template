@@ -1,0 +1,19 @@
+{
+  "name": "@example/words",
+  "projectType": "library",
+  "tags": [
+    "type:resource"
+  ],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    },
+    "typecheck": {
+      "inputs": ["...", "providers"]
+    }
+  },
+  "namedInputs": {
+    "providers": ["{workspaceRoot}/resources/words/providers/**/*.ts"],
+    "production": ["default", "providers"]
+  }
+}

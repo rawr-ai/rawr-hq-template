@@ -1,0 +1,9 @@
+import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";
+import { hello } from "./commands/hello.js";
+import { services } from "./services.js";
+
+export const greeting = defineCliTopicPlugin.factory()({
+  capability: "greeting",
+  services,
+  commands: [hello],
+});

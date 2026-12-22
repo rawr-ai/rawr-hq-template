@@ -10,8 +10,8 @@ export function cliPackageRoot(): string {
   return dirname(createRequire(import.meta.url).resolve("@habitat-ai/cli/package.json"));
 }
 
-/** Returns the exact SDK version paired with the installed Habitat CLI. */
-export function installedSdkVersion(): string {
+/** Source generated package pins from the same manifest Bun installed for this CLI. */
+export function installedGeneratorVersions() {
   const manifest = JSON.parse(readFileSync(join(cliPackageRoot(), "package.json"), "utf8")) as {
     readonly version?: unknown;
     readonly dependencies?: Readonly<Record<string, unknown>>;
@@ -26,5 +26,26 @@ export function installedSdkVersion(): string {
       "Installed @habitat-ai/cli and @habitat-ai/sdk must use one identical exact semantic version."
     );
   }
-  return version;
+  function pin(name: string): string {
+    const value = manifest.dependencies?.[name];
+    if (typeof value !== "string" || !EXACT_SEMVER_PATTERN.test(value)) {
+      throw new Error(`Installed @habitat-ai/cli must pin an exact version of ${name}.`);
+    }
+    return value;
+  }
+  const orpc = pin("@orpc/contract");
+  if (pin("@orpc/server") !== orpc || pin("@orpc/effect") !== orpc) {
+    throw new Error("Installed @habitat-ai/cli must use one exact @orpc version.");
+  }
+  return {
+    service: {
+      "@habitat-ai/sdk": version,
+      "@orpc/contract": orpc,
+      "@orpc/server": orpc,
+      typebox: pin("typebox"),
+    },
+    cliVersion: version,
+    effectVersion: pin("effect"),
+    oclifVersion: pin("@oclif/core"),
+  };
 }

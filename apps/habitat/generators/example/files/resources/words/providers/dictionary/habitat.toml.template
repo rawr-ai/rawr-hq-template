@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "provider-words-dictionary"
+ownerProject = "provider-words-dictionary"
+blueprint = "provider"
+blueprintVersion = 1
+
+[roots]
+project = "resources/words/providers/dictionary"
+
+[selections]

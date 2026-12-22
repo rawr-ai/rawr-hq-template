@@ -1,0 +1,9 @@
+import { defineRuntimeResource } from "@habitat-ai/sdk/runtime/resources";
+
+export type Words = { say(): string };
+
+export const words = defineRuntimeResource<"words", Words>({
+  id: "words",
+  title: "Words",
+  purpose: "Supply a greeting",
+});

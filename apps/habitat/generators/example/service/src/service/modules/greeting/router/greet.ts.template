@@ -1,0 +1,5 @@
+import { module } from "../module.js";
+
+export const greet = module.greet.handler(({ context }) => ({
+  message: context.greeting.say(),
+}));

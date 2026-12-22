@@ -21,6 +21,11 @@
       "schema": "./generators/service/schema.json",
       "description": "Construct one closed Habitat service package."
     },
+    "example": {
+      "factory": "./dist/generators/example.js",
+      "schema": "./generators.schema.json",
+      "description": "Add a working greeting command with an app-selected provider and a generated service."
+    },
     "cli-command": {
       "factory": "./dist/generators/cli-command.js",
       "schema": "./generators/cli-command/schema.json",

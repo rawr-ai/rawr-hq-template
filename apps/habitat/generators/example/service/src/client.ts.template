@@ -1,0 +1,42 @@
+import { defineService, resourceDep, sealService } from "@habitat-ai/sdk/service";
+import { words } from "@example/words/contract";
+import type { RouterContractClient } from "@orpc/contract";
+import { createRouterClient } from "@orpc/server";
+import { Context as NativeContext } from "effect";
+import type { Context } from "./service/base.js";
+import { type Contract, contract } from "./service/contract.js";
+import { router } from "./service/router.js";
+
+export { type Contract, contract };
+
+export type Deps = Context["deps"];
+export type Scope = Context["scope"];
+export type Config = Context["config"];
+export type CreateClientOptions = Pick<Context, "deps" | "scope" | "config">;
+export type Client = RouterContractClient<Contract>;
+
+/** Call the same router directly with a caller-supplied greeting. */
+export function createClient({ deps, scope, config }: CreateClientOptions): Client {
+  return createRouterClient(router, {
+    context: { deps, scope, config, invocation: {}, provided: {}, "effect/context": NativeContext.empty() },
+  });
+}
+
+const definition = defineService({
+  id: "greeting",
+  deps: { greeting: resourceDep(words) },
+});
+
+/** The host supplies the ready provider and the invocation's native Effect context. */
+export const greetingService = sealService(definition, {
+  contract,
+  construct: ({ clients, deps }) => ({
+    kind: "service.client.construction-bound",
+    serviceId: definition.id,
+    withInvocation: () =>
+      clients.bind({
+        context: (): Context => ({ deps, scope: {}, config: {}, invocation: {}, provided: {} }),
+        createNativeClient: (options) => createRouterClient(router, options),
+      }),
+  }),
+});
