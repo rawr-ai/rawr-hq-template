@@ -17,13 +17,14 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.17.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.17.1 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
 ```
 
-Nx initializes Git after the preset runs. Review the
+Nx initializes Git after the preset runs. Use `bun pm untrusted` to locate
+`@getgrit/cli` if Bun blocked its install hook. Review the
 [Grit install hook](#run-policy-checks-offline) before continuing. The
 initializer trusts `@getgrit/cli` in this project, installs the policy
 executable and activates the Git and Codex hooks.
@@ -425,7 +426,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.17.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.17.1.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -490,7 +491,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
-matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 through 0.16.2 or 0.17.0.
+matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 through 0.16.2, 0.17.0 or 0.17.1.
 On 0.14.0 apply the global `dist` exclusion
 [above](#adopt-an-existing-bun-nx-repository) first.
 
