@@ -206,12 +206,16 @@ only after native command admission; help and parser refusals acquire nothing.
 Telemetry configures transport, not a HyperDX/ClickHouse backend or product
 analytics pipeline.
 
-When upgrading to the 0.16.0 pair, review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#choose-what-the-node-provider-can-export).
+When upgrading from a version before 0.16.0, review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#choose-what-the-node-provider-can-export).
 Select literal command span and event names in `exportedNames`. To keep a
 method label, include `rpc.method` in `exportedAttributePaths` and list
 its declared values in `exportedAttributeValues`. Do not copy arguments or
 error messages into these lists. To stop export, unset `HABITAT_TELEMETRY`
 before starting a new process. Keep it unset if you restore an older pair.
+
+Starting in 0.16.1, hosts that pass an explicit trace parent must supply only
+`traceId`, `spanId` and optional `sampled`. If you passed an OpenTelemetry
+span context directly, [extract these fields before invoking a command](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#pass-a-trace-parent-to-a-native-invocation).
 
 ## Development Operations
 
@@ -345,7 +349,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.16.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.16.1.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -410,7 +414,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
-matching CLI and SDK pair at 0.14.0, 0.15.0 or 0.16.0. On 0.14.0 apply the global
+matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 or 0.16.1. On 0.14.0 apply the global
 `dist` exclusion [above](#adopt-an-existing-bun-nx-repository) first.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
