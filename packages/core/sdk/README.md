@@ -460,6 +460,48 @@ expose mistakes and change inference for mixed collections.
 - Omit the `resource` key to infer the descriptor. Explicit `null` and
   `undefined` throw, including with exact optional property checks disabled.
 
+## Decide who owns cleanup
+
+Keep `providerFx.acquireRelease` inline for one provider, as in the generated
+dictionary. If several providers in one package repeat the same empty release,
+put this helper in a private module in that package. It preserves the acquired
+value type and the acquisition error type.
+
+```ts
+import { providerFx, type ProviderFx } from "@habitat-ai/sdk/runtime/providers/effect";
+
+export function withoutProviderCleanup<A, E>(acquire: ProviderFx<A, E>) {
+  return providerFx.acquireRelease({
+    acquire,
+    release: () => providerFx.succeed(undefined),
+  });
+}
+```
+
+For example, import the helper in the clock provider and replace just its
+`build` function with `() => withoutProviderCleanup(providerFx.succeed({ now }))`.
+Keep the provider ID, the original `clock` descriptor and the app's selection.
+Keep the full plan if it carries `policy` or `telemetry`, or if the provider
+owns a handle it must close on rollback or shutdown.
+
+### Defer construction until the value is needed
+
+`providerFx.succeed(make())` evaluates `make()` immediately. Inside `build`,
+that call runs when the selected provider builds its plan. To defer it until
+acquisition, use [`Effect.sync(() => make())`](https://effect.website/docs/v4/getting-started/creating-effects)
+from `effect` for work that cannot throw. For fallible work, use
+`providerFx.tryPromise` with a typed failure, as in the date formatter above.
+
+### Close a child process inside the operation that starts it
+
+A provider can supply a reusable [native spawner](https://effect.website/docs/v4/api/effect/process/ChildProcessSpawner).
+Start each child in the operation's own [`Effect.scoped`](https://effect.website/docs/v4/resource-management/scope).
+Drain stdout and stderr concurrently, applying a separate byte limit to each
+before decoding. Set a deadline. Let the scope reap the child on completion,
+overflow, timeout or interruption. The spawner stays available for other calls.
+Keep arguments and payloads out of diagnostics. Never replay a write whose
+outcome is uncertain.
+
 ## Ownership boundary
 
 The service, resources, concrete providers, runtime-schema adapter, and cold

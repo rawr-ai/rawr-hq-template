@@ -462,7 +462,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.17.1";
+const CANDIDATE_VERSION = "0.17.2";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -5932,6 +5932,17 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
 
   const telemetryTypeConsumerPath = path.join(serviceRoot, "src/telemetry-type-consumer.ts");
   const runtimeTypeConsumerPath = path.join(serviceRoot, "src/runtime-type-consumer.ts");
+  const installedSdkRoot = path.dirname(
+    generatedServiceRequire.resolve("@habitat-ai/sdk/package.json")
+  );
+  const sdkReadme = await readFile(path.join(installedSdkRoot, "README.md"), "utf8");
+  const cleanupSection = sdkReadme
+    .split(/^## Decide who owns cleanup\r?$/mu)[1]
+    ?.split(/^## /mu, 1)[0];
+  const providerCleanupExample = cleanupSection?.match(/^```ts\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
+  if (providerCleanupExample === undefined) {
+    throw new Error("Expected the installed SDK README to document the provider cleanup helper.");
+  }
   const serviceImplementationPath = path.join(serviceRoot, "src/service/impl.ts");
   const generatedServiceImplementation = await readFile(serviceImplementationPath, "utf8");
   const pluginImplementationConsumerPath = path.join(
@@ -5973,7 +5984,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       'import type { EffectExecutionDescriptor } from "@habitat-ai/sdk/execution";',
       'import type { RuntimeDerivationResult } from "@habitat-ai/sdk/runtime/derivation";',
       'import { defineRuntimeProvider, type ProviderBuildContext, type RuntimeProvider, type RuntimeProviderHealthDescriptor, type RuntimeResourceMap } from "@habitat-ai/sdk/runtime/providers";',
-      'import { providerFx, type ProviderAcquire, type ProviderEffectPlan, type ProviderFx, type ProviderFxFacade, type ProviderRelease } from "@habitat-ai/sdk/runtime/providers/effect";',
+      'import type { ProviderAcquire, ProviderEffectPlan, ProviderFxFacade, ProviderRelease } from "@habitat-ai/sdk/runtime/providers/effect";',
       'import { defineRuntimeResource, type RuntimeResourceValue } from "@habitat-ai/sdk/runtime/resources";',
       'import { defineWebAppPlugin } from "@habitat-ai/sdk/plugins/web";',
       'import { defineService, sealService, serviceDep, useService, type ServiceClientAssembly } from "@habitat-ai/sdk/service";',
@@ -5990,6 +6001,8 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       'import type { Effect as RawProviderEffectLeak } from "@habitat-ai/sdk/runtime/providers/effect";',
       "// @ts-expect-error Provider plans do not leak from the SDK root.",
       'import type { ProviderEffectPlan as RootProviderPlanLeak } from "@habitat-ai/sdk";',
+      "",
+      providerCleanupExample.trimEnd(),
       "",
       "type Equal<TLeft, TRight> =",
       "  (<T>() => T extends TLeft ? 1 : 2) extends",
@@ -6072,6 +6085,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "    try: () => ({ ready: true as const }),",
       '    catch: () => ({ _tag: "InstalledAcquireFailure" as const }),',
       "  });",
+      "const installedWithoutCleanup = withoutProviderCleanup(installedAcquire);",
       "const installedRelease: ProviderRelease<InstalledProviderValue> = () =>",
       "  providerFx.succeed(undefined);",
       "let installedProviderBuildCalls = 0;",
@@ -6240,6 +6254,12 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "  Assert<",
       "    Equal<",
       "      ReturnType<typeof installedProvider.build>,",
+      "      ProviderEffectPlan<InstalledProviderValue, InstalledAcquireFailure>",
+      "    >",
+      "  >,",
+      "  Assert<",
+      "    Equal<",
+      "      typeof installedWithoutCleanup,",
       "      ProviderEffectPlan<InstalledProviderValue, InstalledAcquireFailure>",
       "    >",
       "  >,",
