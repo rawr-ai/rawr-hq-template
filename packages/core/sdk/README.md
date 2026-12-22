@@ -23,9 +23,11 @@ service definitions and dependency declarations, and the `AnalyticsClient` and
 `ServiceBoundaryContext` carries exactly the readonly `deps`, `scope`, `config`,
 `invocation`, and `provided` lanes. `ServiceModuleContextProjection<T>`
 preserves an exact service-internal projection only when none of those five
-reserved lane names is present. Neither type constructs a context, binds a
-service, or defines an execution contract, and this entry exposes no workflow,
-database, feedback, or concrete adapter mechanics.
+reserved lane names is present. For a generated service, use the
+[context declaration for its selected policy](#customize-a-generated-service).
+Neither type constructs a context, binds a service, or defines an execution
+contract. This entry exposes no workflow, database, feedback, or concrete
+adapter mechanics.
 
 For a CLI topic, declare its service uses with `useService` and pass the
 same map to `defineCliTopicPlugin.factory` from `@habitat-ai/sdk/plugins/cli`.
@@ -189,6 +191,64 @@ failure at a private receiver. To roll back, disable export first, restore
 the previous matched pair and configuration, and keep export disabled.
 Earlier versions can transmit raw errors even with an empty path list.
 
+## Customize a generated service
+
+Start in an initialized Habitat workspace whose root `package.json` includes
+`services/*` in `workspaces`. Generate a service with a `greeting` module.
+
+```sh
+bunx nx generate @habitat-ai/cli:service --name=@fixture/greeting-service \
+  --directory=services/greeting --module=greeting --operation=greet
+```
+
+Replace `services/greeting/src/service/base.ts` with this file. It gives
+the greeting module a single capability and leaves the other four fields empty.
+
+```ts
+import { os } from "@orpc/server";
+
+type Empty = Readonly<Record<PropertyKey, never>>;
+type Deps = { readonly greeting: { readonly record: () => void } };
+
+export type Context = {
+  readonly deps: Deps;
+  readonly scope: Empty;
+  readonly config: Empty;
+  readonly invocation: Empty;
+  readonly provided: Empty;
+};
+
+export const base = os.$context<Context>();
+```
+
+Supply `deps.greeting.record` when you call `createClient`. The generated
+`module.ts` exposes `context.deps.greeting` to handlers as `context.greeting`.
+In `services/greeting/src/service/modules/greeting/router/greet.ts`, replace
+`void context.greeting;` with `context.greeting.record();`. Keep `return {};`
+to satisfy the contract.
+
+Check `blueprintVersion` in `services/greeting/habitat.toml`. The generator
+selects `service@5`, which requires the native `base` export. With `service@6`
+you can omit that export and the `os` import if you have no root middleware.
+Both versions require the five fields in the exported type literal, in the
+order shown. You can omit `readonly` on all five.
+
+```sh
+bunx nx run @fixture/greeting-service:typecheck
+./node_modules/.bin/habitat check --owner @fixture/greeting-service --json
+bunx nx run @fixture/greeting-service:build
+```
+
+Confirm that `service_v5_context_funnel` or `service_v6_context_funnel` ran
+and passed. TypeScript checks the field types. The rule checks how you
+write `Context`. Both versions reject a direct `ServiceBoundaryContext<…>`
+application here, even when its field types agree.
+
+Build after editing the service. A caller that declares
+`"@fixture/greeting-service": "workspace:*"` imports `createClient` from
+`@fixture/greeting-service/client`. That export reads the compiled code and
+declarations in `dist/`.
+
 ## Select providers for a service
 
 Use `providerSelection({ provider })` when the provider alone expresses your
@@ -283,6 +343,11 @@ const profile = defineRuntimeProfile({
 ```
 
 ### Connect the service to the app
+
+This example builds a standalone router. Its local `Context` uses
+`ServiceBoundaryContext` directly. In a generated service, [declare the
+five fields in `base.ts`](#customize-a-generated-service) and let the module
+pass only the capabilities its handler needs.
 
 The service uses the two values through `deps`. Its implementation adds the
 Effect context to the five service fields. Forward all native client options
