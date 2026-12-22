@@ -1010,27 +1010,21 @@ describe("installed Habitat products", () => {
       { name: "literal without base", source: withoutBase, versions: [6] },
       { name: "SDK alias", source: alias, versions: [] },
     ];
-    const callerPath = path.join(consumerRoot, serviceRoot, "src", "context-caller.ts");
-    const caller = [
-      'import { createClient } from "./client.js";',
+    const proofPath = path.join(consumerRoot, serviceRoot, "src", "context-shape.ts");
+    const proof = [
       'import type { Context } from "./service/base.js";',
       'import type { ServiceBoundaryContext } from "@habitat-ai/sdk/service";',
       "type Empty = Readonly<Record<PropertyKey, never>>;",
       "type Deps = { readonly greeting: { readonly record: () => void } };",
       "type Expected = ServiceBoundaryContext<Deps, Empty, Empty, Empty, Empty>;",
       "type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;",
-      "const exact: Equal<Readonly<Context>, Expected> = true;",
-      "let calls = 0;",
-      "const deps = { greeting: { record: () => { calls += 1; } } };",
-      "const client = createClient({ deps, scope: {}, config: {} });",
-      "const result = await client.greeting.greet({});",
-      "console.log(JSON.stringify({ exact, calls, result }));",
+      "export const exact: Equal<Readonly<Context>, Expected> = true;",
     ].join("\n");
     try {
       await writeFile(routePath, route);
       for (const { name, source, versions } of variants) {
         await writeFile(basePath, source);
-        await writeFile(callerPath, caller, { flag: "wx" });
+        await writeFile(proofPath, proof, { flag: "wx" });
         try {
           const checked = await run(
             path.join(consumerRoot, "node_modules/.bin/tsc"),
@@ -1038,14 +1032,10 @@ describe("installed Habitat products", () => {
             { cwd: consumerRoot }
           );
           expect(checked, checked.stdout || checked.stderr || name).toMatchObject({ exitCode: 0 });
-          if (source === literal) {
-            const invoked = await run("bun", [callerPath], { cwd: consumerRoot });
-            expect(invoked, invoked.stderr || invoked.stdout).toMatchObject({ exitCode: 0 });
-            expect(JSON.parse(invoked.stdout)).toEqual({ exact: true, calls: 1, result: {} });
-          }
         } finally {
-          await rm(callerPath);
+          await rm(proofPath);
         }
+        if (source === literal) await checkDocumentedClient();
 
         for (const blueprintVersion of [5, 6]) {
           await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion }));
@@ -1085,6 +1075,58 @@ describe("installed Habitat products", () => {
         writeFile(routePath, originalRoute),
         writeFile(instancePath, originalInstance),
       ]);
+    }
+
+    async function checkDocumentedClient(): Promise<void> {
+      const service = path.join(consumerRoot, serviceRoot);
+      const dist = path.join(service, "dist");
+      const backup = path.join(acceptanceRoot, "original-greeting-dist");
+      const caller = path.join(consumerRoot, "apps/caller/src/index.ts");
+      const originalCaller = await readFile(caller);
+      // The adoption test built the empty operation. Preserve that output for later tests.
+      await rename(dist, backup);
+      try {
+        const built = await run("bun", ["run", "build"], { cwd: service });
+        expect(built, built.stdout || built.stderr).toMatchObject({ exitCode: 0 });
+        await writeFile(
+          caller,
+          [
+            'import { createClient } from "@fixture/greeting-service/client";',
+            "let calls = 0;",
+            "const deps = { greeting: { record: () => { calls += 1; } } };",
+            "const client = createClient({ deps, scope: {}, config: {} });",
+            "// @ts-expect-error The published declaration requires the record capability.",
+            "void (() => createClient({ deps: { greeting: {} }, scope: {}, config: {} }));",
+            "const result = await client.greeting.greet({});",
+            "console.log(JSON.stringify({ calls, result }));",
+          ].join("\n")
+        );
+        const checked = await run(
+          path.join(consumerRoot, "node_modules/.bin/tsc"),
+          [
+            "--noEmit",
+            "--strict",
+            "--exactOptionalPropertyTypes",
+            "--skipLibCheck",
+            "--module",
+            "ESNext",
+            "--moduleResolution",
+            "Bundler",
+            "--target",
+            "ES2022",
+            caller,
+          ],
+          { cwd: consumerRoot }
+        );
+        expect(checked, checked.stdout || checked.stderr).toMatchObject({ exitCode: 0 });
+        const invoked = await run("bun", [caller], { cwd: consumerRoot });
+        expect(invoked, invoked.stderr || invoked.stdout).toMatchObject({ exitCode: 0 });
+        expect(JSON.parse(invoked.stdout)).toEqual({ calls: 1, result: {} });
+      } finally {
+        await writeFile(caller, originalCaller);
+        await rm(dist, { recursive: true, force: true });
+        await rename(backup, dist);
+      }
     }
   }, 120_000);
 

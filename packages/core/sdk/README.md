@@ -236,12 +236,18 @@ order shown. You can omit `readonly` on all five.
 ```sh
 bunx nx run @fixture/greeting-service:typecheck
 ./node_modules/.bin/habitat check --owner @fixture/greeting-service --json
+bunx nx run @fixture/greeting-service:build
 ```
 
 Confirm that `service_v5_context_funnel` or `service_v6_context_funnel` ran
 and passed. TypeScript checks the field types. The rule checks how you
 write `Context`. Both versions reject a direct `ServiceBoundaryContext<…>`
 application here, even when its field types agree.
+
+Build after editing the service. A caller that declares
+`"@fixture/greeting-service": "workspace:*"` imports `createClient` from
+`@fixture/greeting-service/client`. That export reads the compiled code and
+declarations in `dist/`.
 
 ## Select providers for a service
 
