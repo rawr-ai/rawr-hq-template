@@ -121,7 +121,7 @@
     "elysia": "1.4.32",
     "husky": "9.1.7",
     "inngest": "4.28.0",
-    "inngest-cli": "1.57.0",
+    "inngest-cli": "1.59.0",
     "nx": "24.1.1",
     "oclif": "6.0.20",
     "picomatch": "4.0.7",
