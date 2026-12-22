@@ -265,8 +265,11 @@ Nx invokes the package's Bun-only `preset` generator while creating the workspac
 ```sh
 bunx create-nx-workspace@24.1.1 my-workspace \
   --preset=@habitat-ai/cli \
-  --packageManager=bun
+  --packageManager=bun \
+  --aiAgents=none
 ```
+
+The last flag skips Nx's optional agent setup even when Nx detects a coding agent.
 
 Nx initializes Git after the preset returns. Activate the repository hooks once
 that boundary exists:
