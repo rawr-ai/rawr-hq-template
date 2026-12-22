@@ -50,6 +50,24 @@ const inputFields = new Set<PropertyKey>([
   "register",
 ]);
 
+// Only the builder references the loader, so ordinary startup can omit its imports.
+const runtimeLoaders = new WeakMap<object, typeof loadServerMcpRuntime>();
+
+async function loadServerMcpRuntime() {
+  const { middleware } = await import("effect/ai/McpServer");
+  const { McpErrorBase } = await import("effect/ai/McpSchema");
+  return { middleware, McpErrorBase };
+}
+
+export function readServerMcpRuntimeLoader(
+  register: ServerMcpPluginDefinition["register"]
+): typeof loadServerMcpRuntime {
+  const loader = runtimeLoaders.get(register);
+  if (!loader)
+    throw new TypeError("Create the MCP registration with defineServerMcpPlugin.factory().");
+  return loader;
+}
+
 function buildServerMcpPlugin<
   const TCapability extends string,
   const TServices extends PluginServiceUses,
@@ -76,6 +94,7 @@ function buildServerMcpPlugin<
     resourceRequirements: input.resourceRequirements ?? [],
     project: ({ pluginId }) => frozenProjection({ pluginId, lane: "server/mcp" }),
   });
+  runtimeLoaders.set(register, loadServerMcpRuntime);
   return Object.freeze({
     ...base,
     id,
@@ -101,7 +120,7 @@ export interface ServerMcpPluginBuilder {
   ) => PluginFactory<TOptions, ServerMcpPluginDefinition<TCapability, TServices, TResources>>;
 }
 
-export const defineServerMcpPlugin: ServerMcpPluginBuilder = Object.freeze({
+export const defineServerMcpPlugin: ServerMcpPluginBuilder = /* @__PURE__ */ Object.freeze({
   factory: () =>
     ((input: PluginInputResolver<unknown, ServerMcpPluginInput>) =>
       makePluginFactory(input, buildServerMcpPlugin)) as never,

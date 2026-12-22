@@ -1,8 +1,10 @@
 import { Cause, Context, Effect, Exit, Layer, Logger, Runtime } from "effect";
-import { McpSchema, McpServer } from "effect/ai";
 
 import type { ServerMcpRegistrations } from "../../definition/src/server-mcp-plugin";
-import type { RuntimeServerSource } from "../../derivation/src/server-source";
+import {
+  type RuntimeServerMcpSource,
+  readSelectedServerMcpRuntimeLoader,
+} from "../../derivation/src/server-source";
 import type { ProvisionedProcess } from "../../substrate/effect/src/provisioned-process";
 import {
   type Continuation,
@@ -18,8 +20,7 @@ export interface McpMountPayload {
   ): Promise<void>;
 }
 
-type McpSource = Extract<RuntimeServerSource, { kind: "server/mcp" }>;
-type McpCapabilities = Parameters<McpSource["register"]>[0];
+type McpCapabilities = Parameters<RuntimeServerMcpSource["register"]>[0];
 
 function isExpectedInterruption(cause: Cause.Cause<unknown>, signal: AbortSignal): boolean {
   return (
@@ -33,7 +34,7 @@ function isExpectedInterruption(cause: Cause.Cause<unknown>, signal: AbortSignal
 }
 
 export function createMcpMountPayload(input: {
-  readonly source: McpSource;
+  readonly source: RuntimeServerMcpSource;
   readonly clients: McpCapabilities["clients"];
   readonly resources: (continuation: Continuation) => McpCapabilities["resources"];
   readonly admission: InvocationTracker;
@@ -62,28 +63,32 @@ export function createMcpMountPayload(input: {
             ])
           )
         );
-        const middleware = McpServer.middleware((effect) =>
-          Effect.acquireUseRelease(
-            Effect.try({
-              try: () => {
-                signal.throwIfAborted();
-                return handlers.acquire();
-              },
-              catch: () =>
-                new McpSchema.McpErrorBase({
-                  code: -32000,
-                  message: "Process invocation admission is closed.",
-                }),
-            }),
-            (lease) =>
-              Effect.provideContext(
-                Effect.scoped(effect),
-                invocationContinuationContext(lease.continuation)
-              ),
-            (lease) => Effect.sync(lease.release)
-          )
-        ).layerGlobal;
-        const program = Effect.suspend(() => {
+        const program = Effect.gen(function* () {
+          const { middleware, McpErrorBase } = yield* Effect.tryPromise({
+            try: () => readSelectedServerMcpRuntimeLoader(source)(),
+            catch: (error) => error,
+          });
+          const admissionLayer = middleware((effect) =>
+            Effect.acquireUseRelease(
+              Effect.try({
+                try: () => {
+                  signal.throwIfAborted();
+                  return handlers.acquire();
+                },
+                catch: () =>
+                  new McpErrorBase({
+                    code: -32000,
+                    message: "Process invocation admission is closed.",
+                  }),
+              }),
+              (lease) =>
+                Effect.provideContext(
+                  Effect.scoped(effect),
+                  invocationContinuationContext(lease.continuation)
+                ),
+              (lease) => Effect.sync(lease.release)
+            )
+          ).layerGlobal;
           // Registration cleanup can read selected resources until the mount settles.
           const registrations = source.register(
             Object.freeze({ clients: handlerClients, resources: resources(mount) })
@@ -92,7 +97,7 @@ export function createMcpMountPayload(input: {
           if (!Layer.isLayer(registrationLayer))
             throw new TypeError("Server MCP registration must return a native Effect layer.");
           // Install admission after authored global middleware so it wraps the whole handler.
-          return host(middleware.pipe(Layer.provide(registrations)));
+          yield* host(admissionLayer.pipe(Layer.provide(registrations)));
         });
         try {
           // Start the native transport in the owned runtime with only its own services.

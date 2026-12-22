@@ -11,7 +11,12 @@ import {
   type RuntimeResourceMap,
   requireResource,
 } from "../../definition/src/index";
-import { defineServerMcpPlugin } from "../../definition/src/server-mcp-plugin";
+import {
+  defineServerMcpPlugin,
+  type ServerMcpPluginDefinition,
+} from "../../definition/src/server-mcp-plugin";
+import { readRuntimeDerivationHandoff } from "../../derivation/src/index";
+import { readSelectedServerMcpRuntimeLoader } from "../../derivation/src/server-source";
 import { deriveServerFixture } from "../../derivation/test/helpers/server-source-fixture";
 import { ProvisionedResourceValues } from "../../substrate/effect/src/provider-lifecycle";
 import { provisionProcess } from "../../substrate/effect/src/provision-process";
@@ -218,6 +223,63 @@ const noCapabilities = {
   }),
 };
 
+function selectMcpSource(register: ServerMcpPluginDefinition["register"] = () => Layer.empty) {
+  const plugin = defineServerMcpPlugin.factory()({
+    capability: "admission",
+    services: {},
+    register,
+  })();
+  const derivation = deriveServerFixture([plugin]);
+  const source = readRuntimeDerivationHandoff(derivation).serverSources[0]?.[1];
+  if (source?.kind !== "server/mcp") throw new Error("Expected a selected MCP source.");
+  return source;
+}
+
+test("MCP serve leaves registration and host cold when interrupted during runtime loading", async () => {
+  const admission = createInvocationTracker();
+  const controller = new AbortController();
+  const managedRuntime = managedRuntimeFixture();
+  const runExit = Effect.runPromiseExitWith(managedRuntime.context);
+  let starts = 0;
+  let registrations = 0;
+  let hostCalls = 0;
+  const source = selectMcpSource(() => {
+    registrations++;
+    return Layer.empty;
+  });
+  const payload = createMcpMountPayload({
+    source,
+    ...noCapabilities,
+    admission,
+    managedRuntime: {
+      ...managedRuntime,
+      runExit: (program, options) =>
+        runExit(program, {
+          ...options,
+          // The native runner starts the fiber and installs its signal listener before this hook.
+          onFiberStart() {
+            starts++;
+            controller.abort();
+          },
+        }),
+    },
+  });
+  const host = () => {
+    hostCalls++;
+    return Effect.void;
+  };
+  await payload.serve(host, AbortSignal.abort());
+  expect(starts).toBe(0);
+  await payload.serve(host, controller.signal);
+  await admission.closeAndDrain();
+  await readSelectedServerMcpRuntimeLoader(source)();
+  expect({ starts, registrations, hostCalls }).toEqual({
+    starts: 1,
+    registrations: 0,
+    hostCalls: 0,
+  });
+});
+
 test("MCP middleware admits fresh roots, keeps the handler lease through cleanup, and closes new work", async () => {
   const admission = createInvocationTracker();
   const listenersReady = gate();
@@ -231,49 +293,47 @@ test("MCP middleware admits fresh roots, keeps the handler lease through cleanup
   let fastCalls = 0;
   let descendants = 0;
   const payload = createMcpMountPayload({
-    source: {
-      kind: "server/mcp",
-      register: () =>
-        Layer.effectDiscard(
-          Effect.gen(function* () {
-            const server = yield* McpServer.McpServer;
-            yield* server.addTool({
-              annotations: Context.empty(),
-              tool: new McpSchema.Tool({ name: "hold", inputSchema: { type: "object" } }),
-              handle: () =>
-                Effect.scoped(
-                  Effect.gen(function* () {
-                    held = admission.captureContinuation();
-                    yield* Effect.addFinalizer(() =>
-                      Effect.gen(function* () {
-                        const parent = admission.captureContinuation();
-                        finalizing = parent;
-                        cleanupEntered.resolve();
-                        yield* Effect.promise(() => cleanupRelease.promise);
-                        yield* Effect.promise(() =>
-                          admission.run(async () => {
-                            descendants++;
-                          }, parent)
-                        );
-                      })
-                    );
-                    return yield* Effect.never;
-                  })
-                ),
-            });
-            yield* server.addTool({
-              annotations: Context.empty(),
-              tool: new McpSchema.Tool({ name: "fast", inputSchema: { type: "object" } }),
-              handle: () =>
-                Effect.sync(() => {
-                  fastCalls++;
-                  fast = admission.captureContinuation();
-                  return new McpSchema.CallToolResult({ content: [] });
-                }),
-            });
-          })
-        ),
-    },
+    source: selectMcpSource(() =>
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          const server = yield* McpServer.McpServer;
+          yield* server.addTool({
+            annotations: Context.empty(),
+            tool: new McpSchema.Tool({ name: "hold", inputSchema: { type: "object" } }),
+            handle: () =>
+              Effect.scoped(
+                Effect.gen(function* () {
+                  held = admission.captureContinuation();
+                  yield* Effect.addFinalizer(() =>
+                    Effect.gen(function* () {
+                      const parent = admission.captureContinuation();
+                      finalizing = parent;
+                      cleanupEntered.resolve();
+                      yield* Effect.promise(() => cleanupRelease.promise);
+                      yield* Effect.promise(() =>
+                        admission.run(async () => {
+                          descendants++;
+                        }, parent)
+                      );
+                    })
+                  );
+                  return yield* Effect.never;
+                })
+              ),
+          });
+          yield* server.addTool({
+            annotations: Context.empty(),
+            tool: new McpSchema.Tool({ name: "fast", inputSchema: { type: "object" } }),
+            handle: () =>
+              Effect.sync(() => {
+                fastCalls++;
+                fast = admission.captureContinuation();
+                return new McpSchema.CallToolResult({ content: [] });
+              }),
+          });
+        })
+      )
+    ),
     ...noCapabilities,
     admission,
     managedRuntime: managedRuntimeFixture(),
@@ -355,7 +415,7 @@ test("MCP serve preserves transport cleanup defects during a stop interruption",
   const cleanupDefect = new Error("Transport cleanup failed.");
   const admission = createInvocationTracker();
   const payload = createMcpMountPayload({
-    source: { kind: "server/mcp", register: () => Layer.empty },
+    source: selectMcpSource(),
     ...noCapabilities,
     admission,
     managedRuntime: managedRuntimeFixture(),
@@ -396,7 +456,7 @@ test("MCP serve preserves transport cleanup defects during a stop interruption",
 test("MCP serve accepts EOF only when each interrupt carries exit code zero", async () => {
   const admission = createInvocationTracker();
   const payload = createMcpMountPayload({
-    source: { kind: "server/mcp", register: () => Layer.empty },
+    source: selectMcpSource(),
     ...noCapabilities,
     admission,
     managedRuntime: managedRuntimeFixture(),

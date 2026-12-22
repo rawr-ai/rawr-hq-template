@@ -544,6 +544,11 @@ when they share an audience. The harness ID must match the selected process
 or profile. A mismatched integration or two catalogues fail before providers
 start. The SDK never publishes a whole service router automatically.
 
+Build the catalogue with `defineServerMcpPlugin.factory()` from the same
+SDK installation as `startApp`. If you wrap `register`, pass the wrapper to
+the factory. To keep MCP out of a CLI or API bundle, keep the catalogue
+and its harness outside that entrypoint's imports.
+
 Bind `withInvocation` inside the handler. The call then uses the current
 admission and the selected service's in-process router client. Registration
 runs before a caller exists. For a service requiring an actor, resolve the
