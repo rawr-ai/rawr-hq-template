@@ -462,7 +462,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.16.2";
+const CANDIDATE_VERSION = "0.17.0";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -3364,6 +3364,10 @@ describe("installed Habitat products", () => {
     expect(help.stdout).toContain("check");
     expect(help.stdout).toContain("hook");
     expect(help.stdout).toContain("resolve");
+    expect(help.stdout).toContain("@habitat-ai/cli/README.md");
+    expect(help.stdout).toContain(
+      `https://www.npmjs.com/package/@habitat-ai/cli/v/${installVersion}`
+    );
 
     expect(await listFiles(consumerBlueprintRoot)).toEqual(consumerBlueprintInventory);
     const resolved = await run(habitat, ["resolve"], { cwd: consumerRoot });

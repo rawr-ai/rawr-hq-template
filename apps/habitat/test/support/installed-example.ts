@@ -41,16 +41,47 @@ export async function assertInstalledExample(input: InstalledExampleInput): Prom
   await generateExample(input, nx);
   await checkResolvedPackages(root, version);
   await checkConsumerGates(input, nx, environment);
-  const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
-  expect(built.exitCode, output(built)).toBe(0);
-  await checkRuntime(root, (language?: string) =>
+  const build = async () => {
+    const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
+    expect(built.exitCode, output(built)).toBe(0);
+  };
+  const hello = (language?: string) =>
     run("bun", [`${app}/dist/src/index.js`, "hello"], {
       cwd: root,
       env: { ...environment, GREETING_LANGUAGE: language },
       timeoutMs: 30_000,
-    })
-  );
+    });
+  await build();
+  await checkRuntime(root, hello);
   await checkDeclarationConsumer(input);
+
+  // The original rejected French. Try the extension straight from the installed guide.
+  const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
+  expect(guide.split(/\s+/u)).toContain(`--preset=@habitat-ai/cli@${version}`);
+  const section = guide.split(/^### Add French\r?$/mu)[1]?.split(/^#/mu)[0];
+  const snippet = section?.match(/^```ts\r?\n([\s\S]+?)\r?\n```\r?$/mu)?.[1];
+  if (!snippet) throw new Error("Expected a French dictionary example in the installed CLI guide.");
+  const profile = path.join(root, app, "runtime/profiles/local.ts");
+  const source = await readFile(profile, "utf8");
+  const selection = /^const language =[\s\S]*?(?=^export const profile =)/mu;
+  expect(source).toMatch(selection);
+  await writeFile(
+    profile,
+    source.replace(selection, () => snippet + "\n\n")
+  );
+  await build();
+  for (const [language, greeting] of Object.entries({ en: "Hello", ro: "Bună", fr: "Bonjour" })) {
+    const result = await hello(language);
+    expect(result, output(result)).toMatchObject({
+      exitCode: 0,
+      stdout: `${greeting}\n`,
+      stderr: "",
+    });
+  }
+  const invalid = await hello("zz");
+  expect(invalid.exitCode, output(invalid)).not.toBe(0);
+  expect(invalid.stderr).toContain("Invalid GREETING_LANGUAGE");
+  expect(invalid.stdout).toBe("");
 }
 
 async function adoptWorkspace({ root, run, version }: InstalledExampleInput, nx: RunNx) {
