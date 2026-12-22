@@ -27,7 +27,12 @@ type RunNx = (args: readonly string[]) => Promise<Readonly<CommandResult>>;
 /** Exercise the published route in a Bun workspace that already has its own files. */
 export async function assertInstalledExample(input: InstalledExampleInput): Promise<void> {
   const { root, run, version } = input;
+  // The outer release job is uncached. Only this consumer needs to exercise local cache hits.
   const environment = {
+    NX_CACHE_DIRECTORY: path.join(root, ".nx/cache"),
+    NX_SKIP_REMOTE_CACHE: "true",
+    NX_SKIP_NX_CACHE: "false",
+    NX_DISABLE_NX_CACHE: "false",
     PATH: `${path.join(root, "node_modules/.bin")}${path.delimiter}${process.env.PATH ?? ""}`,
   };
   const nx = (args: readonly string[]) =>
@@ -35,7 +40,7 @@ export async function assertInstalledExample(input: InstalledExampleInput): Prom
   await adoptWorkspace(input, nx);
   await generateExample(input, nx);
   await checkResolvedPackages(root, version);
-  await checkConsumerGates(input, nx);
+  await checkConsumerGates(input, nx, environment);
   const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
   expect(built.exitCode, output(built)).toBe(0);
   await checkRuntime(root, (language?: string) =>
@@ -204,10 +209,15 @@ async function checkResolvedPackages(root: string, version: string) {
   }
 }
 
-async function checkConsumerGates({ root, run }: InstalledExampleInput, nx: RunNx) {
+async function checkConsumerGates(
+  { root, run }: InstalledExampleInput,
+  nx: RunNx,
+  env: NodeJS.ProcessEnv
+) {
   const ci = () =>
     run("bun", ["run", "ci", "--parallel=2", "--outputStyle=static"], {
       cwd: root,
+      env,
       timeoutMs: 120_000,
     });
   const cold = await ci();
