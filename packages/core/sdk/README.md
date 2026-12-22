@@ -120,6 +120,12 @@ these fields into an enabled Node provider configuration.
 }
 ```
 
+The list for `result` filters strings only. This configuration drops
+`result: "unreviewed"` but still exports `result: false` and
+`items.count: -1`. Validate types and ranges in the service before recording
+an attribute. For example, record `items.count` only for nonnegative integers,
+including zero.
+
 Use literal declarations from reviewed code. Keep request data, exception
 text and credentials out of the lists, defaults and process identity.
 A selected default is a resource attribute. The provider sends process
