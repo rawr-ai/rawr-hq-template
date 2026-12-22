@@ -61,6 +61,8 @@ export async function startApp(
   }
   const provisioned = await provisionProcess({
     compilation,
+    // Provider acquisition and release both sit outside the native transport's scope.
+    logToStderr: compilation.plan.surfaces.some(({ surface }) => surface === "server/mcp"),
     bootgraph,
     sources: options.sources,
     observation: observation.port,

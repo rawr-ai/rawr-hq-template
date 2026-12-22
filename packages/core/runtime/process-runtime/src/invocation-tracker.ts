@@ -8,6 +8,11 @@ export interface Continuation {
   readonly [continuationTypeId]: true;
 }
 
+interface InvocationLease {
+  readonly continuation: Continuation;
+  release(): void;
+}
+
 const invocationContinuation = Context.Reference<Continuation | undefined>(
   "habitat/process-runtime/invocation-continuation",
   { defaultValue: () => undefined }
@@ -41,6 +46,8 @@ export interface InvocationTracker {
 
 /** One native owner's view of the process's existing invocation leases. */
 export interface InvocationGroup {
+  acquire(): InvocationLease;
+  owns(continuation: Continuation | undefined): boolean;
   run<T>(operation: (own: Continuation) => Promise<T>, parent?: Continuation): Promise<T>;
   closeAndDrain(): Promise<void>;
 }
@@ -113,12 +120,7 @@ export function createInvocationTracker(): InvocationTracker {
     }
   }
 
-  async function track<T>(
-    operation: (own: Continuation) => Promise<T>,
-    retain: (value: T, retainOutput: () => () => void) => T,
-    parent?: Continuation,
-    rootGroup?: GroupState
-  ): Promise<T> {
+  function acquire(parent?: Continuation, rootGroup?: GroupState): InvocationLease {
     assertAdmission(parent);
     const group = parent === undefined ? rootGroup : active.get(parent);
     if (parent === undefined && group?.open === false)
@@ -126,20 +128,34 @@ export function createInvocationTracker(): InvocationTracker {
     const continuation = Object.freeze<Continuation>({ [continuationTypeId]: true });
     active.set(continuation, group);
     if (group !== undefined) group.pending += 1;
+    return {
+      continuation,
+      release() {
+        if (!active.delete(continuation)) return;
+        if (group !== undefined) {
+          group.pending -= 1;
+          if (!group.open && group.pending === 0) group.settle?.();
+        }
+        if (!open && active.size === 0) settle?.();
+      },
+    };
+  }
+
+  async function track<T>(
+    operation: (own: Continuation) => Promise<T>,
+    retain: (value: T, retainOutput: () => () => void) => T,
+    parent?: Continuation,
+    rootGroup?: GroupState
+  ): Promise<T> {
+    const lease = acquire(parent, rootGroup);
     // A returned native stream extends this same invocation, not a fresh admission lease.
     let requestSettled = false;
     let outputSettled = true;
     const complete = () => {
-      if (!requestSettled || !outputSettled) return;
-      if (!active.delete(continuation)) return;
-      if (group !== undefined) {
-        group.pending -= 1;
-        if (!group.open && group.pending === 0) group.settle?.();
-      }
-      if (!open && active.size === 0) settle?.();
+      if (requestSettled && outputSettled) lease.release();
     };
     try {
-      return retain(await operation(continuation), () => {
+      return retain(await operation(lease.continuation), () => {
         outputSettled = false;
         return () => {
           outputSettled = true;
@@ -187,6 +203,9 @@ export function createInvocationTracker(): InvocationTracker {
       assertOpen();
       const group: GroupState = { open: true, pending: 0 };
       return Object.freeze({
+        acquire: () => acquire(undefined, group),
+        owns: (continuation: Continuation | undefined) =>
+          continuation !== undefined && active.get(continuation) === group,
         run<T>(operation: (own: Continuation) => Promise<T>, parent?: Continuation): Promise<T> {
           return track(operation, retainOutput, parent, group);
         },

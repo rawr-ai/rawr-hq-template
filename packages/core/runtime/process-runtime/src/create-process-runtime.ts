@@ -24,7 +24,8 @@ import {
 import { createInngestFunctionBundle } from "./async-function-bundle";
 import { createExecutionRegistry, type ExecutionRegistry } from "./execution-registry";
 import { createProcessExecutionRuntime, type ProcessExecutionRuntime } from "./execution-runtime";
-import { createInvocationTracker } from "./invocation-tracker";
+import { type Continuation, createInvocationTracker } from "./invocation-tracker";
+import { createMcpMountPayload } from "./mcp-payload";
 import {
   createMountPreparation,
   type MountReadyProcess,
@@ -232,13 +233,16 @@ export async function createProcessRuntime(
         );
       const roleAccess = access.roles.get(surface.role);
       if (roleAccess === undefined) throw new TypeError("Adapter role is not selected.");
-      const capabilities = createSurfaceCapabilities({
-        compilation: input.compilation,
-        surface,
-        bindings: bound,
-        values: handoff.values,
-        admission,
-      });
+      const selectedCapabilities = (continuation?: Continuation) =>
+        createSurfaceCapabilities({
+          compilation: input.compilation,
+          surface,
+          bindings: bound,
+          values: handoff.values,
+          admission,
+          continuation,
+        });
+      const capabilities = selectedCapabilities();
       const serverSource = serverSources.get(surface.surfacePlanId);
       const asyncSource = asyncSources.get(surface.surfacePlanId);
       return adapter.lower({
@@ -269,28 +273,34 @@ export async function createProcessRuntime(
             }),
         ...(serverSource === undefined
           ? {}
-          : {
-              nativeServer: {
-                source: serverSource,
-                requests: createNativeServerRequestAssembly({
-                  identity: plan.identity,
-                  surface,
-                  admission,
-                  capabilities: (continuation) => ({
-                    ...createSurfaceCapabilities({
-                      compilation: input.compilation,
-                      surface,
-                      bindings: bound,
-                      values: handoff.values,
-                      admission,
-                      continuation,
-                    }),
-                    workflows: workflowDispatchers(surface.surfacePlanId, continuation),
+          : serverSource.kind === "server/mcp"
+            ? {
+                nativeMcp: {
+                  plan: surface,
+                  payload: createMcpMountPayload({
+                    source: serverSource,
+                    clients: capabilities.clients,
+                    resources: (continuation) => selectedCapabilities(continuation).resources,
+                    admission,
+                    managedRuntime: input.provisioned.managedRuntime,
                   }),
-                  observation: input.observation,
-                }),
-              },
-            }),
+                },
+              }
+            : {
+                nativeServer: {
+                  source: serverSource,
+                  requests: createNativeServerRequestAssembly({
+                    identity: plan.identity,
+                    surface,
+                    admission,
+                    capabilities: (continuation) => ({
+                      ...selectedCapabilities(continuation),
+                      workflows: workflowDispatchers(surface.surfacePlanId, continuation),
+                    }),
+                    observation: input.observation,
+                  }),
+                },
+              }),
       });
     }
     const prepareMounts = createMountPreparation({

@@ -23,6 +23,7 @@ import {
   createInngestScheduleAdapter,
   createInngestWorkflowAdapter,
 } from "../../../runtime/process-runtime/src/adapters/inngest";
+import { createMcpAdapter } from "../../../runtime/process-runtime/src/adapters/mcp";
 import {
   createOclifAdapter,
   type LoweredCliCommand,
@@ -32,6 +33,7 @@ import {
   type WebHostPayload,
 } from "../../../runtime/process-runtime/src/adapters/web";
 import type { InngestMountPayload } from "../../../runtime/process-runtime/src/async-payload";
+import type { McpMountPayload } from "../../../runtime/process-runtime/src/mcp-payload";
 import type {
   MountReadySurfaceRuntimeRecord,
   SurfaceMountAssignment,
@@ -40,6 +42,7 @@ import type {
 export type AgentToolMountRecord = MountReadySurfaceRuntimeRecord<readonly LoweredAgentTool[]>;
 export type CliCommandMountRecord = MountReadySurfaceRuntimeRecord<readonly LoweredCliCommand[]>;
 export type ServerMountRecord = MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>;
+export type McpMountRecord = MountReadySurfaceRuntimeRecord<McpMountPayload>;
 export type AsyncMountRecord = MountReadySurfaceRuntimeRecord<InngestMountPayload>;
 export type WebMountRecord = MountReadySurfaceRuntimeRecord<WebHostPayload>;
 export type DesktopBackgroundMountRecord = MountReadySurfaceRuntimeRecord<
@@ -69,6 +72,10 @@ export type NativeIntegration =
       readonly harness: NativeIntegrationHarness<ServerMountRecord>;
     }
   | {
+      readonly surface: "server/mcp";
+      readonly harness: NativeIntegrationHarness<McpMountRecord>;
+    }
+  | {
       readonly surface: "async/workflow" | "async/schedule" | "async/consumer";
       readonly harness: NativeIntegrationHarness<AsyncMountRecord>;
     }
@@ -81,6 +88,7 @@ export type NativeIntegration =
 type Payload =
   | readonly (LoweredAgentTool | LoweredDesktopBackground | LoweredCliCommand)[]
   | ElysiaRoutePayload
+  | McpMountPayload
   | InngestMountPayload
   | WebHostPayload;
 type Descriptor = HarnessDescriptor<MountReadySurfaceRuntimeRecord<Payload>>;
@@ -121,6 +129,7 @@ export function resolveIntegrations(
         "cli/commands",
         "server/api",
         "server/internal",
+        "server/mcp",
         "async/workflow",
         "async/schedule",
         "async/consumer",
@@ -171,6 +180,8 @@ export function resolveIntegrations(
       throw new TypeError("Native integration does not support its surface.");
     const matching = plan.surfaces.filter((item) => item.surface === surface && item.role === role);
     if (matching.length === 0) throw new TypeError("Native integration has no selected surface.");
+    if (surface === "server/mcp" && matching.length !== 1)
+      throw new TypeError("MCP requires exactly one selected server/mcp catalogue.");
     const adapter =
       surface === "agent/tools"
         ? createAgentToolsAdapter({ harness: harness.id })
@@ -188,7 +199,9 @@ export function resolveIntegrations(
                     ? createInngestConsumerAdapter({ harness: harness.id })
                     : surface === "web/app"
                       ? createWebAdapter({ harness: harness.id })
-                      : createDesktopBackgroundAdapter({ harness: harness.id });
+                      : surface === "server/mcp"
+                        ? createMcpAdapter({ harness: harness.id })
+                        : createDesktopBackgroundAdapter({ harness: harness.id });
     for (const item of matching) {
       assignments.push({ surface: item, adapter });
       covered.add(item.surfacePlanId);

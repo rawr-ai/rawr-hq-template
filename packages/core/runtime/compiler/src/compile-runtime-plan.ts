@@ -26,6 +26,7 @@ import {
   NormalizedAuthoringGraphRuntimeSchema,
   type ResourceRequirement,
 } from "../../derivation/src/normalized-authoring-graph";
+import { isSelectedServerMcpSource } from "../../derivation/src/server-source";
 import type { ServiceBindingPlan } from "../../derivation/src/service-binding-plan";
 import { assertSurfaceReferenceRelation } from "../../derivation/src/surface-reference-policy";
 import type { RuntimeCompilationReferenceTable } from "./compilation-reference-contract";
@@ -234,11 +235,24 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
       refuse("selected workflow admission sources");
   }
   const serverSources = tupleIndex(handoff.serverSources, "native server source entries");
+  for (const surface of surfaces.values()) {
+    if (
+      surface.surface === "server/mcp" &&
+      serverSources.get(surface.surfacePlanId)?.kind !== "server/mcp"
+    )
+      refuse("selected native MCP source");
+  }
   for (const [id, source] of serverSources) {
     const surface = required(surfaces, id, "native server source surface");
-    if (
-      surface.role !== "server" ||
-      surface.surface !== source.kind ||
+    if (surface.role !== "server" || surface.surface !== source.kind)
+      refuse("native server source agreement");
+    if (source.kind === "server/mcp") {
+      if (
+        typeof source.register !== "function" ||
+        !isSelectedServerMcpSource(source, handoff.graph, id)
+      )
+        refuse("selected native MCP source");
+    } else if (
       !["server/api", "server/internal"].includes(source.kind) ||
       typeof source.routeBase !== "string" ||
       !source.routeBase.startsWith("/") ||

@@ -127,6 +127,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
     "@habitat-ai/sdk/runtime/harnesses",
     "@habitat-ai/sdk/runtime/harnesses/elysia",
     "@habitat-ai/sdk/runtime/harnesses/inngest",
+    "@habitat-ai/sdk/runtime/harnesses/mcp",
     "@habitat-ai/sdk/runtime/harnesses/web",
     "@habitat-ai/sdk/runtime/observation",
     "@habitat-ai/sdk/runtime/resources",
@@ -462,7 +463,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.17.2";
+const CANDIDATE_VERSION = "0.18.0";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -1280,8 +1281,8 @@ describe("installed Habitat products", () => {
     180_000
   );
 
-  it("qualifies packed runtime-harnesses@4 web structure and import acquisitions", async () => {
-    const fixtureId = "runtime-harnesses-v4-acceptance";
+  function runtimeHarnessFixture(version: 4 | 5) {
+    const fixtureId = `runtime-harnesses-v${version}-acceptance`;
     const relativeRoot = `packages/${fixtureId}`;
     const fixtureRoot = path.join(consumerRoot, relativeRoot);
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
@@ -1289,7 +1290,7 @@ describe("installed Habitat products", () => {
       rule: "structure" | "imports",
       failure?: { readonly code?: string; readonly path?: string }
     ) => {
-      const ruleId = `runtime_harnesses_v4_${rule}`;
+      const ruleId = `runtime_harnesses_v${version}_${rule}`;
       const result = await run(habitat, ["check", "--instance", fixtureId, "--rule", ruleId], {
         cwd: consumerRoot,
       });
@@ -1307,14 +1308,18 @@ describe("installed Habitat products", () => {
             ruleId,
             runner: rule === "structure" ? "habitat" : "grit",
             status: failure === undefined ? "pass" : "fail",
-            ...(failure?.code === undefined
+            ...(failure?.path === undefined
               ? {}
               : { findings: expect.arrayContaining([expect.objectContaining(failure)]) }),
           }),
         ],
       });
     };
+    return { check, fixtureRoot, relativeRoot };
+  }
 
+  it("qualifies packed runtime-harnesses@4 web structure and import acquisitions", async () => {
+    const { check, fixtureRoot, relativeRoot } = runtimeHarnessFixture(4);
     await check("structure");
     await check("imports");
     for (const file of [
@@ -1359,6 +1364,37 @@ describe("installed Habitat products", () => {
       } finally {
         await writeFile(webSource, webSourceBytes);
       }
+    }
+    await check("structure");
+    await check("imports");
+  }, 180_000);
+
+  it("qualifies the packed runtime-harnesses@5 MCP structure and import boundary", async () => {
+    const { check, fixtureRoot, relativeRoot } = runtimeHarnessFixture(5);
+    const entry = path.join(fixtureRoot, "mcp/index.ts");
+    const entryBytes = await readFile(entry);
+
+    await check("structure");
+    await check("imports");
+    await rm(entry);
+    try {
+      // The source inventory infers directories from files. Exercise both levels.
+      await check("structure", { code: "missing-required-child", path: relativeRoot });
+      const sibling = path.join(fixtureRoot, "mcp/transport.ts");
+      await writeFile(sibling, "export {};\n");
+      try {
+        await check("structure", { code: "missing-required-child", path: `${relativeRoot}/mcp` });
+      } finally {
+        await rm(sibling);
+      }
+    } finally {
+      await writeFile(entry, entryBytes);
+    }
+    await writeFile(entry, 'export { mount } from "../../mounting/src/index";\n');
+    try {
+      await check("imports", { path: `${relativeRoot}/mcp/index.ts` });
+    } finally {
+      await writeFile(entry, entryBytes);
     }
     await check("structure");
     await check("imports");
@@ -2879,6 +2915,8 @@ describe("installed Habitat products", () => {
         'if (Object.keys(elysia).join() !== "createElysiaHarness") throw new Error("Native companion export drift");',
         'const inngest = await import("@habitat-ai/sdk/runtime/harnesses/inngest");',
         'if (Object.keys(inngest).join() !== "createInngestHarness") throw new Error("Async companion export drift");',
+        'const mcp = await import("@habitat-ai/sdk/runtime/harnesses/mcp");',
+        'if (Object.keys(mcp).join() !== "createMcpHarness") throw new Error("MCP companion export drift");',
         'const asyncClient = resources.defineRuntimeResource({ id: "cold.client", title: "Client", purpose: "Cold native client" });',
         'const asyncDescriptor = inngest.createInngestHarness({ id: "cold-async", client: asyncClient, mode: "connect" });',
         'if (asyncDescriptor.id !== "cold-async" || asyncDescriptor.surfaces.join() !== "async/workflow,async/schedule,async/consumer") throw new Error("Cold async descriptor failed");',
@@ -2945,6 +2983,7 @@ describe("installed Habitat products", () => {
       serverPlugins: [
         "defineServerApiPlugin",
         "defineServerInternalPlugin",
+        "defineServerMcpPlugin",
         "implementServerApiPlugin",
         "implementServerInternalPlugin",
         "useService",
@@ -3037,6 +3076,7 @@ describe("installed Habitat products", () => {
       "runtime-harnesses@2",
       "runtime-harnesses@3",
       "runtime-harnesses@4",
+      "runtime-harnesses@5",
       "runtime-mounting@1",
       "runtime-mounting@2",
       "runtime-observation@1",
@@ -3088,6 +3128,7 @@ describe("installed Habitat products", () => {
       "runtime-harnesses/versions/2/structure.toml",
       "runtime-harnesses/versions/3/structure.toml",
       "runtime-harnesses/versions/4/structure.toml",
+      "runtime-harnesses/versions/5/structure.toml",
       "runtime-mounting/versions/2/structure.toml",
       "runtime-process-runtime/versions/2/structure.toml",
       "service/versions/2/structure.toml",
@@ -3694,6 +3735,11 @@ describe("installed Habitat products", () => {
         id: "runtime-harnesses",
         path: "dist/blueprints/runtime-harnesses/versions/4/blueprint.toml",
         version: 4,
+      },
+      {
+        id: "runtime-harnesses",
+        path: "dist/blueprints/runtime-harnesses/versions/5/blueprint.toml",
+        version: 5,
       },
       {
         id: "runtime-mounting",
@@ -5032,6 +5078,7 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
         'import { defineWebAppPlugin, type WebAppPluginDefinition, type WebRouteProjection } from "@habitat-ai/sdk/plugins/web";',
         'import { defineWebEffect, type WebEffectDescriptor, type WebEffectExecutionContext } from "@habitat-ai/sdk/plugins/web/effect";',
         'import { createBunWebHarness, type BunWebHarnessConfig, type WebHostPayload } from "@habitat-ai/sdk/runtime/harnesses/web";',
+        'import { createMcpHarness, type McpHarnessConfig, type McpMountPayload, type McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";',
         'import { Context, Effect } from "effect";',
         'import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";',
         'import type { HarnessDescriptor } from "@habitat-ai/sdk/runtime/harnesses";',
@@ -5095,6 +5142,7 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
         "// @ts-expect-error This strict consumer has no optional Bun ambient typing peer.",
         "Bun.serve;",
         "void [webRegistration, webChannels, nativeWebChannels, webContext, webPayload, webLoaderIdentity, webEffectIdentity, webRouteUnion, moduleRoute, wrongWebRegistration];",
+        "export type McpCompanion = readonly [typeof createMcpHarness, McpHarnessConfig, McpMountPayload, McpMountRecord];",
         "void useWorkflowDispatcher;",
         "void [defineApp, startApp, defineService, defineRuntimeResource, deriveRuntimeArtifacts, registration, descriptor, catalog];",
       ].join("\n")
@@ -7384,7 +7432,8 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     ...runtimeCompilerAcceptanceFiles(),
     ...runtimeDefinitionAcceptanceFiles(),
     ...runtimeDerivationAcceptanceFiles(),
-    ...runtimeHarnessesV4AcceptanceFiles(),
+    ...runtimeHarnessesAcceptanceFiles(4),
+    ...runtimeHarnessesAcceptanceFiles(5),
     ...runtimePolicySuccessorAcceptanceFiles(),
     "tools/hook-check/project.json": `${JSON.stringify(
       {
@@ -7910,16 +7959,17 @@ project = "packages/root-pattern-acceptance"
 `;
 }
 
-function runtimeHarnessesV4AcceptanceFiles(): Readonly<Record<string, string>> {
-  const fixtureId = "runtime-harnesses-v4-acceptance";
+function runtimeHarnessesAcceptanceFiles(version: 4 | 5): Readonly<Record<string, string>> {
+  const fixtureId = `runtime-harnesses-v${version}-acceptance`;
   const root = `packages/${fixtureId}`;
+  const mcpSources = version === 5 ? ["mcp/**/*.ts"] : [];
   return {
-    [`${root}/AGENTS.md`]: "# Native Web Harness Acceptance Fixture\n",
+    [`${root}/AGENTS.md`]: "# Native Harness Acceptance Fixture\n",
     [`${root}/habitat.toml`]: `schemaVersion = 1
 id = "${fixtureId}"
 ownerProject = "@fixture/${fixtureId}"
 blueprint = "runtime-harnesses"
-blueprintVersion = 4
+blueprintVersion = ${version}
 
 [roots]
 project = "${root}"
@@ -7940,7 +7990,7 @@ project = "${root}"
     [`${root}/tsconfig.json`]: `${JSON.stringify(
       {
         compilerOptions: { noEmit: true },
-        include: ["src/**/*.ts", "elysia/**/*.ts", "inngest/**/*.ts", "web/**/*.ts"],
+        include: ["src/**/*.ts", "elysia/**/*.ts", "inngest/**/*.ts", ...mcpSources, "web/**/*.ts"],
       },
       null,
       2
@@ -7950,10 +8000,18 @@ project = "${root}"
       null,
       2
     )}\n`,
-    [`${root}/tsdown.config.ts`]: 'export default { entry: ["src/index.ts", "web/index.ts"] };\n',
+    [`${root}/tsdown.config.ts`]:
+      version === 5
+        ? 'export default { entry: ["src/index.ts", "mcp/index.ts", "web/index.ts"] };\n'
+        : 'export default { entry: ["src/index.ts", "web/index.ts"] };\n',
     [`${root}/src/index.ts`]: "export interface HarnessContract { readonly id: string }\n",
     [`${root}/elysia/index.ts`]: "export {};\n",
     [`${root}/inngest/index.ts`]: "export {};\n",
+    ...(version === 5
+      ? {
+          [`${root}/mcp/index.ts`]: 'export { McpServer } from "effect/ai";\n',
+        }
+      : {}),
     [`${root}/web/index.ts`]: [
       'export type { RuntimeObservationPort } from "../../definition/src/observation";',
       'export { response } from "./requests/route";',

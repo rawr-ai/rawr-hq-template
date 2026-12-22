@@ -1,4 +1,4 @@
-import { type Context, type Effect, type Exit, ManagedRuntime } from "effect";
+import { type Context, type Effect, type Exit, Layer, Logger, ManagedRuntime } from "effect";
 
 import {
   createProviderLifecycleLayer,
@@ -24,7 +24,12 @@ export interface ManagedRuntimeHandle<TResources> {
 export async function createManagedRuntimeHandle(
   input: ProviderLifecycleInput
 ): Promise<ManagedRuntimeHandle<ProvisionedResourceValues>> {
-  const runtime = ManagedRuntime.make(createProviderLifecycleLayer(input));
+  const providers = createProviderLifecycleLayer(input);
+  const runtime = ManagedRuntime.make(
+    input.logToStderr
+      ? providers.pipe(Layer.provide(Layer.succeed(Logger.LogToStderr, true)))
+      : providers
+  );
   try {
     const context = await runtime.context();
     // Native beta.101 cannot retry provisioning after a successful force: dispose installs a defect.

@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.17.2 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.18.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -99,6 +99,7 @@ language error before it prints a greeting.
 
 To add just a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#customize-a-generated-service).
 When adding a provider, [decide who owns cleanup](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#decide-who-owns-cleanup).
+To expose an operation to an MCP client, [serve a service over MCP](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#serve-a-service-over-mcp).
 
 ## Install Globally
 
@@ -427,7 +428,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.17.2.** Installed-package acceptance runs on
+**Windows is not supported in 0.18.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -492,7 +493,8 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
-matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 through 0.16.2, or 0.17.0 through 0.17.2.
+matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 through 0.16.2,
+0.17.0 through 0.17.2, or 0.18.0.
 On 0.14.0 apply the global `dist` exclusion
 [above](#adopt-an-existing-bun-nx-repository) first.
 
