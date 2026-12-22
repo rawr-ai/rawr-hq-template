@@ -1,0 +1,8 @@
+import { standard } from "@habitat-ai/sdk/service/schema";
+import { oc } from "@orpc/contract";
+import { Type } from "typebox";
+
+const input = Type.Object({}, { additionalProperties: false });
+const output = Type.Object({ message: Type.String() }, { additionalProperties: false });
+
+export const greet = oc.input(standard(input)).output(standard(output));

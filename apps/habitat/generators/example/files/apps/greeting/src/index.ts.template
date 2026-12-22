@@ -1,0 +1,18 @@
+import { fileURLToPath } from "node:url";
+import { createOclifHost } from "@habitat-ai/cli/host";
+import { startApp } from "@habitat-ai/sdk/app";
+import { settings } from "@oclif/core";
+import { entrypoint, sourceBundle } from "../cli.js";
+
+// This entrypoint runs the build. Discover the same commands even under NODE_ENV=test.
+settings.enableAutoTranspile = false;
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const host = createOclifHost({ harnessId: "greeting.oclif", root, sourceBundle });
+
+await host.execute(() =>
+  startApp(entrypoint, {
+    sources: { appRoot: root },
+    integrations: [host.integration],
+    finalization: { policy: "waitForNativeStop", deadlineMs: 1_000 },
+  })
+);

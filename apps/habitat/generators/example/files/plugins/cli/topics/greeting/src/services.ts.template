@@ -1,0 +1,7 @@
+import { type Contract, greetingService } from "@example/greeting-service/client";
+import { useService } from "@habitat-ai/sdk/plugins/cli";
+import type { ServiceUse } from "@habitat-ai/sdk/service";
+
+type Services = { greetings: ServiceUse<Contract, typeof greetingService> };
+
+export const services: Services = { greetings: useService(greetingService) };

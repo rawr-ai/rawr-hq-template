@@ -1,0 +1,12 @@
+{
+  "name": "@example/greeting-app",
+  "projectType": "application",
+  "tags": [
+    "type:app"
+  ],
+  "targets": {
+    "check": {
+      "executor": "nx:noop"
+    }
+  }
+}

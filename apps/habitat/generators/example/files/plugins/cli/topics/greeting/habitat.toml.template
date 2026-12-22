@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "@example/greeting-topic"
+ownerProject = "@example/greeting-topic"
+blueprint = "plugin-cli-topic"
+blueprintVersion = 1
+
+[roots]
+project = "plugins/cli/topics/greeting"
+
+[selections]

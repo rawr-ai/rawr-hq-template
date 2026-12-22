@@ -1,0 +1,4 @@
+# Greeting CLI topic
+
+Project the greeting service through the `hello` command. Keep greeting behavior
+in the service and provider selection in the greeting app's local profile.

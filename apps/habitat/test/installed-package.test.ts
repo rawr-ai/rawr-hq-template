@@ -38,6 +38,7 @@ import {
 } from "./support/dev-native-matrix.js";
 import { globalChildPath } from "./support/global-child-path.js";
 import { verifyInstalledAntigravity } from "./support/installed-antigravity.js";
+import { assertInstalledExample } from "./support/installed-example.js";
 import {
   buildNativeRuntimeFixture,
   nativeRuntimeScenarios,
@@ -1366,6 +1367,19 @@ describe("installed Habitat products", () => {
   it(
     "creates the portable Bun repository before activating post-Git hooks",
     verifyPortablePreset,
+    process.platform === "win32" ? 360_000 : 180_000
+  );
+
+  it(
+    "runs the installed greeting example in an existing Bun workspace",
+    async () => {
+      await assertInstalledExample({
+        root: path.join(acceptanceRoot, "example-consumer"),
+        run,
+        version: installVersion,
+        assertCandidateLockfile,
+      });
+    },
     process.platform === "win32" ? 360_000 : 180_000
   );
 

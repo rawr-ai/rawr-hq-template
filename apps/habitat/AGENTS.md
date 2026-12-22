@@ -91,10 +91,12 @@
 - Nx plugin: `@habitat-ai/cli/nx-plugin`.
 - Nx generators: `@habitat-ai/cli:preset`, `@habitat-ai/cli:init`, and
   `@habitat-ai/cli:remove-hook`.
-- Source generators: `@habitat-ai/cli:service`, `@habitat-ai/cli:cli-command`,
-  and `@habitat-ai/cli:cli-extension`. The latter two stage a fully validated
-  native Nx Tree without installing or activating output. Native dry-run and
-  preflight refusal publish nothing; native disk-flush errors are not rollback.
+- Source generators: `@habitat-ai/cli:example` composes `@habitat-ai/cli:service`
+  with an app, a CLI topic, a resource and a provider. Both generators use the
+  installed CLI's exact dependency pins and one Bun installation callback.
+  `@habitat-ai/cli:cli-command` and `@habitat-ai/cli:cli-extension` stage a
+  validated native Nx Tree without installing or activating output. Native
+  dry-run and preflight refusal publish nothing. Nx cannot roll back a failed disk flush.
 - New repository lifecycle: run the Bun-only `preset` through
   `create-nx-workspace`, then invoke `init` after Nx has initialized Git.
 - Git-hook activation: consumer-root Husky installed by `@habitat-ai/cli:init`.

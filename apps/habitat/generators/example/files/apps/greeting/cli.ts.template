@@ -1,0 +1,26 @@
+import { createOclifSourceBundle } from "@habitat-ai/cli/host";
+import { defineEntrypoint } from "@habitat-ai/sdk/app";
+import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";
+import { app } from "./greeting.app.js";
+import { processes } from "./runtime/processes.js";
+import { profile } from "./runtime/profiles/local.js";
+
+export const entrypoint = defineEntrypoint({
+  id: "greeting.cli",
+  app,
+  profile,
+  process: processes.cli,
+  identity: {
+    app: app.id,
+    process: processes.cli.id,
+    entrypoint: "greeting.cli",
+    deployment: "local",
+    source: "cli",
+  },
+});
+
+export const sourceBundle = createOclifSourceBundle(
+  deriveRuntimeArtifacts({ entrypoint, profileId: profile.id })
+);
+export const COMMANDS = sourceBundle.COMMANDS;
+export { FINALLY_HOOK } from "@habitat-ai/cli/host";

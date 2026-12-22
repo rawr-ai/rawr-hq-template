@@ -1,0 +1,16 @@
+import { dictionary } from "@example/words/providers/dictionary";
+import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
+
+const language = process.env.GREETING_LANGUAGE ?? "en";
+if (language !== "en" && language !== "ro") {
+  throw new Error(`Invalid GREETING_LANGUAGE ${JSON.stringify(language)}. Expected "en" or "ro".`);
+}
+
+const provider = dictionary(`words.${language}`, language === "en" ? "Hello" : "Bună");
+
+export const profile = defineRuntimeProfile({
+  id: "local",
+  providers: [providerSelection({ provider })],
+  configSources: [],
+  harnesses: ["greeting.oclif"],
+});

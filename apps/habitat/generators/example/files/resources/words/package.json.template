@@ -1,0 +1,22 @@
+{
+  "name": "@example/words",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@habitat-ai/sdk": "<%= sdkVersion %>"
+  },
+  "exports": {
+    "./contract": {
+      "types": "./dist/contract.d.ts",
+      "default": "./dist/contract.js"
+    },
+    "./providers/dictionary": {
+      "types": "./dist/providers/dictionary/index.d.ts",
+      "default": "./dist/providers/dictionary/index.js"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+import { words } from "@example/words/contract";
+import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
+import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
+
+export function dictionary(id: string, value: string) {
+  return defineRuntimeProvider({
+    id,
+    title: "Greeting dictionary",
+    provides: words,
+    requires: [],
+    build: () =>
+      providerFx.acquireRelease({
+        acquire: providerFx.succeed({ say: () => value }),
+        release: () => providerFx.succeed(undefined),
+      }),
+  });
+}

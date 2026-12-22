@@ -90,7 +90,8 @@ function assertRelativePath(path: string, allowRoot: boolean): void {
   }
 }
 
-function assertExistingPaths(tree: Tree, path: string): void {
+/** Refuse symlinks and ambiguous path spellings before a native generator writes a file. */
+export function assertExistingPaths(tree: Tree, path: string): void {
   const segments = path.split("/");
   for (let depth = 1; depth <= segments.length; depth++) {
     const current = segments.slice(0, depth).join("/");

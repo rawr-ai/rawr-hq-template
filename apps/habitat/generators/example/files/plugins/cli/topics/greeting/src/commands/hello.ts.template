@@ -1,0 +1,12 @@
+import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
+import type { services } from "../services.js";
+
+export const hello = createOclifCommand({
+  id: "hello",
+  summary: "Print a greeting",
+  args: {},
+  flags: {},
+  effect: ({ clients }: OclifCommandContext<{}, {}, typeof services>) =>
+    clients.greetings.withInvocation({}).greeting.greet({}),
+  present: (result, cli) => cli.log(result.message),
+});

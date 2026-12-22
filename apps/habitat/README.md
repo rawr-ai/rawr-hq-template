@@ -283,7 +283,32 @@ The preset creates generic Bun, Nx, TypeScript, Biome, and Habitat scheduler
 configuration. It does not copy blueprints, select product policy, or author the
 repository's `AGENTS.md` hierarchy.
 
-To add a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#customize-a-generated-service).
+## Run A First Command
+
+After `init` or `nx add`, run these commands from the workspace root.
+
+```sh
+bunx nx generate @habitat-ai/cli:example --dry-run --no-interactive
+bunx nx generate @habitat-ai/cli:example --no-interactive
+bunx nx run @example/greeting-app:build
+bun apps/greeting/dist/src/index.js hello
+GREETING_LANGUAGE=ro bun apps/greeting/dist/src/index.js hello
+```
+
+The first invocation prints `Hello`. The second prints `Bună`. The app's
+`apps/greeting/runtime/profiles/local.ts` selects a dictionary. The command
+in `plugins/cli/topics/greeting` calls the service in `services/greeting`,
+which asks that dictionary for the text through the `resources/words`
+contract. To try your own greeting, edit the words in the profile and
+repeat the build and command.
+
+The example is optional. The dry run previews the files. Generation installs
+the workspace dependencies once with Bun. If a destination is occupied,
+a project name is taken, or a required version conflicts with a root pin,
+the generator stops before writing. Keep your changes and run the build
+again when the example already exists.
+
+To add just a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#customize-a-generated-service).
 It shows how to pass one dependency to an operation and check the selected
 service policy.
 

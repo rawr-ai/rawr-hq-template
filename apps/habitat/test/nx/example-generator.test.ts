@@ -1,0 +1,171 @@
+import { readFileSync } from "node:fs";
+import { addProjectConfiguration, readJson, type Tree, updateJson, writeJson } from "@nx/devkit";
+import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
+import { describe, expect, it } from "vitest";
+import createExample from "../../src/generators/example";
+import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
+import { habitatConsumerBinding } from "../../src/nx-generators";
+
+const cli = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+  version: string;
+  dependencies: Record<string, string>;
+};
+
+function initializedTree(): Tree {
+  const tree = createTreeWithEmptyWorkspace({ layout: "apps-libs" });
+  writeJson(tree, "nx.json", {});
+  writeJson(tree, "package.json", {
+    name: "@fixture/source",
+    private: true,
+    devDependencies: {
+      "@habitat-ai/cli": `^${cli.version}`,
+      nx: cli.dependencies.nx,
+      "@nx/workspace": cli.dependencies.nx,
+    },
+  });
+  initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+  return tree;
+}
+
+async function refuses(tree: Tree, diagnostic: RegExp | string) {
+  const before = tree.listChanges();
+  await expect(createExample(tree)).rejects.toThrow(diagnostic);
+  expect(tree.listChanges()).toEqual(before);
+}
+
+describe("Habitat greeting example", () => {
+  it("composes the existing service with one app, topic and provider without changing the foundation", async () => {
+    const tree = initializedTree();
+    tree.write("services/other/src/user.ts", "export const prior = true;");
+    const before = tree.listChanges();
+    expect(await createExample(tree)).toEqual(expect.any(Function));
+    expect(tree.listChanges().slice(0, before.length)).toEqual(before);
+    const pins = cli.dependencies;
+    expect(readJson(tree, "services/greeting/package.json").dependencies).toEqual({
+      "@example/words": "workspace:*",
+      "@habitat-ai/sdk": cli.version,
+      "@orpc/contract": pins["@orpc/contract"],
+      "@orpc/server": pins["@orpc/contract"],
+      effect: pins.effect,
+      typebox: pins.typebox,
+    });
+    expect(readJson(tree, "apps/greeting/package.json").dependencies).toMatchObject({
+      "@example/greeting-topic": "workspace:*",
+      "@habitat-ai/cli": cli.version,
+      "@habitat-ai/sdk": cli.version,
+      "@oclif/core": pins["@oclif/core"],
+    });
+    expect(readJson(tree, "resources/words/providers/dictionary/project.json").name).toBe(
+      "provider-words-dictionary"
+    );
+    expect(
+      tree.read("services/greeting/src/service/modules/greeting/router/greet.ts", "utf8")
+    ).toContain("context.greeting.say()");
+    await refuses(tree, /Cannot generate the greeting example/);
+  });
+
+  it.each(["services/greeting", "resources/words", "plugins/cli/topics/greeting", "apps/greeting"])(
+    "refuses occupied %s before staging any other project",
+    async (directory) => {
+      const tree = initializedTree();
+      tree.write(`${directory}/src/user.ts`, "export {};");
+      await refuses(tree, directory);
+    }
+  );
+
+  it.each([
+    "provider-words-dictionary",
+    "@example/greeting-topic",
+    "@example/greeting-app",
+    "@example/words",
+  ])("protects existing project %s under another root", async (name) => {
+    const tree = initializedTree();
+    addProjectConfiguration(tree, name, { root: "packages/other" });
+    await refuses(tree, name);
+  });
+
+  it("respects exclusions and refuses ambiguous directory spellings", async () => {
+    const tree = initializedTree();
+    updateJson(tree, "package.json", (root) => ({
+      ...root,
+      workspaces: [...root.workspaces, "!plugins/cli/topics/greeting"],
+    }));
+    await refuses(tree, /plugins\/cli\/topics\/greeting.*workspaces/);
+    const alias = initializedTree();
+    alias.write("Apps/greeting/user", "user");
+    await refuses(alias, /ambiguous path spelling/);
+  });
+
+  it.each([".", "packages/existing"])(
+    "rejects an existing package hidden behind an Nx name at %s",
+    async (root) => {
+      const tree = initializedTree();
+      const file = root === "." ? "package.json" : `${root}/package.json`;
+      const current = root === "." ? readJson(tree, file) : {};
+      writeJson(tree, file, {
+        ...current,
+        name: "@example/words",
+        nx: { ...current.nx, name: "prior-name" },
+      });
+      await refuses(tree, "@example/words");
+    }
+  );
+
+  it.each([
+    ["overrides", { "@example/greeting-service": { "@orpc/server": "0.0.0" } }, "@orpc/server"],
+    ["resolutions", { "**/@habitat-ai/cli/**/@habitat-ai/sdk": "0.0.0" }, "@habitat-ai/sdk"],
+    ["overrides", { "@habitat-ai/sdk>@orpc/contract": "0.0.0" }, "@orpc/contract"],
+    [
+      "overrides",
+      { [`@habitat-ai/cli@${cli.version}`]: { "@habitat-ai/sdk": "0.0.0" } },
+      "@habitat-ai/sdk",
+    ],
+  ] as const)(
+    "rejects scoped %s rules that split the example graph",
+    async (field, rules, name) => {
+      const tree = initializedTree();
+      updateJson(tree, "package.json", (root) => ({ ...root, [field]: rules }));
+      await refuses(tree, name);
+    }
+  );
+
+  it("preserves other parents' rules and a compatible SDK declaration", async () => {
+    const tree = initializedTree();
+    updateJson(tree, "package.json", (root) => ({
+      ...root,
+      dependencies: { "@habitat-ai/sdk": `^${cli.version}` },
+      overrides: {
+        elsewhere: { "@orpc/contract": "0.0.0" },
+        "@habitat-ai/cli@0.0.0": { "@habitat-ai/sdk": "0.0.0" },
+      },
+    }));
+    const original = tree.read("package.json", "utf8");
+    await createExample(tree);
+    expect(tree.read("package.json", "utf8")).toBe(original);
+  });
+
+  it("guides uninitialized consumers to the native init generator", async () => {
+    const tree = initializedTree();
+    writeJson(tree, "nx.json", {});
+    await refuses(tree, "bunx nx generate @habitat-ai/cli:init");
+  });
+
+  it.each([
+    ["devDependencies", "@habitat-ai/cli", cli.version],
+    ["dependencies", "@habitat-ai/sdk", cli.version],
+    ["dependencies", "@orpc/server", cli.dependencies["@orpc/contract"]],
+    ["overrides", "@orpc/shared", cli.dependencies["@orpc/contract"]],
+    ["resolutions", "@orpc/effect", cli.dependencies["@orpc/contract"]],
+    ["overrides", "effect", cli.dependencies.effect],
+  ] as const)(
+    "reports the exact pin for an incompatible %s entry for %s",
+    async (field, name, version) => {
+      const tree = initializedTree();
+      updateJson(tree, "package.json", (root) => ({
+        ...root,
+        [field]: { ...root[field], [name]: "0.0.0" },
+      }));
+      await refuses(tree, `${name}@${version}`);
+    }
+  );
+});

@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": ".",
+    "noUnusedLocals": true,
+    "exactOptionalPropertyTypes": true
+  },
+  "include": [
+    "contract.ts",
+    "providers/**/*.ts"
+  ]
+}

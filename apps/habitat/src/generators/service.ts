@@ -18,18 +18,11 @@ import {
 import { Type } from "typebox";
 import { Validator } from "typebox/schema";
 import { assertHabitatBunConsumer } from "../nx/repository-preset.js";
-import { cliPackageRoot, installedSdkVersion } from "../product-version.js";
+import { cliPackageRoot, installedGeneratorVersions } from "../product-version.js";
 
 const PACKAGE_NAME_PATTERN = "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$";
 const KEBAB_NAME_PATTERN = "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$";
 const STRICT_IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-
-/** Exact non-SDK dependency pins emitted into every constructed service package. */
-export const SERVICE_GENERATOR_DEPENDENCY_VERSIONS = {
-  "@orpc/contract": "2.0.0-beta.54",
-  "@orpc/server": "2.0.0-beta.54",
-  typebox: "1.4.9",
-} as const;
 
 const RESERVED_IDENTIFIERS = new Set([
   "arguments",
@@ -141,13 +134,7 @@ export default async function createService(
 
   const tsconfigBasePath = `${"../".repeat(options.directory.split("/").length)}tsconfig.base.json`;
   const templateRoot = join(cliPackageRoot(), "generators/service/files");
-  const dependenciesJson = indentJson(
-    {
-      "@habitat-ai/sdk": installedSdkVersion(),
-      ...SERVICE_GENERATOR_DEPENDENCY_VERSIONS,
-    },
-    2
-  );
+  const dependenciesJson = indentJson(installedGeneratorVersions().service, 2);
 
   generateFiles(
     tree,
@@ -206,12 +193,13 @@ function assertPortableDirectory(directory: string): void {
   }
 }
 
-function assertWorkspaceDestination(tree: Tree, directory: string): void {
+/** Require each generated package to belong to an existing Bun workspace. */
+export function assertWorkspaceDestination(tree: Tree, directory: string): void {
   const patterns = buildPackageJsonPatterns(tree.root, (path) => readJson(tree, path));
   const isWorkspacePackage = buildPackageJsonWorkspacesMatcher(patterns);
   if (!isWorkspacePackage(`${directory}/package.json`)) {
     throw new Error(
-      `Cannot generate service in '${directory}': destination must match a Bun workspace declared in package.json.`
+      `Cannot generate a package in '${directory}'. Add its directory to the workspaces in package.json first.`
     );
   }
 }

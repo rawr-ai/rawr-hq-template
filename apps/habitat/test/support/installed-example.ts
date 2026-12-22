@@ -1,0 +1,454 @@
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
+import * as ts from "typescript";
+import { expect } from "vitest";
+import type { CommandResult, RunCommandOptions } from "./run-command.js";
+
+interface InstalledExampleInput {
+  readonly root: string;
+  readonly version: string;
+  readonly assertCandidateLockfile: (root: string) => Promise<void>;
+  readonly run: (
+    executable: string,
+    args: readonly string[],
+    options?: RunCommandOptions
+  ) => Promise<Readonly<CommandResult>>;
+}
+
+const app = "apps/greeting";
+const service = "services/greeting";
+const topic = "plugins/cli/topics/greeting";
+const words = "resources/words";
+const output = ({ stdout, stderr }: Readonly<CommandResult>) => stdout + stderr;
+type RunNx = (args: readonly string[]) => Promise<Readonly<CommandResult>>;
+
+/** Exercise the published route in a Bun workspace that already has its own files. */
+export async function assertInstalledExample(input: InstalledExampleInput): Promise<void> {
+  const { root, run, version } = input;
+  // The outer release job is uncached. Only this consumer needs to exercise local cache hits.
+  const environment = {
+    NX_CACHE_DIRECTORY: path.join(root, ".nx/cache"),
+    NX_SKIP_REMOTE_CACHE: "true",
+    NX_SKIP_NX_CACHE: "false",
+    NX_DISABLE_NX_CACHE: "false",
+    PATH: `${path.join(root, "node_modules/.bin")}${path.delimiter}${process.env.PATH ?? ""}`,
+  };
+  const nx = (args: readonly string[]) =>
+    run("bunx", args, { cwd: root, env: environment, timeoutMs: 120_000 });
+  await adoptWorkspace(input, nx);
+  await generateExample(input, nx);
+  await checkResolvedPackages(root, version);
+  await checkConsumerGates(input, nx, environment);
+  const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
+  expect(built.exitCode, output(built)).toBe(0);
+  await checkRuntime(root, (language?: string) =>
+    run("bun", [`${app}/dist/src/index.js`, "hello"], {
+      cwd: root,
+      env: { ...environment, GREETING_LANGUAGE: language },
+      timeoutMs: 30_000,
+    })
+  );
+  await checkDeclarationConsumer(input);
+}
+
+async function adoptWorkspace({ root, run, version }: InstalledExampleInput, nx: RunNx) {
+  await mkdir(root);
+  await writeFile(path.join(root, ".gitignore"), "node_modules/\ndist/\n.nx/\n.habitat/cache/\n");
+  await writeFile(path.join(root, "nx.json"), "{}\n");
+  await writeFile(path.join(root, "README.md"), "Existing application notes.\n");
+  await writeFile(
+    path.join(root, "tsconfig.base.json"),
+    JSON.stringify({
+      compilerOptions: { composite: true, declarationMap: true },
+    })
+  );
+  const rootManifest = path.join(root, "package.json");
+  await writeFile(
+    rootManifest,
+    JSON.stringify({
+      name: "example-consumer",
+      private: true,
+      type: "module",
+      packageManager: "bun@1.5.0",
+      workspaces: ["packages/*"],
+      devDependencies: { nx: "24.1.1" },
+    })
+  );
+  const git = await run("git", ["init", "--quiet"], { cwd: root });
+  expect(git.exitCode, output(git)).toBe(0);
+  const install = await run("bun", ["install", "--ignore-scripts"], { cwd: root });
+  expect(install.exitCode, output(install)).toBe(0);
+  const added = await nx(["nx", "add", `@habitat-ai/cli@${version}`, "--no-interactive"]);
+  expect(added.exitCode, output(added)).toBe(0);
+}
+
+async function generateExample(
+  { root, run, assertCandidateLockfile }: InstalledExampleInput,
+  nx: RunNx
+) {
+  const generate = ["nx", "generate", "@habitat-ai/cli:example", "--no-interactive"];
+  async function refuses(before: Record<string, string>, diagnostic: RegExp) {
+    const refused = await nx(generate);
+    expect(refused.exitCode, output(refused)).not.toBe(0);
+    expect(output(refused).replaceAll("\\", "/")).toMatch(diagnostic);
+    expect(await snapshot(root)).toEqual(before);
+  }
+
+  const rootManifest = path.join(root, "package.json");
+  const original = await readFile(rootManifest, "utf8");
+  const conflicting = JSON.parse(original);
+  conflicting.devDependencies["@habitat-ai/sdk"] = "0.0.0";
+  try {
+    await writeFile(rootManifest, JSON.stringify(conflicting));
+    await refuses(await snapshot(root), /@habitat-ai\/sdk@.*Align package\.json.*bun install/u);
+  } finally {
+    await writeFile(rootManifest, original);
+  }
+
+  // Seed just one destination so a partial write elsewhere has a visible effect.
+  await mkdir(path.join(root, "services"), { recursive: true });
+  await mkdir(path.join(root, service));
+  try {
+    await writeFile(path.join(root, service, "user-notes.txt"), "Preexisting service notes.\n");
+    await refuses(
+      await snapshot(root),
+      /Cannot generate the greeting example[^\n]*services\/greeting/u
+    );
+  } finally {
+    await rm(path.join(root, service), { recursive: true });
+  }
+
+  const before = await snapshot(root);
+  const dry = await nx([...generate, "--dry-run"]);
+  expect(dry.exitCode, output(dry)).toBe(0);
+  for (const destination of [app, service, topic, words]) {
+    expect(dry.stdout.replaceAll("\\", "/")).toContain(`CREATE ${destination}/package.json`);
+  }
+  expect(await snapshot(root)).toEqual(before);
+
+  const generated = await nx(generate);
+  expect(generated.exitCode, output(generated)).toBe(0);
+  const { "bun.lock": originalLock, ...priorFiles } = before;
+  const after = await snapshot(root);
+  expect(after).toMatchObject(priorFiles);
+  expect(after["bun.lock"]).not.toBe(originalLock);
+  const providerProject = path.join(root, words, "providers/dictionary/project.json");
+  expect(JSON.parse(await readFile(providerProject, "utf8"))).toMatchObject({
+    name: "provider-words-dictionary",
+  });
+  await assertCandidateLockfile(root);
+
+  const entrypoint = path.join(root, app, "src/index.ts");
+  await writeFile(entrypoint, "// Edited after generation.\n", { flag: "a" });
+  await refuses(await snapshot(root), /Cannot generate the greeting example/u);
+
+  const replay = await run("bun", ["install", "--frozen-lockfile"], { cwd: root });
+  expect(replay.exitCode, output(replay)).toBe(0);
+  expect((await snapshot(root))["bun.lock"]).toBe(after["bun.lock"]);
+}
+
+async function checkResolvedPackages(root: string, version: string) {
+  const lockPath = path.join(root, "bun.lock");
+  const lock = ts.parseConfigFileTextToJson(lockPath, await readFile(lockPath, "utf8"));
+  expect(lock.error).toBeUndefined();
+  const { packages } = lock.config as { packages: Record<string, readonly [string, ...unknown[]]> };
+  const orpc = Object.values(packages)
+    .map(([resolved]) => resolved)
+    .filter((resolved) => resolved.startsWith("@orpc/"))
+    .sort();
+  const expectedOrpc = [
+    "client",
+    "contract",
+    "effect",
+    "json-schema",
+    "openapi",
+    "opentelemetry",
+    "server",
+    "shared",
+  ];
+  const appRequire = createRequire(path.join(root, app, "package.json"));
+  const cli = JSON.parse(
+    await readFile(appRequire.resolve("@habitat-ai/cli/package.json"), "utf8")
+  );
+  const orpcVersion = cli.dependencies["@orpc/contract"];
+  expect(orpc).toEqual(expectedOrpc.map((name) => `@orpc/${name}@${orpcVersion}`));
+  const workspace = await realpath(root);
+  for (const name of ["@habitat-ai/cli", "@habitat-ai/sdk"]) {
+    expect(packages[name]?.[0]).toBe(`${name}@${version}`);
+    const installed = await realpath(appRequire.resolve(`${name}/package.json`));
+    const relative = path.relative(workspace, installed);
+    const segments = relative.split(path.sep);
+    expect(path.isAbsolute(relative), installed).toBe(false);
+    expect(segments, installed).not.toContain("..");
+    expect(segments, installed).toContain("node_modules");
+    expect(JSON.parse(await readFile(installed, "utf8"))).toMatchObject({ name, version });
+  }
+
+  const cliRequire = createRequire(
+    await realpath(appRequire.resolve("@habitat-ai/cli/package.json"))
+  );
+  const sdkRequire = createRequire(
+    await realpath(appRequire.resolve("@habitat-ai/sdk/package.json"))
+  );
+  const serviceRequire = createRequire(path.join(root, service, "package.json"));
+  const effectRequire = createRequire(
+    await realpath(cliRequire.resolve("@orpc/effect/extensions/effect"))
+  );
+  for (const name of ["@orpc/server", "@orpc/contract"]) {
+    const manifest = `${name}/package.json`;
+    const resolved = await realpath(serviceRequire.resolve(manifest));
+    for (const owner of [cliRequire, sdkRequire, effectRequire]) {
+      expect(await realpath(owner.resolve(manifest))).toBe(resolved);
+    }
+  }
+  const sdk = "@habitat-ai/sdk/package.json";
+  for (const owner of [serviceRequire, cliRequire]) {
+    expect(await realpath(owner.resolve(sdk))).toBe(await realpath(appRequire.resolve(sdk)));
+  }
+}
+
+async function checkConsumerGates(
+  { root, run }: InstalledExampleInput,
+  nx: RunNx,
+  env: NodeJS.ProcessEnv
+) {
+  const ci = () =>
+    run("bun", ["run", "ci", "--parallel=2", "--outputStyle=static"], {
+      cwd: root,
+      env,
+      timeoutMs: 120_000,
+    });
+  const cold = await ci();
+  expect(cold.exitCode, output(cold)).toBe(0);
+  for (const id of [
+    "@example/greeting-app",
+    "@example/greeting-topic",
+    "@example/greeting-service",
+    "@example/words",
+    "provider-words-dictionary",
+  ]) {
+    expect(cold.stdout, id).toContain(`"ownerProject": "${id}"`);
+  }
+  const warm = await ci();
+  expect(warm.exitCode, output(warm)).toBe(0);
+  expect(warm.stdout).toContain("existing outputs match the cache");
+
+  const providerPath = path.join(root, words, "providers/dictionary/index.ts");
+  const provider = await readFile(providerPath, "utf8");
+  try {
+    await writeFile(providerPath, provider + "\nexport const broken: string = 1;\n");
+    const stale = await nx(["nx", "run", "@example/words:typecheck", "--outputStyle=static"]);
+    expect(stale.exitCode, output(stale)).not.toBe(0);
+    expect(output(stale)).toContain("TS2322");
+  } finally {
+    await writeFile(providerPath, provider);
+  }
+
+  const handler = path.join(root, service, "src/service/modules/greeting/router/greet.ts");
+  const valid = await readFile(handler, "utf8");
+  try {
+    await writeFile(
+      handler,
+      valid.replace("context.greeting.say()", "context.deps.greeting.say()")
+    );
+    const policy = await nx([
+      "nx",
+      "run",
+      "@example/greeting-service:check:policy",
+      "--outputStyle=static",
+    ]);
+    expect(policy.exitCode, output(policy)).not.toBe(0);
+    expect(output(policy)).toMatch(/"ruleId": "service_v5_context_funnel"[^}]*"status": "fail"/u);
+  } finally {
+    await writeFile(handler, valid);
+  }
+}
+
+async function checkRuntime(
+  root: string,
+  hello: (language?: string) => Promise<Readonly<CommandResult>>
+) {
+  for (const [language, greeting] of [
+    [undefined, "Hello"],
+    ["en", "Hello"],
+    ["ro", "Bună"],
+  ] as const) {
+    const result = await hello(language);
+    expect(result, output(result)).toMatchObject({
+      exitCode: 0,
+      stdout: `${greeting}\n`,
+      stderr: "",
+    });
+  }
+
+  const dictionary = path.join(root, words, "dist/providers/dictionary/index.js");
+  const profile = path.join(root, app, "dist/runtime/profiles/local.js");
+  const [dictionarySource, profileSource] = await Promise.all([
+    readFile(dictionary, "utf8"),
+    readFile(profile, "utf8"),
+  ]);
+  const acquisition = /acquire:\s*providerFx\.succeed\(\{\s*say:\s*\(\)\s*=>\s*value\s*\}\),/u;
+  const release = /release:\s*\(\)\s*=>\s*providerFx\.succeed\(undefined\),/u;
+  const selection = /providers:\s*\[providerSelection\(\{\s*provider\s*\}\)\],/u;
+  expect(dictionarySource).toMatch(acquisition);
+  expect(dictionarySource).toMatch(release);
+  expect(profileSource).toMatch(selection);
+
+  // The same probe proves the selected provider is acquired and supplies the output.
+  const acquired = "acceptance: acquired dictionary\n";
+  const called = "acceptance: called dictionary\n";
+  const released = "acceptance: released dictionary\n";
+  const substitute = "Acceptance dictionary greeting\n";
+  try {
+    await writeFile(
+      dictionary,
+      dictionarySource
+        .replace(
+          acquisition,
+          `acquire: providerFx.tryPromise({
+          try: () => {
+            process.stderr.write(${JSON.stringify(acquired)});
+            return { say: () => {
+              process.stderr.write(${JSON.stringify(called)});
+              return ${JSON.stringify(substitute.trimEnd())};
+            } };
+          },
+          catch: (cause) => cause,
+        }),`
+        )
+        .replace(
+          release,
+          `release: () => {
+        process.stderr.write(${JSON.stringify(released)});
+        return providerFx.succeed(undefined);
+      },`
+        )
+    );
+    const substituted = await hello("en");
+    expect(substituted, output(substituted)).toMatchObject({
+      exitCode: 0,
+      stdout: substitute,
+      stderr: acquired + called + released,
+    });
+
+    const invalid = await hello("fr");
+    expect(invalid.exitCode, output(invalid)).not.toBe(0);
+    expect(invalid.stdout).toBe("");
+    expect(invalid.stderr).toContain("Invalid GREETING_LANGUAGE");
+    expect(invalid.stderr).not.toContain("acceptance:");
+
+    await writeFile(profile, profileSource.replace(selection, "providers: [],"));
+    const unbound = await hello("en");
+    expect(unbound.exitCode, output(unbound)).not.toBe(0);
+    expect(unbound.stdout).toBe("");
+    expect(unbound.stderr).toContain("A required resource has no provider.");
+    expect(unbound.stderr).not.toContain("acceptance:");
+  } finally {
+    await Promise.all([writeFile(dictionary, dictionarySource), writeFile(profile, profileSource)]);
+  }
+}
+
+async function checkDeclarationConsumer({
+  root,
+  run,
+  assertCandidateLockfile,
+}: InstalledExampleInput) {
+  const caller = "packages/greeting-reader";
+  await mkdir(path.join(root, caller), { recursive: true });
+  const manifest = {
+    name: "@example/greeting-reader",
+    private: true,
+    type: "module",
+    dependencies: {
+      "@example/greeting-topic": "workspace:*",
+      "@example/greeting-service": "workspace:*",
+      "@example/words": "workspace:*",
+    },
+  };
+  await writeFile(path.join(root, caller, "package.json"), JSON.stringify(manifest));
+  const source = `${caller}/index.ts`;
+  await writeFile(
+    path.join(root, source),
+    `
+import { createClient } from "@example/greeting-service/client";
+import { greeting } from "@example/greeting-topic";
+import type { Words } from "@example/words/contract";
+
+const words: Words = { say: () => "From the caller" };
+const client = createClient({ deps: { greeting: words }, scope: {}, config: {} });
+const result = await client.greeting.greet({});
+const message: string = result.message;
+// @ts-expect-error The result cannot degrade to any.
+const wrong: number = result.message;
+if (false) {
+  // @ts-expect-error The dictionary is required.
+  createClient({ deps: {}, scope: {}, config: {} });
+  // @ts-expect-error Only the client is public.
+  await import("@example/greeting-service/service/router");
+}
+if (typeof greeting !== "function") throw new Error("Missing topic factory");
+console.log(message);
+`
+  );
+  const install = await run("bun", ["install"], { cwd: root });
+  expect(install.exitCode, install.stderr || install.stdout).toBe(0);
+  await assertCandidateLockfile(root);
+  const checked = await run(
+    "bunx",
+    [
+      "--no-install",
+      "tsc",
+      "--strict",
+      "--noEmit",
+      "--skipLibCheck",
+      "false",
+      "--moduleResolution",
+      "bundler",
+      "--module",
+      "esnext",
+      "--target",
+      "es2022",
+      "--lib",
+      "es2022",
+      "--types",
+      "node",
+      "--listFiles",
+      source,
+    ],
+    { cwd: root, timeoutMs: 60_000 }
+  );
+  expect(checked.exitCode, checked.stderr || checked.stdout).toBe(0);
+  const files = checked.stdout.replaceAll("\\", "/").split(/\r?\n/u);
+  for (const producer of ["services/greeting", "plugins/cli/topics/greeting", "resources/words"]) {
+    const declarations = files.filter((file) => file.includes(`/${producer}/`));
+    expect(declarations.length, producer).toBeGreaterThan(0);
+    for (const file of declarations) expect(file).toMatch(/\/dist\/.+\.d\.ts$/u);
+  }
+  const called = await run("bun", [source], { cwd: root });
+  expect(called, called.stderr).toMatchObject({ exitCode: 0, stdout: "From the caller\n" });
+}
+
+async function snapshot(root: string): Promise<Record<string, string>> {
+  const entries: Record<string, string> = {};
+  async function visit(directory: string) {
+    for (const entry of await readdir(path.join(root, directory), { withFileTypes: true })) {
+      if ([".git", ".nx", "node_modules"].includes(entry.name)) continue;
+      const relative = path.posix.join(directory, entry.name);
+      const absolute = path.join(root, relative);
+      if (entry.isDirectory()) {
+        entries[relative] = "directory";
+        await visit(relative);
+      } else if (entry.isSymbolicLink()) {
+        entries[relative] = `symlink:${await readlink(absolute)}`;
+      } else {
+        entries[relative] = createHash("sha256")
+          .update(await readFile(absolute))
+          .digest("hex");
+      }
+    }
+  }
+  await visit("");
+  return entries;
+}
