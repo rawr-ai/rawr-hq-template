@@ -270,6 +270,37 @@ test("executes a real derived async boundary with native parent trace and runtim
   }
 });
 
+test("reads a parent ID once without forwarding inherited annotations", async () => {
+  const fixture = await start(() => Effect.orDie(Effect.currentSpan));
+  try {
+    const traceId = "1234567890abcdef1234567890abcdef";
+    const spanId = "1234567890abcdef";
+    let reads = 0;
+    class Parent {
+      readonly spanId = spanId;
+      get traceId() {
+        reads++;
+        return traceId;
+      }
+      get sampled() {
+        return false;
+      }
+      get annotations(): never {
+        throw new Error("Native metadata reached Effect.");
+      }
+    }
+    const span = await fixture.runtime.execution.execute({
+      boundary: fixture.boundary,
+      invocation: { ...fixture.invocation, parentSpan: new Parent() },
+    });
+    expect(span.traceId).toBe(traceId);
+    expect(Option.getOrThrow(span.parent)).toMatchObject({ spanId, sampled: false });
+    expect(reads).toBe(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("preserves exact typed failures, defects, self-interruption and mixed native Cause reasons", async () => {
   const expected = Object.freeze({ _tag: "ExpectedFailure", key: "exact-error" });
   const defect = new Error("exact-defect");
@@ -447,6 +478,42 @@ test("refuses native async signals, malformed trace parents and copied boundarie
     await fixture.cleanup();
   }
 });
+
+test.each(["execute", "executeExit"] as const)(
+  "%s refuses extra trace parent fields before execution and releases admission",
+  async (method) => {
+    const fixture = await start(() => Effect.orDie(Effect.currentSpan));
+    try {
+      const ids = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+      const parent = { ...ids, sampled: true };
+      for (const parentSpan of [
+        { ...parent, traceState: "extra" },
+        Object.defineProperty({ ...parent }, "annotations", { value: {} }),
+      ]) {
+        const rejected = fixture.runtime.execution[method]({
+          boundary: fixture.boundary,
+          invocation: { ...fixture.invocation, parentSpan },
+        });
+        await expect(rejected).rejects.toThrow(TypeError);
+        await expect(rejected).rejects.toHaveProperty(
+          "message",
+          "Execution received an invalid native trace parent."
+        );
+        expect(fixture.calls.body).toBe(0);
+      }
+
+      const span = await fixture.runtime.execution.execute({
+        boundary: fixture.boundary,
+        invocation: { ...fixture.invocation, parentSpan: ids },
+      });
+      expect(span.traceId).toBe(ids.traceId);
+      expect(Option.getOrThrow(span.parent)).toMatchObject({ ...ids, sampled: true });
+      expect(fixture.calls.body).toBe(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  }
+);
 
 test("process stop drains an admitted native async finalizer before releasing resources", async () => {
   const finalizing = deferred();

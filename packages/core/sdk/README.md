@@ -97,6 +97,33 @@ ordinary `package.json` metadata. The blueprint files are copied during the
 build directly from the repository's canonical `.habitat/blueprints` tree;
 there is no second tracked authority tree in this package.
 
+## Pass a trace parent to a native invocation
+
+Omit `parentSpan` to continue the active OpenTelemetry span, or to start a
+new trace when none is active. An explicit parent takes precedence for
+CLI commands and agent tools (`invoke`) and desktop background tasks (`run`).
+
+Supply only `traceId`, `spanId` and an optional Boolean `sampled`. The IDs
+must be nonzero strings of 32 and 16 lowercase hexadecimal digits, respectively.
+If you omit `sampled`, it defaults to `true`. For an invalid parent, including
+one with extra fields, the runtime raises a `TypeError` before the command,
+tool or task body runs. It never falls back to the active span in this case.
+
+If you previously passed an OpenTelemetry `SpanContext` directly, project
+its IDs and sampling bit so an unsampled parent stays unsampled.
+
+```ts
+import { TraceFlags } from "@opentelemetry/api";
+
+await command.invoke(input, {
+  parentSpan: {
+    traceId: spanContext.traceId,
+    spanId: spanContext.spanId,
+    sampled: (spanContext.traceFlags & TraceFlags.SAMPLED) !== 0,
+  },
+});
+```
+
 ## Choose what the Node provider can export
 
 Telemetry starts disabled. Keep `enabled: false` until you have approved the
