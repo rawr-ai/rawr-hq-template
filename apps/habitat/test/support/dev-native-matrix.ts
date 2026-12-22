@@ -105,11 +105,12 @@ async function withCommands<A>(
       input.signal.throwIfAborted();
       receiver.requests.length = 0;
       const commandArgs = ["dev", family, name, ...args, "--json"];
+      const selection = { commandId: `dev:${family}:${name}`, procedure };
       const outcome = await runInstalledCommand({
         cliRoot: input.cliRoot,
         cwd: input.root,
         args: commandArgs,
-        env: { ...env, HABITAT_TELEMETRY: receiver.configuration },
+        env: { ...env, HABITAT_TELEMETRY: receiver.configuration(selection) },
         signal: input.signal,
       }).catch((cause: unknown) => {
         throw new Error(
@@ -125,8 +126,7 @@ async function withCommands<A>(
       instances.add(
         assertInstalledTrace({
           requests: receiver.requests,
-          commandId: `dev:${family}:${name}`,
-          procedure,
+          ...selection,
         })
       );
       invocations += 1;

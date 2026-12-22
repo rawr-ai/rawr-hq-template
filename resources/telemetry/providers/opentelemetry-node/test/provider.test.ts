@@ -105,7 +105,25 @@ function makeEnabledConfig(): EnabledOpenTelemetryNodeConfig {
       "correlation.id": "correlation-1",
       authorization: "not-exported",
     },
-    exportedAttributePaths: ["correlation.id", "authorization"],
+    exportedAttributePaths: ["correlation.id", "authorization", "first", "second"],
+    exportedNames: [
+      "first",
+      "second",
+      "first-event",
+      "second-event",
+      "native-event",
+      "native-transport",
+      "native.operations",
+      "provider-conformance",
+      "provider.operations",
+      "provider-failure",
+      "provider.failures",
+      "parent",
+      "child",
+      "provider.completed",
+      "replacement-survives",
+    ],
+    exportedAttributeValues: { first: ["not-truncated"], second: ["also-retained"] },
     traces: {
       url: "https://telemetry.invalid/v1/traces",
       headers: { "x-habitat-signal": "traces" },
@@ -571,6 +589,53 @@ describe("OpenTelemetry Node provider", () => {
     }
   });
 
+  test("retries an admitted transient response and stops on a permanent failure", async () => {
+    const attempts: string[] = [];
+    const receiver = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        attempts.push(await request.text());
+        if (attempts.length === 1) {
+          return new Response("rejected_detail", { status: 503, headers: { "retry-after": "0" } });
+        }
+        return Response.json({}, { status: attempts.length === 2 ? 200 : 400 });
+      },
+    });
+    const endpoint = {
+      headers: {},
+      url: "http://127.0.0.1:" + receiver.port + "/v1/logs",
+      timeoutMilliseconds: 1_500,
+    };
+    try {
+      const lease = await acquireEnabledOpenTelemetryNode({
+        ...enabledConfig,
+        traces: endpoint,
+        logs: endpoint,
+        metrics: endpoint,
+        metricExportIntervalMilliseconds: 5_000,
+      });
+      try {
+        await emitTechnicalLog(lease, "first-event");
+        const recovered = await Effect.runPromise(lease.telemetry.flush(deadline()));
+        expect(recovered.accounting.logs).toEqual({ successItems: 1, failureItems: 0 });
+        expect(attempts).toHaveLength(2);
+        expect(attempts[0]).toBe(attempts[1]);
+        expect(attempts[0]).toContain("first-event");
+        await emitTechnicalLog(lease, "second-event");
+        const failed = await Effect.runPromise(lease.telemetry.flush(deadline()));
+        expect(failed.accounting.logs).toEqual({ successItems: 1, failureItems: 1 });
+        expect(attempts).toHaveLength(3);
+        expect(attempts[2]).toContain("second-event");
+      } finally {
+        await Effect.runPromise(lease.release(deadline()));
+      }
+      expect(attempts).toHaveLength(3);
+    } finally {
+      await receiver.stop(true);
+    }
+  });
+
   test("exports correlated native signals and counts every cumulative callback presentation", async () => {
     const exporters = memoryExporters();
     const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
@@ -627,6 +692,129 @@ describe("OpenTelemetry Node provider", () => {
     await Effect.runPromise(lease.release(deadline()));
   });
 
+  test("restricts selected text to declared key and value pairs even when a different key admits it", async () => {
+    const exporters = memoryExporters();
+    const lease = await acquireEnabledOpenTelemetryNode(
+      {
+        ...enabledConfig,
+        exportedAttributePaths: [
+          "correlation.id",
+          "first",
+          "second",
+          "exception.message",
+          "error.type",
+        ],
+        exportedAttributeValues: {
+          first: ["reviewed"],
+          "exception.message": ["reviewed"],
+          "error.type": ["reviewed"],
+        },
+      },
+      () => exporters.set
+    );
+    try {
+      const tracer = trace.getTracer("provider-conformance");
+      tracer
+        .startSpan("first", {
+          attributes: {
+            "correlation.id": "correlation-1",
+            first: "reviewed",
+            second: "reviewed",
+            "exception.message": "reviewed",
+            "error.type": "reviewed",
+          },
+        })
+        .end();
+      tracer
+        .startSpan("second", {
+          attributes: { "correlation.id": "overridden", first: true, second: 37 },
+        })
+        .end();
+      await Effect.runPromise(lease.telemetry.flush(deadline()));
+      expect(exporters.traces.getFinishedSpans().map((span) => span.attributes)).toEqual([
+        { "correlation.id": "correlation-1", first: "reviewed" },
+        { first: true, second: 37 },
+      ]);
+    } finally {
+      await Effect.runPromise(lease.release(deadline()));
+    }
+  });
+
+  test("a recovered exception and its log keep context without exporting caller text", async () => {
+    const exporters = memoryExporters();
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
+    const native = Object.assign(new Error("marker_message"), {
+      code: "marker_code",
+      stack: "marker_stack",
+    });
+    try {
+      const tracer = trace.getTracer("marker_scope", "marker_version", {
+        schemaUrl: "marker_schema",
+      });
+      const logger = logs.getLogger("marker_logger", "marker_version");
+      const spanId = tracer.startActiveSpan("marker_span", (span) => {
+        span.recordException(native);
+        span.addEvent("marker_event", { first: "marker_field", second: 7 });
+        span.setAttribute("first", "marker_override");
+        span.setAttribute("second", "also-retained");
+        logger.emit({
+          severityNumber: 17,
+          severityText: "marker_severity",
+          eventName: "marker_log",
+          body: { nested: ["marker_body"] },
+          attributes: { first: "marker_attr", "exception.type": native.code },
+        });
+        span.setStatus({ code: 1 });
+        span.end();
+        return span.spanContext().spanId;
+      });
+      await Effect.runPromise(lease.telemetry.flush(deadline()));
+      const [span] = exporters.traces.getFinishedSpans();
+      const [log] = exporters.logs.getFinishedLogRecords();
+      expect(span?.status).toEqual({ code: 1 });
+      expect(span?.attributes).toEqual({ second: "also-retained" });
+      expect(span?.events[0]).toMatchObject({
+        name: "exception",
+        attributes: { "exception.type": "unknown" },
+      });
+      expect(span?.events[1]?.attributes).toEqual({ second: 7 });
+      expect(span?.spanContext().spanId).toBe(spanId);
+      expect(log?.spanContext?.spanId).toBe(spanId);
+      expect(log?.severityNumber).toBe(17);
+      expect(log?.body).toBeUndefined();
+      expect(JSON.stringify({ span, log })).not.toContain("marker_");
+      expect(native.message).toBe("marker_message");
+      expect(native.stack).toBe("marker_stack");
+      expect(native.code).toBe("marker_code");
+    } finally {
+      await Effect.runPromise(lease.release(deadline()));
+    }
+  });
+
+  test("selects measurement dimensions before aggregating and exporting metrics", async () => {
+    const exporters = memoryExporters();
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => exporters.set);
+    try {
+      const meter = metrics.getMeter("provider-conformance", "marker_version");
+      const counter = meter.createCounter("provider.operations", {
+        description: "marker_description",
+      });
+      counter.add(2, { first: "marker_a", second: 5 });
+      counter.add(3, { first: "marker_b", second: 5 });
+      meter.createCounter("marker_hidden").add(1);
+      const flush = await Effect.runPromise(lease.telemetry.flush(deadline()));
+      const batches = exporters.metrics.getMetrics();
+      expect(batches).toHaveLength(1);
+      expect(JSON.stringify(batches)).not.toContain("marker_");
+      const items = batches.flatMap((batch) => batch.scopeMetrics.flatMap((s) => s.metrics));
+      expect(items).toHaveLength(1);
+      expect(items[0]?.dataPoints).toMatchObject([{ attributes: { second: 5 }, value: 5 }]);
+      expect(flush.accounting.metrics).toEqual({ successItems: 1, failureItems: 0 });
+    } finally {
+      await Effect.runPromise(lease.release(deadline()));
+    }
+  });
+
   test("awaits the native log exporter flush and retains its rejection without losing callback accounting", async () => {
     const exporters = memoryExporters();
     const started = deferred();
@@ -639,7 +827,7 @@ describe("OpenTelemetry Node provider", () => {
       if (flushCalls === 1) {
         started.resolve();
         await gate.promise;
-        throw new Error("native log forceFlush failed");
+        throw new Error("PROBE_PRIVATE_FLUSH_REJECTION");
       }
     };
     exporters.logs.shutdown = async () => {
@@ -669,6 +857,20 @@ describe("OpenTelemetry Node provider", () => {
       expect(flushCalls).toBe(2);
       const released = await Effect.runPromise(lease.release(deadline()));
       expect(released.outcome).toBe("degraded");
+      const read = await Effect.runPromise(lease.telemetry.readDiagnostics());
+      for (const diagnostics of [
+        failed.diagnostics,
+        recovered.diagnostics,
+        released.diagnostics,
+        read,
+      ]) {
+        expect(diagnostics).toContainEqual({
+          stage: "flush",
+          code: "LOG_FLUSH_FAILED",
+          detail: "OpenTelemetry Node provider operation failed and was contained",
+        });
+        expect(JSON.stringify(diagnostics)).not.toContain("PROBE_PRIVATE_FLUSH_REJECTION");
+      }
       expect(shutdowns).toBe(1);
       expect(await Effect.runPromise(lease.release(deadline()))).toBe(released);
     } finally {

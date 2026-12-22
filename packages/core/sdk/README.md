@@ -97,6 +97,65 @@ ordinary `package.json` metadata. The blueprint files are copied during the
 build directly from the repository's canonical `.habitat/blueprints` tree;
 there is no second tracked authority tree in this package.
 
+## Choose what the Node provider can export
+
+Telemetry starts disabled. Keep `enabled: false` until you have approved the
+destination and the values it may receive. The selected process owns one
+provider for traces, logs and metrics.
+
+Starting with 0.16.0, a path alone selects a finite number or a boolean.
+A string at that path must also match the configured default for the same
+key or an entry in `exportedAttributeValues` for that key. For example, merge
+these fields into an enabled Node provider configuration.
+
+```json
+{
+  "defaultAttributes": { "component": "inventory" },
+  "exportedAttributePaths": ["component", "rpc.method", "result", "items.count"],
+  "exportedAttributeValues": {
+    "rpc.method": ["inventory.lookup"],
+    "result": ["found", "missing"]
+  },
+  "exportedNames": ["inventory", "inventory.lookups", "inventory.checked", "{item}"]
+}
+```
+
+Use literal declarations from reviewed code. Keep request data, exception
+text and credentials out of the lists, defaults and process identity.
+A selected default is a resource attribute. The provider sends process
+identity, including the instance ID, independently of the selected paths.
+Choose safe values before starting the process.
+
+- A failed span keeps its numeric status and gets the [OpenTelemetry fallback](https://opentelemetry.io/docs/specs/semconv/registry/attributes/error/)
+  `error.type=_OTHER`.
+  An exception event keeps its timestamp and `exception.type=unknown`.
+  Recording an exception on a recovered span leaves its final status alone.
+  The caller still receives its original error.
+- Traces keep their IDs, parent links, timing and selected attributes.
+  Status messages, exception details, trace state and unapproved text are
+  omitted. Generic names such as `runtime.execution`, `call_procedure` and
+  `service.operation` survive. Other spans and events use `operation` and
+  `event` unless their names are admitted.
+- Logs keep severity number, correlation and selected fields. Bodies and
+  severity text are omitted. A log event name needs admission. Use a small
+  set of names and typed attributes for searchable operational signals.
+- Include the meter and instrument names in `exportedNames` to retain a
+  metric. Include its unit to retain the unit. Unapproved descriptors and
+  scope metadata are removed. The provider filters dimensions before
+  aggregation, so measurements that differ only by a removed dimension
+  contribute to the same series.
+
+The policy covers provider-owned OTLP output. Application output and other
+diagnostic subscribers need their own review. A successful export callback
+counts items presented to the exporter. A collector can still report partial
+rejection. Verify storage and query results separately.
+
+Before upgrading the CLI and SDK together, inventory the names, dimensions
+and literal values each consumer needs. Verify a synthetic success and
+failure at a private receiver. To roll back, disable export first, restore
+the previous matched pair and configuration, and keep export disabled.
+Earlier versions can transmit raw errors even with an empty path list.
+
 ## Select providers for a service
 
 Use `providerSelection({ provider })` when the provider alone expresses your

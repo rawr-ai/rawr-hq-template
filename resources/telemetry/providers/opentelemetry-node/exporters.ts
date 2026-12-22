@@ -3,6 +3,7 @@ import type { LogRecordExporter, ReadableLogRecord } from "@opentelemetry/sdk-lo
 import type { PushMetricExporter, ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import type { ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 
+import type { ExportPolicy } from "./export-policy.js";
 import {
   accountExportCallbackItems,
   recordDiagnostic,
@@ -17,20 +18,25 @@ export function accountingExporters(
     readonly metrics: PushMetricExporter;
     readonly logs: LogRecordExporter;
   },
-  state: TelemetryRecordState
+  state: TelemetryRecordState,
+  policy: ExportPolicy
 ): typeof exporters {
   return Object.freeze({
-    traces: accountingSpanExporter(exporters.traces, state),
-    metrics: accountingMetricExporter(exporters.metrics, state),
-    logs: accountingLogExporter(exporters.logs, state),
+    traces: accountingSpanExporter(exporters.traces, state, policy),
+    metrics: accountingMetricExporter(exporters.metrics, state, policy),
+    logs: accountingLogExporter(exporters.logs, state, policy),
   });
 }
 
-function accountingSpanExporter(exporter: SpanExporter, state: TelemetryRecordState): SpanExporter {
+function accountingSpanExporter(
+  exporter: SpanExporter,
+  state: TelemetryRecordState,
+  policy: ExportPolicy
+): SpanExporter {
   return {
     export: (spans: ReadableSpan[], callback: (result: ExportResult) => void): void => {
       containExport(state, "traces", "TRACE_EXPORT_FAILED", spans.length, callback, (complete) =>
-        exporter.export(spans, complete)
+        exporter.export(spans.map(policy.span), complete)
       );
     },
     shutdown: () => exporter.shutdown(),
@@ -42,12 +48,13 @@ function accountingSpanExporter(exporter: SpanExporter, state: TelemetryRecordSt
 
 function accountingLogExporter(
   exporter: LogRecordExporter,
-  state: TelemetryRecordState
+  state: TelemetryRecordState,
+  policy: ExportPolicy
 ): LogRecordExporter {
   return {
     export: (records: ReadableLogRecord[], callback: (result: ExportResult) => void): void => {
       containExport(state, "logs", "LOG_EXPORT_FAILED", records.length, callback, (complete) =>
-        exporter.export(records, complete)
+        exporter.export(records.map(policy.log), complete)
       );
     },
     forceFlush: async () => {
@@ -65,17 +72,19 @@ function accountingLogExporter(
 
 function accountingMetricExporter(
   exporter: PushMetricExporter,
-  state: TelemetryRecordState
+  state: TelemetryRecordState,
+  policy: ExportPolicy
 ): PushMetricExporter {
   return {
     export: (metrics: ResourceMetrics, callback: (result: ExportResult) => void): void => {
-      containExport(
-        state,
-        "metrics",
-        "METRIC_EXPORT_FAILED",
-        countMetricPoints(metrics),
-        callback,
-        (complete) => exporter.export(metrics, complete)
+      const selected = policy.metrics(metrics);
+      const points = countMetricPoints(selected);
+      if (points === 0) {
+        callback({ code: ExportResultCode.SUCCESS });
+        return;
+      }
+      containExport(state, "metrics", "METRIC_EXPORT_FAILED", points, callback, (complete) =>
+        exporter.export(selected, complete)
       );
     },
     forceFlush: () => exporter.forceFlush(),
@@ -121,7 +130,9 @@ function containExport(
       accountExportCallbackItems(state, signal, "failureItems", count);
       retainDiagnostic(state, recordDiagnostic("export", diagnosticCode));
     }
-    callback(result);
+    // The batch processors can forward the transport error (and a server
+    // response body) to the global diagnostic logger. Keep only its outcome.
+    callback({ code: result.code });
   };
   try {
     start(complete);

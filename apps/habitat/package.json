@@ -62,7 +62,7 @@
     "acceptance:oclif-installed-package": "vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance",
     "acceptance:oclif-native-plugins": "vitest run --config ../../vitest.config.ts --project habitat-cli-native-plugins-acceptance",
     "acceptance:oclif-native-runtime": "vitest run --config ../../vitest.config.ts --project habitat-cli-native-runtime-acceptance",
-    "acceptance:oclif-native-telemetry": "HABITAT_NATIVE_AGENT_ACCEPTANCE=1 vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|connected agent-plugin native telemetry|real native agent-plugin lifecycle|qualifies Codex skill overlap preview\"",
+    "acceptance:oclif-native-telemetry": "HABITAT_NATIVE_AGENT_ACCEPTANCE=1 vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|protects the installed pair|connected agent-plugin native telemetry|real native agent-plugin lifecycle|qualifies Codex skill overlap preview\"",
     "acceptance:dev-native": "HABITAT_NATIVE_DEV_ACCEPTANCE=1 vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|installed developer\"",
     "acceptance:generators-installed-package": "vitest run --config ../../vitest.config.ts --project habitat-cli-installed-package-acceptance --testNamePattern \"adopts the packed CLI|fails closed for missing and mismatched installed Grit binaries|creates the portable Bun repository\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",

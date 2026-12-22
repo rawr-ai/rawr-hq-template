@@ -8,9 +8,11 @@
     "runtime.ts",
     "degraded.ts",
     "enabled.ts",
+    "export-policy.ts",
     "exporters.ts",
     "lifecycle.ts",
     "neutral.ts",
-    "records.ts"
+    "records.ts",
+    "transport.ts"
   ]
 }
