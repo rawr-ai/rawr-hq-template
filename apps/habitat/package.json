@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/cli",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "private": false,
   "repository": {
     "type": "git",
@@ -72,7 +72,7 @@
   "dependencies": {
     "@effect/platform-node": "4.2.1",
     "@getgrit/cli": "0.1.0-alpha.1743007075",
-    "@habitat-ai/sdk": "0.16.1",
+    "@habitat-ai/sdk": "0.16.2",
     "@nx/devkit": "24.1.1",
     "@oclif/core": "5.1.18",
     "@oclif/plugin-help": "7.0.13",

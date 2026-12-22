@@ -265,8 +265,11 @@ Nx invokes the package's Bun-only `preset` generator while creating the workspac
 ```sh
 bunx create-nx-workspace@24.1.1 my-workspace \
   --preset=@habitat-ai/cli \
-  --packageManager=bun
+  --packageManager=bun \
+  --aiAgents=none
 ```
+
+The last flag skips Nx's optional agent setup even when Nx detects a coding agent.
 
 Nx initializes Git after the preset returns. Activate the repository hooks once
 that boundary exists:
@@ -279,6 +282,10 @@ bunx nx generate @habitat-ai/cli:init --no-interactive
 The preset creates generic Bun, Nx, TypeScript, Biome, and Habitat scheduler
 configuration. It does not copy blueprints, select product policy, or author the
 repository's `AGENTS.md` hierarchy.
+
+To add a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#customize-a-generated-service).
+It shows how to pass one dependency to an operation and check the selected
+service policy.
 
 ## Adopt An Existing Bun Nx Repository
 
@@ -349,7 +356,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.16.1.** Installed-package acceptance runs on
+**Windows is not supported in 0.16.2.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -414,8 +421,9 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
-matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 or 0.16.1. On 0.14.0 apply the global
-`dist` exclusion [above](#adopt-an-existing-bun-nx-repository) first.
+matching CLI and SDK pair at 0.14.0, 0.15.0 or 0.16.0 through 0.16.2.
+On 0.14.0 apply the global `dist` exclusion
+[above](#adopt-an-existing-bun-nx-repository) first.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

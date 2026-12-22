@@ -461,7 +461,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.16.1";
+const CANDIDATE_VERSION = "0.16.2";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -1383,6 +1383,8 @@ describe("installed Habitat products", () => {
         name,
         `--preset=${cliSpecifier}`,
         "--packageManager=bun",
+        // Agent detection can trigger a separate nx@latest lookup during workspace creation.
+        "--aiAgents=none",
         "--nxCloud=skip",
         "--interactive=false",
         "--skipGitHubPush=true",
@@ -1390,7 +1392,15 @@ describe("installed Habitat products", () => {
       ],
       {
         cwd: acceptanceRoot,
-        env: { PATH: process.env.PATH ?? "" },
+        // Exercise automatic detection in CI as well as in agent shells.
+        env: {
+          PATH: process.env.PATH ?? "",
+          CLAUDECODE: undefined,
+          CLAUDE_CODE: undefined,
+          CURSOR_TRACE_ID: undefined,
+          OPENCODE: undefined,
+          CODEX_THREAD_ID: "habitat-preset-fixture",
+        },
         timeoutMs: 180_000,
       }
     );
@@ -1441,6 +1451,7 @@ describe("installed Habitat products", () => {
       tags: ["type:tool", "role:architecture-policy"],
     });
     expect(JSON.parse(firstProject)).not.toHaveProperty("projectType");
+    await expect(lstat(path.join(root, "AGENTS.md"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(lstat(path.join(root, ".habitat/blueprints"))).rejects.toMatchObject({
       code: "ENOENT",
     });
