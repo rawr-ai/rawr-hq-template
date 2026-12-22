@@ -1895,6 +1895,23 @@ describe("installed Habitat products", () => {
     await assertInstalledRuntimeStart(root);
   }, 360_000);
 
+  it("protects the installed pair's native service and command outcomes across telemetry modes", async () => {
+    await assertCandidateLockfile(consumerRoot);
+    const fixture = path.join(
+      workspaceRoot,
+      "apps/habitat/test/fixtures/telemetry-outcomes/verify.mjs"
+    );
+    const result = await run("node", [fixture], { cwd: consumerRoot, timeoutMs: 60_000 });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ scenario: "handled", mode: "healthy", code: 1 }),
+        expect.objectContaining({ scenario: "direct", mode: "healthy", logs: 5 }),
+      ])
+    );
+  }, 70_000);
+
   it("protects the installed pair's native telemetry wire and diagnostics through bounded release", async () => {
     await assertCandidateLockfile(consumerRoot);
     const fixture = path.join(workspaceRoot, "apps/habitat/test/fixtures/telemetry-privacy.mjs");

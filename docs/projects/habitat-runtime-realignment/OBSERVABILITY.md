@@ -285,14 +285,14 @@ recover it, the design fails there.
 
 ## Accepted qualification sequence
 
-The Director accepted the order and scope of these proofs. None has run
-as part of this packet. The first two settle independent questions and can
-use the same synthetic request. The third depends on an explicit product
-promise. The provider fixture and backend work remain uncommissioned.
+The Director accepted this sequence on 11 December. The first two proofs
+can use the same synthetic request. The third depends on an explicit product
+promise. See the [released consumer results](native-outcomes.md) for the
+first proof. Backend verification remains separate.
 
 ### 1. Establish one terminal outcome per native attempt
 
-**Open · native server owner with the telemetry resource owner.** Start
+**Original scope · native server and telemetry resource owners.** Start
 with one non-streaming oRPC Effect procedure. Seal the procedure result at
 return or rejection and retain the underlying Effect exit separately. A
 returned stream can still fail during consumption. Leave its drain outcome

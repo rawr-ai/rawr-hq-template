@@ -304,13 +304,15 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
       return "must-not-run";
     },
   });
+  const finishCanceledStep = Promise.withResolvers<void>();
+  let canceledOuterCalls = 0;
   const canceledStep = defineAsyncStepEffect({
     id: "canceled-step",
     policy: {},
     effect: () =>
       Effect.gen(function* () {
         events.push("canceled-entered");
-        yield* Effect.promise(() => held.promise);
+        yield* Effect.promise(() => finishCanceledStep.promise);
         assert(fstatSync(fd).isFile());
         events.push("canceled-finished");
         return "finished-after-cancellation";
@@ -322,7 +324,10 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
     inputSchema: baseSchema,
     steps: [canceledStep],
     options: { retries: 0, checkpointing: false },
-    run: (context) => stepEffect(context).run(canceledStep),
+    run: (context) => {
+      canceledOuterCalls++;
+      return stepEffect(context).run(canceledStep);
+    },
   });
   let consumerCalls = 0;
   const consumer = defineConsumer({
@@ -462,24 +467,19 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
         date: "2026-01-02T00:00:00.000Z",
         value: id,
       });
-      assert(
-        completed.history.some((entry) => entry.type === "StepErrored" && entry.attempt === 0)
-      );
-      assert(
-        completed.history.some(
-          (entry) =>
-            entry.type === "StepCompleted" &&
-            entry.stepName === `${id}-retry` &&
-            entry.attempt === 1
+      // A failure elsewhere in the run cannot stand in for this step's first attempt.
+      const retryHistory = completed.history
+        .filter(
+          ({ stepName, type }) =>
+            stepName === `${id}-retry` && (type === "StepErrored" || type === "StepCompleted")
         )
-      );
+        .map(({ type, attempt }) => ({ type, attempt }))
+        .sort((left, right) => left.attempt - right.attempt);
+      assert.deepEqual(retryHistory, [
+        { type: "StepErrored", attempt: 0 },
+        { type: "StepCompleted", attempt: 1 },
+      ]);
     }
-    const consumed = await nativeClient.send({
-      name: `${appId}/consumer`,
-      data: { value: "consumer" },
-    });
-    await dev.completed(consumed.ids[0]!);
-    assert.equal(consumerCalls, 1);
     await nativeClient.send({ name: `${appId}/invalid`, data: { value: 1 } });
     await until("native failure handler", () => events.includes("failure-entered"), Boolean);
     assert.equal(invalidOuterCalls, 0);
@@ -494,14 +494,28 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
       (value) => value?.status === "RUNNING"
     );
     assert(cancelRun);
+    const callsAtCancel = canceledOuterCalls;
     const cancellation = await fetch(`${dev.base}/v1/runs/${cancelRun.id}`, { method: "DELETE" });
     assert(cancellation.ok);
     await until(
       "native run cancellation",
       () => dev.eventRun(canceled.ids[0]!),
-      (value) => value?.status === "CANCELLED"
+      (value) => value?.id === cancelRun.id && value.status === "CANCELLED"
     );
     assert(!events.includes("canceled-finished"));
+    // Let the running step finish while the host can still accept new work.
+    finishCanceledStep.resolve();
+    await until("canceled step cleanup", () => events.includes("canceled-finished"), Boolean);
+    const consumed = await nativeClient.send({
+      name: `${appId}/consumer`,
+      data: { value: "consumer" },
+    });
+    await dev.completed(consumed.ids[0]!);
+    assert.equal(consumerCalls, 1);
+    const afterControl = await dev.eventRun(canceled.ids[0]!);
+    assert.equal(afterControl?.id, cancelRun.id);
+    assert.equal(afterControl?.status, "CANCELLED");
+    assert.equal(canceledOuterCalls, callsAtCancel);
     await nativeClient.send({ name: `${appId}/held`, data: { value: "held" } });
     await until("held native step", () => events.includes("held-entered"), Boolean);
     const stop = runtime.stop();
@@ -546,7 +560,11 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
     assert(events.indexOf("failure-finished") > events.indexOf("failure-entered"));
     assert(events.indexOf("failure-finished") < events.indexOf("release"));
     assert(events.indexOf("canceled-finished") < events.indexOf("release"));
-    assert.equal((await dev.eventRun(canceled.ids[0]!))?.status, "CANCELLED");
+    const afterStop = await dev.eventRun(canceled.ids[0]!);
+    assert.equal(afterStop?.id, cancelRun.id);
+    assert.equal(afterStop?.status, "CANCELLED");
+    assert.equal(canceledOuterCalls, callsAtCancel);
+    assert.equal(events.filter((event) => event === "canceled-finished").length, 1);
     assert.equal(middlewareEntries, middlewareExits);
     assert.deepEqual(nativeClient.middleware, nativeMiddleware);
     assert.deepEqual(
@@ -564,6 +582,7 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
       })
     );
   } finally {
+    finishCanceledStep.resolve();
     held.resolve();
     await runtime.stop();
   }
