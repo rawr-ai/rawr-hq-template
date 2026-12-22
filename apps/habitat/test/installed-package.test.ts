@@ -953,6 +953,141 @@ describe("installed Habitat products", () => {
     }
   }, 120_000);
 
+  it("checks the documented generated service context with TypeScript and packed policies", async () => {
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const instanceId = "@fixture/greeting-service";
+    const serviceRoot = "services/greeting";
+    const base = `${serviceRoot}/src/service/base.ts`;
+    const basePath = path.join(consumerRoot, base);
+    const routePath = path.join(
+      consumerRoot,
+      serviceRoot,
+      "src/service/modules/greeting/router/greet.ts"
+    );
+    const instancePath = path.join(consumerRoot, serviceRoot, "habitat.toml");
+    const serviceRequire = createRequire(path.join(consumerRoot, serviceRoot, "package.json"));
+    const sdkRoot = path.dirname(serviceRequire.resolve("@habitat-ai/sdk/package.json"));
+    const [readme, originalBase, originalRoute, originalInstance] = await Promise.all([
+      readFile(path.join(sdkRoot, "README.md"), "utf8"),
+      readFile(basePath, "utf8"),
+      readFile(routePath, "utf8"),
+      readFile(instancePath, "utf8"),
+    ]);
+    const sections = readme.split(/^## Customize a generated service\r?$/mu);
+    expect(sections).toHaveLength(2);
+    const section = sections[1]?.split(/^## /mu, 1)[0];
+    const literal = section?.match(/^```ts\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
+    const context = literal?.match(/^export type Context = \{[\s\S]+?^\};/mu)?.[0];
+    if (literal === undefined || context === undefined) {
+      throw new Error("Expected the installed SDK README to document a generated Context literal.");
+    }
+    const plain = literal.replace(context, context.replace(/^(\s+)readonly /gmu, "$1"));
+    expect(plain).not.toBe(literal);
+    const alias =
+      'import type { ServiceBoundaryContext } from "@habitat-ai/sdk/service";\n' +
+      literal.replace(
+        context,
+        "export type Context = ServiceBoundaryContext<Deps, Empty, Empty, Empty, Empty>;"
+      );
+    const route = originalRoute.replace(
+      "  void context.greeting;",
+      [
+        "  context.greeting.record();",
+        "  // @ts-expect-error The projected record capability takes no arguments.",
+        '  void (() => context.greeting.record("unexpected"));',
+      ].join("\n")
+    );
+    expect(route).not.toBe(originalRoute);
+    const instance = parseToml(originalInstance);
+    expect(instance.blueprintVersion).toBe(5);
+
+    const withoutBase = literal
+      .replace('import { os } from "@orpc/server";', "")
+      .replace("export const base = os.$context<Context>();", "");
+    const variants = [
+      { name: "readonly literal", source: literal, versions: [5, 6] },
+      { name: "plain literal", source: plain, versions: [5, 6] },
+      { name: "literal without base", source: withoutBase, versions: [6] },
+      { name: "SDK alias", source: alias, versions: [] },
+    ];
+    const callerPath = path.join(consumerRoot, serviceRoot, "src", "context-caller.ts");
+    const caller = [
+      'import { createClient } from "./client.js";',
+      'import type { Context } from "./service/base.js";',
+      'import type { ServiceBoundaryContext } from "@habitat-ai/sdk/service";',
+      "type Empty = Readonly<Record<PropertyKey, never>>;",
+      "type Deps = { readonly greeting: { readonly record: () => void } };",
+      "type Expected = ServiceBoundaryContext<Deps, Empty, Empty, Empty, Empty>;",
+      "type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;",
+      "const exact: Equal<Readonly<Context>, Expected> = true;",
+      "let calls = 0;",
+      "const deps = { greeting: { record: () => { calls += 1; } } };",
+      "const client = createClient({ deps, scope: {}, config: {} });",
+      "const result = await client.greeting.greet({});",
+      "console.log(JSON.stringify({ exact, calls, result }));",
+    ].join("\n");
+    try {
+      await writeFile(routePath, route);
+      for (const { name, source, versions } of variants) {
+        await writeFile(basePath, source);
+        await writeFile(callerPath, caller, { flag: "wx" });
+        try {
+          const checked = await run(
+            path.join(consumerRoot, "node_modules/.bin/tsc"),
+            ["-p", serviceRoot, "--noEmit", "--strict", "--exactOptionalPropertyTypes"],
+            { cwd: consumerRoot }
+          );
+          expect(checked, checked.stdout || checked.stderr || name).toMatchObject({ exitCode: 0 });
+          if (source === literal) {
+            const invoked = await run("bun", [callerPath], { cwd: consumerRoot });
+            expect(invoked, invoked.stderr || invoked.stdout).toMatchObject({ exitCode: 0 });
+            expect(JSON.parse(invoked.stdout)).toEqual({ exact: true, calls: 1, result: {} });
+          }
+        } finally {
+          await rm(callerPath);
+        }
+
+        for (const blueprintVersion of [5, 6]) {
+          await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion }));
+          const ruleId = `service_v${blueprintVersion}_context_funnel`;
+          const valid = versions.includes(blueprintVersion);
+          const args = valid
+            ? ["check", "--owner", instanceId, "--json"]
+            : ["check", "--instance", instanceId, "--rule", ruleId];
+          const result = await run(habitat, args, {
+            cwd: consumerRoot,
+          });
+          expect(result, result.stderr || result.stdout).toMatchObject({
+            exitCode: valid ? 0 : 1,
+            stderr: "",
+          });
+          expect(JSON.parse(result.stdout), name).toMatchObject({
+            _tag: "Completed",
+            ok: valid,
+            applications: expect.arrayContaining([
+              expect.objectContaining({
+                instanceId,
+                ruleId,
+                runner: "grit",
+                disposition: { kind: "evaluated" },
+                status: valid ? "pass" : "fail",
+                findings: valid
+                  ? []
+                  : [expect.objectContaining({ path: base, severity: "error", baselined: false })],
+              }),
+            ]),
+          });
+        }
+      }
+    } finally {
+      await Promise.all([
+        writeFile(basePath, originalBase),
+        writeFile(routePath, originalRoute),
+        writeFile(instancePath, originalInstance),
+      ]);
+    }
+  }, 120_000);
+
   it.runIf(process.platform === "win32")(
     "refuses a real compatibility law whose file batch exceeds the Windows command line",
     async () => {
