@@ -1925,6 +1925,10 @@ describe("installed Habitat products", () => {
   it("exports a connected agent-plugin native telemetry trace from the installed pair", async () => {
     await withInstalledOperation(async (signal) => {
       const receiver = await receiveAgentPluginTelemetry();
+      const selection = {
+        commandId: "agent:plugins:check",
+        procedure: "releases.releaseInputRecord",
+      };
       // Native Windows shell discovery needs platform variables, not the user's state homes.
       const env: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
@@ -1946,7 +1950,7 @@ describe("installed Habitat products", () => {
         TMP: path.join(acceptanceRoot, "runtime/tmp"),
         NO_COLOR: "1",
         NODE_ENV: "production",
-        HABITAT_TELEMETRY: receiver.configuration,
+        HABITAT_TELEMETRY: receiver.configuration(selection),
       };
       let commandNumber = 0;
       const command = async (
@@ -2006,8 +2010,7 @@ describe("installed Habitat products", () => {
         expect(encoded.stdout.endsWith("\n\n")).toBe(false);
         const first = assertAgentPluginTrace({
           requests: receiver.requests,
-          commandId: "agent:plugins:check",
-          procedure: "releases.releaseInputRecord",
+          ...selection,
         });
         receiver.requests.length = 0;
         const repeated = await command(args, new TextEncoder().encode(encoded.stdout));
@@ -2017,8 +2020,7 @@ describe("installed Habitat products", () => {
         });
         const second = assertAgentPluginTrace({
           requests: receiver.requests,
-          commandId: "agent:plugins:check",
-          procedure: "releases.releaseInputRecord",
+          ...selection,
         });
         expect(second).not.toBe(first);
         receiver.requests.length = 0;
@@ -2033,8 +2035,7 @@ describe("installed Habitat products", () => {
         });
         assertAgentPluginTrace({
           requests: receiver.requests,
-          commandId: "agent:plugins:check",
-          procedure: "releases.releaseInputRecord",
+          ...selection,
         });
         expect(JSON.stringify(receiver.requests)).not.toContain("not-json");
         expect(receiver.errors).toEqual([]);

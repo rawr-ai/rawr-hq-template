@@ -64,18 +64,19 @@ export async function receiveAgentPluginTelemetry() {
   return {
     requests,
     errors,
-    configuration: JSON.stringify({
-      enabled: true,
-      defaultAttributes: {},
-      exportedAttributePaths: ["rpc.method"],
-      exportedAttributeValues: { "rpc.method": ["releases.releaseInputRecord"] },
-      exportedNames: ["oclif agent:plugins:check", "oclif.finally", "oclif.flush"],
-      traces: exporter("traces"),
-      metrics: exporter("metrics"),
-      logs: exporter("logs"),
-      metricExportIntervalMilliseconds: 1_000,
-      constructionCleanupTimeoutMilliseconds: 500,
-    }),
+    configuration: (selection: { readonly commandId: string; readonly procedure: string }) =>
+      JSON.stringify({
+        enabled: true,
+        defaultAttributes: {},
+        exportedAttributePaths: ["rpc.method"],
+        exportedAttributeValues: { "rpc.method": [selection.procedure] },
+        exportedNames: [`oclif ${selection.commandId}`, "oclif.finally", "oclif.flush"],
+        traces: exporter("traces"),
+        metrics: exporter("metrics"),
+        logs: exporter("logs"),
+        metricExportIntervalMilliseconds: 1_000,
+        constructionCleanupTimeoutMilliseconds: 500,
+      }),
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

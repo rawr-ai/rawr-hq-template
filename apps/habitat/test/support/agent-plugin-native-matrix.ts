@@ -243,7 +243,7 @@ export async function verifyAgentPluginNativeLifecycle(input: {
   const telemetry = await receiveAgentPluginTelemetry();
   const instances = new Set<string>();
   const receipts: { command: string; procedure: string; code: number }[] = [];
-  const env: NodeJS.ProcessEnv = { ...fixture.env, HABITAT_TELEMETRY: telemetry.configuration };
+  const env: NodeJS.ProcessEnv = { ...fixture.env };
   const stagedFlags = [
     "--content-workspace",
     fixture.workspaceRoot,
@@ -293,10 +293,11 @@ export async function verifyAgentPluginNativeLifecycle(input: {
   ) => {
     input.signal?.throwIfAborted();
     telemetry.requests.length = 0;
+    const selection = { commandId: `agent:plugins:${command}`, procedure };
     const result = await runAgentPluginCommand({
       cliRoot: input.cliRoot,
       cwd: fixture.workspaceRoot,
-      env,
+      env: { ...env, HABITAT_TELEMETRY: telemetry.configuration(selection) },
       args: ["agent", "plugins", ...command.split(":"), ...flags],
       stdin,
       timeoutMs: 90_000,
@@ -308,8 +309,7 @@ export async function verifyAgentPluginNativeLifecycle(input: {
     expect(telemetry.errors).toEqual([]);
     const instance = assertAgentPluginTrace({
       requests: telemetry.requests,
-      commandId: `agent:plugins:${command}`,
-      procedure,
+      ...selection,
     });
     expect(instances.has(instance)).toBe(false);
     instances.add(instance);
