@@ -4,6 +4,7 @@ import {
   defineApp,
   defineEntrypoint,
   defineProcessCatalog,
+  type ProcessCatalog,
   type ProcessDefinition,
 } from "../src/app";
 import { defineRuntimeProfile } from "../src/profile";
@@ -49,6 +50,54 @@ test("process catalogs snapshot their own demand arrays while preserving exact r
   expect(entrypoint.process).toBe(processes.cli);
   const legacyShape: ProcessDefinition = { id: "legacy", roles: ["cli"] };
   expect(legacyShape.resourceRequirements).toBeUndefined();
+});
+
+test("process catalogs snapshot exact plugin identities and distinguish empty selection from omission", () => {
+  const named = { pluginId: "catalogue", instance: "reader" };
+  const unnamed = { pluginId: "reports" };
+  const pluginIdentities = [named, unnamed];
+  const processes = defineProcessCatalog({
+    selected: { id: "selected", roles: ["server"], pluginIdentities },
+    empty: { id: "empty", roles: ["server"], pluginIdentities: [] },
+    inferred: { id: "inferred", roles: ["server"] },
+  });
+
+  named.instance = "writer";
+  unnamed.pluginId = "other";
+  pluginIdentities.length = 0;
+
+  const snapshot = processes.selected.pluginIdentities!;
+  expect(snapshot).toEqual([
+    { pluginId: "catalogue", instance: "reader" },
+    { pluginId: "reports" },
+  ]);
+  expect(Object.hasOwn(snapshot[1]!, "instance")).toBe(false);
+  expect(Object.isFrozen(snapshot)).toBe(true);
+  expect(snapshot.every(Object.isFrozen)).toBe(true);
+  expect(processes.empty.pluginIdentities).toEqual([]);
+  expect(Object.isFrozen(processes.empty.pluginIdentities)).toBe(true);
+  expect(Object.hasOwn(processes.inferred, "pluginIdentities")).toBe(false);
+});
+
+test("process catalogs reject malformed plugin identities", () => {
+  expect(() =>
+    defineProcessCatalog({
+      main: {
+        id: "main",
+        roles: ["server"],
+        // @ts-expect-error A misspelled selector would widen execution to all server plugins.
+        pluginIdentites: [],
+      },
+    })
+  ).toThrow(/Invalid process definition/);
+  for (const pluginIdentities of [
+    undefined,
+    new Array<unknown>(1),
+    [{ pluginId: "catalogue", instnace: "reader" }],
+  ]) {
+    const input = { main: { id: "main", roles: ["server"], pluginIdentities } };
+    expect(() => defineProcessCatalog(input as unknown as ProcessCatalog)).toThrow(TypeError);
+  }
 });
 
 if (false) {

@@ -108,6 +108,26 @@ test("async execution alone no longer manufactures unused admission descriptors"
   expect(derivation.executionDescriptorTable.entries().length).toBeGreaterThan(0);
 });
 
+test("an explicitly selected caller validates its workflow target against the whole app", () => {
+  const { target, api, internal, alpha, providers, calls } = workflowAdmissionFixture();
+  const selected = [{ pluginId: api.id }];
+  const derive = (member: typeof target) =>
+    deriveServerFixture([member, api, internal], ["server", "async"], providers, selected);
+  const result = derive(target);
+  const handoff = readRuntimeDerivationHandoff(result);
+  expect(result.topology.pluginIdentities).toEqual(selected);
+  expect(handoff.asyncSources).toEqual([]);
+  expect(result.executionDescriptorTable.entries()).toEqual([]);
+  expect(handoff.workflowAdmissions).toHaveLength(1);
+  const alphaAdmission = handoff.workflowAdmissions[0]?.[1].find(
+    ({ useName }) => useName === "alpha"
+  );
+  expect(alphaAdmission?.target).toBe(target);
+  expect(alphaAdmission?.workflows[0]).toBe(alpha);
+  expect(() => derive(Object.freeze({ ...target }))).toThrow(TypeError);
+  expect(calls).toEqual(zeroAdmissionCalls);
+});
+
 for (const wrongTarget of ["foreign", "copied", "duplicate occurrence"] as const) {
   test(`admission refuses ${wrongTarget} target even when the async role is not selected`, () => {
     const { target, api, providers, calls } = workflowAdmissionFixture();

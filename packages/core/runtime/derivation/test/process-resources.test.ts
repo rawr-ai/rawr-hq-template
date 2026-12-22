@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 
-import { defineEntrypoint, defineProcessCatalog } from "../../definition/src/app";
+import {
+  defineApp,
+  defineEntrypoint,
+  defineProcessCatalog,
+  type ProcessDefinition,
+} from "../../definition/src/app";
+import { defineWebAppPlugin, type PluginDefinition } from "../../definition/src/plugin";
 import {
   defineRuntimeProfile,
   type ProviderSelection,
@@ -22,6 +28,144 @@ function deriveWithProviders(
   const entrypoint = defineEntrypoint({ ...fixture.entrypoint, profile });
   return deriveRuntimeArtifacts({ entrypoint, profileId: profile.id });
 }
+
+function deriveWithSelection(
+  fixture: ReturnType<typeof processResourceFixture>,
+  plugins: readonly PluginDefinition[],
+  process: ProcessDefinition
+) {
+  const app = defineApp({ id: fixture.entrypoint.app.id, plugins });
+  const entrypoint = defineEntrypoint({ ...fixture.entrypoint, app, process });
+  return deriveRuntimeArtifacts({ entrypoint, profileId: entrypoint.profile.id });
+}
+
+test("exact plugin selection narrows topology, executable roots and provider demand", () => {
+  const fixture = processResourceFixture({ roots: "primary" });
+  let loads = 0;
+  const page = (id: string, instance?: string) => {
+    const load = async () => {
+      loads++;
+      return id;
+    };
+    const plugin = defineWebAppPlugin.factory()({
+      capability: "catalogue",
+      ...(instance === undefined ? {} : { instance }),
+      resourceRequirements: instance === "writer" ? [fixture.secondary] : [],
+      routes: [{ id, path: `/${id}`, module: load }],
+    })();
+    return { plugin, load };
+  };
+  const unnamed = page("unnamed");
+  const reader = page("reader", "reader");
+  const writer = page("writer", "writer");
+  const plugins = [reader.plugin, writer.plugin, ...fixture.entrypoint.app.plugins, unnamed.plugin];
+  const base: ProcessDefinition = { ...fixture.entrypoint.process, roles: ["web", "cli"] };
+  const identities = [
+    { pluginId: unnamed.plugin.id },
+    { pluginId: reader.plugin.id, instance: "reader" },
+  ];
+  const derive = (pluginIdentities: NonNullable<ProcessDefinition["pluginIdentities"]>) => {
+    const process = defineProcessCatalog({ selected: { ...base, pluginIdentities } }).selected;
+    return deriveWithSelection(fixture, plugins, process);
+  };
+
+  // Object spread would silently switch this reader to the unnamed occurrence.
+  const named = { pluginId: reader.plugin.id, instance: "reader" };
+  Object.defineProperty(named, "instance", { enumerable: false });
+  expect(derive([named]).topology.pluginIdentities).toEqual([
+    { pluginId: reader.plugin.id, instance: "reader" },
+  ]);
+
+  const selected = derive(identities);
+  const reordered = derive([...identities].reverse());
+  expect(selected.topology.pluginIdentities).toEqual(identities);
+  expect(selected.topology.surfaceRequirements.map(({ plugin }) => plugin)).toEqual(identities);
+  const graphPlugins = selected.graph.plugins.map(({ plugin }) => plugin);
+  expect(graphPlugins).toHaveLength(identities.length);
+  for (const identity of identities) expect(graphPlugins).toContainEqual(identity);
+  const entries = selected.webRouteModuleTable.entries();
+  expect(entries.map(({ ref }) => ref.routeId).sort()).toEqual(["reader", "unnamed"]);
+  expect(entries.find(({ ref }) => ref.routeId === "reader")?.load).toBe(reader.load);
+  expect(entries.find(({ ref }) => ref.routeId === "unnamed")?.load).toBe(unnamed.load);
+  expect(reordered.graph).toEqual(selected.graph);
+  expect(reordered.portableArtifact).toEqual(selected.portableArtifact);
+  expect(reordered.webRouteModuleTable.entries()).toEqual(entries);
+
+  const roleUnion = deriveWithSelection(fixture, plugins, base);
+  expect(roleUnion.topology.pluginIdentities).toHaveLength(4);
+  expect(roleUnion.webRouteModuleTable.entries()).toHaveLength(3);
+  expect(
+    roleUnion.graph.profile.providerSelections.some(
+      ({ resource }) => resource.instance === "secondary"
+    )
+  ).toBe(true);
+
+  const empty = derive([]);
+  expect(empty.topology.roleRequirements).toEqual(["cli", "web"]);
+  expect(empty.topology.pluginIdentities).toEqual([]);
+  expect(empty.topology.surfaceRequirements).toEqual([]);
+  expect(empty.graph.plugins).toEqual([]);
+  expect(empty.webRouteModuleTable.entries()).toEqual([]);
+  expect(
+    empty.graph.resourceRequirements.filter(({ owner }) => owner.kind === "process")
+  ).toMatchObject([{ resource: { resourceId: "process-resource", instance: "primary" } }]);
+  expect(empty.graph.profile.providerSelections).toEqual(selected.graph.profile.providerSelections);
+  expect(
+    empty.graph.profile.providerSelections.map(({ resource }) => resource.resourceId).sort()
+  ).toEqual(["native-base", "process-resource"]);
+  expect(
+    selected.graph.profile.providerSelections.find(
+      ({ resource }) => resource.resourceId === "process-resource"
+    )?.resource.instance
+  ).toBe("primary");
+  expect(readRuntimeDerivationHandoff(selected).providers).toHaveLength(2);
+  expect(loads).toBe(0);
+  expect(fixture.calls).toEqual(zeroProcessResourceCalls);
+});
+
+test("hand-authored process selectors refuse malformed and unresolved occurrences cold", () => {
+  const fixture = processResourceFixture({ roots: "none" });
+  const plugin = fixture.entrypoint.app.plugins[0]!;
+  const unnamed = { pluginId: plugin.id };
+  const emptyInstance = { ...plugin, instance: "" };
+  const outsideRole = { ...plugin, role: "agent" } as const;
+  const misspelled = { ...fixture.entrypoint.process, pluginIdentites: [unnamed] };
+  expect(() => deriveWithSelection(fixture, [plugin], misspelled)).toThrow(
+    /Invalid process definition/
+  );
+  const cases = [
+    { label: "present undefined", value: undefined, plugins: [plugin] },
+    { label: "non-array", value: unnamed, plugins: [plugin] },
+    { label: "sparse", value: new Array<unknown>(1), plugins: [plugin] },
+    { label: "unknown field", value: [{ ...unnamed, instnace: "reader" }], plugins: [plugin] },
+    {
+      label: "undefined instance",
+      value: [{ ...unnamed, instance: undefined }],
+      plugins: [plugin],
+    },
+    { label: "duplicate", value: [unnamed, unnamed], plugins: [plugin] },
+    { label: "missing", value: [{ pluginId: "absent" }], plugins: [plugin] },
+    { label: "missing name", value: [{ ...unnamed, instance: "reader" }], plugins: [plugin] },
+    { label: "ambiguous", value: [unnamed], plugins: [plugin, { ...plugin }] },
+    { label: "ambiguous across roles", value: [unnamed], plugins: [plugin, outsideRole] },
+    { label: "outside selected role", value: [unnamed], plugins: [outsideRole] },
+    { label: "empty instance collision", value: [unnamed], plugins: [plugin, emptyInstance] },
+    { label: "empty instance alone", value: [unnamed], plugins: [emptyInstance] },
+  ];
+  for (const { label, value, plugins } of cases) {
+    const process = {
+      ...fixture.entrypoint.process,
+      pluginIdentities: value,
+    } as unknown as ProcessDefinition;
+    expect(() => deriveWithSelection(fixture, plugins, process), label).toThrow(TypeError);
+  }
+  const pluginIdentities = [{ ...unnamed, instance: "" }];
+  const process = { ...fixture.entrypoint.process, pluginIdentities };
+  expect(deriveWithSelection(fixture, [emptyInstance], process).topology.pluginIdentities).toEqual(
+    pluginIdentities
+  );
+  expect(fixture.calls).toEqual(zeroProcessResourceCalls);
+});
 
 test("provider-only selections derive the same qualified supply and transitive dependencies", () => {
   const fixture = processResourceFixture({ roots: "primary" });

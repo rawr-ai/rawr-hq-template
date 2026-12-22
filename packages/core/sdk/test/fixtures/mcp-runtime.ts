@@ -38,6 +38,7 @@ const failure = Schema.Struct({ code: Schema.Literal("MISSING"), message: Schema
 const tools = Toolkit.make(
   Tool.make("inspect", { parameters, success: output, failure, dependencies: [Caller] })
 );
+const writerTools = Toolkit.make(Tool.make("write", { success: Schema.String }));
 const skillUri = "skill://fixture/inspect/SKILL.md";
 const skill = McpServer.skill({
   uri: skillUri,
@@ -54,7 +55,6 @@ interface FixtureLease {
 }
 
 interface FixtureOptions {
-  readonly instances?: readonly string[];
   readonly log?: (message: string) => Effect.Effect<void>;
 }
 
@@ -185,13 +185,19 @@ const makeFixture = Effect.fnUntraced(function* (
         )
       : Effect.provideService(effect, Caller, { actor });
   });
-  type PluginOptions = { instance: string };
+  type PluginOptions = { instance: "reader" | "writer" };
   const plugin = defineServerMcpPlugin.factory<PluginOptions>()(({ instance }: PluginOptions) => ({
     capability: "fixture",
     instance,
     services: { fixture: useService(service) },
     resourceRequirements: [requirement],
     register({ clients, resources }) {
+      if (instance === "writer") {
+        lifecycle.push("writer-register-called");
+        return McpServer.toolkit(writerTools).pipe(
+          Layer.provide(writerTools.toLayer({ write: () => Effect.succeed("written") }))
+        );
+      }
       const registrationLease = resources.get(requirement);
       assert(registrationLease.open);
       assert.throws(
@@ -242,28 +248,23 @@ const makeFixture = Effect.fnUntraced(function* (
       return Layer.merge(skill, registration);
     },
   }));
+  const reader = plugin({ instance: "reader" });
   const app = defineApp({
     id: "mcp.fixture",
-    plugins: (options.instances ?? ["primary"]).map((instance) => plugin({ instance })),
+    plugins: [plugin({ instance: "writer" }), reader],
   });
   const profile = defineRuntimeProfile({
     id: "local",
     providers: [providerSelection({ provider })],
     harnesses: ["mcp"],
   });
-  const process = defineProcessCatalog({ main: { id: "main", roles: ["server"] } }).main;
-  const entrypoint = defineEntrypoint({
-    id: "mcp",
-    app,
-    process,
-    profile,
-    identity: {
-      app: app.id,
-      process: process.id,
-      entrypoint: "mcp",
-      deployment: "test",
-      source: "mcp-runtime-fixture",
+  const processes = defineProcessCatalog({
+    reader: {
+      id: "reader",
+      roles: ["server"],
+      pluginIdentities: [{ pluginId: reader.id, instance: "reader" }],
     },
+    all: { id: "all", roles: ["server"] },
   });
   return {
     held,
@@ -273,7 +274,21 @@ const makeFixture = Effect.fnUntraced(function* (
     releaseFinalizer,
     events,
     lifecycle,
-    start(transport: McpHarnessConfig["transport"]) {
+    start(transport: McpHarnessConfig["transport"], processKey: keyof typeof processes = "reader") {
+      const process = processes[processKey];
+      const entrypoint = defineEntrypoint({
+        id: "mcp",
+        app,
+        process,
+        profile,
+        identity: {
+          app: app.id,
+          process: process.id,
+          entrypoint: "mcp",
+          deployment: "test",
+          source: "mcp-runtime-fixture",
+        },
+      });
       const harness = createMcpHarness({
         id: "mcp",
         name: "fixture",
@@ -313,12 +328,6 @@ const runHttp = Effect.gen(function* () {
         : true,
     onListening: listening.resolve,
   } satisfies McpHarnessConfig["transport"];
-  const ambiguous = yield* makeFixture(actorFor, { instances: ["one", "two"] });
-  const refusal = yield* Effect.flip(ambiguous.start(transport));
-  assert(refusal instanceof TypeError);
-  assert.match(refusal.message, /requires exactly one selected server\/mcp catalogue/);
-  assert.deepEqual(ambiguous.lifecycle, []);
-
   const {
     held,
     probing,
@@ -329,6 +338,11 @@ const runHttp = Effect.gen(function* () {
     lifecycle,
     start,
   } = yield* makeFixture(actorFor);
+  const refusal = yield* Effect.flip(start(transport, "all"));
+  assert(refusal instanceof TypeError);
+  assert.match(refusal.message, /requires exactly one selected server\/mcp catalogue/);
+  assert.deepEqual(lifecycle, []);
+
   const runtime = yield* start(transport);
   const url = yield* Effect.promise(() => listening.promise);
   assert(url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port);
@@ -344,6 +358,13 @@ const runHttp = Effect.gen(function* () {
   );
   const [tool] = discovered;
   assert(tool?.outputSchema);
+  const refusedWrite = yield* Effect.flip(
+    alice.callTool({ tool: new McpSchema.Tool({ name: "write", inputSchema: { type: "object" } }) })
+  );
+  assert(refusedWrite.reason._tag === "ProtocolError");
+  assert.equal(refusedWrite.reason.code, McpSchema.INVALID_PARAMS_ERROR_CODE);
+  assert.equal(refusedWrite.reason.description, "Tool 'write' not found");
+
   assert.deepEqual(
     (yield* alice.listSkills()).map(({ uri }) => uri),
     [skillUri]

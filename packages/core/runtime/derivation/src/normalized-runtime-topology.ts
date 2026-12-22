@@ -1,6 +1,13 @@
 import { ReadonlyObject, type Static, Type } from "typebox";
 
-import type { Entrypoint } from "../../definition/src/app";
+import {
+  type AppRole,
+  AppRoleSchema,
+  type Entrypoint,
+  ProcessPluginIdentitySchema,
+  readProcessPluginSelection,
+} from "../../definition/src/app";
+import type { PluginDefinition } from "../../definition/src/plugin";
 import {
   readServiceUse,
   type ServiceDefinition,
@@ -11,14 +18,7 @@ import { RuntimeSchema } from "../../schema/src/index";
 
 const closed = { additionalProperties: false } as const;
 
-export const NormalizedAppRoleSchema = Type.Union([
-  Type.Literal("server"),
-  Type.Literal("async"),
-  Type.Literal("cli"),
-  Type.Literal("web"),
-  Type.Literal("agent"),
-  Type.Literal("desktop"),
-]);
+export const NormalizedAppRoleSchema = AppRoleSchema;
 
 const NormalizedResourceLifetimeSchema = Type.Union([
   Type.Literal("process"),
@@ -36,13 +36,7 @@ export const NormalizedRuntimeLaunchIdentitySchema = ReadonlyObject(
   closed
 );
 
-export const NormalizedPluginIdentitySchema = ReadonlyObject(
-  Type.Object({
-    pluginId: Type.String(),
-    instance: Type.Optional(Type.String()),
-  }),
-  closed
-);
+export const NormalizedPluginIdentitySchema = ProcessPluginIdentitySchema;
 
 export const NormalizedSurfaceRequirementSchema = ReadonlyObject(
   Type.Object({
@@ -305,11 +299,57 @@ function dependencyEdge(
   }
 }
 
-/** Derives the selected process's private topology-only artifact. */
-export function deriveNormalizedRuntimeTopology(input: {
+function pluginIdentityOf(plugin: PluginDefinition): NormalizedPluginIdentity {
+  return {
+    pluginId: plugin.id,
+    ...(plugin.instance === undefined ? {} : { instance: plugin.instance }),
+  };
+}
+
+function resolvePluginRoots(
+  entrypoint: Entrypoint,
+  roles: ReadonlySet<AppRole>
+): readonly PluginDefinition[] {
+  const { plugins } = entrypoint.app;
+  const identities = readProcessPluginSelection(entrypoint.process);
+  if (identities === undefined) {
+    return Object.freeze(plugins.filter((plugin) => roles.has(plugin.role)));
+  }
+
+  const requested = new Set<string>();
+  for (const identity of identities) {
+    addUniqueTuple(requested, pluginTuple(identity), "process plugin identity");
+  }
+
+  // Preserve app order and detect collisions across roles before checking membership.
+  const selected = new Map<string, PluginDefinition>();
+  for (const plugin of plugins) {
+    const key = tupleKey(pluginTuple(pluginIdentityOf(plugin)));
+    if (!requested.has(key)) continue;
+    if (selected.has(key)) refuse(`ambiguous process plugin identity ${key}`);
+    selected.set(key, plugin);
+  }
+  for (const identity of identities) {
+    const key = tupleKey(pluginTuple(identity));
+    const plugin = selected.get(key);
+    // A normalized collision key groups omitted and empty instances. The selection matches exactly.
+    if (plugin === undefined || plugin.instance !== identity.instance) {
+      refuse(`unresolved process plugin identity ${key}`);
+    }
+    if (!roles.has(plugin.role)) refuse(`process plugin identity ${key} has an unselected role`);
+  }
+  return Object.freeze([...selected.values()]);
+}
+
+interface RuntimeTopologyInput {
   readonly entrypoint: Entrypoint;
   readonly profileId: string;
-}): NormalizedRuntimeTopology {
+}
+
+export function resolveRuntimeTopology(input: RuntimeTopologyInput): {
+  readonly topology: NormalizedRuntimeTopology;
+  readonly pluginRoots: readonly PluginDefinition[];
+} {
   const { entrypoint, profileId } = input;
   assertSelectedIdentity(entrypoint, profileId);
 
@@ -318,7 +358,7 @@ export function deriveNormalizedRuntimeTopology(input: {
   const surfaceRequirements: NormalizedSurfaceRequirement[] = [];
   const edges: NormalizedRuntimeTopologyEdge[] = [];
   const pluginKeys = new Set<string>();
-  const roleKeys = new Set<string>();
+  const roles = new Set(roleRequirements);
   const surfaceKeys = new Set<string>();
   const edgeKeys = new Set<string>();
 
@@ -329,12 +369,11 @@ export function deriveNormalizedRuntimeTopology(input: {
     edges.push(edge);
   };
 
-  for (const role of roleRequirements) {
-    addUniqueTuple(roleKeys, [role], "process role");
-  }
+  if (roles.size !== roleRequirements.length) refuse("duplicate process role");
 
+  const pluginRoots = resolvePluginRoots(entrypoint, roles);
   for (const requirement of entrypoint.process.resourceRequirements ?? []) {
-    if (requirement.role !== undefined && !roleKeys.has(tupleKey([requirement.role]))) {
+    if (requirement.role !== undefined && !roles.has(requirement.role)) {
       refuse("process resource has an unselected role");
     }
     addEdge({
@@ -351,12 +390,8 @@ export function deriveNormalizedRuntimeTopology(input: {
 
   const serviceRoots: ServiceRuntimeExport[] = [];
 
-  for (const plugin of entrypoint.app.plugins) {
-    if (!roleKeys.has(tupleKey([plugin.role]))) continue;
-    const pluginIdentity: NormalizedPluginIdentity = {
-      pluginId: plugin.id,
-      ...(plugin.instance === undefined ? {} : { instance: plugin.instance }),
-    };
+  for (const plugin of pluginRoots) {
+    const pluginIdentity = pluginIdentityOf(plugin);
     addUniqueTuple(pluginKeys, pluginTuple(pluginIdentity), "plugin identity");
     pluginIdentities.push(pluginIdentity);
 
@@ -430,7 +465,7 @@ export function deriveNormalizedRuntimeTopology(input: {
     (left, right) => compareTuples(resourceTuple(left), resourceTuple(right))
   );
 
-  return recursivelyCopyAndFreeze({
+  const topology = recursivelyCopyAndFreeze({
     identity: {
       app: entrypoint.identity.app,
       process: entrypoint.identity.process,
@@ -445,4 +480,12 @@ export function deriveNormalizedRuntimeTopology(input: {
     resourceRequirementIdentities: sortedResourceRequirements,
     edges,
   });
+  return { topology, pluginRoots };
+}
+
+/** Derives the selected process's topology-only artifact. */
+export function deriveNormalizedRuntimeTopology(
+  input: RuntimeTopologyInput
+): NormalizedRuntimeTopology {
+  return resolveRuntimeTopology(input).topology;
 }
