@@ -173,6 +173,8 @@ export async function prepareProcessIsolation(): Promise<{
       }))
     );
 
+    await verifyMcpBundleIsolation(join(root, "build"));
+
     for (const role of ["server", "async"] as const) {
       await writeFile(
         join(root, `tsconfig.${role}.json`),
@@ -205,6 +207,61 @@ export async function prepareProcessIsolation(): Promise<{
   } catch (error) {
     await cleanup();
     throw error;
+  }
+}
+
+async function verifyMcpBundleIsolation(buildRoot: string): Promise<void> {
+  const nativeMcpModule = /(?:^|\/)effect\/dist\/ai\/(?:Mcp[^/]*|internal\/mcp.*)\.js$/;
+  const probes = [
+    ["mcp-builder", "@habitat-ai/sdk/plugins/server", ["defineServerMcpPlugin"], true],
+    ["mcp-harness", "@habitat-ai/sdk/runtime/harnesses/mcp", ["createMcpHarness"], true],
+    ["native-mcp", "effect/ai", ["McpServer", "McpSchema"], true],
+    ["app", "", [], false],
+    ["cli-topic", "@habitat-ai/sdk/plugins/cli", ["defineCliTopicPlugin"], false],
+    ["server-api", "@habitat-ai/sdk/plugins/server", ["defineServerApiPlugin"], false],
+  ] as const;
+
+  for (const [name, specifier, symbols, expectsMcp] of probes) {
+    const entry = join(buildRoot, `probe-${name}.ts`);
+    const reexports = ['export { startApp } from "@habitat-ai/sdk/app";'];
+    if (specifier) reexports.push(`export { ${symbols.join(", ")} } from "${specifier}";`);
+    await writeFile(entry, `${reexports.join("\n")}\n`);
+
+    const result = await Bun.build({
+      entrypoints: [entry],
+      target: "bun",
+      format: "esm",
+      packages: "bundle",
+      splitting: false,
+      minify: true,
+      metafile: true,
+      throw: false,
+    });
+    assert(result.success, `${name} bundle failed\n${result.logs.join("\n")}`);
+    assert(result.metafile, `${name} bundle is missing its metafile`);
+    const outputs = Object.values(result.metafile.outputs);
+    assert.equal(outputs.length, 1, `${name} must emit one unsplit output`);
+    const [output] = outputs;
+    assert(output.bytes > 0, `${name} bundle is empty`);
+    assert.deepEqual(
+      [...output.exports].sort(),
+      ["startApp", ...symbols].sort(),
+      `${name} bundle must retain the public re-exports`
+    );
+
+    const nativeMcp = Object.entries(output.inputs).filter(
+      ([path, input]) => input.bytesInOutput > 0 && nativeMcpModule.test(path)
+    );
+    if (expectsMcp) {
+      for (const module of ["McpServer", "McpSchema"]) {
+        assert(
+          nativeMcp.some(([path]) => path.endsWith(`/ai/${module}.js`)),
+          `${name} must emit native ${module} bytes. Found ${JSON.stringify(nativeMcp)}`
+        );
+      }
+    } else {
+      assert.deepEqual(nativeMcp, [], `${name} bundle emitted native Effect MCP bytes`);
+    }
   }
 }
 

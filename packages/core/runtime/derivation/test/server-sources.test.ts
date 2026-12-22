@@ -135,3 +135,22 @@ test("derivation refuses selected MCP definitions with a missing or malformed ca
   const wrongRole = { ...missing, role: "cli" as const, register };
   expect(() => deriveServerFixture([wrongRole], ["cli"])).toThrow(TypeError);
 });
+
+test("derivation follows the exact MCP callback through copies and refuses unbuilt replacements", () => {
+  const register = () => Layer.empty;
+  const plugin = defineServerMcpPlugin.factory()({
+    capability: "native",
+    services: {},
+    register,
+  })();
+  for (const copy of [{ ...plugin }, Object.assign({}, plugin)]) {
+    const result = deriveServerFixture([copy]);
+    expect(readRuntimeDerivationHandoff(result).serverSources[0]?.[1]).toEqual({
+      kind: "server/mcp",
+      register,
+    });
+  }
+
+  const replaced = { ...plugin, register: () => Layer.empty };
+  expect(() => deriveServerFixture([replaced])).toThrow("defineServerMcpPlugin.factory()");
+});

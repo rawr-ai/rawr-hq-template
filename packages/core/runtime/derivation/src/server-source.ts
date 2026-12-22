@@ -3,7 +3,10 @@ import type {
   ServerApiPluginDefinition,
   ServerInternalPluginDefinition,
 } from "../../definition/src/plugin";
-import type { ServerMcpPluginDefinition } from "../../definition/src/server-mcp-plugin";
+import {
+  readServerMcpRuntimeLoader,
+  type ServerMcpPluginDefinition,
+} from "../../definition/src/server-mcp-plugin";
 import type { NormalizedAuthoringGraph } from "./normalized-authoring-graph";
 
 export interface RuntimeServerMcpSource {
@@ -27,7 +30,11 @@ export type RuntimeServerSource =
 
 const mcpSelections = new WeakMap<
   RuntimeServerMcpSource,
-  { readonly graph: NormalizedAuthoringGraph; readonly id: string }
+  {
+    readonly graph: NormalizedAuthoringGraph;
+    readonly id: string;
+    readonly loadRuntime: ReturnType<typeof readServerMcpRuntimeLoader>;
+  }
 >();
 
 export function isSelectedServerMcpSource(
@@ -39,21 +46,28 @@ export function isSelectedServerMcpSource(
   return selection?.graph === graph && selection.id === id;
 }
 
+export function readSelectedServerMcpRuntimeLoader(source: RuntimeServerMcpSource) {
+  const selection = mcpSelections.get(source);
+  if (selection === undefined)
+    throw new TypeError("Server MCP runtime requires its selected source.");
+  return selection.loadRuntime;
+}
+
 export function readServerSource(
   plugin: PluginDefinition,
   graph: NormalizedAuthoringGraph,
   id: string
 ): RuntimeServerSource | undefined {
   if (plugin.surface === "server/mcp") {
-    if (
-      plugin.role !== "server" ||
-      !("register" in plugin) ||
-      typeof plugin.register !== "function"
-    )
+    const register = "register" in plugin ? plugin.register : undefined;
+    if (plugin.role !== "server" || typeof register !== "function")
       throw new TypeError("Server MCP source requires its native registration callback.");
-    const definition = plugin as ServerMcpPluginDefinition;
-    const source = Object.freeze({ kind: "server/mcp", register: definition.register } as const);
-    mcpSelections.set(source, { graph, id });
+    const source = Object.freeze({
+      kind: "server/mcp",
+      register: register as ServerMcpPluginDefinition["register"],
+    } as const);
+    const loadRuntime = readServerMcpRuntimeLoader(source.register);
+    mcpSelections.set(source, { graph, id, loadRuntime });
     return source;
   }
   if (plugin.role !== "server") return undefined;
