@@ -67,10 +67,10 @@ import {
   type ResourceRequirementOwner,
 } from "./normalized-authoring-graph";
 import {
-  deriveNormalizedRuntimeTopology,
   type NormalizedPluginIdentity,
   type NormalizedResourceRequirementIdentity,
   type NormalizedRuntimeTopology,
+  resolveRuntimeTopology,
 } from "./normalized-runtime-topology";
 import {
   buildPortableRuntimePlanArtifact,
@@ -1206,10 +1206,7 @@ function buildRoleSurfaceIndex(
 }
 
 export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDerivationResult {
-  const topology = deriveNormalizedRuntimeTopology({
-    entrypoint: input.entrypoint,
-    profileId: input.profileId,
-  });
+  const { topology, pluginRoots } = resolveRuntimeTopology(input);
   const { entrypoint } = input;
   const sources = normalizeConfigSources(entrypoint.profile.configSources);
   const serviceExports = new Map<string, ServiceRuntimeExport>();
@@ -1226,7 +1223,6 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
   const serviceUses = new Map<string, NormalizedServiceUse>();
   const pluginStates: PluginDerivationState[] = [];
   const visitedRelations = new Set<string>();
-  const roles = new Set(topology.roleRequirements);
 
   for (const authored of entrypoint.process.resourceRequirements ?? []) {
     const requirement = normalizedRequirement(authored, {
@@ -1242,8 +1238,7 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
     resourceReferences.set(requirement.requirementId, authored);
   }
 
-  for (const definition of entrypoint.app.plugins) {
-    if (!roles.has(definition.role)) continue;
+  for (const definition of pluginRoots) {
     const identity = Object.freeze({
       pluginId: definition.id,
       ...(definition.instance === undefined ? {} : { instance: definition.instance }),

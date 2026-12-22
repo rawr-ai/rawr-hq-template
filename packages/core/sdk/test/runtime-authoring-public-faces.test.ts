@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import type { WithEffectContext } from "@orpc/effect";
 import type { Exit } from "effect";
-import { describe, expect, test } from "vitest";
+import { describe, expect, expectTypeOf, test } from "vitest";
 import type {
   ProviderBuildContext as PrivateProviderBuildContext,
   RuntimeProvider as PrivateRuntimeProvider,
@@ -218,6 +218,34 @@ describe("runtime authoring public faces", () => {
         expect(face).not.toHaveProperty(excluded);
     }
   });
+  test("process catalogs infer independent literal names, IDs and roles", async () => {
+    const { defineProcessCatalog } = await import("../src/app");
+    const catalog = defineProcessCatalog({
+      reader: {
+        id: "restricted",
+        roles: ["server", "cli"],
+        pluginIdentities: [{ pluginId: "calendar", instance: "reader" }],
+      },
+      worker: { id: "background", roles: ["async"] },
+    });
+    expectTypeOf<keyof typeof catalog>().toEqualTypeOf<"reader" | "worker">();
+    expectTypeOf(catalog.reader.id).toEqualTypeOf<"restricted">();
+    expectTypeOf(catalog.reader.roles).toEqualTypeOf<readonly ["server", "cli"]>();
+    expectTypeOf(catalog.worker.roles).toEqualTypeOf<readonly ["async"]>();
+    expect(() =>
+      defineProcessCatalog({
+        reader: {
+          id: "reader",
+          roles: ["server"],
+          pluginIdentities: [
+            // @ts-expect-error Misspelling the instance would select the unnamed occurrence.
+            { pluginId: "calendar", instnace: "reader" },
+          ],
+        },
+      })
+    ).toThrow(TypeError);
+  });
+
   test("cold-imports only the admitted runtime authoring operations", async () => {
     const [
       app,

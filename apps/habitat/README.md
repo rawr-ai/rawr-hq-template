@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.18.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.19.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -152,15 +152,13 @@ when you install or update, because Bun runs the postinstall script of the
    ssh <host> 'command -v bun habitat && habitat --version'
    ```
 
-Starting in `0.9.0`, check whether a newer stable release is available with:
+Check for a newer stable release with `habitat version check`.
 
 ```sh
 habitat version check
 ```
 
-Earlier global installs do not include `habitat version check`; update them
-first with `bun add --global @habitat-ai/cli@latest --no-cache`. The check
-reads the `latest` dist-tag from the registry that Bun is configured to use,
+The check reads the `latest` dist-tag from the registry that Bun is configured to use,
 and changes nothing. When a newer stable release exists, it prints the
 installed and latest versions along with the global CLI update command
 `bun add --global @habitat-ai/cli@latest --no-cache`. It exits with status 1
@@ -304,14 +302,14 @@ only after native command admission; help and parser refusals acquire nothing.
 Telemetry configures transport, not a HyperDX/ClickHouse backend or product
 analytics pipeline.
 
-When upgrading from a version before 0.16.0, review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#choose-what-the-node-provider-can-export).
+Review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#choose-what-the-node-provider-can-export).
 Select literal command span and event names in `exportedNames`. To keep a
 method label, include `rpc.method` in `exportedAttributePaths` and list
 its declared values in `exportedAttributeValues`. Do not copy arguments or
 error messages into these lists. To stop export, unset `HABITAT_TELEMETRY`
-before starting a new process. Keep it unset if you restore an older pair.
+before starting a new process.
 
-Starting in 0.16.1, hosts that pass an explicit trace parent must supply only
+Hosts that pass an explicit trace parent must supply only
 `traceId`, `spanId` and optional `sampled`. If you passed an OpenTelemetry
 span context directly, [extract these fields before invoking a command](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#pass-a-trace-parent-to-a-native-invocation).
 
@@ -380,14 +378,13 @@ files your project needs. The preset rejects Bun overrides and resolutions
 that replace a pinned root tool, including matches through version ranges.
 Rules for other parents or disjoint versions can stay in place.
 
-Nx 23.1.1 requires a version 1 lockfile. Bun 1.4 and later normally retain
-that file, but a new install creates version 2 and nested or versioned
-rules require version 3. Upgrade Nx before adding these rules or rebuilding
-a legacy lockfile.
-
 ### Upgrade the CLI and SDK
 
-Start an upgrade by selecting the paired CLI and SDK with Nx.
+Before 1.0, Habitat supports the current CLI and SDK as a matched pair.
+Use Nx to select the latest release and update all participating packages
+together. Test each process's tool list, command help and allowed operations
+before rollout. If a process has a restricted inventory, also verify that a
+direct call to an excluded operation fails.
 
 ```sh
 bunx nx migrate @habitat-ai/cli@latest
@@ -428,7 +425,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.18.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.19.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -468,23 +465,6 @@ direct native dependencies with the selected SDK; a single physical oRPC
 and Effect installation is required. Plain handlers need no bootstrap;
 Effect services use only the SDK facade in `src/service/impl.ts`.
 
-Habitat `0.5.3` used Nx `23.1.0`, whose provenance reader predates npm 12. When
-that exact historical pair is upgraded under npm 12, pin the migration CLI and
-scope Nx's documented compatibility flag to both migration commands. The first
-command generates the migration; the install materializes the released pair;
-the final command applies the repository changes:
-
-```sh
-NX_MIGRATE_CLI_VERSION=23.1.1 NX_SKIP_PROVENANCE_CHECK=true \
-  bunx nx migrate @habitat-ai/cli@0.6.0
-bun install
-NX_MIGRATE_CLI_VERSION=23.1.1 NX_SKIP_PROVENANCE_CHECK=true \
-  bunx nx migrate --run-migrations=migrations.json --no-interactive
-```
-
-Only the historical Nx `23.1.0` upgrade needs that compatibility scope. Nx
-`23.1.1` and later verify provenance normally.
-
 ## Require inherited policy coverage in CI
 
 A deleted service manifest can leave CI green. Discovery may find only the
@@ -492,11 +472,8 @@ remaining owners or no applications at all. An empty catalog is valid during
 bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
-For the portable preset on Bun 1.5.0 and Nx 24.1.1, use this recipe with the
-matching CLI and SDK pair at 0.14.0, 0.15.0, 0.16.0 through 0.16.2,
-0.17.0 through 0.17.2, or 0.18.0.
-On 0.14.0 apply the global `dist` exclusion
-[above](#adopt-an-existing-bun-nx-repository) first.
+Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
+Habitat CLI and SDK at 0.19.0.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

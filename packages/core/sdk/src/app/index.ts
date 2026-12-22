@@ -4,6 +4,7 @@ export type {
   Entrypoint,
   ProcessCatalog,
   ProcessDefinition,
+  ProcessPluginIdentity,
   RuntimeLaunchIdentity,
 } from "../../../runtime/definition/src/app";
 export {

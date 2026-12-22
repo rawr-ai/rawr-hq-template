@@ -1,8 +1,18 @@
+import { ReadonlyObject, type Static, type TSchema, Type } from "typebox";
+import { RuntimeSchema } from "../../schema/src/runtime-schema";
 import type { PluginDefinition } from "./plugin";
 import type { RuntimeProfile } from "./profile";
 import type { ResourceRequirement } from "./resource";
 
-export type AppRole = "server" | "async" | "cli" | "web" | "agent" | "desktop";
+export const AppRoleSchema = Type.Union([
+  Type.Literal("server"),
+  Type.Literal("async"),
+  Type.Literal("cli"),
+  Type.Literal("web"),
+  Type.Literal("agent"),
+  Type.Literal("desktop"),
+]);
+export type AppRole = Static<typeof AppRoleSchema>;
 
 export interface AppDefinition<
   TId extends string = string,
@@ -24,12 +34,22 @@ export function defineApp<
   });
 }
 
+export const ProcessPluginIdentitySchema = ReadonlyObject(
+  Type.Object({
+    pluginId: Type.String(),
+    instance: Type.Optional(Type.String()),
+  }),
+  { additionalProperties: false }
+);
+export type ProcessPluginIdentity = Static<typeof ProcessPluginIdentitySchema>;
+
 export interface ProcessDefinition<
   TId extends string = string,
   TRoles extends readonly AppRole[] = readonly AppRole[],
 > {
   readonly id: TId;
   readonly roles: TRoles;
+  readonly pluginIdentities?: readonly ProcessPluginIdentity[];
   readonly harness?: string;
   readonly resourceRequirements?: readonly ResourceRequirement[];
 }
@@ -40,38 +60,69 @@ export type ProcessCatalog<
   >,
 > = Readonly<TProcesses>;
 
-type ProcessCatalogInput = Readonly<
-  Record<
-    string,
-    Readonly<{
-      id: string;
-      roles: readonly AppRole[];
-      harness?: string;
-      resourceRequirements?: readonly ResourceRequirement[];
-    }>
-  >
->;
+// Check the process record, leaving operational resource references to their owner.
+const processSchema = RuntimeSchema.fromTypeBox(
+  Type.Object(
+    {
+      id: Type.String(),
+      roles: Type.Array(AppRoleSchema),
+      pluginIdentities: Type.Optional(Type.Array(ProcessPluginIdentitySchema)),
+      harness: Type.Optional(Type.String()),
+      resourceRequirements: Type.Optional(Type.Array(Type.Unknown())),
+    } satisfies Record<keyof ProcessDefinition, TSchema>,
+    { additionalProperties: false }
+  )
+);
 
-type DefinedProcessCatalog<TInput extends ProcessCatalogInput> = Readonly<{
+type DefinedProcessCatalog<TInput extends ProcessCatalog> = Readonly<{
   [TKey in keyof TInput]: ProcessDefinition<TInput[TKey]["id"], TInput[TKey]["roles"]> & {
     readonly resourceRequirements: readonly ResourceRequirement[];
   };
 }>;
 
-export function defineProcessCatalog<const TInput extends ProcessCatalogInput>(
-  input: TInput
+export function readProcessPluginSelection(
+  process: ProcessDefinition
+): readonly ProcessPluginIdentity[] | undefined {
+  const result = processSchema.validate(process);
+  if (!result.success) {
+    throw new TypeError(
+      `Invalid process definition. ${result.issues.map((issue) => issue.message).join(". ")}`
+    );
+  }
+  if (!("pluginIdentities" in process)) return undefined;
+  // JSON has neither explicit undefined nor array holes. Neither means omission here.
+  if (process.pluginIdentities === undefined) {
+    throw new TypeError("A supplied pluginIdentities must be an array.");
+  }
+  return Object.freeze(
+    Array.from(process.pluginIdentities, (identity) => {
+      if (identity === undefined || ("instance" in identity && identity.instance === undefined)) {
+        throw new TypeError("A process plugin identity and its instance cannot be undefined.");
+      }
+      const { pluginId, instance } = identity;
+      return Object.freeze(instance === undefined ? { pluginId } : { pluginId, instance });
+    })
+  );
+}
+
+export function defineProcessCatalog<const TInput extends ProcessCatalog>(
+  input: TInput & ProcessCatalog
 ): DefinedProcessCatalog<TInput> {
   return Object.freeze(
     Object.fromEntries(
-      Object.entries(input).map(([name, process]) => [
-        name,
-        Object.freeze({
-          id: process.id,
-          roles: Object.freeze([...process.roles]),
-          resourceRequirements: Object.freeze([...(process.resourceRequirements ?? [])]),
-          ...(process.harness === undefined ? {} : { harness: process.harness }),
-        }),
-      ])
+      Object.entries(input).map(([name, process]) => {
+        const pluginIdentities = readProcessPluginSelection(process);
+        return [
+          name,
+          Object.freeze({
+            id: process.id,
+            roles: Object.freeze([...process.roles]),
+            resourceRequirements: Object.freeze([...(process.resourceRequirements ?? [])]),
+            ...(pluginIdentities === undefined ? {} : { pluginIdentities }),
+            ...(process.harness === undefined ? {} : { harness: process.harness }),
+          }),
+        ];
+      })
     )
   ) as DefinedProcessCatalog<TInput>;
 }

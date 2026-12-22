@@ -36,7 +36,7 @@ Use `createOclifCommand` and `OclifCommandContext` from
 The type `ServiceClients<typeof services>` from `@habitat-ai/sdk/service`
 maps each declared service name to its client. TypeScript can emit the
 inferred command and topic factory in a library’s declarations. Packages
-that read those declarations need a compatible SDK with that type export.
+that read those declarations should use the same SDK release.
 
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
 trusted-internal server plugin builders, their native oRPC implementers,
@@ -471,7 +471,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.18.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.19.0 effect@4.2.1 @effect/platform-node@4.2.1 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -538,8 +538,8 @@ export function launch(transport: McpHarnessConfig["transport"]) {
 }
 ```
 
-The process selects the app's server plugins. Keep exactly one MCP catalogue
-in that selection. Compose multiple native registration layers inside it
+By default, the process selects every server plugin in the app. Keep exactly
+one MCP catalogue in that selection. Compose multiple native registration layers inside it
 when they share an audience. The harness ID must match the selected process
 or profile. A mismatched integration or two catalogues fail before providers
 start. The SDK never publishes a whole service router automatically.
@@ -554,6 +554,83 @@ admission and the selected service's in-process router client. Registration
 runs before a caller exists. For a service requiring an actor, resolve the
 caller in trusted launcher context or native request middleware and pass the
 verified identity in the service invocation. Ignore claims in tool arguments.
+
+### Select a reader or a writer
+
+When only the transport changes, keep one catalogue and choose a launcher.
+When two processes need different tools or providers, select the occurrences
+each one runs. Here the reader uses the date service. The writer allocates
+booking numbers in memory. Restarting the writer resets its counter.
+
+In `calendar.ts`, replace the block from `const app` up to, but excluding,
+`export function launch` with the following code. In `defineEntrypoint`,
+replace the shorthand `profile,` with `profile: selectedProfile,`.
+
+```ts
+import { requireResource } from "@habitat-ai/sdk/runtime/resources";
+
+const bookings = defineRuntimeResource<"bookings", { reserve(): number }>({
+  id: "bookings", title: "Bookings", purpose: "Allocate a booking number",
+});
+const access = requireResource({ resource: bookings, reason: "Reserve a slot" });
+const counter = defineRuntimeProvider({
+  id: "counter", title: "In-memory bookings", provides: bookings, requires: [],
+  build: () => {
+    let next = 0;
+    return providerFx.acquireRelease({
+      acquire: providerFx.succeed({ reserve: () => ++next }),
+      release: () => providerFx.succeed(undefined),
+    });
+  },
+});
+const writerProfile = defineRuntimeProfile({
+  id: "writer", providers: [providerSelection({ provider: counter })],
+});
+const edits = Toolkit.make(Tool.make("reserve_slot", {
+  success: Schema.Struct({ booking: Schema.Number }),
+}));
+const editor = defineServerMcpPlugin.factory()({
+  capability: "calendar", instance: "writer", services: {},
+  resourceRequirements: [access],
+  register({ resources }) {
+    const handlers = edits.toLayer({
+      reserve_slot: () => Effect.sync(() => ({ booking: resources.get(access).reserve() })),
+    });
+    return McpServer.toolkit(edits).pipe(Layer.provide(handlers));
+  },
+})();
+
+const app = defineApp({ id: "calendar", plugins: [calendar, editor] });
+const processes = defineProcessCatalog({
+  reader: {
+    id: "reader", roles: ["server"], harness: "mcp",
+    pluginIdentities: [{ pluginId: calendar.id }],
+  },
+  writer: {
+    id: "writer", roles: ["server"], harness: "mcp",
+    pluginIdentities: [{ pluginId: editor.id, instance: "writer" }],
+  },
+});
+
+const launches = {
+  reader: { process: processes.reader, profile },
+  writer: { process: processes.writer, profile: writerProfile },
+};
+const { process: server, profile: selectedProfile } = launches.reader;
+```
+
+Use either launcher below. The reader lists only `read_date`. Calling
+`reserve_slot` directly must fail. Switch `launches.reader` to
+`launches.writer` and restart. Only `reserve_slot` appears, and the first
+call returns booking 1. To test the dependency boundary, give the writer
+the reader's profile. Startup must fail because it lacks `bookings`.
+
+Omit `pluginIdentities` to run all app members in the declared roles.
+An empty list selects none and keeps process-owned resources. An MCP
+harness still requires one catalogue. Each identity must resolve once in
+the app and belong to a declared role. An omitted instance selects only
+the unnamed occurrence. For CLI processes, verify both command help and
+dispatch. Check caller permissions and bundle contents independently.
 
 ### Launch over stdio
 

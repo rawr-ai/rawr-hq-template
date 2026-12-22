@@ -2182,7 +2182,15 @@ declared Nx dependency. It does not redeclare or widen it.
 
 ### 10.2 `RuntimeProfile` and process defaults
 
-Profiles select supply.
+A process selects an app's executable roots. Its `roles` bound the selection.
+With no `pluginIdentities`, it selects every app member in those roles.
+A supplied list selects exact app occurrences by `pluginId` and optional
+`instance`. An absent instance names only the unnamed occurrence. An empty
+list selects no plugins. The process still owns its declared roles and
+resource requirements. Unknown process fields are invalid because a misspelled
+selector could otherwise widen execution to every plugin in those roles.
+`defineProcessCatalog` copies and freezes the list and
+each identity. Profiles continue to select supply.
 
 `ProcessDefinition.resourceRequirements` optionally declares process-owned
 demand using existing `ResourceRequirement` values. `defineProcessCatalog`
@@ -3453,7 +3461,8 @@ The dispatcher remains durable async integration, not local Effect orchestration
 `defineServerMcpPlugin.factory()` declares a cold `server/mcp` occurrence.
 The plugin names each service with `useService` and supplies a `register`
 callback that returns an Effect layer requiring `McpServer.McpServer`.
-The app selects the plugin and the process selects the `server` role.
+The app includes the plugin. A process selects it through the `server`
+role, optionally narrowing that role to specific occurrences.
 Derivation preserves the exact executable reference privately. Compilation
 checks the occurrence. The portable plan carries identities and requirements.
 Integration resolution rejects multiple selected catalogues before acquisition.
@@ -4928,13 +4937,21 @@ launch-identity fields without sharing references and recursively freezes the
 copy. `deployment` and `source` are opaque selected values: they are copied
 unchanged and never interpreted or re-derived.
 
-`roleRequirements` comes only from `entrypoint.process.roles`.
-`pluginIdentities`, `surfaceRequirements`, `app.plugin`, and `plugin.resource` facts come
-from definitions in `entrypoint.app.plugins` whose roles are selected by that
-process. Multi-role processes use the union of those roots. Unrelated app roles
-do not contribute executable requirements; whole-app inspection/validation is
-a separate tooling concern. A plugin identity is exactly
-`{ pluginId: definition.id, instance? }`.
+`roleRequirements` comes only from `entrypoint.process.roles`. Derivation
+resolves the process selection once for both normalized topology and the
+executable handoff. When `pluginIdentities` is absent, multi-role processes
+use the union of app plugins in those roles. Otherwise each requested
+identity must match exactly one definition across `entrypoint.app.plugins`
+and that member's role must be selected. Malformed selections, duplicate
+requests, a missing or ambiguous match, and an out-of-role request fail
+before acquisition. The tuple collision rule below applies to requested
+identities and their matches. Unrelated identities do not gate the process.
+
+Only the selected definitions contribute `pluginIdentities`,
+`surfaceRequirements`, `app.plugin`, and `plugin.resource` facts. Selection
+order does not change the result. Declared workflow dispatch still checks
+the exact target against the full app without starting that target.
+A plugin identity is exactly `{ pluginId: definition.id, instance? }`.
 Each surface requirement carries that identity plus the definition's `role`,
 `surface`, and `capability`. Each resource-requirement identity carries
 `resourceId: requirement.resource.id`, effective
