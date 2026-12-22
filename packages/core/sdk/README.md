@@ -562,18 +562,26 @@ import { NodeStdio } from "@effect/platform-node";
 import { launch } from "./calendar";
 
 const closed = Promise.withResolvers<void>();
+const close = () => closed.resolve();
+process.on("SIGTERM", close);
+process.on("SIGINT", close);
 const started = await launch({
   kind: "stdio",
   stdio: NodeStdio.layer,
-  onClose: closed.resolve,
+  onClose: close,
 });
 await closed.promise;
 await started.stop();
 ```
 
+This dedicated launcher keeps its signal handlers until exit. A supervisor
+can forward a termination signal and send another while closing the child.
+Both signals and EOF resolve the same promise, so the launcher calls
+`stop()` once and can finish releasing providers. Keep process signal handling
+in the entrypoint when embedding the server in a larger host.
+
 EOF interrupts active work by default. Use `onStdinEnd: "drain"` when the
-caller expects finite in-flight operations to complete. The entrypoint still
-awaits process stop after the transport closes.
+caller expects finite in-flight operations to complete.
 
 ### Launch over guarded Streamable HTTP
 
@@ -660,6 +668,20 @@ Use separate application selections and artifacts when those must differ.
 The [transport fixture](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/mcp-runtime.ts)
 covers local stdio and loopback HTTP. Qualify other clients, additional
 protocol revisions and live connectors separately.
+
+To test the attachment locally, use the official client's
+[`dev proxy`](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/development.md#mcp-tunnel-proxy-test-patterns)
+with `--mcp-command "bun stdio.ts"` or `--mcp-server-url <private-url>`
+and `--print-json`. Connect a test client to the returned `mcp_url`. Check a
+permitted call, a denied call on guarded HTTP and independent HTTP operation
+after removing the proxy. The local proxy accepts POST only. Verify session
+termination directly against the HTTP server.
+
+A caller can stop waiting while the service continues. An explicit
+[command deadline](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/protocol.md#response-timeout)
+can interrupt the upstream HTTP request. For a shared stdio child it can
+instead discard a late reply. Check the outcome of an uncertain write with
+the service before retrying.
 
 To roll back, stop routing new calls, detach any connector, await the
 entrypoint's `stop()` and restore the previous application artifact and
