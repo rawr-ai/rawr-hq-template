@@ -23,6 +23,7 @@ export type RuntimeServerSource =
       readonly kind: "server/internal";
       readonly routeBase: `/${string}`;
       readonly createRouter: ServerInternalPluginDefinition["internal"];
+      readonly errorStatuses?: ServerInternalPluginDefinition["errorStatuses"];
     }
   | RuntimeServerMcpSource;
 
@@ -95,6 +96,7 @@ export function readServerSource(
       kind: "server/internal",
       routeBase: source.routeBase,
       createRouter: source.internal,
+      ...(source.errorStatuses === undefined ? {} : { errorStatuses: source.errorStatuses }),
     });
   }
   return undefined;

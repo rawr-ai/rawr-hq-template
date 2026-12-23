@@ -5149,7 +5149,7 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
       [
         'import { defineApp, startApp, type NativeIntegration } from "@habitat-ai/sdk/app";',
         'import { defineService } from "@habitat-ai/sdk/service";',
-        'import { useWorkflowDispatcher, type ServerPluginContext, type WorkflowAdmissionDefinition, type WorkflowAdmissionPayload, type WorkflowDispatcher, type WorkflowDispatcherTarget, type WorkflowDispatchOptions, type WorkflowDispatchResult, type WorkflowEventSender, type WorkflowDispatcherClientRequirement, type WorkflowDispatchers, type WorkflowDispatcherUse, type WorkflowDispatcherUses } from "@habitat-ai/sdk/plugins/server";',
+        'import { defineServerApiPlugin, defineServerInternalPlugin, useWorkflowDispatcher, type ServerPluginContext, type WorkflowAdmissionDefinition, type WorkflowAdmissionPayload, type WorkflowDispatcher, type WorkflowDispatcherTarget, type WorkflowDispatchOptions, type WorkflowDispatchResult, type WorkflowEventSender, type WorkflowDispatcherClientRequirement, type WorkflowDispatchers, type WorkflowDispatcherUse, type WorkflowDispatcherUses } from "@habitat-ai/sdk/plugins/server";',
         'import { defineRuntimeResource, requireResource } from "@habitat-ai/sdk/runtime/resources";',
         'import { defineWebAppPlugin, type WebAppPluginDefinition, type WebRouteProjection } from "@habitat-ai/sdk/plugins/web";',
         'import { defineWebEffect, type WebEffectDescriptor, type WebEffectExecutionContext } from "@habitat-ai/sdk/plugins/web/effect";',
@@ -5159,6 +5159,15 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
         'import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";',
         'import type { HarnessDescriptor } from "@habitat-ai/sdk/runtime/harnesses";',
         'import type { RuntimeCatalog } from "@habitat-ai/sdk/runtime/observation";',
+        'export const makeApi = defineServerApiPlugin.factory()({ capability: "calendar", services: {}, routeBase: "/api", api: () => ({}) });',
+        "export const makeInternal = defineServerInternalPlugin.factory<{ status: number }>()(({ status }) => ({",
+        '  capability: "records", services: {}, routeBase: "/rpc", internal: () => ({}),',
+        "  errorStatuses: { UPSTREAM_UNAVAILABLE: status },",
+        "}));",
+        'const rpcId: "server.internal.records" = makeInternal({ status: 502 }).id;',
+        "// @ts-expect-error The configured server plugin still requires its options.",
+        "makeInternal();",
+        "void rpcId;",
         'type AsyncRegistration = Extract<NativeIntegration, { surface: "async/workflow" | "async/schedule" | "async/consumer" }>;',
         "declare const registration: AsyncRegistration;",
         "declare const descriptor: HarnessDescriptor;",
@@ -5268,6 +5277,7 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
     expect(emitted.emitSkipped).toBe(false);
     expect(emitted.diagnostics).toEqual([]);
     expect(declarations).toContain("@habitat-ai/sdk/plugins/server/mcp");
+    expect(declarations).toContain('import("@habitat-ai/sdk/plugins/server").PluginFactory');
     expect(declarations).not.toMatch(/node_modules|@habitat-ai\/sdk\/dist/);
     expect(
       program

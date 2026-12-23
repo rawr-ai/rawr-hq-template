@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.23.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.24.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -445,7 +445,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.23.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.24.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -493,7 +493,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.23.0.
+Habitat CLI and SDK at 0.24.0.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

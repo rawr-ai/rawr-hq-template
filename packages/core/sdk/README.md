@@ -604,6 +604,47 @@ expose mistakes and change inference for mixed collections.
 - Omit the `resource` key to infer the descriptor. Explicit `null` and
   `undefined` throw, including with exact optional property checks disabled.
 
+## Choose HTTP statuses for internal RPC errors
+
+The service owns the failure. The internal plugin chooses how clients
+see it over HTTP. Use the same error code in the router and the plugin.
+
+```ts
+import { os } from "@orpc/server";
+import { defineServerInternalPlugin } from "@habitat-ai/sdk/plugins/server";
+
+const errors = { UPSTREAM_UNAVAILABLE: {} };
+const router = {
+  read: os.errors(errors).handler(({ errors }) => {
+    throw errors.UPSTREAM_UNAVAILABLE({ message: "Calendar unavailable" });
+  }),
+};
+
+export const calendar = defineServerInternalPlugin.factory()({
+  capability: "calendar",
+  routeBase: "/calendar",
+  services: {},
+  internal: () => router,
+  errorStatuses: { UPSTREAM_UNAVAILABLE: 502 } satisfies Partial<Record<keyof typeof errors, number>>,
+})();
+```
+
+The last call captures the map. A configured plugin can return the same
+field from its options function. Supply integer HTTP error statuses
+from 400 through 599. The optional `satisfies` check catches misspelled
+keys when you already have a named error declaration.
+
+Each [oRPC handler](https://orpc.dev/docs/rpc/handler) matches by code
+across that entire plugin, including failures from middleware. Habitat
+starts with oRPC's common statuses and applies your entries. A sibling
+can map the same code differently. Omit the map to keep the defaults,
+including 409 for `CONFLICT` and 400 for an unmapped custom code.
+
+With an oRPC Fetch client, test the declared code, message and data
+and check the HTTP status on the underlying `ResponseError`. In-process
+calls have no HTTP status. Public OpenAPI routes keep their own response
+contract. Handle client cancellation separately from a declared failure.
+
 ## Run a service when local state changes
 
 Use a local server trigger when a handler needs to run at startup and when
@@ -714,7 +755,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.23.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.24.0 effect@4.2.1 @effect/platform-node@4.2.1 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

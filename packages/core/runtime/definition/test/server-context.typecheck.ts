@@ -42,6 +42,32 @@ export function assertServerContextTypes(): void {
     services,
     internal: () => ({ nested: os.lazy(async () => ({ default: router })) }),
   });
+  const rpc = {
+    capability: "records",
+    routeBase: "/records",
+    services,
+    internal: () => router,
+  } as const;
+  const records = defineServerInternalPlugin.factory()({
+    ...rpc,
+    errorStatuses: { DOWNSTREAM: 502 },
+  })();
+  // @ts-expect-error The captured status entries are read-only.
+  records.errorStatuses!.DOWNSTREAM = 400;
+  defineServerInternalPlugin.factory<{ status: string }>()(({ status }) => ({
+    ...rpc,
+    // @ts-expect-error Configured RPC handlers require numeric statuses.
+    errorStatuses: { DOWNSTREAM: status },
+  }));
+  const publicOptions = {
+    capability: "records",
+    routeBase: "/public",
+    services,
+    api: () => router,
+    errorStatuses: { DOWNSTREAM: 502 },
+  } as const;
+  // @ts-expect-error The internal option cannot silently disappear through a public resolver.
+  defineServerApiPlugin.factory<{ region: string }>()(() => publicOptions);
   const unavailableContext = os
     .$context<{ token: string }>()
     .handler(({ context }) => context.token);

@@ -145,6 +145,7 @@ export type ServerApiPluginInput<
   TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
 > = LanePluginInput<TCapability, TServices, TResources> & {
   readonly internal?: never;
+  readonly errorStatuses?: never;
   readonly routeBase: `/${string}`;
   readonly workflows?: TWorkflows;
   readonly api: () => TApi & Router<ServerPluginContext<NoInfer<TServices>, NoInfer<TWorkflows>>>;
@@ -181,6 +182,7 @@ export type ServerInternalPluginInput<
 > = LanePluginInput<TCapability, TServices, TResources> & {
   readonly routeBase: `/${string}`;
   readonly workflows?: TWorkflows;
+  readonly errorStatuses?: Readonly<Record<string, number>>;
   readonly internal: () => TRouter &
     Router<ServerPluginContext<NoInfer<TServices>, NoInfer<TWorkflows>>>;
 };
@@ -197,6 +199,7 @@ export interface ServerInternalPluginDefinition<
   readonly routeBase: `/${string}`;
   readonly resourceRequirements: ServerPluginResourceRequirements<TResources, TWorkflows>;
   readonly workflows: TWorkflows;
+  readonly errorStatuses?: Readonly<Record<string, number>>;
   readonly internal: () => TRouter;
 }
 
@@ -230,6 +233,9 @@ function buildServerApiPlugin<
   const resources = includeWorkflowClientRequirements(input.resourceRequirements, workflows);
   const services = Object.freeze({ ...input.services }) as TServices;
   const routeBase = input.routeBase;
+  if (input.errorStatuses !== undefined) {
+    throw new TypeError("errorStatuses belongs to server/internal only.");
+  }
   const base = definePlugin({
     id: `server.api.${input.capability}` as const,
     role: "server",
@@ -252,6 +258,21 @@ function buildServerApiPlugin<
   });
 }
 
+function snapshotErrorStatuses(statuses: Readonly<Record<string, number>>) {
+  if (typeof statuses !== "object" || statuses === null || Array.isArray(statuses)) {
+    throw new TypeError("Internal RPC errorStatuses must be a record of HTTP error statuses.");
+  }
+  const entries = Object.entries(statuses);
+  for (const [code, status] of entries) {
+    if (!Number.isInteger(status) || status < 400 || status > 599) {
+      throw new TypeError(
+        `Internal RPC errorStatuses[${code}] must be an integer from 400 through 599.`
+      );
+    }
+  }
+  return Object.freeze(Object.fromEntries(entries));
+}
+
 function buildServerInternalPlugin<
   const TCapability extends string,
   const TServices extends PluginServiceUses,
@@ -266,6 +287,7 @@ function buildServerInternalPlugin<
   const resources = includeWorkflowClientRequirements(input.resourceRequirements, workflows);
   const services = Object.freeze({ ...input.services }) as TServices;
   const routeBase = input.routeBase;
+  const { errorStatuses } = input;
   const base = definePlugin({
     id: `server.internal.${input.capability}` as const,
     role: "server",
@@ -285,6 +307,7 @@ function buildServerInternalPlugin<
     resourceRequirements: resources,
     workflows,
     internal: input.internal,
+    ...(errorStatuses === undefined ? {} : { errorStatuses: snapshotErrorStatuses(errorStatuses) }),
   });
 }
 

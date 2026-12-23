@@ -3,6 +3,8 @@ export {
   implement as implementServerInternalPlugin,
 } from "@orpc/server";
 export type {
+  // A producer can export a configured builder before the app selects its options.
+  PluginFactory,
   PluginServiceUses,
   ServerApiPluginBuilder,
   ServerApiPluginDefinition,

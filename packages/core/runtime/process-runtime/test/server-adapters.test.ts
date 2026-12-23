@@ -286,6 +286,57 @@ test("internal native RPC keeps its route base and never exposes document inputs
   await fixture.admission.closeAndDrain();
 });
 
+test("configured RPC keeps admission through cancellation and waits for native cleanup", async () => {
+  const entered = deferred();
+  const cleaning = deferred();
+  const release = deferred();
+  const wait = os.$context<ServerPluginContext>().effect(function* ({ context, signal }) {
+    expect(signal).toBe(context.request.signal);
+    entered.resolve();
+    return yield* Effect.never.pipe(
+      Effect.ensuring(
+        Effect.promise(() => {
+          cleaning.resolve();
+          return release.promise;
+        })
+      )
+    );
+  });
+  const plugin = defineServerInternalPlugin.factory()({
+    capability: "cancel",
+    services: {},
+    routeBase: "/rpc",
+    errorStatuses: { DOWNSTREAM: 502 },
+    internal: () => ({ wait }),
+  })();
+  const fixture = lowerFixture([plugin]);
+  const payload = fixture.lowered[0]!.result.payload;
+  const controller = new AbortController();
+  const request = new Request("http://local/rpc/wait", {
+    method: "POST",
+    signal: controller.signal,
+  });
+  const pending = payload.handle(request);
+  await entered.promise;
+  controller.abort();
+  await cleaning.promise;
+  let drained = false;
+  const drain = fixture.admission.closeAndDrain().then(() => {
+    drained = true;
+  });
+  try {
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    expect(() => payload.handle(new Request("http://local/rpc/wait", { method: "POST" }))).toThrow(
+      TypeError
+    );
+  } finally {
+    release.resolve();
+    await Promise.all([pending, drain]);
+  }
+  expect(drained).toBe(true);
+});
+
 test("native request context keeps exact Request and captured bounded resources through stream drain", async () => {
   const resource = defineRuntimeResource<"server.ready", { value: number }>({
     id: "server.ready",
