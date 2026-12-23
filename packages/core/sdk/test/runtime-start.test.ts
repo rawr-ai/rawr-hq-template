@@ -9,6 +9,7 @@ import {
   defineApp,
   defineEntrypoint,
   defineProcessCatalog,
+  isStartAppAbort,
   type NativeIntegration,
   type StartedProcess,
   startApp,
@@ -413,6 +414,117 @@ test("a later native mount failure stops its prefix and preserves the original e
   }
 });
 
+test("cancellation during mount closes admission and awaits reverse native cleanup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "habitat-start-cancel-mount-"));
+  const f = fixture(root, ["first", "late", "next"]);
+  const controller = new AbortController();
+  const mountEntered = deferred();
+  const finishMount = deferred();
+  const stopEntered = deferred();
+  const finishStop = deferred();
+  let tool: LoweredAgentTool | undefined;
+  const first: NativeIntegrationHarness<AgentToolMountRecord> = {
+    id: "first",
+    roles: ["agent"],
+    surfaces: ["agent/tools"],
+    async mount(input) {
+      tool = input.mountReadyPayloads[0].payload[0];
+      f.calls.push("first.mount");
+      return {
+        async stop() {
+          expect(fstatSync(input.processAccess.resource(f.file)).isFile()).toBe(true);
+          f.calls.push("first.stop");
+        },
+      };
+    },
+  };
+  const late: NativeIntegrationHarness<AgentToolMountRecord> = {
+    ...first,
+    id: "late",
+    async mount(input) {
+      f.calls.push("late.mount");
+      mountEntered.resolve();
+      await finishMount.promise;
+      return {
+        async stop() {
+          f.calls.push("late.stop");
+          stopEntered.resolve();
+          await finishStop.promise;
+          expect(fstatSync(input.processAccess.resource(f.file)).isFile()).toBe(true);
+          f.calls.push("late.stopped");
+          throw new Error("private native stop failure");
+        },
+      };
+    },
+  };
+  const next: NativeIntegrationHarness<AgentToolMountRecord> = {
+    ...first,
+    id: "next",
+    async mount() {
+      f.calls.push("next.mount");
+      return { stop: async () => {} };
+    },
+  };
+  const pending = startApp(f.entrypoint("cancel-mount"), {
+    sources: { appRoot: root },
+    integrations: [first, late, next].map((harness) => ({ surface: "agent/tools", harness })),
+    finalization: { policy: "waitForNativeStop", deadlineMs: 100 },
+    signal: controller.signal,
+    observation: {
+      sink: {
+        publish(record) {
+          if (record.name === "process.started") f.calls.push(record.name);
+        },
+      },
+    },
+  }).then(
+    (runtime) => ({ runtime }),
+    (error: unknown) => {
+      f.calls.push("startup.rejected");
+      return { error };
+    }
+  );
+  try {
+    expect(await Promise.race([mountEntered.promise, pending])).toBeUndefined();
+    expect(await tool!.invoke({ value: "before abort" })).toBe("before abort");
+    controller.abort("private cancellation reason");
+    await expect(tool!.invoke({ value: "after abort" })).rejects.toThrow();
+    const mounted = ["build", "acquire", "first.mount", "late.mount", "execute"];
+    expect(f.calls).toEqual(mounted);
+
+    finishMount.resolve();
+    expect(await Promise.race([stopEntered.promise, pending])).toBeUndefined();
+    expect(f.calls).toEqual([...mounted, "late.stop"]);
+    finishStop.resolve();
+
+    const outcome = await pending;
+    const error = "error" in outcome ? outcome.error : undefined;
+    expect(isStartAppAbort(error)).toBe(true);
+    expect(error).toMatchObject({
+      name: "AbortError",
+      code: "HABITAT_START_ABORTED",
+      additionalFailure: true,
+    });
+    expect(error).not.toHaveProperty("cause");
+    expect(error).not.toHaveProperty("reason");
+    expect(String(error)).not.toContain("private");
+    expect(f.calls).toEqual([
+      ...mounted,
+      "late.stop",
+      "late.stopped",
+      "first.stop",
+      "release",
+      "startup.rejected",
+    ]);
+  } finally {
+    finishMount.resolve();
+    finishStop.resolve();
+    const outcome = await pending;
+    if ("runtime" in outcome) await outcome.runtime.stop().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("unknown required provider health refuses mounting and releases the acquired lease", async () => {
   const root = await mkdtemp(join(tmpdir(), "habitat-start-readiness-"));
   const f = fixture(root, ["test.http"], true);
@@ -505,9 +617,10 @@ test("a throwing optional native getter cannot release beneath its successfully 
   }
 });
 
-test("identical selected process starts have independent leases, stops and observations", async () => {
+test("abort after activation leaves identical process starts with independent leases and stops", async () => {
   const root = await mkdtemp(join(tmpdir(), "habitat-start-isolation-"));
   const f = fixture(root);
+  const controller = new AbortController();
   const tools: LoweredAgentTool[] = [];
   const harness: NativeIntegrationHarness<AgentToolMountRecord> = {
     id: "test.http",
@@ -526,7 +639,21 @@ test("identical selected process starts have independent leases, stops and obser
   const started: StartedProcess[] = [];
   try {
     const entrypoint = f.entrypoint("same");
-    started.push(await startApp(entrypoint, options));
+    started.push(
+      await startApp(entrypoint, {
+        ...options,
+        signal: controller.signal,
+        observation: {
+          sink: {
+            publish(record) {
+              if (record.name === "process.started") controller.abort();
+            },
+          },
+        },
+      })
+    );
+    expect(controller.signal.aborted).toBe(true);
+    expect(await tools[0].invoke({ value: "activated" })).toBe("activated");
     started.push(await startApp(entrypoint, options));
     await started[0].stop();
     await expect(tools[0].invoke({ value: "closed" })).rejects.toThrow();

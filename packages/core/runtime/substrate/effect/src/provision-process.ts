@@ -7,6 +7,7 @@ import type { AppRole } from "../../../definition/src/app";
 import type { RuntimeObservationPort } from "../../../definition/src/observation";
 import type { RuntimeResourceMap } from "../../../definition/src/provider";
 import type { ResourceRequirement } from "../../../definition/src/resource";
+import type { StartupPort } from "../../../definition/src/startup";
 import { admitProvisioning } from "./admission";
 import { preflightConfig, type RuntimeSourceInput } from "./config";
 import { createManagedRuntimeHandle } from "./managed-runtime-handle";
@@ -20,6 +21,7 @@ import {
 import { createResourceMap } from "./resource-map";
 
 export interface ProvisionProcessInput {
+  readonly startup?: StartupPort;
   readonly compilation: RuntimeCompilationResult;
   readonly logToStderr?: boolean;
   readonly bootgraph: Bootgraph;
@@ -29,7 +31,9 @@ export interface ProvisionProcessInput {
 
 export async function provisionProcess(input: ProvisionProcessInput): Promise<ProvisionedProcess> {
   const admitted = admitProvisioning(input.compilation, input.bootgraph);
+  input.startup?.checkpoint();
   const config = await preflightConfig(input.compilation, input.sources);
+  input.startup?.checkpoint();
   const { plan, references } = input.compilation;
   const findings: ProvisioningFinding[] = [];
   const observation: RuntimeObservationPort = {
@@ -53,12 +57,14 @@ export async function provisionProcess(input: ProvisionProcessInput): Promise<Pr
     dependencies: admitted.dependencies.get(key.selectionId) ?? [],
   }));
   const managedRuntime = await createManagedRuntimeHandle({
+    startup: input.startup,
     processId: plan.identity.process,
     logToStderr: input.logToStderr,
     providers,
     observation,
   });
   try {
+    input.startup?.checkpoint();
     const values = Context.get(managedRuntime.context, ProvisionedResourceValues);
     const processEntries: (readonly [ResourceRequirement, unknown])[] = [];
     const roleEntries = new Map<AppRole, (readonly [ResourceRequirement, unknown])[]>(
@@ -105,7 +111,12 @@ export async function provisionProcess(input: ProvisionProcessInput): Promise<Pr
       throw new TypeError("Provisioning output is inconsistent.");
     return process;
   } catch (error) {
-    await managedRuntime.dispose();
+    input.startup?.failed(error);
+    try {
+      await managedRuntime.dispose();
+    } catch {
+      input.startup?.failed();
+    }
     throw error;
   }
 }

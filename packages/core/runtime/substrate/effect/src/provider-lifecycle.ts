@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer } from "effect";
+import { Cause, Context, Effect, Fiber, Layer } from "effect";
 
 import type { BootResourceKey } from "../../../bootgraph/src/index";
 import { Effect as HabitatEffect } from "../../../definition/src/effect";
@@ -6,6 +6,7 @@ import type { RuntimeObservationPort } from "../../../definition/src/observation
 import type { RuntimeProvider } from "../../../definition/src/provider";
 import { readProviderEffectPlan } from "../../../definition/src/provider-effect-plan";
 import type { ResourceRequirement } from "../../../definition/src/resource";
+import type { StartupPort } from "../../../definition/src/startup";
 import { applyExecutionPolicy } from "./execution-policy";
 import { createResourceMap } from "./resource-map";
 
@@ -17,6 +18,7 @@ export interface ReadyProvider {
 }
 
 export interface ProviderLifecycleInput {
+  readonly startup?: StartupPort;
   readonly processId: string;
   readonly logToStderr?: boolean;
   readonly providers: readonly ReadyProvider[];
@@ -37,6 +39,7 @@ function observeReleaseFailure(
   entry: ReadyProvider,
   cause: Cause.Cause<unknown>
 ): Effect.Effect<void> {
+  input.startup?.failed();
   return Effect.sync(() =>
     input.observation.publish({
       phase: "provisioning",
@@ -57,6 +60,12 @@ function observeReleaseFailure(
 export function createProviderLifecycleLayer(
   input: ProviderLifecycleInput
 ): Layer.Layer<ProvisionedResourceValues, unknown, never> {
+  const observeFailure = (cause: Cause.Cause<unknown>) =>
+    Effect.sync(() => {
+      if (!input.startup?.signal?.aborted || !Cause.hasInterruptsOnly(cause)) {
+        input.startup?.failed();
+      }
+    });
   return Layer.effectContext(
     Effect.gen(function* () {
       const values = new Map<string, unknown>();
@@ -71,6 +80,7 @@ export function createProviderLifecycleLayer(
       });
 
       for (const entry of input.providers) {
+        if (input.startup?.signal?.aborted) return yield* Effect.interrupt;
         const dependencies = entry.dependencies.map(
           ([requirement, selectionId]): readonly [ResourceRequirement, unknown] => [
             requirement,
@@ -83,24 +93,34 @@ export function createProviderLifecycleLayer(
           observation: input.observation,
         });
         const bodies = readProviderEffectPlan(plan);
+        if (input.startup?.signal?.aborted) return yield* Effect.interrupt;
         const acquire = applyExecutionPolicy(bodies.acquire, {
           retry: plan.acquire.policy?.retry,
           interruptible: plan.acquire.policy?.interruptible,
         });
-        const adapter = Effect.acquireRelease(acquire, (value) =>
+        const adapter = Effect.acquireRelease(acquire, (value) => {
           // A callback throw must occur inside the native finalizer, not while constructing it.
-          Effect.suspend(() =>
+          const release = Effect.suspend(() =>
             applyExecutionPolicy(bodies.release(value), plan.release.policy)
           ).pipe(
             Effect.withSpan("provider.release", { attributes: plan.release.telemetry }),
             Effect.catchCause((cause) => observeReleaseFailure(input, entry, cause))
-          )
-        );
+          );
+          // A release may be interruptible. Run it outside the cancelled build's
+          // pending interrupt and join it before releasing any dependency.
+          return input.startup?.signal?.aborted
+            ? Effect.flatMap(Effect.forkChild(release, { uninterruptible: "inherit" }), Fiber.join)
+            : release;
+        });
         // Native acquisition masking protects registration unless the author opts into interruption.
         const bounded =
           plan.acquire.policy?.timeout === undefined
             ? adapter
-            : HabitatEffect.timeout(adapter, plan.acquire.policy.timeout.duration);
+            : // A timeout joins its losing child without forwarding that child's exit.
+              HabitatEffect.timeout(
+                adapter.pipe(Effect.onError(observeFailure)),
+                plan.acquire.policy.timeout.duration
+              );
         const value = yield* bounded.pipe(
           Effect.withSpan("provider.acquire", { attributes: plan.acquire.telemetry })
         );
@@ -108,6 +128,9 @@ export function createProviderLifecycleLayer(
       }
 
       return Context.make(ProvisionedResourceValues, resources);
-    })
+    }).pipe(
+      // An abort while a scope is unwinding must not replace the acquisition failure.
+      Effect.onError(observeFailure)
+    )
   );
 }

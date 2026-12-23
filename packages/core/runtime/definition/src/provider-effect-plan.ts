@@ -33,10 +33,7 @@ export interface ProviderEffectPlan<TValue, TAcquireError = never> {
 export interface ProviderFxFacade {
   succeed<TValue>(value: TValue): ProviderFx<TValue>;
 
-  tryPromise<TValue, TError>(input: {
-    readonly try: () => Promise<TValue> | TValue;
-    readonly catch: (cause: unknown) => TError;
-  }): ProviderFx<TValue, TError>;
+  readonly tryPromise: typeof Effect.tryPromise;
 
   acquireRelease<TValue, TAcquireError = never>(input: {
     readonly acquire: ProviderAcquire<TValue, TAcquireError>;

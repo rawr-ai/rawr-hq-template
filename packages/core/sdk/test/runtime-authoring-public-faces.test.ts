@@ -302,6 +302,7 @@ describe("runtime authoring public faces", () => {
       "defineApp",
       "defineEntrypoint",
       "defineProcessCatalog",
+      "isStartAppAbort",
       "runtimeLaunchIdentity",
       "startApp",
     ]);
