@@ -1747,10 +1747,12 @@ function matchPluginDirectoryEntries(
                 )
               );
               yield* requireCanonicalDirectory(fs, paths, provider, operation, extra);
-              // Claude places one regular lock file per process inside this directory.
+              // Claude writes PID locks and their temporary files in this directory.
               if (
                 !locks.truncated &&
-                locks.entries.every((lock) => lock.isFile() && /^[1-9][0-9]*$/.test(lock.name))
+                locks.entries.every(
+                  (lock) => lock.isFile() && /^[1-9][0-9]*(?:\.tmp\.[0-9a-f]{8})?$/.test(lock.name)
+                )
               )
                 continue;
             }

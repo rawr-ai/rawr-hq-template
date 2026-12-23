@@ -1789,14 +1789,15 @@ describe("claude-effect-platform-node", () => {
     );
   });
 
-  it("compares complete installed payloads while ignoring Claude's runtime lock directory", async () => {
+  it("compares complete installed payloads while ignoring Claude's native process markers", async () => {
     const fixture = await makeFixture();
     const root = path.join(fixture.home, "plugins", "cache", "rawr-hq", "example", "1.0.0");
-    await mkdir(path.join(root, ".in_use"), { recursive: true });
+    const lockDirectory = path.join(root, ".in_use");
+    await mkdir(lockDirectory, { recursive: true });
     await mkdir(path.join(root, "scripts"));
     const executable = path.join(root, "scripts", "run");
     await writeFile(executable, "run", { mode: 0o755 });
-    await writeFile(path.join(root, ".in_use", "12345"), "");
+    await writeFile(path.join(lockDirectory, "12345"), "");
     await writeProviderJson(fixture.home, "claude-plugins.json", [
       { id: "example@rawr-hq", version: "1.0.0", enabled: true, installPath: root },
     ]);
@@ -1810,12 +1811,54 @@ describe("claude-effect-platform-node", () => {
         })
       );
     expect((await read()).completeTreeMatches).toBe(true);
-    await writeFile(path.join(root, ".in_use", "retired-reference.md"), "stale");
+    const markerName = "12346.tmp.0123abcd";
+    const marker = path.join(lockDirectory, markerName);
+    const markerContents = JSON.stringify({ pid: 12346, procStart: 123456789 });
+    await writeFile(marker, markerContents);
+    expect((await read()).completeTreeMatches).toBe(true);
+
+    for (const name of [
+      "retired-reference.md",
+      "pid.tmp.0123abcd",
+      "0.tmp.0123abcd",
+      "-12346.tmp.0123abcd",
+      "12346.tmp.0123abc",
+      "12346.tmp.0123abcde",
+      "12346.tmp.0123abcg",
+      "12346.tmp.0123ABCE",
+      "12346.tmp",
+      "12346.log",
+    ]) {
+      const unexpected = path.join(lockDirectory, name);
+      await writeFile(unexpected, markerContents);
+      expect((await read()).completeTreeMatches, name).toBe(false);
+      await rm(unexpected);
+    }
+    const markerLookalike = path.join(lockDirectory, "12347.tmp.0123abcd");
+    await mkdir(markerLookalike);
     expect((await read()).completeTreeMatches).toBe(false);
-    await rm(path.join(root, ".in_use", "retired-reference.md"));
+    await rm(markerLookalike, { recursive: true });
+    await symlink(marker, markerLookalike);
+    expect((await read()).completeTreeMatches).toBe(false);
+    await rm(markerLookalike);
+
+    const misplacedMarker = path.join(root, markerName);
+    await writeFile(misplacedMarker, markerContents);
+    expect((await read()).completeTreeMatches).toBe(false);
+    await rm(misplacedMarker);
+    const nestedLockDirectory = path.join(root, "scripts", ".in_use");
+    await mkdir(nestedLockDirectory);
+    await writeFile(path.join(nestedLockDirectory, markerName), markerContents);
+    expect((await read()).completeTreeMatches).toBe(false);
+    await rm(nestedLockDirectory, { recursive: true });
+
     await writeFile(path.join(root, "scripts", "retired.md"), "stale");
     expect((await read()).completeTreeMatches).toBe(false);
     await rm(path.join(root, "scripts", "retired.md"));
+    await writeFile(executable, "new");
+    expect((await read()).files).toMatchObject([
+      { kind: "Read", contentBase64: Buffer.from("new").toString("base64") },
+    ]);
     await chmod(executable, 0o655);
     expect((await read()).completeTreeMatches).toBe(false);
   });
