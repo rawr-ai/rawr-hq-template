@@ -10,15 +10,14 @@ Copy this directory outside any workspace. Use Bun 1.5.0 in the copy. The
 commands create one package and two output directories.
 
 ```sh
-bun add --exact --ignore-scripts @habitat-ai/sdk@0.22.0 @orpc/contract@2.0.0-beta.54 @orpc/server@2.0.0-beta.54 effect@4.2.1 inngest@4.28.0
+bun add --exact --ignore-scripts @habitat-ai/sdk@0.22.1 @orpc/contract@2.0.0-beta.54 @orpc/server@2.0.0-beta.54 effect@4.2.1
 bun --no-install build.ts dist
 bun --no-install dist/peer/server.js
 bun --no-install dist/writer/dev.js
 bun --no-install verify.ts
 ```
 
-The 0.22.0 build needs Inngest to resolve an optional import even here.
-Neither process starts a workflow. The peer prints a preview with
+Neither local process needs Inngest. The peer prints a preview with
 `ASSET-AURORA-21A5`. The writer prints a draft with `asset-sol-163d`.
 Use a fresh destination on each build. Publish only the selected directory
 after the build and checks succeed. The maps here contain fixture source.
@@ -55,14 +54,26 @@ implementation by changing what that file exports. Leave the process and
 profile alone. The inspector's filenames and unique markers belong to this
 example. Choose evidence specific to your dependencies and assets.
 
+### When several launchers use the server role
+
+Both processes already have the server role. One `server.ts` can call
+`defineEntrypoint` in a cold helper. Put each invocation in a separate
+`src/start-<process-id>.ts` file that imports its profile, exports the
+returned entrypoint and guards startup with `import.meta.main`. Import
+those objects in the build and point Bun at their actual launch files.
+Habitat checks the role file. It does not discover launch files under `src`.
+With `root: appRoot`, use `naming: { entry: "[name].[ext]" }` for flat
+output, or copy the asset beside the nested executable.
+
 ## What the tests establish
 
 [verify.ts](verify.ts) builds both directions with and without splitting and
 checks an unminified build. It runs the outputs outside the source tree with
 automatic installs disabled. It compares the selected graph and portable
 artifact with the full app's result. Selecting the missing instance fails
-before a provider starts. All six deliberately faulty variants on each side
-still launch. The inspection must reject each for the intended reason.
+before a provider starts. Seven deliberately faulty variants on each side
+still launch, including one with a workflow middleware marker. The
+inspection must reject each for the intended reason.
 
 Public instance names may still appear in the catalog. They confer no right
 to invoke a service. Enforce caller permissions in the application and

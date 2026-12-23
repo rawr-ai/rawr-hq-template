@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { Inngest, type InngestFunction, type Middleware } from "inngest";
 
-import {
-  materializeInngestFunctions,
-  readInngestFunctionBundle,
-} from "../src/async-function-bundle";
+import { readInngestFunctionBundle } from "../src/async-function-bundle";
+import { materializeInngestFunctions } from "../src/materialize-inngest-functions";
 import { createInngestFixture } from "./inngest-fixture";
 
 function gate() {
@@ -38,7 +36,17 @@ test("cold bundles retain native options and reject copied, mixed or twice-mater
   expect(fixture.calls).toEqual({ body: 0, run: 0, decode: 0, access: 0 });
   const first = fixture.payloads[0];
   if (first === undefined) throw new Error("Missing fixture bundle.");
-  expect(() => readInngestFunctionBundle({ ...first })).toThrow(TypeError);
+  expect(Object.isFrozen(first)).toBe(true);
+  expect(Object.isFrozen(first.functionIds)).toBe(true);
+  expect(Object.getPrototypeOf(first)).toBe(Object.prototype);
+  const second = fixture.payloads[1];
+  if (second === undefined) throw new Error("Missing second fixture bundle.");
+  const copy = Object.freeze({ ...second });
+  expect(() => readInngestFunctionBundle(copy)).toThrow(TypeError);
+  await expect(
+    materializeInngestFunctions([first, copy], { client: fixture.client })
+  ).rejects.toThrow("exact process-owned function bundle");
+  expect(fixture.client.funcs).toHaveLength(0);
   const foreign = createInngestFixture({ ids: ["foreign"] });
   await expect(
     materializeInngestFunctions([...fixture.payloads, ...foreign.payloads], {
@@ -207,4 +215,25 @@ test("simultaneous materialization reserves the exact bundles before the native 
     await fixture.ready.stop();
   }
   expect(fixture.client.middleware).toEqual(baseline);
+});
+
+test("shutdown during native loading refuses both a late registration and a competing claim", async () => {
+  const fixture = createInngestFixture();
+  const { client, payloads, admission, ready } = fixture;
+  const middleware = [...client.middleware];
+  const functions = [...client.funcs];
+  try {
+    const first = materializeInngestFunctions(payloads, { client });
+    const competing = materializeInngestFunctions(payloads, { client });
+    const stopped = admission.closeAndDrain();
+    await Promise.all([
+      expect(first).rejects.toThrow("Process invocation admission is closed"),
+      expect(competing).rejects.toThrow("unclaimed bundles"),
+      stopped,
+    ]);
+    expect(client.middleware).toEqual(middleware);
+    expect(client.funcs).toEqual(functions);
+  } finally {
+    await ready.stop();
+  }
 });

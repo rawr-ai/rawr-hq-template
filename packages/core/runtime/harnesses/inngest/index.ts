@@ -2,11 +2,9 @@ import type { Inngest, InngestFunction } from "inngest";
 import type { ConnectHandlerOptions, WorkerConnection } from "inngest/connect";
 
 import type { RuntimeResource } from "../../definition/src/resource";
-import {
-  materializeInngestFunctions,
-  readInngestFunctionBundle,
-} from "../../process-runtime/src/async-function-bundle";
+import { readInngestFunctionBundle } from "../../process-runtime/src/async-function-bundle";
 import { type InngestMountPayload } from "../../process-runtime/src/async-payload";
+import { materializeInngestFunctions } from "../../process-runtime/src/materialize-inngest-functions";
 import { type MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
 import type {
   HarnessDescriptor,

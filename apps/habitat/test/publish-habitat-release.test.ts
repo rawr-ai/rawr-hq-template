@@ -1,6 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -8,33 +7,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { readWorkspaceReleaseVersion } from "./support/release-candidate.js";
 
 const execFileAsync = promisify(execFile);
 
 const WORKSPACE_ROOT = path.resolve(import.meta.dirname, "../../..");
 const RELEASE_SCRIPT = path.join(WORKSPACE_ROOT, "scripts/dev/publish-habitat-release.sh");
 
-function readWorkspaceReleaseVersion(): string {
-  const cliPkg = JSON.parse(
-    readFileSync(path.join(WORKSPACE_ROOT, "apps/habitat/package.json"), "utf8")
-  ) as { version?: unknown };
-  const sdkPkg = JSON.parse(
-    readFileSync(path.join(WORKSPACE_ROOT, "packages/core/sdk/package.json"), "utf8")
-  ) as { version?: unknown };
-  if (
-    typeof cliPkg.version !== "string" ||
-    typeof sdkPkg.version !== "string" ||
-    cliPkg.version.length === 0 ||
-    cliPkg.version !== sdkPkg.version
-  ) {
-    throw new Error(
-      `Expected matching non-empty SDK and CLI workspace versions; got CLI=${String(cliPkg.version)} SDK=${String(sdkPkg.version)}`
-    );
-  }
-  return cliPkg.version;
-}
-
-const VERSION = readWorkspaceReleaseVersion();
+const VERSION = readWorkspaceReleaseVersion(WORKSPACE_ROOT);
 const OTHER_VERSION = `${VERSION}-other`;
 const TAG = `habitat-cli-v${VERSION}`;
 const REF = `refs/tags/${TAG}`;

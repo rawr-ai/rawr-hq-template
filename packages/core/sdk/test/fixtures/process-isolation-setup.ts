@@ -63,23 +63,25 @@ export async function prepareProcessIsolation(): Promise<{
       { id: "process-isolation", path: "app" },
       { id: "calendar", path: "restricted/app" },
     ];
-    const dependencies = await stageRestrictedExample(root);
+    const local = {
+      name: "habitat-process-isolation-proof",
+      private: true,
+      type: "module",
+      packageManager: workspace.packageManager,
+      dependencies: {
+        "@habitat-ai/sdk": "file:./artifacts/sdk.tgz",
+        "@orpc/contract": versions["@orpc/contract"],
+        "@orpc/server": versions["@orpc/server"],
+        effect: versions.effect,
+        ...(await stageRestrictedExample(root)),
+      },
+      devDependencies: {
+        typescript: versions.typescript,
+        "@types/node": versions["@types/node"],
+      },
+    };
     const files: Record<string, string> = {
-      "package.json": JSON.stringify({
-        name: "habitat-process-isolation-proof",
-        private: true,
-        type: "module",
-        packageManager: workspace.packageManager,
-        dependencies: {
-          "@habitat-ai/sdk": "file:./artifacts/sdk.tgz",
-          ...dependencies,
-          ...Object.fromEntries(nativePackages.map((name) => [name, versions[name]])),
-        },
-        devDependencies: {
-          typescript: versions.typescript,
-          "@types/node": versions["@types/node"],
-        },
-      }),
+      "package.json": JSON.stringify(local),
       ".gitignore": "node_modules/\nbuild/\nartifacts/\n.habitat/cache/\n",
       ".habitat/index.json": JSON.stringify({
         schemaVersion: 2,
@@ -124,6 +126,36 @@ export async function prepareProcessIsolation(): Promise<{
     }
     await run(["bun", "install", "--ignore-scripts"], root);
 
+    // Qualify the local app before adding any peers for the native children below.
+    const localRequire = createRequire(join(root, "restricted/app/package.json"));
+    const localSdk = createRequire(localRequire.resolve("@habitat-ai/sdk/package.json"));
+    for (const resolveFrom of [localRequire, localSdk]) {
+      assert.throws(() => resolveFrom.resolve("inngest"), { code: "MODULE_NOT_FOUND" });
+    }
+    await run(
+      [
+        "bun",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "restricted/app/tsconfig.json",
+        "--exactOptionalPropertyTypes",
+        "--noUncheckedIndexedAccess",
+      ],
+      root
+    );
+    await run(["bun", "--no-env-file", "--no-install", "restricted/verify.ts"], root);
+
+    await writeFile(
+      join(root, "package.json"),
+      JSON.stringify({
+        ...local,
+        dependencies: {
+          ...local.dependencies,
+          ...Object.fromEntries(nativePackages.map((name) => [name, versions[name]])),
+        },
+      })
+    );
+    await run(["bun", "install", "--ignore-scripts"], root);
     const appRequire = createRequire(join(appRoot, "package.json"));
     const sdkManifest = await realpath(appRequire.resolve("@habitat-ai/sdk/package.json"));
     assert(
@@ -175,18 +207,7 @@ export async function prepareProcessIsolation(): Promise<{
       );
     }
 
-    await run(
-      [
-        "bun",
-        "node_modules/typescript/bin/tsc",
-        "-p",
-        "restricted/app/tsconfig.json",
-        "--exactOptionalPropertyTypes",
-        "--noUncheckedIndexedAccess",
-      ],
-      root
-    );
-    await run(["bun", "--no-env-file", "--no-install", "restricted/verify.ts"], root);
+    // The mutation copy duplicates an app manifest. Stage it after catalog validation.
     await verifyMembershipFailures(root);
     await verifyServerBundleIsolation(join(root, "build"));
     await verifyInstalledLocalRuntime(root, dirname(sdkManifest));
@@ -309,7 +330,9 @@ async function verifyInstalledLocalRuntime(root: string, sdkRoot: string): Promi
 
 async function verifyServerBundleIsolation(buildRoot: string): Promise<void> {
   const nativeMcpModule = /(?:^|\/)effect\/dist\/ai\/(?:Mcp[^/]*|internal\/mcp.*)\.js$/;
+  const scan = new Bun.Transpiler({ loader: "js", target: "bun" });
   const probes = [
+    ["async-harness", "@habitat-ai/sdk/runtime/harnesses/inngest", ["createInngestHarness"], false],
     ["local-builder", "@habitat-ai/sdk/plugins/server/local", ["defineServerLocalPlugin"], false],
     ["local-harness", "@habitat-ai/sdk/runtime/harnesses/local", ["createLocalHarness"], false],
     ["mcp-builder", "@habitat-ai/sdk/plugins/server/mcp", ["defineServerMcpPlugin"], true],
@@ -348,6 +371,23 @@ async function verifyServerBundleIsolation(buildRoot: string): Promise<void> {
       `${name} bundle must retain the public re-exports`
     );
 
+    const code = await result.outputs[0].text();
+    const expectsInngest = name === "async-harness";
+    const emitsInngest = Object.entries(output.inputs).some(
+      ([path, input]) =>
+        input.bytesInOutput > 0 && /(?:^|\/)@?inngest\//.test(path.replaceAll("\\", "/"))
+    );
+    assert.equal(emitsInngest, expectsInngest, `${name} Inngest dependency isolation`);
+    assert.equal(
+      code.includes("habitat.native-invocation"),
+      expectsInngest,
+      `${name} Inngest middleware isolation`
+    );
+    assert.deepEqual(
+      scan.scan(code).imports.filter(({ path }) => /^(?:inngest(?:\/|$)|@inngest\/)/.test(path)),
+      [],
+      `${name} external Inngest import`
+    );
     const emitsLocalHost = Object.entries(output.inputs).some(
       ([path, input]) => input.bytesInOutput > 0 && path.endsWith("/runtime/harnesses/local.js")
     );

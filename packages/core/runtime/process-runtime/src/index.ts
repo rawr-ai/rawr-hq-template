@@ -21,7 +21,7 @@ export {
   type WebHostPayload,
   type WebModuleRoute,
 } from "./adapters/web";
-export { materializeInngestFunctions, readInngestFunctionBundle } from "./async-function-bundle";
+export { readInngestFunctionBundle } from "./async-function-bundle";
 export type { InngestMountPayload } from "./async-payload";
 export {
   type CreateProcessRuntimeInput,
@@ -34,6 +34,7 @@ export {
   type ExecutionRegistry,
 } from "./execution-registry";
 export type { ProcessExecutionRuntime } from "./execution-runtime";
+export { materializeInngestFunctions } from "./materialize-inngest-functions";
 export type { McpMountPayload } from "./mcp-payload";
 export {
   createMountPreparation,

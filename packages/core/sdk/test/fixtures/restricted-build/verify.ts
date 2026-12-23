@@ -15,6 +15,7 @@ async function verify(target: (typeof targets)[number]) {
   const other = id === "peer" ? "writer" : "peer";
   const key = markers[id];
   const source = options.entrypoints[0];
+  assert(source, id + " is missing an entrypoint");
   const entry = await readFile(source, "utf8");
   const imported = (path: string) => ({
     ...options.files,
@@ -31,6 +32,7 @@ async function verify(target: (typeof targets)[number]) {
     ["full", "entry"],
     ["lazy", "lazy chunk"],
     ["external", "external import"],
+    ["workflow", "workflow middleware"],
     ["map", "source map"],
     ["extra", "unexpected file"],
     ["asset", "copied asset"],
@@ -42,6 +44,13 @@ async function verify(target: (typeof targets)[number]) {
     if (variant === "plain") bundle.minify = false;
     if (variant === "full") bundle.files = {};
     if (variant === "lazy") bundle.files = imported("./runtime/" + other + ".js");
+    if (variant === "workflow")
+      bundle.files = {
+        ...options.files,
+        [source]:
+          entry +
+          '\nif (process.argv.includes("--debug")) console.log("habitat.native-invocation");',
+      };
     if (variant === "external") {
       const pkg = "calendar-" + other + "-only";
       bundle.files = imported(pkg);
