@@ -15,7 +15,16 @@
     }
   },
   "namedInputs": {
-    "default": ["{projectRoot}/**/*", "!{projectRoot}/dist/**", "!{projectRoot}/coverage/**"],
+    "default": [
+      "{projectRoot}/**/*",
+      "!{projectRoot}/dist/**",
+      "!{projectRoot}/coverage/**",
+      "{workspaceRoot}/{projectRoot}/providers/*/**/*.ts",
+      "!{workspaceRoot}/{projectRoot}/providers/*/**/test/**",
+      "!{workspaceRoot}/{projectRoot}/providers/*/**/*.test.*",
+      "!{workspaceRoot}/{projectRoot}/providers/*/**/*.spec.*",
+      "!{workspaceRoot}/{projectRoot}/providers/*/**/vitest.config.*"
+    ],
     "production": [
       "default",
       "!{projectRoot}/test/**",

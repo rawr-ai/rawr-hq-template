@@ -145,6 +145,7 @@
           "default",
           "^default",
           "typescriptRuntime",
+          "{workspaceRoot}/nx.json",
           "{workspaceRoot}/vitest.config.ts",
           "{workspaceRoot}/scripts/dev/publish-habitat-release.sh"
         ]
