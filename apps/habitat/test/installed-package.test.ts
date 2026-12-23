@@ -233,10 +233,13 @@ const RUNTIME_DERIVATION_TYPE_EXPORTS = [
   "WebRouteModuleTableEntry",
   "WorkflowDispatcherDescriptor",
 ] as const;
-const IMMUTABLE_APP_V1_SHA256 = {
+const IMMUTABLE_PROJECT_BLUEPRINT_V1_SHA256 = {
   "app/blueprint.toml": "897149c9bcd188d959222fad314372bebcc31e4c835c8a6ae906bd40b153b776",
   "app/skill.md": "244846de684e4f8cdbb2c1c0ab3a93010914e1031ce7b791443d84fb2cd2e254",
   "app/structure.toml": "39353121c563732527f9ba49b6b081feb9e83402dbf4952a1750323138ce8165",
+  "plugin/blueprint.toml": "42c0ce8d50fcf658e36e95e22dc8ad31c28b31dab8743e418a4e05a34ac765b8",
+  "plugin/skill.md": "7b1b9e58f60d3e3b95a19b93d18afa8e1f7dcc0afb10e11cc299d73ac2c088f3",
+  "plugin/structure.toml": "607a8fcc3ae3f8499d043c2ed850213a0d4eb8e63be52441d4d6f094854f00c9",
 } as const;
 const RUNTIME_DEFINITION_CLOSURES = {
   runtimeDefinition1: {
@@ -1184,6 +1187,128 @@ describe("installed Habitat products", () => {
     },
     120_000
   );
+
+  it("enforces the selected installed plugin package shell independently of version 1", async ({
+    onTestFinished,
+  }) => {
+    const instanceId = "plugin-shell-acceptance";
+    const ownerProject = `@fixture/${instanceId}`;
+    const relativeRoot = `plugins/web/app/${instanceId}`;
+    const root = path.join(consumerRoot, relativeRoot);
+    const manifest = path.join(root, "habitat.toml");
+    const manifestFor = (blueprintVersion: 1 | 2) =>
+      stringifyToml({
+        schemaVersion: 1,
+        id: instanceId,
+        ownerProject,
+        blueprint: "plugin",
+        blueprintVersion,
+        roots: { project: relativeRoot },
+        selections: {},
+      });
+
+    await mkdir(root, { recursive: true });
+    onTestFinished(() => rm(root, { recursive: true }));
+    await mkdir(path.join(root, "src"));
+    const packagePath = path.join(root, "package.json");
+    const packageJson = JSON.stringify({ name: ownerProject, private: true, version: "0.0.0" });
+    await Promise.all([
+      writeFile(manifest, manifestFor(2)),
+      writeFile(packagePath, packageJson),
+      writeFile(
+        path.join(root, "project.json"),
+        JSON.stringify({
+          name: ownerProject,
+          projectType: "library",
+          sourceRoot: `${relativeRoot}/src`,
+        })
+      ),
+      writeFile(path.join(root, "tsconfig.json"), JSON.stringify({ include: ["src/**/*.ts"] })),
+      writeFile(path.join(root, "src/index.ts"), "export {};\n"),
+      writeFile(path.join(root, "AGENTS.md"), "# Plugin package fixture\n"),
+    ]);
+
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const resolved = await run(habitat, ["resolve"], { cwd: consumerRoot });
+    expect(resolved, resolved.stderr || resolved.stdout).toMatchObject({
+      exitCode: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(resolved.stdout)).toMatchObject({
+      _tag: "Resolved",
+      catalog: {
+        applications: expect.arrayContaining([
+          expect.objectContaining({
+            instanceId,
+            ownerProject,
+            blueprint: "plugin",
+            blueprintVersion: 2,
+            ruleId: "plugin_v2_structure",
+            provenance: expect.objectContaining({
+              kind: "policy-pack",
+              packageRelativePath: "dist/blueprints/plugin/versions/2/blueprint.toml",
+            }),
+            runner: expect.objectContaining({
+              name: "habitat",
+              structure: expect.objectContaining({
+                provenance: expect.objectContaining({
+                  kind: "policy-pack",
+                  packageRelativePath: "dist/blueprints/plugin/versions/2/structure.toml",
+                }),
+              }),
+            }),
+          }),
+        ]),
+      },
+    });
+
+    async function check(
+      version: 1 | 2,
+      findings: readonly { readonly code: string; readonly path: string }[] = []
+    ) {
+      const ok = findings.length === 0;
+      const result = await run(habitat, ["check", "--instance", instanceId], { cwd: consumerRoot });
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: ok ? 0 : 1,
+        stderr: "",
+      });
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        _tag: "Completed",
+        ok,
+        applications: [
+          {
+            instanceId,
+            ownerProject,
+            ruleId: `plugin_v${version}_structure`,
+            runner: "habitat",
+            disposition: { kind: "evaluated" },
+            status: ok ? "pass" : "fail",
+            findings,
+          },
+        ],
+      });
+    }
+
+    await check(2);
+    await rm(packagePath);
+    await check(2, [{ code: "missing-required-child", path: relativeRoot }]);
+    await writeFile(packagePath, packageJson);
+
+    const testRoot = path.join(root, "test");
+    const buildConfig = path.join(root, "tsconfig.build.json");
+    await mkdir(testRoot);
+    await writeFile(path.join(testRoot, "example.test.ts"), "export {};\n");
+    await writeFile(buildConfig, "{}\n");
+    await check(2, [
+      { code: "unexpected-child", path: `${relativeRoot}/test` },
+      { code: "unexpected-child", path: `${relativeRoot}/tsconfig.build.json` },
+    ]);
+    await rm(testRoot, { recursive: true });
+    await rm(buildConfig);
+
+    await writeFile(manifest, manifestFor(1));
+    await check(1, [{ code: "unexpected-child", path: `${relativeRoot}/package.json` }]);
+  }, 120_000);
 
   describe("installed runtime structure rules", { concurrent: false, timeout: 180_000 }, () => {
     const fixtures = RUNTIME_POLICY_SUCCESSORS.map(({ id, version }) => ({
@@ -3118,6 +3243,7 @@ describe("installed Habitat products", () => {
       "app@2",
       "package@1",
       "plugin@1",
+      "plugin@2",
       "plugin-cli-topic@1",
       "plugin-cli-topic@2",
       "plugin-nx@1",
@@ -3182,6 +3308,7 @@ describe("installed Habitat products", () => {
     expect(nestedStructureFiles).toEqual([
       "app/versions/2/structure.toml",
       "plugin-cli-topic/versions/2/structure.toml",
+      "plugin/versions/2/structure.toml",
       "resource/versions/2/structure.toml",
       "resource/versions/3/structure.toml",
       "runtime-bootgraph/versions/2/structure.toml",
@@ -3216,7 +3343,14 @@ describe("installed Habitat products", () => {
         await readFile(path.join(canonicalBlueprintRoot, relativePath))
       );
     }
-    for (const [relativePath, expectedSha256] of Object.entries(IMMUTABLE_APP_V1_SHA256)) {
+    expect(await listFiles(path.join(installedBlueprintRoot, "plugin/versions/2"))).toEqual([
+      "blueprint.toml",
+      "skill.md",
+      "structure.toml",
+    ]);
+    for (const [relativePath, expectedSha256] of Object.entries(
+      IMMUTABLE_PROJECT_BLUEPRINT_V1_SHA256
+    )) {
       expect(await sha256File(path.join(canonicalBlueprintRoot, relativePath)), relativePath).toBe(
         expectedSha256
       );
@@ -3714,6 +3848,7 @@ describe("installed Habitat products", () => {
       { id: "app", path: "dist/blueprints/app/versions/2/blueprint.toml", version: 2 },
       { id: "package", path: "dist/blueprints/package/blueprint.toml", version: 1 },
       { id: "plugin", path: "dist/blueprints/plugin/blueprint.toml", version: 1 },
+      { id: "plugin", path: "dist/blueprints/plugin/versions/2/blueprint.toml", version: 2 },
       {
         id: "plugin-cli-topic",
         path: "dist/blueprints/plugin-cli-topic/blueprint.toml",
@@ -7438,7 +7573,7 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
         private: true,
         type: "module",
         packageManager: "bun@1.5.0",
-        workspaces: ["apps/*", "packages/*", "services/*", "tools/*"],
+        workspaces: ["apps/*", "packages/*", "plugins/web/app/*", "services/*", "tools/*"],
         scripts: { check: "nx run-many -t check" },
         devDependencies,
       },
