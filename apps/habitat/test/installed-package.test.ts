@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ProjectGraph } from "@nx/devkit";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import * as ts from "typescript";
 import runServer from "verdaccio";
@@ -509,7 +510,6 @@ const products: readonly PublicProduct[] = [
 
 let acceptanceRoot = "";
 let consumerRoot = "";
-let gritSubjectPaths: readonly string[] = [];
 let localRegistry: Server | undefined;
 const commandSignal = new AsyncLocalStorage<AbortSignal>();
 const pendingCommands = new Set<{
@@ -2489,23 +2489,12 @@ describe("installed Habitat products", () => {
       );
       expect(cliSdk).toBe(await realpath(path.join(root, "node_modules/@habitat-ai/sdk")));
       await assertCandidateLockfile(root);
-      const projects = await run(nx, ["show", "projects", "--json"], {
-        cwd: root,
-        env: guardEnvironment,
-        timeoutMs: 120_000,
-      });
-      expect(projects, projects.stderr || projects.stdout).toMatchObject({ exitCode: 0 });
-      expect(JSON.parse(projects.stdout)).toEqual(
+      const projects = await installedProjects(nx, root, guardEnvironment);
+      expect(Object.keys(projects)).toEqual(
         expect.arrayContaining(["habitat", "untouched-app", ...(!legacy ? [service.name] : [])])
       );
       if (!legacy) {
-        const project = await run(nx, ["show", "project", service.name, "--json"], {
-          cwd: root,
-          env: guardEnvironment,
-          timeoutMs: 120_000,
-        });
-        expect(project, project.stderr || project.stdout).toMatchObject({ exitCode: 0 });
-        expect(JSON.parse(project.stdout)).toMatchObject({
+        expect(projects[service.name]?.data).toMatchObject({
           targets: {
             check: {
               dependsOn: [...originalNx.targetDefaults.check.dependsOn, "diagnostics:effect"],
@@ -3867,11 +3856,32 @@ describe("installed Habitat products", () => {
     expect(guide).toMatch(/^## Build your first command$/mu);
 
     expect(await listFiles(consumerBlueprintRoot)).toEqual(consumerBlueprintInventory);
+    const gritSubjectCount = process.platform === "win32" ? 64 : 1_815;
+    const gritSubjectIds = Array.from({ length: gritSubjectCount }, (_, index) =>
+      gritAcceptanceSubjectId(index)
+    );
+    const gritRelativePaths = gritSubjectIds.map(
+      (subjectId) => `packages/grit-acceptance/src/${subjectId}.ts`
+    );
+    const gritSubjectPaths = gritRelativePaths.map((relativePath) =>
+      path.join(consumerRoot, relativePath)
+    );
+    // The first subject exists from consumer setup. Create the others before selecting them.
+    for (let index = 1; index < gritSubjectPaths.length; index += 128) {
+      await Promise.all(
+        gritSubjectPaths.slice(index, index + 128).map((file) => writeFile(file, "allowed();\n"))
+      );
+    }
+    const gritInstancePath = path.join(consumerRoot, "packages/grit-acceptance/habitat.toml");
+    const ordinaryGritInstance = await readFile(gritInstancePath, "utf8");
+    const largeGritInstance = gritAcceptanceInstanceToml(gritSubjectIds);
+    await writeFile(gritInstancePath, largeGritInstance);
     const resolved = await run(habitat, ["resolve"], { cwd: consumerRoot });
     expect(resolved, resolved.stderr || resolved.stdout).toMatchObject({
       exitCode: 0,
       stderr: "",
     });
+
     const resolvedCatalog = JSON.parse(resolved.stdout);
     expect(resolvedCatalog).toMatchObject({
       _tag: "Resolved",
@@ -3943,7 +3953,17 @@ describe("installed Habitat products", () => {
           expect.objectContaining({
             instanceId: "grit-acceptance",
             ruleId: "grit_acceptance_no_forbidden",
-            runner: expect.objectContaining({ name: "grit" }),
+            runner: expect.objectContaining({
+              name: "grit",
+              acquisition: {
+                kind: "check",
+                entries: gritSubjectIds.map((member, index) => ({
+                  kind: "file",
+                  path: gritRelativePaths[index],
+                  source: { kind: "selection", id: "subjects", member },
+                })),
+              },
+            }),
           }),
           expect.objectContaining({
             instanceId: "installed-package",
@@ -4438,11 +4458,12 @@ describe("installed Habitat products", () => {
       ok: true,
     });
 
-    const selectedFile = gritSubjectPaths[0];
-    if (selectedFile === undefined) throw new Error("Expected an installed Grit file selection.");
-    const originalSelection = await readFile(selectedFile, "utf8");
+    const edges = gritRelativePaths
+      .filter((_, index) => index === 0 || index === gritSubjectCount - 1)
+      .map((relativePath) => ({ relativePath, file: path.join(consumerRoot, relativePath) }));
+    const originals = await Promise.all(edges.map(({ file }) => readFile(file, "utf8")));
     try {
-      await writeFile(selectedFile, "forbidden();\n");
+      for (const { file } of edges) await writeFile(file, "forbidden();\n");
       const selected = await run(habitat, ["check", "--instance", "grit-acceptance"], {
         cwd: consumerRoot,
       });
@@ -4460,15 +4481,16 @@ describe("installed Habitat products", () => {
             runner: "grit",
             status: "fail",
             disposition: { kind: "evaluated" },
-            findings: [
-              { path: path.relative(consumerRoot, selectedFile).split(path.sep).join("/") },
-            ],
+            findings: edges.map(({ relativePath }) => ({ path: relativePath })),
           },
         ],
       });
     } finally {
-      await writeFile(selectedFile, originalSelection);
+      await Promise.all(edges.map(({ file }, index) => writeFile(file, originals[index])));
     }
+
+    // Targeted policy checks below only need the original subject.
+    await writeFile(gritInstancePath, ordinaryGritInstance);
 
     const serviceImplPath = "services/greeting/src/service/impl.ts";
     const serviceRoutePath = "services/greeting/src/service/modules/greeting/router/greet.ts";
@@ -4919,9 +4941,10 @@ describe("installed Habitat products", () => {
       ok: true,
     });
 
+    await writeFile(gritInstancePath, largeGritInstance);
     if (process.platform !== "win32") {
-      const expectedReport = JSON.stringify({ paths: gritSubjectPaths, results: [] });
-      expect(Buffer.byteLength(expectedReport, "utf8")).toBeGreaterThan(256 * 1_024);
+      const encodedPaths = JSON.stringify(gritSubjectPaths);
+      expect(Buffer.byteLength(encodedPaths, "utf8")).toBeGreaterThan(256 * 1_024);
     }
 
     const installedEntrypoint = path.join(consumerRoot, "node_modules/@habitat-ai/cli/bin/run.js");
@@ -4937,7 +4960,22 @@ describe("installed Habitat products", () => {
       exitCode: 0,
       stderr: "",
     });
-    expect(JSON.parse(bunChecked.stdout)).toEqual(JSON.parse(nodeChecked.stdout));
+    const nodeReport = JSON.parse(nodeChecked.stdout);
+    expect(nodeReport).toMatchObject({
+      _tag: "Completed",
+      ok: true,
+      applications: expect.arrayContaining([
+        expect.objectContaining({
+          instanceId: "grit-acceptance",
+          ruleId: "grit_acceptance_no_forbidden",
+          runner: "grit",
+          disposition: { kind: "evaluated" },
+          findings: [],
+          status: "pass",
+        }),
+      ]),
+    });
+    expect(JSON.parse(bunChecked.stdout)).toEqual(nodeReport);
 
     const nx = path.join(consumerRoot, "node_modules/.bin/nx");
     const nxPath = path.join(consumerRoot, "nx.json");
@@ -5016,25 +5054,24 @@ describe("installed Habitat products", () => {
     });
     expect(nestedIdentity.stdout).toBe("nested-fixture\n");
 
-    const projected = await run(nx, ["show", "project", "@fixture/package", "--json"], {
-      cwd: consumerRoot,
-      timeoutMs: 60_000,
-    });
-    expect(projected, projected.stderr || projected.stdout).toMatchObject({
-      exitCode: 0,
-      stderr: "",
-    });
-    const project = JSON.parse(projected.stdout) as {
-      readonly targets?: Readonly<
-        Record<string, { readonly inputs?: readonly unknown[] } | undefined>
-      >;
-    };
-    const targets = Object.keys(project.targets ?? {})
+    const projects = await installedProjects(nx, consumerRoot);
+    const gritTarget = "habitat:application:grit-acceptance:grit_acceptance_no_forbidden";
+    const gritInputs = projects["@fixture/grit-acceptance"]?.data.targets?.[gritTarget]?.inputs;
+    expect(
+      gritInputs?.filter(
+        (input) =>
+          typeof input === "string" &&
+          input.startsWith("{workspaceRoot}/packages/grit-acceptance/src/")
+      )
+    ).toEqual(gritRelativePaths.map((relativePath) => `{workspaceRoot}/${relativePath}`));
+
+    const project = projects["@fixture/package"]?.data;
+    const targets = Object.keys(project?.targets ?? {})
       .filter((name) => name.startsWith("habitat:application:"))
       .sort();
     expect(targets).toEqual(["habitat:application:installed-package:package_v1_structure"]);
     const target = "habitat:application:installed-package:package_v1_structure";
-    const targetInputs = project.targets?.[target]?.inputs ?? [];
+    const targetInputs = project?.targets?.[target]?.inputs ?? [];
     expect(
       targetInputs.filter(
         (input) => typeof input === "object" && input !== null && "externalDependencies" in input
@@ -5049,17 +5086,8 @@ describe("installed Habitat products", () => {
 
     const rootPatternTarget =
       "habitat:application:root-pattern-acceptance:root_pattern_acceptance_no_forbidden";
-    const projectedRootPattern = await run(
-      nx,
-      ["show", "project", "@fixture/root-pattern-acceptance", "--json"],
-      { cwd: consumerRoot, timeoutMs: 60_000 }
-    );
-    expect(
-      projectedRootPattern,
-      projectedRootPattern.stderr || projectedRootPattern.stdout
-    ).toMatchObject({ exitCode: 0, stderr: "" });
-    const rootPatternProject = JSON.parse(projectedRootPattern.stdout) as typeof project;
-    expect(rootPatternProject.targets?.[rootPatternTarget]).toMatchObject({
+    const rootPatternProject = projects["@fixture/root-pattern-acceptance"]?.data;
+    expect(rootPatternProject?.targets?.[rootPatternTarget]).toMatchObject({
       cache: true,
       executor: "nx:run-commands",
       options: {
@@ -5068,7 +5096,7 @@ describe("installed Habitat products", () => {
       },
       parallelism: false,
     });
-    expect(rootPatternProject.targets?.[rootPatternTarget]?.inputs).toEqual([
+    expect(rootPatternProject?.targets?.[rootPatternTarget]?.inputs).toEqual([
       { externalDependencies: ["@habitat-ai/cli"] },
       "{workspaceRoot}/bun.lock",
       "{workspaceRoot}/package.json",
@@ -7792,18 +7820,8 @@ async function exportAcceptedCandidateHandoff(
 
 async function createConsumer(): Promise<void> {
   const devDependencies = { nx: "24.1.1" };
-  const subjectCount = process.platform === "win32" ? 64 : 1_815;
-  const subjectIds = Array.from(
-    { length: subjectCount },
-    (_, index) => `subject-${String(index).padStart(4, "0")}-${"x".repeat(64)}`
-  );
-  const relativeSubjectPaths = subjectIds.map(
-    (subjectId) => `packages/grit-acceptance/src/${subjectId}.ts`
-  );
+  const gritSubjectId = gritAcceptanceSubjectId(0);
   const ignoredCompatibilitySubjectPath = "packages/grit-compatibility/src/ignored.ts";
-  gritSubjectPaths = relativeSubjectPaths.map((relativePath) =>
-    path.join(consumerRoot, relativePath)
-  );
   const files: Readonly<Record<string, string>> = {
     ".gitignore": [
       "node_modules/",
@@ -7882,7 +7900,8 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
       null,
       2
     )}\n`,
-    "packages/grit-acceptance/habitat.toml": gritAcceptanceInstanceToml(subjectIds),
+    [`packages/grit-acceptance/src/${gritSubjectId}.ts`]: "allowed();\n",
+    "packages/grit-acceptance/habitat.toml": gritAcceptanceInstanceToml([gritSubjectId]),
     "packages/grit-acceptance/package.json": `${JSON.stringify(
       { name: "@fixture/grit-acceptance", private: true, version: "0.0.0" },
       null,
@@ -7999,16 +8018,6 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     const absolutePath = path.join(consumerRoot, relativePath);
     await mkdir(path.dirname(absolutePath), { recursive: true });
     await writeFile(absolutePath, contents);
-  }
-
-  for (let index = 0; index < relativeSubjectPaths.length; index += 128) {
-    await Promise.all(
-      relativeSubjectPaths.slice(index, index + 128).map(async (relativePath) => {
-        const absolutePath = path.join(consumerRoot, relativePath);
-        await mkdir(path.dirname(absolutePath), { recursive: true });
-        await writeFile(absolutePath, "allowed();\n");
-      })
-    );
   }
 
   const initialized = await run("git", ["init", "--quiet"], { cwd: consumerRoot });
@@ -8158,6 +8167,21 @@ async function assertBunLockVersion(root: string, lockfileVersion: 1 | 2): Promi
   const parsed = ts.parseConfigFileTextToJson(lockPath, await readFile(lockPath, "utf8"));
   expect(parsed.error, `${lockPath} must contain valid JSONC.`).toBeUndefined();
   expect(parsed.config, lockPath).toMatchObject({ lockfileVersion });
+}
+
+async function installedProjects(
+  nx: string,
+  cwd: string,
+  env?: NodeJS.ProcessEnv
+): Promise<ProjectGraph["nodes"]> {
+  const result = await run(nx, ["graph", "--file=stdout"], {
+    cwd,
+    ...(env ? { env } : {}),
+    timeoutMs: 120_000,
+  });
+  expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 0, stderr: "" });
+  const { graph }: { graph: ProjectGraph } = JSON.parse(result.stdout);
+  return graph.nodes;
 }
 
 async function assertMigratedGraph(
@@ -8404,6 +8428,10 @@ kind = "file"
 memberPattern = "^[a-z][a-z0-9-]*$"
 pathTemplate = "src/{member}.ts"
 `;
+}
+
+function gritAcceptanceSubjectId(index: number): string {
+  return `subject-${String(index).padStart(4, "0")}-${"x".repeat(64)}`;
 }
 
 function gritAcceptanceInstanceToml(subjectIds: readonly string[]): string {
