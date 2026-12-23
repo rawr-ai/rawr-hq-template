@@ -22,6 +22,11 @@
       "path": "dist/blueprints/plugin/blueprint.toml"
     },
     {
+      "id": "plugin",
+      "version": 2,
+      "path": "dist/blueprints/plugin/versions/2/blueprint.toml"
+    },
+    {
       "id": "plugin-cli-topic",
       "version": 1,
       "path": "dist/blueprints/plugin-cli-topic/blueprint.toml"

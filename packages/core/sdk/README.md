@@ -115,6 +115,34 @@ ordinary `package.json` metadata. The blueprint files are copied during the
 build directly from the repository's canonical `.habitat/blueprints` tree;
 there is no second tracked authority tree in this package.
 
+## Check a plugin package
+
+If your plugin has its own Bun package and no more specific blueprint,
+select version 2 of `plugin` in the project's `habitat.toml`. For example,
+the `board` plugin can use the following manifest.
+
+```toml
+schemaVersion = 1
+id = "board"
+ownerProject = "@example/board"
+blueprint = "plugin"
+blueprintVersion = 2
+
+[roots]
+project = "plugins/web/app/board"
+
+[selections]
+```
+
+Use the Nx project name for `ownerProject`. Keep `package.json`,
+`project.json`, `src/` and `tsconfig.json` beside the manifest. Only
+`AGENTS.md` is optional. Run `bunx habitat check --instance board` to
+verify the layout. Bun resolves the package through the repository's
+workspaces. The app still selects which plugins run.
+
+Version 1 still excludes `package.json`. For a CLI topic, select
+`plugin-cli-topic` version 2 to check command ownership as well.
+
 ## Pass a trace parent to a native invocation
 
 Omit `parentSpan` to continue the active OpenTelemetry span, or to start a

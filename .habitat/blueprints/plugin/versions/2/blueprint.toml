@@ -1,0 +1,24 @@
+schemaVersion = 1
+id = "plugin"
+version = 2
+
+[[rules]]
+id = "plugin_v2_structure"
+lane = "enforced"
+message = "The plugin package has missing or unexpected project files."
+remediate = "Keep habitat.toml, package.json, project.json, src/ and tsconfig.json at the root. AGENTS.md is optional. Select a more specific blueprint if the role requires other files."
+
+[rules.runner]
+name = "habitat"
+mode = "structure"
+structure = "structure.toml"
+
+[instance]
+manifest = "habitat.toml"
+anchorRoot = "project"
+selections = []
+
+[[instance.roots]]
+id = "project"
+required = true
+kind = "directory"
