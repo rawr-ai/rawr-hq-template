@@ -1,8 +1,8 @@
 # Where a plugin gets its caller
 
-An API request, a tool call and a retried workflow can reach the same
-service. Each has to establish its own right to act. This guide traces the
-ten plugin kinds in the [public SDK](../../packages/core/sdk/README.md).
+An API request, a tool call, a local reconciliation and a retried workflow can
+reach the same service. Each has to establish its own right to act. This guide
+traces plugin kinds in the [public SDK](../../packages/core/sdk/README.md).
 [Architecture](HABITAT_ARCHITECTURE.md) defines the kinds and
 [runtime realization](HABITAT_RUNTIME_REALIZATION.md) defines their execution.
 
@@ -11,7 +11,7 @@ and a profile selects providers. Habitat derives the required dependencies,
 acquires resources, binds the declared clients and mounts the selected
 surfaces. Selection limits what runs. It proves nothing about the next caller.
 
-**During a call**, the app verifies the caller at a trusted boundary. In
+**During a call**, the app establishes the caller at a trusted boundary. In
 the diagrams below, **bind** means calling the declared client's
 `withInvocation(...)` inside the active operation with the fields that
 service expects. Habitat checks their shape. The service decides whether
@@ -69,6 +69,23 @@ access on a direct call too. A session ID, a tool argument and a tunnel
 cannot prove who called. Habitat's global middleware tracks the handler
 lifetime and supplies no identity. Effect owns protocol errors and tool results. See
 [protect an HTTP endpoint](#protect-an-http-endpoint).
+
+### Local server trigger
+
+> Subscription ready or app wake → fresh pass with app-selected caller → **bind** → service → settlement
+
+Habitat starts the subscription after all selected hosts have mounted. The
+driver waits for each pass to settle before taking another wake. The app
+chooses the caller for each pass and owns any mapping from operator signals
+to wakes. This path skips HTTP and MCP middleware. Domain authorization still
+runs when the pass calls the service. A typed failure leaves the driver
+waiting for the next wake. The app decides when to retry and what to buffer.
+
+The [local runtime fixture](../../packages/core/sdk/test/fixtures/local-runtime.ts)
+runs with just the local harness or with an API. When cohosted, the pass and
+an interactive request contend on the same writer lock. Use async when work
+must survive a process restart. See the
+[local runtime contract](HABITAT_RUNTIME_REALIZATION.md#1262-local-server-trigger).
 
 ## Async
 

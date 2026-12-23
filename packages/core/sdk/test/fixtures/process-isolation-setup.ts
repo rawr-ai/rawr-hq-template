@@ -173,7 +173,8 @@ export async function prepareProcessIsolation(): Promise<{
       }))
     );
 
-    await verifyMcpBundleIsolation(join(root, "build"));
+    await verifyServerBundleIsolation(join(root, "build"));
+    await verifyInstalledLocalRuntime(root, dirname(sdkManifest));
 
     for (const role of ["server", "async"] as const) {
       await writeFile(
@@ -210,9 +211,43 @@ export async function prepareProcessIsolation(): Promise<{
   }
 }
 
-async function verifyMcpBundleIsolation(buildRoot: string): Promise<void> {
+async function verifyInstalledLocalRuntime(root: string, sdkRoot: string): Promise<void> {
+  const files = ["local-runtime.ts", "local-runtime.types.ts", "shared-local-runtime.ts"];
+  for (const file of files) await cp(join(import.meta.dirname, file), join(root, file));
+
+  // Compile and run the blocks an author copies from the installed package.
+  const guide = await readFile(join(sdkRoot, "README.md"), "utf8");
+  const blocks = (heading: string) => {
+    const section = guide.split(heading)[1];
+    assert(section, `Missing installed SDK guide section: ${heading}`);
+    return [...section.matchAll(/^```ts\r?\n([\s\S]*?)^```\r?$/gm)].map((match) => match[1]);
+  };
+  const service = blocks("### Start with one resource").slice(0, 3);
+  const [local] = blocks("## Run a service when local state changes");
+  assert.equal(service.length, 3);
+  assert(local?.includes("defineServerLocalPlugin"));
+  await writeFile(join(root, "calendar-local.ts"), [...service, local].join("\n"));
+  files.push("calendar-local.ts");
+  await writeFile(
+    join(root, "tsconfig.local.json"),
+    JSON.stringify({ extends: "./app/tsconfig.json", files, include: [] })
+  );
+  await run(["bun", "node_modules/typescript/bin/tsc", "-p", "tsconfig.local.json"], root);
+  const dates = (await run(["bun", "./calendar-local.ts"], root)).trim().split(/\r?\n/);
+  assert.equal(dates.length, 2);
+  for (const date of dates) assert.match(date, /^\d{2}\/\d{2}\/\d{4}$/);
+  assert.equal((await run(["bun", "./local-runtime.ts"], root)).trim(), "local fixture complete");
+  assert.equal(
+    (await run(["bun", "./shared-local-runtime.ts"], root)).trim(),
+    "shared local fixture complete"
+  );
+}
+
+async function verifyServerBundleIsolation(buildRoot: string): Promise<void> {
   const nativeMcpModule = /(?:^|\/)effect\/dist\/ai\/(?:Mcp[^/]*|internal\/mcp.*)\.js$/;
   const probes = [
+    ["local-builder", "@habitat-ai/sdk/plugins/server/local", ["defineServerLocalPlugin"], false],
+    ["local-harness", "@habitat-ai/sdk/runtime/harnesses/local", ["createLocalHarness"], false],
     ["mcp-builder", "@habitat-ai/sdk/plugins/server/mcp", ["defineServerMcpPlugin"], true],
     ["mcp-harness", "@habitat-ai/sdk/runtime/harnesses/mcp", ["createMcpHarness"], true],
     ["native-mcp", "effect/ai", ["McpServer", "McpSchema"], true],
@@ -249,6 +284,10 @@ async function verifyMcpBundleIsolation(buildRoot: string): Promise<void> {
       `${name} bundle must retain the public re-exports`
     );
 
+    const emitsLocalHost = Object.entries(output.inputs).some(
+      ([path, input]) => input.bytesInOutput > 0 && path.endsWith("/runtime/harnesses/local.js")
+    );
+    assert.equal(emitsLocalHost, name === "local-harness", `${name} local host isolation`);
     const nativeMcp = Object.entries(output.inputs).filter(
       ([path, input]) => input.bytesInOutput > 0 && nativeMcpModule.test(path)
     );

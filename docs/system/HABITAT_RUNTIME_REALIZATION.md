@@ -730,6 +730,10 @@ plugins/
       <capability>/              # public server API projection
     internal/
       <capability>/              # trusted first-party/internal server API projection
+    mcp/
+      <capability>/              # native Effect MCP catalogue
+    local/
+      <capability>/              # synchronous process-local trigger
   async/
     workflows/
       <capability>/              # durable workflow projection
@@ -993,6 +997,8 @@ Canonical public import surfaces include:
 | `@habitat-ai/sdk/service/schema` | Service-owned callable data schema facade |
 | `@habitat-ai/sdk/plugins/server` | Server projection authoring |
 | `@habitat-ai/sdk/plugins/server/effect` | Server projection executable authoring helpers |
+| `@habitat-ai/sdk/plugins/server/mcp` | Native Effect MCP catalogue and key-bound HTTP caller |
+| `@habitat-ai/sdk/plugins/server/local` | Scoped subscription and local handler |
 | `@habitat-ai/sdk/plugins/async` | Async projection authoring |
 | `@habitat-ai/sdk/plugins/async/effect` | Async step-local executable authoring helpers |
 | `@habitat-ai/sdk/plugins/cli` | CLI projection authoring |
@@ -1012,6 +1018,8 @@ Canonical public import surfaces include:
 | `@habitat-ai/sdk/runtime/schema` | `RuntimeSchema` facade |
 | `@habitat-ai/sdk/runtime/derivation` | Closed complete-derivation face: one derivation operation, exactly three runtime value exports, and the exact finite type-only contract inventory |
 | `@habitat-ai/sdk/runtime/harnesses` | Import-safe companion harness contracts; no live handle, registry, or lifecycle owner |
+| `@habitat-ai/sdk/runtime/harnesses/local` | Local server driver and configuration |
+| `@habitat-ai/sdk/runtime/harnesses/mcp` | Native Effect MCP host and transport configuration |
 | `@habitat-ai/sdk/runtime/harnesses/elysia` | Cold native Elysia descriptor factory and exact configuration/payload contracts, delegated to the private harness owner |
 | `@habitat-ai/sdk/runtime/observation` | Read-only runtime diagnostic, telemetry, topology-record, and catalog facades |
 
@@ -1065,7 +1073,7 @@ type remain private implementation vocabulary and do not widen the face.
 Structural reachability through `RuntimeDerivationResult` or another exported
 type does not make one of those names importable.
 
-The `/effect` SDK submodules do not denote optional terminal modes. They contain the executable authoring helpers for Habitat-managed local execution in their lanes. Non-`/effect` plugin modules declare projection facts, contracts, service uses, resource requirements, topology, and other cold facts. Any owner-authored executable body managed by Habitat for a lane is authored through that lane's executable Effect helpers; use of the helper does not transfer body ownership to Habitat.
+The `/effect` SDK submodules do not denote optional terminal modes. They contain the executable authoring helpers for Habitat-managed local execution in their lanes. Non-`/effect` plugin modules declare projection facts, contracts, service uses, resource requirements, topology, and other cold facts. A lane with a separate executable helper uses that helper for the owner's body. The local server trigger accepts its cold Effect callbacks directly on the declaration. The owner supplies the body in both cases.
 
 Only `@habitat-ai/sdk` public imports are locked public package export conventions in this document. Non-`@habitat-ai/sdk` imports shown in examples are illustrative package aliases unless a code block labels them otherwise.
 
@@ -1558,7 +1566,8 @@ export type ExecutionBoundaryKind =
   | "plugin.cli-command"
   | "plugin.web-surface"
   | "plugin.agent-tool"
-  | "plugin.desktop-background";
+  | "plugin.desktop-background"
+  | "plugin.server-local";
 
 export type ProviderEffectBoundaryKind =
   | "provider.acquire"
@@ -1646,6 +1655,10 @@ export const ExecutionDescriptorRefSchema = Type.Union([
     ...executionDescriptorRefBase,
     boundary: Type.Literal("plugin.desktop-background"),
     backgroundId: Type.String(),
+  }), closedExecutionRef),
+  ReadonlyObject(Type.Object({
+    ...executionDescriptorRefBase,
+    boundary: Type.Literal("plugin.server-local"),
   }), closedExecutionRef),
 ]);
 
@@ -2048,6 +2061,11 @@ plugin.agent-tool:
   timeout: strict tool policy
   interruption: interrupt-on-request-close
   telemetry labels: actorId, traceId, pluginId
+
+plugin.server-local:
+  policy: {} (one invocation per pass)
+  retry: application wake only
+  interruption: interrupt and join the pass and its service calls on process stop
 
 plugin.desktop-background:
   retry: explicit only
@@ -3187,13 +3205,15 @@ Plugin declarations may produce Effect execution descriptors. They do not execut
 ### 12.3 Topology and builder agreement
 
 Topology and the matching builder define each projection, including public
-server API, trusted server internal, MCP, async, CLI, web, agent, desktop and shell.
+server API, trusted server internal, MCP, local server triggers, async, CLI,
+web, agent, desktop and shell.
 
 | Topology | Matching builder family | Projection |
 | --- | --- | --- |
 | `plugins/server/api/<capability>` | `defineServerApiPlugin(...)` | Public server API projection |
 | `plugins/server/internal/<capability>` | `defineServerInternalPlugin(...)` | Trusted first-party/internal server API projection |
 | `plugins/server/mcp/<capability>` | `defineServerMcpPlugin(...)` | Native Effect MCP catalogue |
+| `plugins/server/local/<capability>` | `defineServerLocalPlugin(...)` | Synchronous process-local trigger |
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
@@ -3493,6 +3513,71 @@ Deployment chooses local launch, independent hosting or a separately managed
 connector. A tunnel changes reachability. The app must still verify caller
 identity and grants. Each supported protocol revision and connector needs
 its own interoperability evidence. See the [public MCP example](../../packages/core/sdk/README.md#serve-a-service-over-mcp).
+
+### 12.6.2 Local server trigger
+
+Use `defineServerLocalPlugin(...)` from `@habitat-ai/sdk/plugins/server/local`
+to declare a cold `server/local` occurrence with `subscribe` and `run`. The app
+includes the plugin. The process selects the occurrence under the `server`
+role, and the entrypoint registers `createLocalHarness` from
+`@habitat-ai/sdk/runtime/harnesses/local` for that surface. A process that
+excludes the occurrence never invokes either callback. The portable plan
+carries the execution identity. The matching subscription and executable
+remain private. Derivation retains the original declaration and execution
+table. Assembly checks the exact compiled table. A different executable with
+the same ID and policy cannot replace it. An incompatible reference or
+duplicate local driver fails before provider acquisition. One selected
+driver can serve several local occurrences. Each has an independent loop.
+
+The harness mounts dormant. Runtime mounting activates it after every
+selected native mount succeeds and mounting has taken custody of the handles.
+If another mount fails, the dormant handle rolls back with the mounted prefix.
+The harness opens `subscribe` in a scope that gives the callback access only
+to declared resources. The callback must return a `Queue.Dequeue<A, E>`
+after the source starts listening. Habitat ignores the item value and the
+successful handler result. A shared producer belongs in the provider. Give
+[each borrower its own subscription](../../packages/core/sdk/test/fixtures/shared-local-runtime.ts).
+
+The driver requests one immediate pass after subscription, awaits settlement,
+then takes one wake before requesting each subsequent pass. Each pass enters a
+fresh invocation scope with selected clients and declared resources. Inside
+`run`, bind the selected client with `withInvocation(...)` using the caller
+chosen by the app. The wake carries no caller data or authority. If a local
+pass and an interactive request select the same service construction identity
+under `server`, they share the bound service and its locks. Each invocation
+still goes through service authorization.
+
+The application owns the source, buffering and retry policy. To accept an
+operator signal as a wake, the application maps that signal to the wake source
+and owns the registration's cleanup. The entrypoint decides which operator
+signals request shutdown and calls `started.stop()` for those signals. The
+local harness opens no network listener and starts no timer or scheduler to
+produce wakes. Queued wakes can coalesce or be lost according to the
+application's buffer policy. The driver supplies no durable delivery or
+replay after restart.
+
+The harness reports liveness once every selected occurrence has a live
+subscription. Readiness also requires a first successful pass for each.
+After a typed pass failure the driver stays subscribed and waits for a wake.
+A warning persists until recovery. A later typed failure preserves an earlier
+first success. A closing source, a defect or unsolicited interruption fails
+both probes without exposing the raw cause or caller data. Sibling owners
+continue running.
+
+Effect's [queue completion rules](https://effect.website/docs/v4/api/effect/Queue)
+distinguish closing from done. A buffered queue can stop accepting changes
+while a pass is running. The driver reports that loss immediately, refuses
+further passes and exits after the current pass settles. To discard buffered
+wakes and interrupt the current pass immediately, use `Queue.shutdown`.
+
+During stop, runtime mounting closes admission and signals local cancellation
+before awaiting any native stop. Each pass owns an admission group so even
+a service call that outlives its interrupted caller finishes cleanup before
+the local owner releases the subscription. Pending subscription acquisition
+can be interrupted too. Native stops settle in reverse mount order before
+providers are released. Already admitted interactive calls retain their right
+to finish. A missed stop deadline does not authorize early release. See the
+[local runtime fixture](../../packages/core/sdk/test/fixtures/local-runtime.ts).
 
 ### 12.7 Async workflow plugin with step-local Effect execution
 
@@ -5986,6 +6071,7 @@ code-unit string order; an absent optional compares as `""`:
 | `plugin.web-surface` | `(boundary, ownerId, surfaceId)` |
 | `plugin.agent-tool` | `(boundary, ownerId, toolId)` |
 | `plugin.desktop-background` | `(boundary, ownerId, backgroundId)` |
+| `plugin.server-local` | `(boundary, ownerId)` |
 
 Exactly one async owner id is present. `executionId` is derived from the full
 boundary-specific identity input in §15.5 and must agree with it; it is not a
@@ -7786,9 +7872,11 @@ do not silently supply a competing finalization setting.
 
 An integration resolves an already-selected harness ID against one implemented
 surface adapter. The discriminants are `agent/tools`, `desktop/background`,
-`cli/commands`, `server/api`, `server/internal`, `server/mcp`, `async/workflow`,
-`async/schedule`, `async/consumer`, `web/app` and the explicit empty-payload
-`none` registration.
+`cli/commands`, `server/api`, `server/internal`, `server/mcp`, `server/local`,
+`async/workflow`, `async/schedule`, `async/consumer`, `web/app` and the explicit
+empty-payload `none` registration. The
+[local trigger](#1262-local-server-trigger) activates after successful mounts
+and receives cancellation before reverse-order native stop.
 Registrations cannot select processes, roles, providers or new surface plans.
 Before acquisition, refuse duplicate surface/harness pairs, conflicting descriptor
 objects under one ID, uncovered selected surfaces, missing selected harnesses,
@@ -8593,12 +8681,18 @@ sequenceDiagram
   Mounting->>Harness: invoke selected harness with mount-ready payloads; Inngest materializes factory with its client
   Harness->>Mounting: NativeHarnessHandle + truthful owner-local reports
   Mounting->>Mounting: create private StartedHarness after successful mount
+  opt Local trigger selected
+    Mounting->>Harness: activate local owner after taking custody of all mount handles
+  end
   Harness->>Callback: invoke native callback
   Callback->>ExecutionRegistry: resolve executable boundary
   Callback->>ExecutionRuntime: execute matched boundary
   ExecutionRuntime->>EffectKernel: run HabitatEffect through the process managed runtime
   Mounting->>Observation: publish admitted RuntimeObservationRecord values
   Observation->>Observation: project catalog/diagnostic/telemetry/topology records
+  opt Local trigger selected
+    Mounting->>Harness: close admission and signal local cancellation before waiting on native stops
+  end
   Mounting->>Harness: stop StartedHarness handles in reverse mount order
   Mounting->>ProcessRuntime: invoke process-runtime stop handle
   Mounting->>Observation: publish finalization observations
@@ -8855,6 +8949,7 @@ Plugin projection identity is classified by topology plus lane-specific builder.
 A plugin under `plugins/server/api/*` must use `defineServerApiPlugin(...)`.
 A plugin under `plugins/server/internal/*` must use `defineServerInternalPlugin(...)`.
 A plugin under `plugins/server/mcp/*` must use `defineServerMcpPlugin(...)`.
+A plugin under `plugins/server/local/*` must use `defineServerLocalPlugin(...)`.
 Equivalent topology and builder agreement is required for async, CLI, web,
 agent and desktop lanes.
 

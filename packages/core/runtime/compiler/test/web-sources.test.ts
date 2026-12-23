@@ -57,7 +57,6 @@ for (const corruption of [
 ] as const) {
   test(`compilation refuses selected web Effect ${corruption} without executing its body`, () => {
     const fixture = webSourceFixture();
-    const changed = alterHandoff(fixture.derivation, (handoff) => handoff);
     const entries = fixture.derivation.executionDescriptorTable.entries();
     const [ref, descriptor] = entries[0]!;
     const replacement =
@@ -78,11 +77,13 @@ for (const corruption of [
                 Reflect.set(projection, "path", 123);
                 return attachExecutionProjection({ ...descriptor }, projection);
               })();
-    Reflect.set(
-      changed,
-      "executionDescriptorTable",
-      createExecutionDescriptorTable([[ref, replacement], ...entries.slice(1)])
-    );
+    const changed = alterHandoff(fixture.derivation, (handoff) => ({
+      ...handoff,
+      executionDescriptorTable: createExecutionDescriptorTable([
+        [ref, replacement],
+        ...entries.slice(1),
+      ]),
+    }));
     expect(() => compileRuntimePlan({ derivation: changed })).toThrow(
       "selected web execution projection"
     );

@@ -73,6 +73,13 @@ export const ExecutionDescriptorRefSchema = Type.Union([
     }),
     closedExecutionRef
   ),
+  ReadonlyObject(
+    Type.Object({
+      ...executionDescriptorRefBase,
+      boundary: Type.Literal("plugin.server-local"),
+    }),
+    closedExecutionRef
+  ),
 ]);
 
 export type ExecutionDescriptorRef = Static<typeof ExecutionDescriptorRefSchema>;
@@ -146,6 +153,9 @@ export function assertExecutionDescriptorRefOwnData(value: unknown): void {
     case "plugin.desktop-background":
       assertExactOwnDataKeys(value, [...base, "backgroundId"]);
       return;
+    case "plugin.server-local":
+      assertExactOwnDataKeys(value, base);
+      return;
     default:
       throw new TypeError("Execution descriptor references require a known own boundary.");
   }
@@ -170,6 +180,8 @@ export function executionDescriptorRefTuple(ref: ExecutionDescriptorRef): readon
       return [ref.boundary, ref.ownerId, ref.toolId];
     case "plugin.desktop-background":
       return [ref.boundary, ref.ownerId, ref.backgroundId];
+    case "plugin.server-local":
+      return [ref.boundary, ref.ownerId];
   }
 }
 
@@ -208,5 +220,7 @@ export function executionDescriptorIdentityInput(
       return { boundary: ref.boundary, ownerId: ref.ownerId, toolId: ref.toolId };
     case "plugin.desktop-background":
       return { boundary: ref.boundary, ownerId: ref.ownerId, backgroundId: ref.backgroundId };
+    case "plugin.server-local":
+      return { boundary: ref.boundary, ownerId: ref.ownerId };
   }
 }

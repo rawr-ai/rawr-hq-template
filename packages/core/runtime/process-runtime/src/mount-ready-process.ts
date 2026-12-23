@@ -115,6 +115,8 @@ export interface MountReadyProcess<TPayload = unknown> {
 export interface MountReadyProcessHandoff {
   readonly process: MountReadyProcess;
   claim(): void;
+  /** Let process-local callers begin only after the whole selected set is in custody. */
+  activate(): void;
 }
 
 export function readMountReadyProcessHandoff(process: MountReadyProcess): MountReadyProcessHandoff {
@@ -136,13 +138,15 @@ export function readMountReadySurfaceRuntimeRecord<TPayload>(
 
 function attachMountReadyHandoff<TPayload>(
   data: Omit<MountReadyProcess<TPayload>, typeof mountReadyHandoff>,
-  assertOpen: () => void
+  assertOpen: () => void,
+  activate: () => void
 ): MountReadyProcess<TPayload> {
   const process = data as MountReadyProcess<TPayload>;
   let claimed = false;
   Object.defineProperty(process, mountReadyHandoff, {
     value: Object.freeze({
       process,
+      activate,
       claim(): void {
         assertOpen();
         if (claimed) throw new TypeError("Mount-ready process already has a mounting owner.");
@@ -257,6 +261,7 @@ export function createMountPreparation(input: {
     surface: CompiledSurfacePlan,
     adapter: SurfaceAdapter<CompiledSurfacePlan, T>
   ) => AdapterLoweringResult<T>;
+  readonly activate?: () => void;
   readonly closeAdmission: () => void;
   readonly stop: () => Promise<void>;
 }): <T>(request: PrepareMountsInput<T>) => MountReadyProcess<T> {
@@ -365,7 +370,8 @@ export function createMountPreparation(input: {
         closeAdmission: input.closeAdmission,
         stop: input.stop,
       },
-      input.assertOpen
+      input.assertOpen,
+      input.activate ?? (() => {})
     );
   };
 }

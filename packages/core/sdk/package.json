@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/sdk",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "private": false,
   "repository": {
     "type": "git",
@@ -70,6 +70,11 @@
       "types": "./dist/plugins/server/effect/index.d.ts",
       "import": "./dist/plugins/server/effect/index.js",
       "default": "./dist/plugins/server/effect/index.js"
+    },
+    "./plugins/server/local": {
+      "types": "./dist/plugins/server/local.d.ts",
+      "import": "./dist/plugins/server/local.js",
+      "default": "./dist/plugins/server/local.js"
     },
     "./plugins/server/mcp": {
       "types": "./dist/plugins/server/mcp.d.ts",
@@ -155,6 +160,11 @@
       "types": "./dist/runtime/harnesses/inngest.d.ts",
       "import": "./dist/runtime/harnesses/inngest.js",
       "default": "./dist/runtime/harnesses/inngest.js"
+    },
+    "./runtime/harnesses/local": {
+      "types": "./dist/runtime/harnesses/local.d.ts",
+      "import": "./dist/runtime/harnesses/local.js",
+      "default": "./dist/runtime/harnesses/local.js"
     },
     "./runtime/harnesses/mcp": {
       "types": "./dist/runtime/harnesses/mcp.d.ts",

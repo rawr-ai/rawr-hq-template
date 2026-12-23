@@ -4,7 +4,7 @@
 Habitat service, provider-neutral resources, concrete Node providers, and the
 TypeBox Standard Schema bridge into one conventional npm product.
 
-For a comparison of the ten plugin kinds, see
+For a comparison of the plugin kinds, see
 [where a plugin gets its caller](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/system/plugin-invocation.md).
 
 ## Public interface
@@ -52,6 +52,10 @@ synchronous and Promise terminal, while Effect-backed operations use the
 official implementation-owned Effect-oRPC `.effect(...)` extension.
 `@habitat-ai/sdk/plugins/server/effect` installs that official extension once
 for the service implementation owner; it exports no Habitat runner or helper.
+
+Use `defineServerLocalPlugin` from `@habitat-ai/sdk/plugins/server/local`
+with `createLocalHarness` from `@habitat-ai/sdk/runtime/harnesses/local` to
+[run a service when local state changes](#run-a-service-when-local-state-changes).
 
 The isolated `@habitat-ai/sdk/plugins/async` entry exposes cold workflow,
 schedule, and consumer plugin builders and declarations plus `useService(...)`.
@@ -467,6 +471,108 @@ expose mistakes and change inference for mixed collections.
 - Omit the `resource` key to infer the descriptor. Explicit `null` and
   `undefined` throw, including with exact optional property checks disabled.
 
+## Run a service when local state changes
+
+Use a local server trigger when a handler needs to run at startup and when
+the application signals a change. It can share a service and its locks with
+an API or MCP catalogue in the same server process. It needs no route,
+connected client or scheduler.
+
+Install the [SDK and service dependencies](#serve-a-service-over-mcp).
+You can omit `@effect/platform-node` for this example. Start
+`calendar-local.ts` with the first three TypeScript blocks from
+[Start with one resource](#start-with-one-resource) through the declaration
+of `today`. Stop before the CLI topic and append this code.
+
+```ts
+import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
+import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
+import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
+import { Effect, Queue } from "effect";
+
+const changes = new EventTarget();
+const datesRead: string[] = [];
+const refreshed = Promise.withResolvers<void>();
+
+const refresh = defineServerLocalPlugin({
+  capability: "refresh",
+  services: { today: useService(today) },
+  subscribe: () =>
+    Effect.gen(function* () {
+      const wakes = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
+      const wake = () => Queue.offerUnsafe(wakes, undefined);
+      yield* Effect.acquireRelease(
+        Effect.sync(() => changes.addEventListener("change", wake)),
+        () => Effect.sync(() => changes.removeEventListener("change", wake))
+      );
+      return wakes;
+    }),
+  run: ({ clients }) =>
+    Effect.gen(function* () {
+      const date = yield* clients.today.withInvocation({}).read();
+      datesRead.push(date);
+      // Simulate two changes during the first pass. One later read covers both.
+      if (datesRead.length === 1) {
+        changes.dispatchEvent(new Event("change"));
+        changes.dispatchEvent(new Event("change"));
+      } else {
+        refreshed.resolve();
+      }
+    }),
+});
+
+const app = defineApp({ id: "calendar", plugins: [refresh] });
+const { server } = defineProcessCatalog({
+  server: { id: "server", roles: ["server"], harness: "local" },
+});
+const entrypoint = defineEntrypoint({
+  id: "refresh",
+  app,
+  profile,
+  process: server,
+  identity: {
+    app: app.id, process: server.id, entrypoint: "refresh",
+    deployment: "local", source: "calendar",
+  },
+});
+
+const started = await startApp(entrypoint, {
+  sources: { appRoot: import.meta.dirname },
+  integrations: [{ surface: "server/local", harness: createLocalHarness({ id: "local" }) }],
+  finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
+});
+try {
+  await refreshed.promise;
+  console.log(datesRead.join("\n"));
+} finally {
+  await started.stop();
+}
+```
+
+Run `bun calendar-local.ts`. It prints two dates and exits. The initial
+pass sends two events before it finishes. The app's one-slot sliding queue
+retains a single wake. Habitat waits for the first pass to settle before
+starting the second. If every event matters, choose a suitable buffer
+or persist the work in the application.
+
+For a live source, replace the simulated events with your producer. Return
+the dequeue only after the subscription is listening. Each item requests
+another read of current state. The driver discards both the item and the
+handler's return value. Supply your own trusted invocation to
+`withInvocation` when the service expects one. Each pass gets fresh clients.
+Keep the listener and its cleanup in `subscribe`. When interactive callers
+also borrow the feed, [let the provider own the shared producer](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/shared-local-runtime.ts)
+and give each borrower a separate subscription.
+
+The local harness reports liveness after subscription and readiness after
+the first successful pass. A typed error adds a warning until a pass succeeds.
+The app supplies the next wake. A closed queue, a defect or an unexpected
+driver exit fails both probes. Use [`Queue.shutdown`](https://effect.website/docs/v4/api/effect/Queue#shutdown)
+to interrupt a held pass on immediate source loss. Graceful queue closure
+can let a held pass finish. The driver refuses further passes on a closing
+source. On process stop, Habitat cancels and joins active local work before
+unsubscribing and releasing providers.
+
 ## Serve a service over MCP
 
 Give an MCP client one tool that reads the date. Use the same sealed
@@ -475,7 +581,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.20.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.21.0 effect@4.2.1 @effect/platform-node@4.2.1 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -706,6 +812,52 @@ the listener's own Host and requests without an Origin. Use exact
 `allowedHosts` and `allowedOrigins` for a trusted ingress. This example limits
 request bodies to 1 MiB. Omit the option to use Bun's default. Subscriptions
 are disabled.
+
+### Share the calendar with a local trigger
+
+To serve requests and refresh state in one process, start with the original
+`calendar.ts` and its guarded HTTP launcher. Copy the [local example](#run-a-service-when-local-state-changes)
+from `const changes` through the declaration of `refresh` into `calendar.ts`
+before `const app`. Add `Queue` to the Effect import. Keep one `today` service
+and one `useService` import. Replace `const app` and the process catalog with
+the following declarations.
+
+```ts
+import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";
+import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
+
+const app = defineApp({ id: "calendar", plugins: [calendar, refresh] });
+const { server } = defineProcessCatalog({
+  server: { id: "server", roles: ["server"] },
+});
+const local = createLocalHarness({ id: "local" });
+const shared = defineRuntimeProfile({
+  id: "shared", providers: profile.providers, harnesses: [local.id, "mcp"],
+});
+```
+
+In `launch`, use `profile: shared` in `defineEntrypoint`. Replace its
+`startApp` call with this one. The profile selects both harness IDs.
+The registrations supply their implementations.
+
+```ts
+return startApp(entrypoint, {
+  sources: { appRoot: import.meta.dirname },
+  integrations: [
+    { surface: "server/mcp", harness },
+    { surface: "server/local", harness: local },
+  ],
+  finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
+});
+```
+
+Run the same `http.ts` and keep its shutdown wait. The two simulated changes
+exercise the local handler without closing the listener. Both handlers use
+`useService(today)` with the same construction choices under `server`, so
+they share one service and its locks. Each binds its own invocation inside
+the handler. A different service instance or a separate process would have
+its own locks. For a live app, connect a real producer and replace the
+two-read demonstration with your update operation.
 
 ### Pass a verified HTTP caller to a tool
 

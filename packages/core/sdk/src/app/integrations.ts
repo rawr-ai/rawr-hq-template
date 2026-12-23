@@ -23,6 +23,7 @@ import {
   createInngestScheduleAdapter,
   createInngestWorkflowAdapter,
 } from "../../../runtime/process-runtime/src/adapters/inngest";
+import { createLocalAdapter } from "../../../runtime/process-runtime/src/adapters/local";
 import { createMcpAdapter } from "../../../runtime/process-runtime/src/adapters/mcp";
 import {
   createOclifAdapter,
@@ -33,6 +34,7 @@ import {
   type WebHostPayload,
 } from "../../../runtime/process-runtime/src/adapters/web";
 import type { InngestMountPayload } from "../../../runtime/process-runtime/src/async-payload";
+import type { LocalMountPayload } from "../../../runtime/process-runtime/src/local-mount";
 import type { McpMountPayload } from "../../../runtime/process-runtime/src/mcp-payload";
 import type {
   MountReadySurfaceRuntimeRecord,
@@ -42,6 +44,7 @@ import type {
 export type AgentToolMountRecord = MountReadySurfaceRuntimeRecord<readonly LoweredAgentTool[]>;
 export type CliCommandMountRecord = MountReadySurfaceRuntimeRecord<readonly LoweredCliCommand[]>;
 export type ServerMountRecord = MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>;
+export type LocalMountRecord = MountReadySurfaceRuntimeRecord<LocalMountPayload>;
 export type McpMountRecord = MountReadySurfaceRuntimeRecord<McpMountPayload>;
 export type AsyncMountRecord = MountReadySurfaceRuntimeRecord<InngestMountPayload>;
 export type WebMountRecord = MountReadySurfaceRuntimeRecord<WebHostPayload>;
@@ -72,6 +75,10 @@ export type NativeIntegration =
       readonly harness: NativeIntegrationHarness<ServerMountRecord>;
     }
   | {
+      readonly surface: "server/local";
+      readonly harness: NativeIntegrationHarness<LocalMountRecord>;
+    }
+  | {
       readonly surface: "server/mcp";
       readonly harness: NativeIntegrationHarness<McpMountRecord>;
     }
@@ -88,10 +95,25 @@ export type NativeIntegration =
 type Payload =
   | readonly (LoweredAgentTool | LoweredDesktopBackground | LoweredCliCommand)[]
   | ElysiaRoutePayload
+  | LocalMountPayload
   | McpMountPayload
   | InngestMountPayload
   | WebHostPayload;
 type Descriptor = HarnessDescriptor<MountReadySurfaceRuntimeRecord<Payload>>;
+
+const adapters = {
+  "agent/tools": createAgentToolsAdapter,
+  "cli/commands": createOclifAdapter,
+  "desktop/background": createDesktopBackgroundAdapter,
+  "server/api": createElysiaApiAdapter,
+  "server/internal": createElysiaInternalAdapter,
+  "server/mcp": createMcpAdapter,
+  "server/local": createLocalAdapter,
+  "async/workflow": createInngestWorkflowAdapter,
+  "async/schedule": createInngestScheduleAdapter,
+  "async/consumer": createInngestConsumerAdapter,
+  "web/app": createWebAdapter,
+} as const;
 
 /** Resolve the selected IDs before any provider or native host can run. */
 export function resolveIntegrations(
@@ -109,7 +131,7 @@ export function resolveIntegrations(
   const covered = new Set<string>();
   const assignments: SurfaceMountAssignment<Payload>[] = [];
   for (const registration of integrations) {
-    const { surface, harness } = registration;
+    const { surface, harness }: NativeIntegration = registration;
     if (
       harness === null ||
       typeof harness !== "object" ||
@@ -123,19 +145,8 @@ export function resolveIntegrations(
       !harness.roles.some((role: AppRole) => plan.roles.includes(role)) ||
       new Set(harness.roles).size !== harness.roles.length ||
       new Set(harness.surfaces).size !== harness.surfaces.length ||
-      ![
-        "agent/tools",
-        "desktop/background",
-        "cli/commands",
-        "server/api",
-        "server/internal",
-        "server/mcp",
-        "async/workflow",
-        "async/schedule",
-        "async/consumer",
-        "web/app",
-        "none",
-      ].includes(surface)
+      typeof surface !== "string" ||
+      (surface !== "none" && !Object.hasOwn(adapters, surface))
     )
       throw new TypeError("Native integration does not match the selected process.");
     const previous = identities.get(harness.id);
@@ -164,44 +175,16 @@ export function resolveIntegrations(
         throw new TypeError("An empty-payload integration must declare no surfaces.");
       continue;
     }
-    const role =
-      surface === "agent/tools"
-        ? "agent"
-        : surface === "cli/commands"
-          ? "cli"
-          : surface === "desktop/background"
-            ? "desktop"
-            : surface.startsWith("async/")
-              ? "async"
-              : surface === "web/app"
-                ? "web"
-                : "server";
+    const adapter = adapters[surface]({ harness: harness.id });
+    const { role } = adapter;
     if (!harness.roles.includes(role) || !harness.surfaces.includes(surface))
       throw new TypeError("Native integration does not support its surface.");
     const matching = plan.surfaces.filter((item) => item.surface === surface && item.role === role);
     if (matching.length === 0) throw new TypeError("Native integration has no selected surface.");
     if (surface === "server/mcp" && matching.length !== 1)
       throw new TypeError("MCP requires exactly one selected server/mcp catalogue.");
-    const adapter =
-      surface === "agent/tools"
-        ? createAgentToolsAdapter({ harness: harness.id })
-        : surface === "cli/commands"
-          ? createOclifAdapter({ harness: harness.id })
-          : surface === "server/api"
-            ? createElysiaApiAdapter({ harness: harness.id })
-            : surface === "server/internal"
-              ? createElysiaInternalAdapter({ harness: harness.id })
-              : surface === "async/workflow"
-                ? createInngestWorkflowAdapter({ harness: harness.id })
-                : surface === "async/schedule"
-                  ? createInngestScheduleAdapter({ harness: harness.id })
-                  : surface === "async/consumer"
-                    ? createInngestConsumerAdapter({ harness: harness.id })
-                    : surface === "web/app"
-                      ? createWebAdapter({ harness: harness.id })
-                      : surface === "server/mcp"
-                        ? createMcpAdapter({ harness: harness.id })
-                        : createDesktopBackgroundAdapter({ harness: harness.id });
+    if (surface === "server/local" && matching.some((item) => covered.has(item.surfacePlanId)))
+      throw new TypeError("A local handler cannot have multiple drivers.");
     for (const item of matching) {
       assignments.push({ surface: item, adapter });
       covered.add(item.surfacePlanId);

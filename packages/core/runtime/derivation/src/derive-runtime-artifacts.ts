@@ -31,6 +31,7 @@ import {
   deriveAsyncExecutionEntry,
   deriveCommandExecutionEntry,
   deriveDesktopBackgroundExecutionEntry,
+  deriveServerLocalExecutionEntry,
   deriveToolExecutionEntry,
   deriveWebExecutionEntry,
   type ExecutionDescriptorTable,
@@ -279,6 +280,13 @@ function copyExecutionRef(ref: ExecutionDescriptorRef): ExecutionDescriptorRef {
         ownerId: ref.ownerId,
         boundary: ref.boundary,
         backgroundId: ref.backgroundId,
+      });
+    case "plugin.server-local":
+      return Object.freeze({
+        kind: ref.kind,
+        executionId: ref.executionId,
+        ownerId: ref.ownerId,
+        boundary: ref.boundary,
       });
   }
 }
@@ -923,6 +931,10 @@ function isDesktopBackgroundPlugin(
 
 function collectExecutionEntries(state: PluginDerivationState): void {
   const plugin = state.definition;
+  if (plugin.surface === "server/local") {
+    state.executionEntries.push(deriveServerLocalExecutionEntry(state.ownerId, plugin));
+    return;
+  }
   if (isCliTopicPlugin(plugin)) {
     for (const command of plugin.commands) {
       state.executionEntries.push(deriveCommandExecutionEntry(state.ownerId, command));
@@ -1534,6 +1546,7 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
     },
     {
       graph,
+      executionDescriptorTable,
       identity: topology.identity,
       profileId: topology.profileId,
       roles: topology.roleRequirements,

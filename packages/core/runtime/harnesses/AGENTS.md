@@ -2,8 +2,9 @@
 
 ## Purpose
 
-Own import-safe native harness contracts, selected Elysia, Effect MCP, Inngest and Bun web hosts,
-bounded owner-local health evidence and idempotent stop mechanics.
+Own import-safe native harness contracts, selected Elysia, Effect MCP, Inngest,
+local server and Bun web hosts, bounded owner-local health evidence and
+idempotent stop mechanics.
 
 ## Scope
 
@@ -50,6 +51,13 @@ Applies to this private package-less `runtime-harnesses` Nx owner.
   import, and launches from its artifact root. No runtime bundler or cwd mutation.
   Graceful stop(false) closes transport; process invocation drain additionally
   retains asynchronous response cancellation cleanup before resource release.
+- The local server host consumes process-lowered `server/local` records.
+  Runtime mounting activates the driver after all selected mounts succeed.
+  The driver awaits the active subscription, requests an initial pass and
+  awaits each pass before taking another wake. The application owns the wake
+  source, buffering and retry policy. A live subscription supplies liveness,
+  and readiness also requires a successful pass. Stop awaits the driver and
+  subscription cleanup before process-runtime releases resources.
 - `createOwnerStop` shares one native owner's operation; it does not coordinate
   other owners. A no-op owner still supplies explicit stop; any no-op health
   evidence is not-applicable, never fabricated passing readiness.
@@ -66,7 +74,9 @@ or ClickHouse queryability. Generic contract tests alone do not qualify these pa
 `acceptance:process-isolation` executes the SDK-owned driver after the SDK build
 and is a prerequisite of the ordinary harness test target. It qualifies separately
 built server and async children of one temporary complete app@2 using the packed
-SDK and real native hosts. Child IPC and explicit restart/failure controls are
+SDK and real native hosts. It also typechecks and runs the installed
+local-trigger example, checks harness isolation in Bun's output and exercises a
+shared feed with simultaneous local and MCP callers. Child IPC and explicit restart/failure controls are
 test-only; they add no production supervisor, public lifecycle controller, or
 native-owner dependency on SDK source.
 

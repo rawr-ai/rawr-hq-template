@@ -46,5 +46,10 @@ export function assertSurfaceReferenceRelation(
         throw new TypeError("A web execution ref requires its web/app surface.");
       }
       return;
+    case "plugin.server-local":
+      if (surface.role !== "server" || surface.surface !== "server/local") {
+        throw new TypeError("A local execution ref requires its server/local surface.");
+      }
+      return;
   }
 }

@@ -14,6 +14,7 @@ import type { RuntimeWorkflowAdmissionEntries } from "./workflow-admission-sourc
 /** Exact cold references travel beside inspectable data, never inside it. */
 export interface RuntimeDerivationHandoff {
   readonly graph: NormalizedAuthoringGraph;
+  readonly executionDescriptorTable: RuntimeDerivationResult["executionDescriptorTable"];
   readonly identity: RuntimeLaunchIdentity;
   readonly profileId: string;
   readonly roles: readonly AppRole[];
@@ -45,6 +46,8 @@ export function readRuntimeDerivationHandoff(
   if (handoff.graph !== result.graph || result.graph.topology !== result.topology) {
     throw new TypeError("The derivation handoff does not match its inspectable graph.");
   }
+  if (handoff.executionDescriptorTable !== result.executionDescriptorTable)
+    throw new TypeError("The derivation handoff lost its execution descriptor table.");
   return handoff;
 }
 

@@ -8,6 +8,8 @@ import {
   type ExecutionDescriptor,
 } from "../../definition/src/execution";
 import type { ProcedureExecutionContext } from "../../definition/src/execution-context";
+import type { PluginDefinition } from "../../definition/src/plugin";
+import { lowerServerLocalExecution } from "../../definition/src/server-local-plugin";
 import { lowerWebEffectDescriptor, type WebEffectDescriptor } from "../../definition/src/web";
 import type { RuntimeSchemaResult } from "../../schema/src/runtime-schema";
 import {
@@ -122,6 +124,13 @@ function copyRef(ref: ExecutionDescriptorRef): ExecutionDescriptorRef {
         ownerId: ref.ownerId,
         boundary: ref.boundary,
         backgroundId: ref.backgroundId,
+      });
+    case "plugin.server-local":
+      return Object.freeze({
+        kind: ref.kind,
+        executionId: ref.executionId,
+        ownerId: ref.ownerId,
+        boundary: ref.boundary,
       });
   }
 }
@@ -304,6 +313,15 @@ export function deriveWebExecutionEntry(
       descriptor: route.effect,
     }),
   ]);
+}
+
+export function deriveServerLocalExecutionEntry(
+  ownerId: string,
+  plugin: PluginDefinition
+): readonly [ExecutionDescriptorRef, ExecutionDescriptor<unknown, unknown, unknown, unknown>] {
+  const identity: ExecutionDescriptorIdentityInput = { boundary: "plugin.server-local", ownerId };
+  const ref = refFromIdentity(identity, executionDescriptorId(identity));
+  return Object.freeze([ref, lowerServerLocalExecution(plugin, ref.executionId)]);
 }
 
 export function createExecutionDescriptorTable(

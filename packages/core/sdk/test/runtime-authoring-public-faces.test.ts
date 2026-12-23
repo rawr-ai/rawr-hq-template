@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import type { WithEffectContext } from "@orpc/effect";
-import type { Exit } from "effect";
+import type { Exit, Effect as NativeEffect } from "effect";
 import { describe, expect, expectTypeOf, test } from "vitest";
 import type {
   ProviderBuildContext as PrivateProviderBuildContext,
@@ -32,6 +32,7 @@ import type {
   ServiceContractOf as ServerServiceContractOf,
   ServiceUses as ServerServiceUses,
 } from "../src/plugins/server";
+import type { ServerLocalPluginInput } from "../src/plugins/server/local";
 import type {
   WebAppPluginBuilder,
   WebAppPluginDefinition,
@@ -71,6 +72,7 @@ const expectedRuntimeExports = [
   "./runtime/harnesses",
   "./runtime/harnesses/elysia",
   "./runtime/harnesses/inngest",
+  "./runtime/harnesses/local",
   "./runtime/harnesses/mcp",
   "./runtime/harnesses/web",
   "./runtime/observation",
@@ -130,6 +132,7 @@ const expectedPluginExports = [
   "./plugins/desktop/effect",
   "./plugins/server",
   "./plugins/server/effect",
+  "./plugins/server/local",
   "./plugins/server/mcp",
   "./plugins/web",
   "./plugins/web/effect",
@@ -179,6 +182,27 @@ describe("runtime authoring public faces", () => {
     expect(descriptor.id).toBe("native");
     expect(descriptor.roles).toEqual(["async"]);
     expect(descriptor.surfaces).toEqual(["async/workflow", "async/schedule", "async/consumer"]);
+  });
+  test("separates the local handler from its selected driver", async () => {
+    const face = await import("../src/plugins/server/local");
+    expect(Object.keys(face).sort()).toEqual(["defineServerLocalPlugin", "useService"]);
+    const { Effect, Queue } = await import("effect");
+    const local = face.defineServerLocalPlugin({
+      capability: "refresh",
+      instance: "reader",
+      services: {},
+      subscribe: () => Queue.sliding<string>(1),
+      run: () => Effect.succeed("done"),
+    });
+    type NeedsAmbient = () => NativeEffect.Effect<void, never, { readonly _tag: "Ambient" }>;
+    expectTypeOf<NeedsAmbient>().not.toMatchTypeOf<ServerLocalPluginInput["run"]>();
+    expectTypeOf(local.id).toEqualTypeOf<"server.local.refresh">();
+    expectTypeOf(local.role).toEqualTypeOf<"server">();
+    expectTypeOf(local.surface).toEqualTypeOf<"server/local">();
+    expectTypeOf(local.instance).toEqualTypeOf<"reader" | undefined>();
+    expect(Object.keys(await import("../src/runtime/harnesses/local"))).toEqual([
+      "createLocalHarness",
+    ]);
   });
   test("projects only the cold MCP descriptor factory on its explicit companion face", async () => {
     const face = await import("../src/runtime/harnesses/mcp");
