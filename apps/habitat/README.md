@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.21.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.22.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -296,11 +296,13 @@ directly in that file.
 
 Technical telemetry defaults to disabled. `HABITAT_TELEMETRY` accepts explicit
 JSON matching the SDK's `OpenTelemetryNodeConfigSchema`, excluding
-`processIdentity`, which the app supplies. Enabled configuration specifies all
-three OTLP HTTP signal URLs, headers, timeouts and export settings. It is read
-only after native command admission; help and parser refusals acquire nothing.
-Telemetry configures transport, not a HyperDX/ClickHouse backend or product
-analytics pipeline.
+`processIdentity`, which the app supplies. When enabled, include at least one
+of `traces`, `logs` or `metrics`. Each destination needs its own OTLP HTTP
+URL, headers and timeout. Supply `metricExportIntervalMilliseconds` exactly
+when selecting metrics. It must cover the metric export timeout. For
+tracing alone, omit logs, metrics and the interval. The CLI reads this
+configuration after native command admission. Help and parser refusals
+acquire nothing. Receiver setup and product analytics remain separate.
 
 Review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#choose-what-the-node-provider-can-export).
 Select literal command span and event names in `exportedNames`. To keep a
@@ -425,7 +427,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.21.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.22.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -473,7 +475,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.21.0.
+Habitat CLI and SDK at 0.22.0.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

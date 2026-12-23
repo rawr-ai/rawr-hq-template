@@ -70,9 +70,6 @@ function telemetryConfiguration(enabled: boolean) {
           exportedAttributePaths: [],
           exportedNames: ["authored.child"],
           traces: exporter("traces"),
-          metrics: exporter("metrics"),
-          logs: exporter("logs"),
-          metricExportIntervalMilliseconds: 1000,
           constructionCleanupTimeoutMilliseconds: 1000,
         }
       : { enabled, processIdentity }
@@ -403,6 +400,7 @@ async function run(enabled: boolean) {
 
 try {
   const enabled = await run(true);
+  assert.deepEqual(new Set(received.map(({ path }) => path)), new Set(["/v1/traces"]));
   const traces = received
     .filter((item) => item.path === "/v1/traces")
     .map((item) => item.body)

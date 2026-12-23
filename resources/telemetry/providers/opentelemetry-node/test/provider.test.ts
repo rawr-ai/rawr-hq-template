@@ -1,5 +1,12 @@
-import { describe, expect, spyOn, test } from "bun:test";
-import { context, metrics, propagation, TraceFlags, trace } from "@opentelemetry/api";
+import { describe, expect, mock, spyOn, test } from "bun:test";
+import {
+  context,
+  createNoopMeter,
+  metrics,
+  propagation,
+  TraceFlags,
+  trace,
+} from "@opentelemetry/api";
 import { logs } from "@opentelemetry/api-logs";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { CompositePropagator } from "@opentelemetry/core";
@@ -89,10 +96,20 @@ const hostileEnvironment = Object.freeze({
   OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
 });
 
+const selections = [
+  ["traces"],
+  ["logs"],
+  ["metrics"],
+  ["traces", "logs"],
+  ["logs", "metrics"],
+  ["traces", "metrics"],
+  ["traces", "logs", "metrics"],
+];
+
 const enabledConfig = makeEnabledConfig();
 
-function makeEnabledConfig(): EnabledOpenTelemetryNodeConfig {
-  const config = decodeOpenTelemetryNodeConfig({
+function makeEnabledConfig() {
+  return {
     enabled: true,
     processIdentity: {
       serviceName: "habitat-test",
@@ -141,9 +158,7 @@ function makeEnabledConfig(): EnabledOpenTelemetryNodeConfig {
     },
     metricExportIntervalMilliseconds: 1_000,
     constructionCleanupTimeoutMilliseconds: 100,
-  });
-  if (!config.enabled) throw new Error("Expected enabled test configuration");
-  return config;
+  } satisfies EnabledOpenTelemetryNodeConfig;
 }
 
 function deadline(): { readonly deadlineMonotonicMilliseconds: number } {
@@ -151,7 +166,7 @@ function deadline(): { readonly deadlineMonotonicMilliseconds: number } {
 }
 
 interface MemoryExporterFixture {
-  readonly set: OpenTelemetryNodeExporterSet;
+  readonly set: Required<OpenTelemetryNodeExporterSet>;
   readonly traces: InMemorySpanExporter;
   readonly metrics: InMemoryMetricExporter;
   readonly logs: InMemoryLogRecordExporter;
@@ -165,7 +180,7 @@ function memoryExporters(): MemoryExporterFixture {
   const logExporter = new InMemoryLogRecordExporter();
   const traceBatchSizes: number[] = [];
   const logBatchSizes: number[] = [];
-  const set: OpenTelemetryNodeExporterSet = {
+  const set: Required<OpenTelemetryNodeExporterSet> = {
     traces: {
       export: (spans, callback) => {
         traceBatchSizes.push(spans.length);
@@ -241,7 +256,376 @@ async function emitTechnicalLog(
   );
 }
 
+function installExternalTracing() {
+  const tracer = new BasicTracerProvider();
+  const manager = new AsyncLocalStorageContextManager().enable();
+  expect(context.setGlobalContextManager(manager)).toBe(true);
+  expect(
+    propagation.setGlobalPropagator({
+      fields: () => ["external"],
+      inject: () => {},
+      extract: (ctx) => ctx,
+    })
+  ).toBe(true);
+  expect(trace.setGlobalTracerProvider(tracer)).toBe(true);
+  const active = trace.getTracerProvider();
+  const binding = new ORPCInstrumentation({ enabled: false });
+  binding.enable();
+  const original = getTracer();
+  expect(original).toBeDefined();
+  return {
+    assertPreserved() {
+      expect(getTracer()).toBe(original);
+      expect(trace.getTracerProvider()).toBe(active);
+      expect(propagation.fields()).toEqual(["external"]);
+      trace.getTracer("external").startActiveSpan("control", (span) => {
+        expect(trace.getActiveSpan()).toBe(span);
+        span.end();
+      });
+    },
+    async close() {
+      binding.disable();
+      trace.disable();
+      propagation.disable();
+      context.disable();
+      await tracer.shutdown();
+    },
+  };
+}
+
 describe("OpenTelemetry Node provider", () => {
+  test("decodes precisely the nonempty selections with an interval only for metrics", () => {
+    const { traces, logs, metrics, metricExportIntervalMilliseconds, ...common } = enabledConfig;
+    for (const selection of selections) {
+      const input = {
+        ...common,
+        ...(selection.includes("traces") && { traces }),
+        ...(selection.includes("logs") && { logs }),
+        ...(selection.includes("metrics") && { metrics, metricExportIntervalMilliseconds }),
+      };
+      const serialized = JSON.parse(JSON.stringify(input), (_, value) =>
+        typeof value === "number" ? String(value) : value
+      );
+      expect(decodeOpenTelemetryNodeConfig(serialized)).toEqual(input);
+    }
+
+    for (const invalid of [
+      common,
+      { ...common, traces, metrics },
+      { ...common, logs, metricExportIntervalMilliseconds },
+      { ...common, logs, metrics, metricExportIntervalMilliseconds: 0 },
+      {
+        ...common,
+        logs,
+        metrics: { ...metrics, timeoutMilliseconds: 1_001 },
+        metricExportIntervalMilliseconds,
+      },
+      { ...common, traces, metrics: null },
+      { ...common, logs, log: logs },
+      { ...common, logs: { ...logs, interval: 1_000 } },
+      { enabled: false, processIdentity: common.processIdentity, traces },
+      { enabled: false, processIdentity: common.processIdentity, metricExportIntervalMilliseconds },
+    ]) {
+      expect(() => decodeOpenTelemetryNodeConfig(invalid)).toThrow();
+    }
+    const equal = {
+      ...common,
+      metrics: { ...metrics, timeoutMilliseconds: metricExportIntervalMilliseconds },
+      metricExportIntervalMilliseconds,
+    };
+    expect(decodeOpenTelemetryNodeConfig(equal)).toEqual(equal);
+  });
+
+  for (const selected of selections) {
+    test(`exports only ${selected.join(" + ")} when every signal is written`, async () => {
+      const received: { path: string; body: string }[] = [];
+      const receiver = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          received.push({ path: new URL(request.url).pathname, body: await request.text() });
+          return Response.json({});
+        },
+      });
+      const base = "http://127.0.0.1:" + receiver.port;
+      const {
+        traces,
+        metrics: meter,
+        logs: logger,
+        metricExportIntervalMilliseconds: interval,
+        ...common
+      } = enabledConfig;
+      const tracing = selected.includes("traces");
+      const logging = selected.includes("logs");
+      const measuring = selected.includes("metrics");
+      const config = decodeOpenTelemetryNodeConfig({
+        ...common,
+        ...(tracing && {
+          traces: { ...traces, url: base + "/traces", timeoutMilliseconds: 1_000 },
+        }),
+        ...(logging && { logs: { ...logger, url: base + "/logs", timeoutMilliseconds: 1_000 } }),
+        ...(measuring && {
+          metrics: { ...meter, url: base + "/metrics", timeoutMilliseconds: 1_000 },
+          metricExportIntervalMilliseconds: interval * 60,
+        }),
+      });
+      const ambient = {
+        ...hostileEnvironment,
+        OTEL_EXPORTER_OTLP_ENDPOINT: base + "/ambient",
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: base + "/ambient/traces",
+        OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: base + "/ambient/metrics",
+        OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: base + "/ambient/logs",
+      };
+      const external = tracing ? undefined : installExternalTracing();
+      let traceId = "";
+      let spanId = "";
+      try {
+        await withEnvironment(ambient, async () => {
+          const lease = await Effect.runPromise(acquireOpenTelemetryNode({ config }));
+          try {
+            expect(lease.telemetry.availability).toBe("available");
+            if (tracing) expect(getTracer()).toBeDefined();
+            external?.assertPreserved();
+            const tracer = trace.getTracer("native-transport");
+            await tracer.startActiveSpan("parent", async (span) => {
+              traceId = span.spanContext().traceId;
+              spanId = span.spanContext().spanId;
+              expect(trace.getActiveSpan()).toBe(span);
+              metrics.getMeter("native-transport").createCounter("native.operations").add(2);
+              logs.getLogger("native-transport").emit({ body: "secret-native-body" });
+              await emitTechnicalLog(lease, "provider.completed");
+              span.end();
+            });
+            const result = await Effect.runPromise(lease.telemetry.flush(deadline()));
+            expect(result.outcome).toBe("flushed");
+            expect(result.accounting).toEqual({
+              traces: { successItems: tracing ? 1 : 0, failureItems: 0 },
+              logs: { successItems: logging ? 2 : 0, failureItems: 0 },
+              metrics: { successItems: measuring ? 1 : 0, failureItems: 0 },
+            });
+          } finally {
+            const released = await Effect.runPromise(lease.release(deadline()));
+            const repeated = await Effect.runPromise(lease.release(deadline()));
+            expect(repeated).toBe(released);
+          }
+        });
+        if (tracing) expect(getTracer()).toBeUndefined();
+        external?.assertPreserved();
+        expect(new Set(received.map(({ path }) => path))).toEqual(
+          new Set(selected.map((signal) => "/" + signal))
+        );
+        expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+        expect(spanId).toMatch(/^[0-9a-f]{16}$/);
+        for (const { path, body } of received) {
+          if (tracing && path === "/logs") {
+            const batch = JSON.parse(body) as {
+              resourceLogs: {
+                scopeLogs: { logRecords: { traceId: string; spanId: string }[] }[];
+              }[];
+            };
+            const records = batch.resourceLogs.flatMap(({ scopeLogs }) =>
+              scopeLogs.flatMap(({ logRecords }) => logRecords)
+            );
+            expect(records).toHaveLength(2);
+            for (const record of records) {
+              expect(record.traceId).toBe(traceId);
+              expect(record.spanId).toBe(spanId);
+            }
+          } else if (!tracing) {
+            expect(body).not.toMatch(/"traceId"|"spanId"/);
+            expect(body).not.toContain(traceId);
+            expect(body).not.toContain(spanId);
+          }
+          expect(body).not.toContain("secret-native-body");
+          expect(body).not.toContain("Provider conformance completed");
+          expect(body).not.toContain("not-exported");
+        }
+      } finally {
+        await external?.close();
+        await receiver.stop(true);
+      }
+    });
+  }
+
+  test("tracing leaves external instruments intact and omitted log intake inert", async () => {
+    const {
+      metrics: _metrics,
+      logs: _logs,
+      metricExportIntervalMilliseconds: _cadence,
+      ...config
+    } = enabledConfig;
+    const meter = new MeterProvider();
+    const counter = meter.getMeter("external").createCounter("control");
+    const measurements = spyOn(counter, "add");
+    const foreignMeter = {
+      getMeter: mock(() => ({ ...createNoopMeter(), createCounter: () => counter })),
+    };
+    const records = mock(() => {});
+    const foreignLogger = { getLogger: mock(() => ({ emit: records })) };
+    expect(metrics.setGlobalMeterProvider(foreignMeter)).toBe(true);
+    expect(logs.setGlobalLoggerProvider(foreignLogger)).toBe(foreignLogger);
+    try {
+      const exporters = memoryExporters();
+      const lease = await acquireEnabledOpenTelemetryNode(config, () => ({
+        traces: exporters.set.traces,
+        get metrics(): never {
+          throw new Error("omitted metric exporter");
+        },
+        get logs(): never {
+          throw new Error("omitted log exporter");
+        },
+      }));
+      try {
+        expect(lease.telemetry.availability).toBe("available");
+        expect(metrics.getMeterProvider()).toBe(foreignMeter);
+        expect(logs.getLoggerProvider()).toBe(foreignLogger);
+        const loggerLookups = foreignLogger.getLogger.mock.calls.length;
+        const meterLookups = foreignMeter.getMeter.mock.calls.length;
+        const client = createRouterClient({ ping: os.handler(() => "pong") });
+        expect(await client.ping()).toBe("pong");
+        let reads = 0;
+        await Effect.runPromise(
+          lease.telemetry.emitTechnicalLog({
+            severity: "info",
+            eventName: "private",
+            attributes: {},
+            get message() {
+              reads++;
+              return "private";
+            },
+          })
+        );
+        await emitTechnicalLog(lease, "provider.completed");
+        expect(reads).toBe(0);
+        expect(foreignLogger.getLogger.mock.calls).toHaveLength(loggerLookups);
+        expect(foreignMeter.getMeter.mock.calls).toHaveLength(meterLookups);
+        expect(records).not.toHaveBeenCalled();
+        expect(await Effect.runPromise(lease.telemetry.readDiagnostics())).toEqual([]);
+        expect(measurements).not.toHaveBeenCalled();
+      } finally {
+        await Effect.runPromise(lease.release(deadline()));
+      }
+      logs.getLogger("control").emit({ body: "external control" });
+      metrics.getMeter("control").createCounter("control").add(1);
+      expect(records).toHaveBeenCalledTimes(1);
+      expect(measurements).toHaveBeenCalledTimes(1);
+    } finally {
+      measurements.mockRestore();
+      metrics.disable();
+      logs.disable();
+      await meter.shutdown();
+    }
+  });
+
+  test("release retains every global replaced while the lease was active", async () => {
+    const lease = await acquireEnabledOpenTelemetryNode(enabledConfig, () => memoryExporters().set);
+    expect(lease.telemetry.availability).toBe("available");
+    logs.disable();
+    metrics.disable();
+    trace.disable();
+    propagation.disable();
+    context.disable();
+    const replacement = installExternalTracing();
+    const meter = new MeterProvider();
+    const logger = new LoggerProvider();
+    try {
+      expect(metrics.setGlobalMeterProvider(meter)).toBe(true);
+      expect(logs.setGlobalLoggerProvider(logger)).toBe(logger);
+      await Effect.runPromise(lease.release(deadline()));
+      replacement.assertPreserved();
+      expect(logs.getLoggerProvider()).toBe(logger);
+      expect(metrics.getMeterProvider()).toBe(meter);
+    } finally {
+      await Effect.runPromise(lease.release(deadline()));
+      logs.disable();
+      metrics.disable();
+      await logger.shutdown();
+      await meter.shutdown();
+      await replacement.close();
+    }
+  });
+
+  test("a selected log conflict rolls back the meter and preserves external tracing", async () => {
+    const external = installExternalTracing();
+    const logger = new LoggerProvider();
+    expect(logs.setGlobalLoggerProvider(logger)).toBe(logger);
+    try {
+      const { traces: _traces, ...selected } = enabledConfig;
+      const exporters = memoryExporters();
+      const stopMetric = spyOn(exporters.metrics, "shutdown");
+      const stopLog = spyOn(exporters.logs, "shutdown");
+      const lease = await acquireEnabledOpenTelemetryNode(selected, () => ({
+        logs: exporters.set.logs,
+        metrics: exporters.set.metrics,
+        get traces(): never {
+          throw new Error("omitted trace exporter");
+        },
+      }));
+      await Effect.runPromise(lease.release(deadline()));
+      expect(lease.telemetry.availability).toBe("degraded");
+      expect((await Effect.runPromise(lease.telemetry.readDiagnostics()))[0]?.code).toBe(
+        "GLOBAL_TELEMETRY_OWNER_PRESENT"
+      );
+      external.assertPreserved();
+      expect(logs.getLoggerProvider()).toBe(logger);
+      expect(stopMetric).toHaveBeenCalledTimes(1);
+      expect(stopLog).toHaveBeenCalledTimes(1);
+      const control = new MeterProvider();
+      expect(metrics.setGlobalMeterProvider(control)).toBe(true);
+      metrics.disable();
+      await control.shutdown();
+    } finally {
+      logs.disable();
+      await logger.shutdown();
+      await external.close();
+    }
+  });
+
+  test("disjoint destinations still share a single acquisition claim", async () => {
+    const {
+      traces,
+      logs,
+      metrics: _metrics,
+      metricExportIntervalMilliseconds: _cadence,
+      ...common
+    } = enabledConfig;
+    const first = await acquireEnabledOpenTelemetryNode({ ...common, traces }, () => ({
+      traces: memoryExporters().set.traces,
+    }));
+    try {
+      expect(first.telemetry.availability).toBe("available");
+      const owned = getTracer();
+      const second = await acquireEnabledOpenTelemetryNode({ ...common, logs }, () => {
+        throw new Error("a disjoint second lease reached construction");
+      });
+      await Effect.runPromise(second.release(deadline()));
+      expect((await Effect.runPromise(second.telemetry.readDiagnostics()))[0]?.code).toBe(
+        "PROVIDER_ALREADY_ACQUIRED"
+      );
+      expect(getTracer()).toBe(owned);
+    } finally {
+      await Effect.runPromise(first.release(deadline()));
+    }
+  });
+
+  test("explains signal selection without attaching raw configuration to the error", () => {
+    const { metricExportIntervalMilliseconds: _cadence, ...untimed } = enabledConfig;
+    let error: unknown;
+    try {
+      decodeOpenTelemetryNodeConfig({
+        ...untimed,
+        metrics: { ...untimed.metrics, headers: { authorization: "private-token" } },
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TypeError);
+    expect(String(error)).toContain("at least one of traces, logs or metrics");
+    expect(String(error)).toContain("metricExportIntervalMilliseconds");
+    expect(String(error)).not.toContain("private-token");
+    expect(error).not.toHaveProperty("cause");
+  });
+
   test("refuses a foreign native oRPC configuration without constructing or disabling it", async () => {
     const foreign = new ORPCInstrumentation({ enabled: false });
     foreign.enable();
@@ -442,6 +826,9 @@ describe("OpenTelemetry Node provider", () => {
       }
 
       const otlpExporters = makeOtlpExporters(enabledConfig);
+      if (!otlpExporters.metrics || !otlpExporters.logs || !otlpExporters.traces) {
+        throw new Error("Expected all three configured exporters");
+      }
       try {
         expect(otlpExporters.metrics.selectAggregationTemporality?.(InstrumentType.COUNTER)).toBe(
           AggregationTemporality.CUMULATIVE

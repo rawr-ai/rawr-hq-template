@@ -64,7 +64,10 @@ export async function receiveAgentPluginTelemetry() {
   return {
     requests,
     errors,
-    configuration: (selection: { readonly commandId: string; readonly procedure: string }) =>
+    configuration: (
+      selection: { readonly commandId: string; readonly procedure: string },
+      signals: "all" | "traces" = "all"
+    ) =>
       JSON.stringify({
         enabled: true,
         defaultAttributes: {},
@@ -72,9 +75,11 @@ export async function receiveAgentPluginTelemetry() {
         exportedAttributeValues: { "rpc.method": [selection.procedure] },
         exportedNames: [`oclif ${selection.commandId}`, "oclif.finally", "oclif.flush"],
         traces: exporter("traces"),
-        metrics: exporter("metrics"),
-        logs: exporter("logs"),
-        metricExportIntervalMilliseconds: 1_000,
+        ...(signals === "all" && {
+          metrics: exporter("metrics"),
+          logs: exporter("logs"),
+          metricExportIntervalMilliseconds: 1_000,
+        }),
         constructionCleanupTimeoutMilliseconds: 500,
       }),
     close: () =>

@@ -11,24 +11,7 @@ import {
   type TelemetryRecordState,
 } from "./neutral.js";
 
-/** Accounts items presented to native exporter callbacks without changing their lifecycle. */
-export function accountingExporters(
-  exporters: {
-    readonly traces: SpanExporter;
-    readonly metrics: PushMetricExporter;
-    readonly logs: LogRecordExporter;
-  },
-  state: TelemetryRecordState,
-  policy: ExportPolicy
-): typeof exporters {
-  return Object.freeze({
-    traces: accountingSpanExporter(exporters.traces, state, policy),
-    metrics: accountingMetricExporter(exporters.metrics, state, policy),
-    logs: accountingLogExporter(exporters.logs, state, policy),
-  });
-}
-
-function accountingSpanExporter(
+export function accountingSpanExporter(
   exporter: SpanExporter,
   state: TelemetryRecordState,
   policy: ExportPolicy
@@ -46,7 +29,7 @@ function accountingSpanExporter(
   };
 }
 
-function accountingLogExporter(
+export function accountingLogExporter(
   exporter: LogRecordExporter,
   state: TelemetryRecordState,
   policy: ExportPolicy
@@ -70,11 +53,13 @@ function accountingLogExporter(
   };
 }
 
-function accountingMetricExporter(
+export function accountingMetricExporter(
   exporter: PushMetricExporter,
   state: TelemetryRecordState,
   policy: ExportPolicy
 ): PushMetricExporter {
+  const selectAggregationTemporality = exporter.selectAggregationTemporality?.bind(exporter);
+  const selectAggregation = exporter.selectAggregation?.bind(exporter);
   return {
     export: (metrics: ResourceMetrics, callback: (result: ExportResult) => void): void => {
       const selected = policy.metrics(metrics);
@@ -89,26 +74,8 @@ function accountingMetricExporter(
     },
     forceFlush: () => exporter.forceFlush(),
     shutdown: () => exporter.shutdown(),
-    ...(exporter.selectAggregationTemporality === undefined
-      ? {}
-      : {
-          selectAggregationTemporality: (
-            ...args: Parameters<NonNullable<PushMetricExporter["selectAggregationTemporality"]>>
-          ) =>
-            exporter.selectAggregationTemporality?.(...args) as ReturnType<
-              NonNullable<PushMetricExporter["selectAggregationTemporality"]>
-            >,
-        }),
-    ...(exporter.selectAggregation === undefined
-      ? {}
-      : {
-          selectAggregation: (
-            ...args: Parameters<NonNullable<PushMetricExporter["selectAggregation"]>>
-          ) =>
-            exporter.selectAggregation?.(...args) as ReturnType<
-              NonNullable<PushMetricExporter["selectAggregation"]>
-            >,
-        }),
+    ...(selectAggregationTemporality === undefined ? {} : { selectAggregationTemporality }),
+    ...(selectAggregation === undefined ? {} : { selectAggregation }),
   };
 }
 

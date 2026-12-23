@@ -139,9 +139,101 @@ await command.invoke(input, {
 
 ## Choose what the Node provider can export
 
-Telemetry starts disabled. Keep `enabled: false` until you have approved the
-destination and the values it may receive. The selected process owns one
-provider for traces, logs and metrics.
+Telemetry starts disabled. Choose each signal by supplying its OTLP HTTP
+destination. One process lease owns the selected pipelines.
+
+- `traces` starts the tracer, context manager, propagation and native oRPC
+  instrumentation.
+- `logs` starts the application logger and log processor.
+- `metrics` starts the meter and periodic reader. Supply
+  `metricExportIntervalMilliseconds` with this destination.
+
+Each destination needs a URL, headers and a timeout in milliseconds.
+Set the metric interval at least as high as the metric timeout. Omit the
+interval when omitting metrics. An enabled provider needs at least one
+destination. To disable all three, supply only `enabled: false` and
+`processIdentity`.
+
+### Trace one local process
+
+Copy the [local calendar example](#run-a-service-when-local-state-changes).
+Replace its `const { server } = defineProcessCatalog(...)` declaration with
+the following block. This profile keeps the calendar providers and adds
+one trace destination. Declaring the requirement on the process gives
+Habitat access to telemetry without granting it to a service or plugin.
+
+```ts
+import { requireResource } from "@habitat-ai/sdk/runtime/resources";
+import {
+  defineOpenTelemetryNodeRuntimeProvider,
+  type OpenTelemetryNodeConfig,
+  TelemetryRuntimeResource,
+} from "@habitat-ai/sdk/telemetry";
+
+const traceUrl = process.argv[2];
+if (!traceUrl) throw new Error("Pass the approved OTLP HTTP trace URL");
+const telemetry = {
+  enabled: true,
+  processIdentity: {
+    serviceName: "calendar", processRole: "server", processInstanceId: "local-1",
+  },
+  traces: { url: traceUrl, headers: {}, timeoutMilliseconds: 1_000 },
+  defaultAttributes: {},
+  exportedAttributePaths: [],
+  exportedNames: ["calendar.read"],
+  constructionCleanupTimeoutMilliseconds: 1_000,
+} satisfies OpenTelemetryNodeConfig;
+
+const tracedProfile = defineRuntimeProfile({
+  id: "traced",
+  configSources: [{ kind: "memory" }],
+  providers: [
+    ...profile.providers,
+    providerSelection({
+      provider: defineOpenTelemetryNodeRuntimeProvider({
+        releaseDeadline: () => ({ deadlineMonotonicMilliseconds: performance.now() + 2_000 }),
+      }),
+      config: { kind: "runtime.config", key: "telemetry" },
+    }),
+  ],
+});
+const { server } = defineProcessCatalog({
+  server: {
+    id: "server", roles: ["server"], harness: "local",
+    resourceRequirements: [
+      requireResource({ resource: TelemetryRuntimeResource, reason: "Trace calendar refreshes" }),
+    ],
+  },
+});
+```
+
+Use `profile: tracedProfile` in `defineEntrypoint` and
+`sources: { appRoot: import.meta.dirname, memory: { telemetry } }` in
+`startApp`. To see an authored child of the native oRPC operation, replace
+the return statement in `impl.read.effect` with this expression.
+
+```ts
+return yield* Effect.sync(() => deps.dates.format(deps.clock.now())).pipe(
+  Effect.withSpan("calendar.read")
+);
+```
+
+Run `bun calendar-local.ts "$TRACE_URL"` with the full HTTP trace URL of
+an approved receiver. Both refreshes should produce a `calendar.read`
+span under native oRPC spans. Stopping the process samples the release
+deadline once for the whole lease. The construction timeout bounds cleanup
+if acquisition fails.
+
+A technical log does nothing when logs are omitted. When logs are selected
+without traces, the provider omits span and trace IDs even inside an
+external span.
+
+Without a Habitat trace destination, a host tracer can still receive runtime
+and authored Effect spans. A host that enables native oRPC instrumentation
+can also see procedure spans. This applies even with the Habitat provider
+disabled. Configure those independent instruments at the host.
+
+### Choose public names and attributes
 
 Starting with 0.16.0, a path alone selects a finite number or a boolean.
 A string at that path must also match the configured default for the same
@@ -182,7 +274,8 @@ Choose safe values before starting the process.
   omitted. Generic names such as `runtime.execution`, `call_procedure` and
   `service.operation` survive. Other spans and events use `operation` and
   `event` unless their names are admitted.
-- Logs keep severity number, correlation and selected fields. Bodies and
+- Logs keep severity number and selected fields. With traces they also
+  keep active span and trace IDs. Bodies and
   severity text are omitted. A log event name needs admission. Use a small
   set of names and typed attributes for searchable operational signals.
 - Include the meter and instrument names in `exportedNames` to retain a
@@ -581,7 +674,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.21.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.22.0 effect@4.2.1 @effect/platform-node@4.2.1 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

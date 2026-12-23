@@ -16,12 +16,14 @@
 
 ## Boundaries
 
-- Own tracer, meter, and logger providers; AsyncLocalStorage context; W3C Trace
-  Context and Baggage propagation; OTLP HTTP exporters; exporter-callback
-  accounting; and bounded cleanup.
+- Construct, register, flush and release only the selected signal pipelines
+  under one bounded lease. A metric destination requires its periodic interval.
+  Only tracing owns AsyncLocalStorage context, W3C Trace Context and Baggage
+  propagation. Omitted logging leaves technical log intake inert. Without
+  tracing, exported logs omit ambient trace and span IDs.
 - Accept explicit provider configuration only. Do not read telemetry
   environment variables or invent localhost endpoints.
-- The enabled global topology also owns the one native oRPC instrumentation
+- A trace destination also selects the one native oRPC instrumentation
   configuration under its existing ownership claim. Preserve foreign native
   configuration and disable only the exact owned binding on release/rollback.
   This creates no router, host or application selection; cohosted native

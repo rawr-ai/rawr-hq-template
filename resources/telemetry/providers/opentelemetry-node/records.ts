@@ -4,7 +4,7 @@ import {
   MAX_TELEMETRY_ATTRIBUTE_STRING_LENGTH,
   MAX_TELEMETRY_ATTRIBUTES,
 } from "@habitat-ai/resource-telemetry";
-import { context } from "@opentelemetry/api";
+import type { Context } from "@opentelemetry/api";
 import { type Logger, SeverityNumber } from "@opentelemetry/api-logs";
 
 const severityNumbers: Readonly<Record<EmitTechnicalLogInput["severity"], SeverityNumber>> =
@@ -41,7 +41,8 @@ export function emitTechnicalLog(
   logger: Logger,
   defaults: TelemetryAttributes,
   exportedPaths: readonly string[],
-  input: EmitTechnicalLogInput
+  input: EmitTechnicalLogInput,
+  context: Context
 ): void {
   logger.emit({
     eventName: input.eventName.slice(0, 256),
@@ -52,7 +53,7 @@ export function emitTechnicalLog(
       ...selectFlatAttributes(exportedPaths, defaults, input.attributes),
       "record.kind": "technical-log",
     },
-    context: context.active(),
+    context,
   });
 }
 
