@@ -15,7 +15,7 @@ const ROUTES = {
   "habitat-realization": { model: "claude-opus-5-5", effort: "xhigh" },
   "habitat-evidence": { model: "claude-opus-5-5", effort: "max" },
   "habitat-engineer": { model: "claude-sonnet-5-5", effort: "high" },
-  "habitat-author-experience": { model: "claude-sonnet-5-5", effort: "high" },
+  "habitat-author-experience": { model: "claude-opus-5-5", effort: "high" },
   "habitat-native-runtime": { model: "claude-sonnet-5-5", effort: "high" },
 } as const;
 
