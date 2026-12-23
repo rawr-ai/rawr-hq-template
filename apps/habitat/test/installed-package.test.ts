@@ -6,6 +6,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   realpath,
@@ -22,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import * as ts from "typescript";
 import runServer from "verdaccio";
-import { afterAll, aroundEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, aroundEach, beforeAll, describe, expect, it, type TestContext } from "vitest";
 import { globalCliInstallArgs } from "../src/lib/version-check.js";
 import { verifyAgentPluginNativeLifecycle } from "./support/agent-plugin-native-matrix.js";
 import {
@@ -1184,93 +1185,129 @@ describe("installed Habitat products", () => {
     120_000
   );
 
-  it.each(RUNTIME_POLICY_SUCCESSORS)(
-    "admits closed private decomposition for $id@$version without admitting new owners",
-    async ({ id, version }) => {
-      const fixtureId = `${id}-successor-acceptance`;
-      const relativeRoot = `packages/${fixtureId}`;
-      const fixtureRoot = path.join(consumerRoot, relativeRoot);
-      const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
-      const ruleId = `${id.replaceAll("-", "_")}_v${version}_structure`;
-      const checkArgs = ["check", "--instance", fixtureId, "--rule", ruleId];
-      const check = async (finding?: { readonly code: string; readonly path?: string }) => {
-        const result = await run(habitat, checkArgs, { cwd: consumerRoot });
-        expect(result, result.stderr || result.stdout).toMatchObject({
-          exitCode: finding === undefined ? 0 : 1,
-          stderr: "",
-        });
-        expect(JSON.parse(result.stdout)).toMatchObject({
-          _tag: "Completed",
-          ok: finding === undefined,
-          applications: [
-            expect.objectContaining({
-              instanceId: fixtureId,
-              ownerProject: `@fixture/${fixtureId}`,
-              ruleId,
-              runner: "habitat",
-              status: finding === undefined ? "pass" : "fail",
-              ...(finding === undefined
-                ? {}
-                : { findings: expect.arrayContaining([expect.objectContaining(finding)]) }),
-            }),
-          ],
-        });
-      };
+  describe("installed runtime structure rules", { concurrent: false, timeout: 180_000 }, () => {
+    const fixtures = RUNTIME_POLICY_SUCCESSORS.map(({ id, version }) => ({
+      instanceId: `${id}-successor-acceptance`,
+      ruleId: `${id.replaceAll("-", "_")}_v${version}_structure`,
+    }));
+    type Fixture = (typeof fixtures)[number];
 
-      await check();
-      const rejectedFiles = [
-        { file: "package.json", code: "unexpected-child" },
-        { file: "src/selection/package.json", code: "unexpected-child" },
-        { file: "src/selection/project.json", code: "unexpected-child" },
-        { file: "test/support/project.json", code: "unexpected-child" },
-        { file: "src/selection/untyped.js", code: "unexpected-child" },
-        { file: "test/support/untyped.js", code: "unexpected-child" },
-        { file: "src/selection/not-a-directory", code: "wrong-root-kind" },
-        { file: "test/support/not-a-directory", code: "wrong-root-kind" },
-      ];
-      for (const { file, code } of rejectedFiles) {
-        const absolutePath = path.join(fixtureRoot, file);
-        await writeFile(absolutePath, "{}\n");
-        try {
-          await check({ code, path: `${relativeRoot}/${file}` });
-        } finally {
-          await rm(absolutePath, { force: true });
+    async function addFile(file: string, onTestFinished: TestContext["onTestFinished"]) {
+      await using handle = await open(file, "wx");
+      onTestFinished(() => rm(file));
+      await handle.writeFile("{}\n");
+    }
+
+    async function check(
+      scope: Fixture | "all",
+      fault?: { readonly code: string; readonly path: string; readonly only?: Fixture }
+    ) {
+      const selected = scope === "all" ? fixtures : [scope];
+      const args = ["check"];
+      if (scope !== "all") args.push("--instance", scope.instanceId);
+      for (const { ruleId } of selected) args.push("--rule", ruleId);
+      const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+      const result = await run(habitat, args, { cwd: consumerRoot });
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: fault ? 1 : 0,
+        stderr: "",
+      });
+
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({ _tag: "Completed", ok: !fault });
+      expect(report.applications).toHaveLength(selected.length);
+      for (const fixture of selected) {
+        const { instanceId, ruleId } = fixture;
+        const fails = fault && (!fault.only || instanceId === fault.only.instanceId);
+        expect(report.applications, instanceId).toContainEqual(
+          expect.objectContaining({
+            instanceId,
+            ruleId,
+            ownerProject: `@fixture/${instanceId}`,
+            runner: "habitat",
+            disposition: { kind: "evaluated" },
+            status: fails ? "fail" : "pass",
+            findings: fails
+              ? [
+                  expect.objectContaining({
+                    code: fault.code,
+                    path: `packages/${instanceId}/${fault.path}`,
+                  }),
+                ]
+              : [],
+          })
+        );
+      }
+    }
+
+    // The single-instance command must fail on its own. In a group, the same
+    // failure must leave the other three applications healthy.
+    it.for(fixtures)(
+      "rejects a nested package only in $instanceId",
+      async (fixture, { onTestFinished }) => {
+        await check(fixture);
+        const file = path.join(consumerRoot, "packages", fixture.instanceId, "package.json");
+        await addFile(file, onTestFinished);
+        const fault = { code: "unexpected-child", path: "package.json", only: fixture };
+        await check(fixture, fault);
+        await check("all", fault);
+      }
+    );
+
+    it.for([
+      { file: "src/selection/package.json", code: "unexpected-child" },
+      { file: "src/selection/project.json", code: "unexpected-child" },
+      { file: "test/support/project.json", code: "unexpected-child" },
+      { file: "src/selection/untyped.js", code: "unexpected-child" },
+      { file: "test/support/untyped.js", code: "unexpected-child" },
+      { file: "src/selection/not-a-directory", code: "wrong-root-kind" },
+      { file: "test/support/not-a-directory", code: "wrong-root-kind" },
+    ])("rejects $file in every owner", async ({ file, code }, { onTestFinished }) => {
+      for (const { instanceId } of fixtures) {
+        const target = path.join(consumerRoot, "packages", instanceId, file);
+        await addFile(target, onTestFinished);
+      }
+      await check("all", { code, path: file });
+    });
+
+    it("rejects a source directory disguised as a file", async ({ onTestFinished }) => {
+      const file = "src/selection/not-a-file.ts";
+      for (const { instanceId } of fixtures) {
+        const target = path.join(consumerRoot, "packages", instanceId, file);
+        await mkdir(target);
+        onTestFinished(() => rm(target, { recursive: true }));
+        await writeFile(path.join(target, "nested.ts"), "export {};\n");
+      }
+      await check("all", { code: "wrong-root-kind", path: file });
+    });
+
+    it.for([
+      { file: "src/index.ts", code: "missing-required-child", path: "src" },
+      {
+        file: "test/behavior/selection/identity.test.ts",
+        code: "root-missing",
+        path: "test/**/*.test.ts",
+      },
+    ])("requires $file in every owner", async ({ file, ...fault }, { onTestFinished }) => {
+      for (const fixture of fixtures) {
+        const target = path.join(consumerRoot, "packages", fixture.instanceId, file);
+        const contents = await readFile(target);
+        await rm(target);
+        onTestFinished(() => writeFile(target, contents));
+
+        // A sibling's entry or test must never satisfy a missing requirement.
+        if (fixture === fixtures[0]) {
+          await check(fixture, fault);
+          await check("all", { ...fault, only: fixture });
         }
       }
+      await check("all", fault);
+    });
 
-      const falseModule = path.join(fixtureRoot, "src/selection/not-a-file.ts");
-      await mkdir(falseModule);
-      await writeFile(path.join(falseModule, "nested.ts"), "export {};\n");
-      try {
-        await check({
-          code: "wrong-root-kind",
-          path: `${relativeRoot}/src/selection/not-a-file.ts`,
-        });
-      } finally {
-        await rm(falseModule, { recursive: true, force: true });
-      }
-
-      const requiredEntry = path.join(fixtureRoot, "src/index.ts");
-      const entryBytes = await readFile(requiredEntry);
-      await rm(requiredEntry);
-      try {
-        await check({ code: "missing-required-child", path: `${relativeRoot}/src` });
-      } finally {
-        await writeFile(requiredEntry, entryBytes);
-      }
-
-      const requiredProof = path.join(fixtureRoot, "test/behavior/selection/identity.test.ts");
-      const proofBytes = await readFile(requiredProof);
-      await rm(requiredProof);
-      try {
-        await check({ code: "root-missing", path: `${relativeRoot}/test/**/*.test.ts` });
-      } finally {
-        await writeFile(requiredProof, proofBytes);
-      }
-      await check();
-    },
-    180_000
-  );
+    it("accepts the restored owners together", async () => {
+      await check("all");
+    });
+  });
 
   function runtimeHarnessFixture(version: 4 | 5 | 6) {
     const fixtureId = `runtime-harnesses-v${version}-acceptance`;
@@ -5881,7 +5918,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   };
   expect(project.targets).toMatchObject({
     build: expect.any(Object),
-    check: expect.any(Object),
+    check: { dependsOn: expect.arrayContaining(["check:policy"]) },
     "check:boundaries": expect.any(Object),
     "check:policy": { parallelism: false },
     typecheck: expect.any(Object),
@@ -6839,7 +6876,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   const staleOutput = path.join(serviceRoot, "dist/stale.js");
   await mkdir(path.dirname(staleOutput), { recursive: true });
   await writeFile(staleOutput, "throw new Error('stale');\n");
-  for (const target of ["build", "check:policy", "check"]) {
+  for (const target of ["build", "check"]) {
     const checked = await run(
       nx,
       ["run", `@fixture/greeting-service:${target}`, "--outputStyle=static", "--skipNxCache"],
