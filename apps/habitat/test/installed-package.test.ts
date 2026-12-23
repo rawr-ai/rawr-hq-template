@@ -466,7 +466,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.21.0";
+const CANDIDATE_VERSION = "0.22.0";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -2295,7 +2295,10 @@ describe("installed Habitat products", () => {
           ...selection,
         });
         receiver.requests.length = 0;
-        const repeated = await command(args, new TextEncoder().encode(encoded.stdout));
+        const repeated = await command(args, new TextEncoder().encode(encoded.stdout), {
+          HABITAT_TELEMETRY: receiver.configuration(selection, "traces"),
+        });
+        expect(new Set(receiver.requests.map(({ path }) => path))).toEqual(new Set(["/v1/traces"]));
         expect(repeated, repeated.stderr || repeated.stdout).toMatchObject({
           code: 0,
           stdout: encoded.stdout,
@@ -6074,6 +6077,36 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       'import { TelemetryAvailabilitySchema, type TelemetryAvailability } from "@habitat-ai/sdk/telemetry";',
       'export const telemetryAvailability: TelemetryAvailability = "disabled";',
       "void TelemetryAvailabilitySchema;",
+      'import type { OpenTelemetryNodeConfig, EnabledOpenTelemetryNodeConfig } from "@habitat-ai/sdk/telemetry";',
+      'const processIdentity = { serviceName: "calendar", processRole: "server", processInstanceId: "local" };',
+      "const enabled = { enabled: true, processIdentity, defaultAttributes: {}, exportedAttributePaths: [], constructionCleanupTimeoutMilliseconds: 500 } as const;",
+      'const destination = { url: "http://127.0.0.1:4318/v1/traces", headers: {}, timeoutMilliseconds: 500 };',
+      "const traceOnly = { ...enabled, traces: destination } satisfies OpenTelemetryNodeConfig;",
+      "const logOnly = { ...enabled, logs: destination } satisfies OpenTelemetryNodeConfig;",
+      "const metricOnly = { ...enabled, metrics: destination, metricExportIntervalMilliseconds: 1000 } satisfies OpenTelemetryNodeConfig;",
+      "export const valid: readonly OpenTelemetryNodeConfig[] = [",
+      "  { enabled: false, processIdentity }, traceOnly, logOnly, metricOnly,",
+      "  { ...traceOnly, ...metricOnly }, { ...logOnly, ...metricOnly },",
+      "  { ...traceOnly, ...logOnly }, { ...traceOnly, ...logOnly, ...metricOnly },",
+      "];",
+      "export const traceEnabled: true = traceOnly.enabled;",
+      "export const endpoint: string = traceOnly.traces.url;",
+      "export function interval(config: EnabledOpenTelemetryNodeConfig): number {",
+      "  return config.metrics ? config.metricExportIntervalMilliseconds : 0;",
+      "}",
+      "const untimed = { ...traceOnly, metrics: destination };",
+      "const orphan = { ...logOnly, metricExportIntervalMilliseconds: 1000 };",
+      "const disabled = { enabled: false, processIdentity, traces: destination } as const;",
+      "// @ts-expect-error An enabled provider requires a destination.",
+      "export const empty: OpenTelemetryNodeConfig = enabled;",
+      "// @ts-expect-error A metric needs an interval even if traces are selected.",
+      "export const incomplete: OpenTelemetryNodeConfig = untimed;",
+      "// @ts-expect-error The interval has no owner without metrics.",
+      "export const stray: OpenTelemetryNodeConfig = orphan;",
+      "// @ts-expect-error Disabled providers take no destinations, even via a variable.",
+      "export const inactive: OpenTelemetryNodeConfig = disabled;",
+      "// @ts-expect-error A misspelled destination must be caught on the declaration.",
+      "export const misspelled = { ...traceOnly, logss: destination } satisfies OpenTelemetryNodeConfig;",
       "",
     ].join("\n")
   );

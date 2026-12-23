@@ -4,7 +4,15 @@ import type {
   FlushTelemetryResult,
   TelemetryResource,
 } from "@habitat-ai/resource-telemetry";
-import { context, diag, metrics, propagation, trace } from "@opentelemetry/api";
+import {
+  context,
+  diag,
+  metrics,
+  ProxyTracerProvider,
+  propagation,
+  ROOT_CONTEXT,
+  trace,
+} from "@opentelemetry/api";
 import { logs } from "@opentelemetry/api-logs";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -70,17 +78,18 @@ import { Effect } from "effect";
 
 import { constructionDiagnostic, makeDegradedOpenTelemetryNodeLease } from "./degraded.js";
 import { makeExportPolicy } from "./export-policy.js";
-import { accountingExporters } from "./exporters.js";
+import {
+  accountingLogExporter,
+  accountingMetricExporter,
+  accountingSpanExporter,
+} from "./exporters.js";
 import type { EnabledOpenTelemetryNodeConfig, OpenTelemetryNodeLease } from "./index.js";
 import {
   containPartialConstruction,
   flushOwners,
-  type GlobalOwnership,
   type LifecycleOwner,
   releaseRuntime,
-  runBeforeDeadline,
   type TelemetryRuntimeLifecycle,
-  unregisterOwnedGlobals,
 } from "./lifecycle.js";
 import {
   diagnosticsSnapshot,
@@ -117,7 +126,7 @@ export interface OpenTelemetryNodeExporterSet {
 export type OpenTelemetryNodeExporterFactory = (
   config: EnabledOpenTelemetryNodeConfig,
   lifetime: ExportLifetime
-) => OpenTelemetryNodeExporterSet;
+) => Partial<OpenTelemetryNodeExporterSet>;
 
 /** Exact provider-owned OTLP HTTP configuration exposed only to focused provider tests. */
 export interface OpenTelemetryNodeOtlpHttpConfiguration {
@@ -131,11 +140,15 @@ export interface OpenTelemetryNodeOtlpHttpConfiguration {
 
 interface EnabledRuntime extends TelemetryRuntimeLifecycle {
   readonly lifetime: ExportLifetime;
-  readonly tracerProvider: NodeTracerProvider;
-  readonly meterProvider: MeterProvider;
-  readonly loggerProvider: LoggerProvider;
-  readonly propagator: CompositePropagator;
-  readonly enableORPC: () => void;
+  readonly unregisterOwners: (() => void)[];
+  readonly flushOwners: LifecycleOwner[];
+  readonly shutdownOwners: LifecycleOwner[];
+}
+
+interface SignalProviders {
+  readonly tracerProvider: NodeTracerProvider | undefined;
+  readonly meterProvider: MeterProvider | undefined;
+  readonly loggerProvider: LoggerProvider | undefined;
 }
 
 let enabledAcquisitionClaimed = false;
@@ -151,7 +164,7 @@ export async function acquireEnabledOpenTelemetryNode(
       constructionDiagnostic("PROVIDER_ALREADY_ACQUIRED")
     );
   }
-  if (getTracer() !== undefined) {
+  if (config.traces !== undefined && getTracer() !== undefined) {
     return makeDegradedOpenTelemetryNodeLease(
       config,
       constructionDiagnostic("GLOBAL_TELEMETRY_OWNER_PRESENT")
@@ -161,86 +174,80 @@ export async function acquireEnabledOpenTelemetryNode(
   const releaseClaim = (): void => {
     enabledAcquisitionClaimed = false;
   };
-  let runtime: EnabledRuntime | undefined;
+  const runtime: EnabledRuntime = {
+    lifetime: new ExportLifetime(),
+    unregisterOwners: [],
+    flushOwners: [],
+    shutdownOwners: [],
+  };
 
+  let failureCode = "GLOBAL_TELEMETRY_OWNER_PRESENT";
   try {
     const state = makeTelemetryRecordState();
-    runtime = await constructRuntime(config, state, createExporters);
-    if (!registerRuntime(runtime)) {
-      runtime.lifetime.close();
-      unregisterOwnedGlobals(runtime);
-      await containPartialConstruction(runtime, config.constructionCleanupTimeoutMilliseconds);
-      return makeDegradedOpenTelemetryNodeLease(
-        config,
-        constructionDiagnostic("GLOBAL_TELEMETRY_OWNER_PRESENT"),
-        releaseClaim
-      );
+    const providers = constructProviders(config, state, runtime, createExporters);
+    if (registerRuntime(providers, runtime.unregisterOwners)) {
+      return makeEnabledLease(config, runtime, state, releaseClaim, providers.loggerProvider);
     }
-    return makeEnabledLease(config, runtime, state, releaseClaim);
   } catch {
-    runtime?.lifetime.close();
-    await containPartialConstruction(runtime, config.constructionCleanupTimeoutMilliseconds);
-    return makeDegradedOpenTelemetryNodeLease(
-      config,
-      constructionDiagnostic("PROVIDER_CONSTRUCTION_FAILED"),
-      releaseClaim
-    );
+    failureCode = "PROVIDER_CONSTRUCTION_FAILED";
   }
+
+  runtime.lifetime.close();
+  await containPartialConstruction(runtime, config.constructionCleanupTimeoutMilliseconds);
+  return makeDegradedOpenTelemetryNodeLease(
+    config,
+    constructionDiagnostic(failureCode),
+    releaseClaim
+  );
 }
 
-async function constructRuntime(
+function constructProviders(
   config: EnabledOpenTelemetryNodeConfig,
   state: TelemetryRecordState,
+  runtime: EnabledRuntime,
   createExporters: OpenTelemetryNodeExporterFactory
-): Promise<EnabledRuntime> {
-  let rawExporters: OpenTelemetryNodeExporterSet | undefined;
-  let spanProcessor: BatchSpanProcessor | undefined;
-  let metricReader: PeriodicExportingMetricReader | undefined;
-  let logProcessor: BatchLogRecordProcessor | undefined;
+): SignalProviders {
+  const raw = createExporters(config, runtime.lifetime);
+  const { traces, metrics: metricDestination, logs: logDestination } = config;
+  const span = traces && trackExporter(() => raw.traces, "TRACE_SHUTDOWN_FAILED", runtime);
+  const metric =
+    metricDestination && trackExporter(() => raw.metrics, "METRIC_SHUTDOWN_FAILED", runtime);
+  const log = logDestination && trackExporter(() => raw.logs, "LOG_SHUTDOWN_FAILED", runtime);
+  // Read every selected exporter before failing so an injected set can release
+  // its other exporters even when one getter threw.
+  if ((traces && !span) || (metricDestination && !metric) || (logDestination && !log)) {
+    throw new Error("Could not acquire all selected telemetry exporters");
+  }
+
+  const policy = makeExportPolicy(config);
+  const processIdentity = config.processIdentity;
+  const defaults = selectFlatAttributes(config.exportedAttributePaths, config.defaultAttributes);
+  const resource = resourceFromAttributes({
+    ...defaults,
+    [ATTR_SERVICE_NAME]: processIdentity.serviceName,
+    ...(processIdentity.serviceVersion === undefined
+      ? {}
+      : { [ATTR_SERVICE_VERSION]: processIdentity.serviceVersion }),
+    ...(processIdentity.deploymentEnvironment === undefined
+      ? {}
+      : { [ATTR_DEPLOYMENT_ENVIRONMENT_NAME]: processIdentity.deploymentEnvironment }),
+    [ATTR_SERVICE_INSTANCE_ID]: processIdentity.processInstanceId,
+    "habitat.process.role": processIdentity.processRole,
+  });
+
   let tracerProvider: NodeTracerProvider | undefined;
   let meterProvider: MeterProvider | undefined;
   let loggerProvider: LoggerProvider | undefined;
-  let contextManager: AsyncLocalStorageContextManager | undefined;
 
-  const lifetime = new ExportLifetime();
-  try {
-    rawExporters = createExporters(config, lifetime);
-    const policy = makeExportPolicy(config);
-    const exporters = accountingExporters(rawExporters, state, policy);
-    spanProcessor = new BatchSpanProcessor(exporters.traces, {
-      exportTimeoutMillis: config.traces.timeoutMilliseconds,
+  if (traces && span) {
+    const processor = new BatchSpanProcessor(accountingSpanExporter(span.exporter, state, policy), {
+      exportTimeoutMillis: traces.timeoutMilliseconds,
       maxQueueSize: DEFAULT_BATCH_MAX_QUEUE_SIZE,
       maxExportBatchSize: DEFAULT_BATCH_MAX_EXPORT_SIZE,
       scheduledDelayMillis: DEFAULT_BATCH_SCHEDULE_DELAY_MILLISECONDS,
     });
-    metricReader = new PeriodicExportingMetricReader({
-      exporter: exporters.metrics,
-      exportIntervalMillis: config.metricExportIntervalMilliseconds,
-      exportTimeoutMillis: config.metrics.timeoutMilliseconds,
-    });
-    logProcessor = new BatchLogRecordProcessor({
-      exporter: exporters.logs,
-      exportTimeoutMillis: config.logs.timeoutMilliseconds,
-      maxQueueSize: DEFAULT_BATCH_MAX_QUEUE_SIZE,
-      maxExportBatchSize: DEFAULT_BATCH_MAX_EXPORT_SIZE,
-      scheduledDelayMillis: DEFAULT_BATCH_SCHEDULE_DELAY_MILLISECONDS,
-    });
-
-    const processIdentity = config.processIdentity;
-    const defaults = selectFlatAttributes(config.exportedAttributePaths, config.defaultAttributes);
-    const resource = resourceFromAttributes({
-      ...defaults,
-      [ATTR_SERVICE_NAME]: processIdentity.serviceName,
-      ...(processIdentity.serviceVersion === undefined
-        ? {}
-        : { [ATTR_SERVICE_VERSION]: processIdentity.serviceVersion }),
-      ...(processIdentity.deploymentEnvironment === undefined
-        ? {}
-        : { [ATTR_DEPLOYMENT_ENVIRONMENT_NAME]: processIdentity.deploymentEnvironment }),
-      [ATTR_SERVICE_INSTANCE_ID]: processIdentity.processInstanceId,
-      "habitat.process.role": processIdentity.processRole,
-    });
-    tracerProvider = new NodeTracerProvider({
+    span.delegateShutdown(processor);
+    const provider = new NodeTracerProvider({
       resource,
       sampler: new ParentBasedSampler({ root: new AlwaysOnSampler() }),
       forceFlushTimeoutMillis: DEFAULT_PROVIDER_FORCE_FLUSH_TIMEOUT_MILLISECONDS,
@@ -256,29 +263,47 @@ async function constructRuntime(
         attributePerEventCountLimit: DEFAULT_SPAN_ATTRIBUTE_PER_EVENT_COUNT_LIMIT,
         attributePerLinkCountLimit: DEFAULT_SPAN_ATTRIBUTE_PER_LINK_COUNT_LIMIT,
       },
-      spanProcessors: [spanProcessor],
+      spanProcessors: [processor],
     });
-    meterProvider = new MeterProvider({
+    span.delegateShutdown(provider);
+    runtime.flushOwners.unshift({ code: "TRACE_FLUSH_FAILED", run: () => provider.forceFlush() });
+    tracerProvider = provider;
+  }
+
+  if (metricDestination && metric) {
+    const reader = new PeriodicExportingMetricReader({
+      exporter: accountingMetricExporter(metric.exporter, state, policy),
+      exportIntervalMillis: config.metricExportIntervalMilliseconds,
+      exportTimeoutMillis: metricDestination.timeoutMilliseconds,
+    });
+    metric.delegateShutdown(reader);
+    const provider = new MeterProvider({
       resource,
-      readers: [metricReader],
+      readers: [reader],
       views: [{ instrumentName: "*", attributesProcessors: [{ process: policy.attributes }] }],
     });
-    loggerProvider = new LoggerProvider({
+    metric.delegateShutdown(provider);
+    runtime.flushOwners.unshift({ code: "METRIC_FLUSH_FAILED", run: () => provider.forceFlush() });
+    meterProvider = provider;
+  }
+
+  if (logDestination && log) {
+    const processor = new BatchLogRecordProcessor({
+      exporter: accountingLogExporter(log.exporter, state, policy),
+      exportTimeoutMillis: logDestination.timeoutMilliseconds,
+      maxQueueSize: DEFAULT_BATCH_MAX_QUEUE_SIZE,
+      maxExportBatchSize: DEFAULT_BATCH_MAX_EXPORT_SIZE,
+      scheduledDelayMillis: DEFAULT_BATCH_SCHEDULE_DELAY_MILLISECONDS,
+    });
+    log.delegateShutdown(processor);
+    const provider = new LoggerProvider({
       resource,
       logRecordLimits: {
         attributeCountLimit: DEFAULT_ATTRIBUTE_COUNT_LIMIT,
         attributeValueLengthLimit: DEFAULT_ATTRIBUTE_VALUE_LENGTH_LIMIT,
       },
-      processors: [logProcessor],
+      processors: [processor],
     });
-    contextManager = new AsyncLocalStorageContextManager().enable();
-    const propagator = new CompositePropagator({
-      propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
-    });
-    const activeTracerProvider = tracerProvider;
-    const activeMeterProvider = meterProvider;
-    const activeLoggerProvider = loggerProvider;
-    const activeLogProcessor = logProcessor;
     // The provider's timeout can settle before the native processor's drain completes.
     // Serialize actual processor drains and share the next drain until it starts.
     let logFlushTail = Promise.resolve();
@@ -289,98 +314,149 @@ async function constructRuntime(
       const drain = logFlushTail.then(() => {
         queuedLogFlush = undefined;
         if (logShutdownStarted) throw new Error("Log shutdown started before the pending drain");
-        return activeLogProcessor.forceFlush();
+        return processor.forceFlush();
       });
       queuedLogFlush = drain;
       logFlushTail = drain.catch(() => undefined);
       return drain;
     };
-    const activeContextManager = contextManager;
-    const instrumentation = new ORPCInstrumentation({ enabled: false });
-    let installedORPC: ReturnType<typeof getTracer>;
+    log.delegateShutdown({
+      shutdown: () => {
+        logShutdownStarted = true;
+        return provider.shutdown();
+      },
+    });
+    runtime.flushOwners.unshift({ code: "LOG_FLUSH_FAILED", run: flushLogs });
+    loggerProvider = provider;
+  }
 
+  return { tracerProvider, meterProvider, loggerProvider };
+}
+
+interface ShutdownOwner {
+  shutdown(): Promise<void>;
+}
+
+function trackExporter<Exporter extends ShutdownOwner>(
+  acquire: () => Exporter | undefined,
+  code: string,
+  runtime: EnabledRuntime
+) {
+  try {
+    const exporter = acquire();
+    if (exporter === undefined) return undefined;
+    // Upgrade the shutdown owner only after its constructor returns.
+    let owner: ShutdownOwner = exporter;
+    runtime.shutdownOwners.unshift({ code, run: () => owner.shutdown() });
     return {
-      lifetime,
-      tracerProvider: activeTracerProvider,
-      meterProvider: activeMeterProvider,
-      loggerProvider: activeLoggerProvider,
-      contextManager: activeContextManager,
-      propagator,
-      enableORPC: () => {
-        instrumentation.enable();
-        installedORPC = getTracer();
+      exporter,
+      delegateShutdown(next: ShutdownOwner) {
+        owner = next;
       },
-      releaseORPC: () => {
-        if (installedORPC !== undefined && getTracer() === installedORPC) instrumentation.disable();
-        installedORPC = undefined;
-      },
-      ownership: {
-        context: false,
-        propagation: false,
-        trace: false,
-        metrics: false,
-        logs: false,
-      },
-      flushOwners: Object.freeze([
-        { code: "LOG_FLUSH_FAILED", run: flushLogs },
-        { code: "METRIC_FLUSH_FAILED", run: () => activeMeterProvider.forceFlush() },
-        { code: "TRACE_FLUSH_FAILED", run: () => activeTracerProvider.forceFlush() },
-      ] satisfies LifecycleOwner[]),
-      shutdownOwners: Object.freeze([
-        {
-          code: "LOG_SHUTDOWN_FAILED",
-          run: () => {
-            logShutdownStarted = true;
-            return activeLoggerProvider.shutdown();
-          },
-        },
-        { code: "METRIC_SHUTDOWN_FAILED", run: () => activeMeterProvider.shutdown() },
-        { code: "TRACE_SHUTDOWN_FAILED", run: () => activeTracerProvider.shutdown() },
-      ] satisfies LifecycleOwner[]),
     };
-  } catch (error) {
-    lifetime.close();
-    await cleanupIncompleteConstruction(
-      config.constructionCleanupTimeoutMilliseconds,
-      contextManager,
-      loggerProvider,
-      logProcessor,
-      meterProvider,
-      metricReader,
-      tracerProvider,
-      spanProcessor,
-      rawExporters
-    );
-    throw error;
+  } catch {
+    return undefined;
   }
 }
 
-function registerRuntime(runtime: EnabledRuntime): boolean {
-  if (getTracer() !== undefined) return false;
-  const ownership: GlobalOwnership = runtime.ownership;
-  ownership.context = context.setGlobalContextManager(runtime.contextManager);
-  if (!ownership.context) return false;
-  ownership.propagation = propagation.setGlobalPropagator(runtime.propagator);
-  if (!ownership.propagation) return false;
-  ownership.trace = trace.setGlobalTracerProvider(runtime.tracerProvider);
-  if (!ownership.trace) return false;
-  ownership.metrics = metrics.setGlobalMeterProvider(runtime.meterProvider);
-  if (!ownership.metrics) return false;
-  ownership.logs = logs.setGlobalLoggerProvider(runtime.loggerProvider) === runtime.loggerProvider;
-  if (!ownership.logs) return false;
-  runtime.enableORPC();
+function registerRuntime(
+  { tracerProvider, meterProvider, loggerProvider }: SignalProviders,
+  unregisterOwners: (() => void)[]
+): boolean {
+  if (tracerProvider !== undefined) {
+    if (getTracer() !== undefined) return false;
+    const contextManager = new AsyncLocalStorageContextManager();
+    const probe = ROOT_CONTEXT.setValue(Symbol(), true);
+    unregisterOwners.unshift(() => {
+      // The public API can run a context, but does not expose the manager.
+      let disabled = false;
+      try {
+        let owned = false;
+        context.with(probe, () => {
+          owned = contextManager.active() === probe;
+        });
+        if (owned) {
+          context.disable();
+          disabled = true;
+        }
+      } finally {
+        if (!disabled) contextManager.disable();
+      }
+    });
+    if (!context.setGlobalContextManager(contextManager.enable())) return false;
+
+    const propagator = new OwnedPropagator({
+      propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+    });
+    unregisterOwners.unshift(() => {
+      if (propagator.isGlobal()) propagation.disable();
+    });
+    if (!propagation.setGlobalPropagator(propagator)) return false;
+
+    if (!trace.setGlobalTracerProvider(tracerProvider)) return false;
+    const installed = trace.getTracerProvider();
+    unregisterOwners.unshift(() => {
+      if (trace.getTracerProvider() !== installed) return;
+      if (installed instanceof ProxyTracerProvider && installed.getDelegate() !== tracerProvider)
+        return;
+      trace.disable();
+    });
+  }
+
+  if (meterProvider !== undefined) {
+    unregisterOwners.unshift(() => {
+      if (metrics.getMeterProvider() === meterProvider) metrics.disable();
+    });
+    if (!metrics.setGlobalMeterProvider(meterProvider)) return false;
+  }
+
+  if (loggerProvider !== undefined) {
+    unregisterOwners.unshift(() => {
+      if (logs.getLoggerProvider() === loggerProvider) logs.disable();
+    });
+    if (logs.setGlobalLoggerProvider(loggerProvider) !== loggerProvider) return false;
+  }
+
+  if (tracerProvider !== undefined) {
+    const instrumentation = new ORPCInstrumentation({ enabled: false });
+    if (getTracer() !== undefined) return false;
+    instrumentation.enable();
+    const installed = getTracer();
+    unregisterOwners.unshift(() => {
+      if (installed !== undefined && getTracer() === installed) instrumentation.disable();
+    });
+  }
+
   return true;
+}
+
+class OwnedPropagator extends CompositePropagator {
+  private fieldsRead = false;
+
+  override fields(): string[] {
+    this.fieldsRead = true;
+    return super.fields();
+  }
+
+  isGlobal(): boolean {
+    // The public API has no propagator getter. Check which instance answered.
+    this.fieldsRead = false;
+    propagation.fields();
+    return this.fieldsRead;
+  }
 }
 
 function makeEnabledLease(
   config: EnabledOpenTelemetryNodeConfig,
   runtime: EnabledRuntime,
   state: TelemetryRecordState,
-  releaseClaim: () => void
+  releaseClaim: () => void,
+  loggerProvider: LoggerProvider | undefined
 ): OpenTelemetryNodeLease {
   let intakeOpen = true;
   let releasePromise: Promise<FlushTelemetryResult> | undefined;
-  const logger = logs.getLogger("@habitat-ai/sdk/telemetry");
+  const logger = loggerProvider?.getLogger("@habitat-ai/sdk/telemetry");
+  const readLogContext = config.traces === undefined ? () => ROOT_CONTEXT : () => context.active();
   const configuredDefaults = selectFlatAttributes(
     config.exportedAttributePaths,
     config.defaultAttributes
@@ -391,11 +467,15 @@ function makeEnabledLease(
     availability: "available",
     emitTechnicalLog: (input: EmitTechnicalLogInput) =>
       Effect.sync(() => {
-        if (!intakeOpen) {
-          return;
-        }
+        if (!intakeOpen || logger === undefined) return;
         try {
-          emitTechnicalLog(logger, configuredDefaults, config.exportedAttributePaths, input);
+          emitTechnicalLog(
+            logger,
+            configuredDefaults,
+            config.exportedAttributePaths,
+            input,
+            readLogContext()
+          );
         } catch {
           retainDiagnostic(state, recordDiagnostic("technical-log", "TECHNICAL_LOG_EMIT_FAILED"));
         }
@@ -433,57 +513,73 @@ function makeEnabledLease(
   });
 }
 
-/** Constructs exact-pinned native OTLP HTTP exporters without environment fallback. */
+/** Supplies exact-pinned native OTLP HTTP exporters for the selected signals. */
 export function makeOtlpExporters(
   config: EnabledOpenTelemetryNodeConfig,
   lifetime = new ExportLifetime()
-): OpenTelemetryNodeExporterSet {
-  const traceConfiguration = makeOtlpHttpConfiguration(config.traces);
-  const metricConfiguration = makeOtlpHttpConfiguration(config.metrics);
-  const logConfiguration = makeOtlpHttpConfiguration(config.logs);
-  // The native delegates require metrics helpers. Omitting their meter provider keeps
-  // self-observation disabled.
+): Partial<OpenTelemetryNodeExporterSet> {
+  const { traces, metrics, logs } = config;
+  let spanExporter: SpanExporter | undefined;
+  let metricExporter: PushMetricExporter | undefined;
+  let logExporter: LogRecordExporter | undefined;
+  // Each getter transfers one exporter to the lease independently. The native
+  // delegates require metrics helpers, but no meter provider for self-observation.
   return Object.freeze({
-    traces: new OTLPExporterBase<ReadableSpan[]>(
-      createOtlpNetworkExportDelegate<ReadableSpan[], IExportTraceServiceResponse>(
-        traceConfiguration,
-        safeResponses(JsonTraceSerializer),
-        createOtlpHttpExporterMetrics(
-          "otlp_http_span_exporter",
-          TraceExporterMetricsHelper,
-          traceConfiguration.url,
-          undefined
+    get traces() {
+      if (traces === undefined || spanExporter !== undefined) return spanExporter;
+      const configuration = makeOtlpHttpConfiguration(traces);
+      spanExporter = new OTLPExporterBase<ReadableSpan[]>(
+        createOtlpNetworkExportDelegate<ReadableSpan[], IExportTraceServiceResponse>(
+          configuration,
+          safeResponses(JsonTraceSerializer),
+          createOtlpHttpExporterMetrics(
+            "otlp_http_span_exporter",
+            TraceExporterMetricsHelper,
+            configuration.url,
+            undefined
+          ),
+          makeTransport(configuration, lifetime)
+        )
+      );
+      return spanExporter;
+    },
+    get metrics() {
+      if (metrics === undefined || metricExporter !== undefined) return metricExporter;
+      const configuration = makeOtlpHttpConfiguration(metrics);
+      metricExporter = new OTLPMetricExporterBase(
+        createOtlpNetworkExportDelegate<ResourceMetrics, IExportMetricsServiceResponse>(
+          configuration,
+          safeResponses(JsonMetricsSerializer),
+          createOtlpHttpExporterMetrics(
+            "otlp_http_metric_exporter",
+            MetricsExporterMetricsHelper,
+            configuration.url,
+            undefined
+          ),
+          makeTransport(configuration, lifetime)
         ),
-        makeTransport(traceConfiguration, lifetime)
-      )
-    ),
-    metrics: new OTLPMetricExporterBase(
-      createOtlpNetworkExportDelegate<ResourceMetrics, IExportMetricsServiceResponse>(
-        metricConfiguration,
-        safeResponses(JsonMetricsSerializer),
-        createOtlpHttpExporterMetrics(
-          "otlp_http_metric_exporter",
-          MetricsExporterMetricsHelper,
-          metricConfiguration.url,
-          undefined
-        ),
-        makeTransport(metricConfiguration, lifetime)
-      ),
-      { temporalityPreference: AggregationTemporalityPreference.CUMULATIVE }
-    ),
-    logs: new OTLPExporterBase<ReadableLogRecord[]>(
-      createOtlpNetworkExportDelegate<ReadableLogRecord[], IExportLogsServiceResponse>(
-        logConfiguration,
-        safeResponses(JsonLogsSerializer),
-        createOtlpHttpExporterMetrics(
-          "otlp_http_log_exporter",
-          LogsExporterMetricsHelper,
-          logConfiguration.url,
-          undefined
-        ),
-        makeTransport(logConfiguration, lifetime)
-      )
-    ),
+        { temporalityPreference: AggregationTemporalityPreference.CUMULATIVE }
+      );
+      return metricExporter;
+    },
+    get logs() {
+      if (logs === undefined || logExporter !== undefined) return logExporter;
+      const configuration = makeOtlpHttpConfiguration(logs);
+      logExporter = new OTLPExporterBase<ReadableLogRecord[]>(
+        createOtlpNetworkExportDelegate<ReadableLogRecord[], IExportLogsServiceResponse>(
+          configuration,
+          safeResponses(JsonLogsSerializer),
+          createOtlpHttpExporterMetrics(
+            "otlp_http_log_exporter",
+            LogsExporterMetricsHelper,
+            configuration.url,
+            undefined
+          ),
+          makeTransport(configuration, lifetime)
+        )
+      );
+      return logExporter;
+    },
   });
 }
 
@@ -503,45 +599,6 @@ export function makeOtlpHttpConfiguration(config: {
     compression: CompressionAlgorithm.NONE,
     agentFactory: httpAgentFactoryFromOptions({ keepAlive: true }),
   });
-}
-
-async function cleanupIncompleteConstruction(
-  timeoutMilliseconds: number,
-  contextManager: AsyncLocalStorageContextManager | undefined,
-  loggerProvider: LoggerProvider | undefined,
-  logProcessor: BatchLogRecordProcessor | undefined,
-  meterProvider: MeterProvider | undefined,
-  metricReader: PeriodicExportingMetricReader | undefined,
-  tracerProvider: NodeTracerProvider | undefined,
-  spanProcessor: BatchSpanProcessor | undefined,
-  exporters: OpenTelemetryNodeExporterSet | undefined
-): Promise<void> {
-  const deadline = performance.now() + timeoutMilliseconds;
-  const operations: Array<() => Promise<void>> = [
-    () =>
-      loggerProvider?.shutdown() ??
-      logProcessor?.shutdown() ??
-      exporters?.logs.shutdown() ??
-      Promise.resolve(),
-    () =>
-      meterProvider?.shutdown() ??
-      metricReader?.shutdown() ??
-      exporters?.metrics.shutdown() ??
-      Promise.resolve(),
-    () =>
-      tracerProvider?.shutdown() ??
-      spanProcessor?.shutdown() ??
-      exporters?.traces.shutdown() ??
-      Promise.resolve(),
-  ];
-  for (const operation of operations) {
-    await runBeforeDeadline(deadline, operation);
-  }
-  try {
-    contextManager?.disable();
-  } catch {
-    // A context candidate that never became global owns no external state.
-  }
 }
 
 function absoluteHttpUrl(value: string): string {

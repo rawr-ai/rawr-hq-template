@@ -8573,6 +8573,24 @@ Profile membership alone remains inert without demand. Technical telemetry
 does not require a pretend service dependency or synthetic domain logger,
 analytics or correlation ports.
 
+A Node provider with `enabled: true` requires at least one OTLP destination.
+Each of `traces`, `logs` and `metrics` selects its own pipeline. Only metrics
+take `metricExportIntervalMilliseconds`. The interval must cover the export
+timeout. One lease owns the selected pipelines, including their rollback,
+export accounting and bounded finalization. Disabled mode takes only the
+switch and process identity.
+
+Only tracing installs the process context manager, W3C propagation and the
+shared native oRPC instrumentation. Its native dependencies may look up
+an existing meter or logger. That lookup gives the provider no ownership
+of those signals. An omitted logger makes resource technical logs inert.
+When logs run without tracing, both native and resource log exports omit
+ambient trace and span IDs. A conflict on a selected global degrades the
+lease and leaves the previous owner intact. The composition uses a single
+SDK instance. An independently installed tracer can still see runtime and
+authored Effect spans, even with the provider disabled. Independent native
+oRPC instrumentation can also see procedure spans.
+
 The native Oclif harness starts its command span only after native admission and
 managed acquisition, propagates its native context into the one invocation,
 and records finally/output settlement before ending the span and releasing

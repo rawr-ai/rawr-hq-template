@@ -232,7 +232,8 @@ trace root, or retain telemetry beyond process settlement.
 
 #### Scenario: Installed command emits one correlated observation chain
 
-- **WHEN** an installed `habitat agent plugins` command crosses Oclif dispatch,
+- **WHEN** an installed `habitat agent plugins` command with tracing selected
+  crosses Oclif dispatch,
   its topic-owned projection, the bound lifecycle service, and a selected native
   provider
 - **THEN** the app-selected telemetry provider observes one correlated trace
@@ -243,7 +244,7 @@ trace root, or retain telemetry beyond process settlement.
 
 #### Scenario: Terminal paths preserve telemetry and native outcomes
 
-- **WHEN** installed Oclif acceptance exercises success, declared failure,
+- **WHEN** installed Oclif acceptance with tracing selected exercises success, declared failure,
   cancellation, and command-primary cleanup failure
 - **THEN** each path emits its final correlated observations exactly once and
   retains the native exit classification and complete output
@@ -355,10 +356,11 @@ official extension and native oRPC builder and implementer prototypes it
 patches MUST resolve in one physical module realm; equal version strings or
 compatible types do not satisfy that proof.
 
-Selected enabled telemetry MUST own one native oRPC instrumentation binding
+A provider with traces selected MUST own one native oRPC instrumentation binding
 alongside the process provider, not one per cohosted harness. Foreign global
 instrumentation MUST remain untouched and degraded acquisition MUST NOT
-replace it. Native oRPC request propagation and the native Effect OpenTelemetry
+replace it. Without traces, the provider MUST leave native oRPC instrumentation
+alone. With traces, native oRPC request propagation and the Effect OpenTelemetry
 tracer MUST connect authored Effect spans to the active request without another
 provider, runtime or terminal. Bounded procedure return/rejection diagnostics
 MAY project selected identity, native path, outcome, declared error code,

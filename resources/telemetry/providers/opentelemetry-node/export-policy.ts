@@ -15,6 +15,7 @@ import { selectFlatAttributes } from "./records.js";
 // The OTLP delegate can log a batch before serializing it. Build new native
 // records from admitted data and never hand an ended SDK span to that delegate.
 export function makeExportPolicy(config: EnabledOpenTelemetryNodeConfig) {
+  const tracesSelected = config.traces !== undefined;
   const paths = [...config.exportedAttributePaths];
   const names = new Set([
     "runtime.execution",
@@ -95,7 +96,7 @@ export function makeExportPolicy(config: EnabledOpenTelemetryNodeConfig) {
   }
 
   function log(value: ReadableLogRecord): ReadableLogRecord {
-    const parent = value.spanContext;
+    const parent = tracesSelected ? value.spanContext : undefined;
     const fields = attributes(value.attributes);
     if (value.attributes["record.kind"] === "technical-log")
       fields["record.kind"] = "technical-log";

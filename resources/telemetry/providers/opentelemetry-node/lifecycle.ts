@@ -1,7 +1,4 @@
 import type { FlushTelemetryInput, FlushTelemetryResult } from "@habitat-ai/resource-telemetry";
-import { context, metrics, propagation, trace } from "@opentelemetry/api";
-import { logs } from "@opentelemetry/api-logs";
-import type { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 
 import {
   diagnosticsSnapshot,
@@ -19,23 +16,11 @@ export interface LifecycleOwner {
   readonly run: () => Promise<void>;
 }
 
-/** Exact process-global slots registered by one provider lease. */
-export interface GlobalOwnership {
-  context: boolean;
-  propagation: boolean;
-  trace: boolean;
-  metrics: boolean;
-  logs: boolean;
-}
-
 /** Provider-private runtime values required for bounded release. */
 export interface TelemetryRuntimeLifecycle {
-  readonly contextManager: AsyncLocalStorageContextManager;
-  readonly ownership: GlobalOwnership;
+  readonly unregisterOwners: readonly (() => void)[];
   readonly flushOwners: readonly LifecycleOwner[];
   readonly shutdownOwners: readonly LifecycleOwner[];
-  /** Removes native instrumentation only while its exact global configuration is still owned. */
-  readonly releaseORPC?: () => void;
 }
 
 /** Attempts every flush owner within one absolute monotonic deadline. */
@@ -81,10 +66,9 @@ export async function releaseRuntime(
 
 /** Releases a partially constructed or registered runtime without touching foreign globals. */
 export async function containPartialConstruction(
-  runtime: TelemetryRuntimeLifecycle | undefined,
+  runtime: TelemetryRuntimeLifecycle,
   timeoutMilliseconds: number
 ): Promise<void> {
-  if (runtime === undefined) return;
   unregisterOwnedGlobals(runtime);
   const deadline = performance.now() + timeoutMilliseconds;
   for (const owner of runtime.shutdownOwners) {
@@ -147,32 +131,12 @@ function resultSnapshot(
   });
 }
 
-/** Synchronously unregisters only this runtime's acquired global slots in reverse order. */
-export function unregisterOwnedGlobals(runtime: TelemetryRuntimeLifecycle): void {
-  try {
-    runtime.releaseORPC?.();
-  } catch {
-    // Instrumentation cleanup must not prevent the remaining owned releases.
-  }
-  const releases: readonly [keyof GlobalOwnership, () => void][] = [
-    ["logs", () => logs.disable()],
-    ["metrics", () => metrics.disable()],
-    ["trace", () => trace.disable()],
-    ["propagation", () => propagation.disable()],
-    ["context", () => context.disable()],
-  ];
-  for (const [slot, release] of releases) {
-    if (!runtime.ownership[slot]) continue;
-    runtime.ownership[slot] = false;
+function unregisterOwnedGlobals(runtime: TelemetryRuntimeLifecycle): void {
+  for (const release of runtime.unregisterOwners) {
     try {
       release();
     } catch {
-      // The selected lease never converts telemetry cleanup into product failure.
+      // Each selected owner gets its cleanup even if another one throws.
     }
-  }
-  try {
-    runtime.contextManager.disable();
-  } catch {
-    // The provider's own context manager is inert after global release.
   }
 }
