@@ -21,8 +21,10 @@ canonical command owners. Existing command flags, arguments, and the native
 `update` hook MUST be preserved, alongside native `plugins:preinstall`,
 `plugins:postinstall`, and `plugins:postuninstall` hook emissions.
 
-All package-manager operations for external CLI extensions MUST execute through
-the exact Bun runtime running `bin/run.js` (`process.execPath` verified as Bun).
+All CLI-owned package-manager operations for external CLI extensions MUST execute
+through the exact Bun runtime of the command or hook (`process.execPath` after
+verifying the process is running Bun). The CLI's declared Bun engine floor MUST
+remain `>=1.3.14`.
 Neither real `npm` via `PATH`, nor bundled `npm-cli.js`, nor `@oclif/plugin-plugins`,
 nor `yarn` may be reachable from CLI-owned external lifecycle. Mutating lifecycle
 operations—including `plugins:install`, `plugins:update`, the native `update`
@@ -89,6 +91,8 @@ forms MUST remain supported unless this specification explicitly rejects them:
 
 Bare registry names and two-component GitHub shorthands MUST retain their
 classification regardless of matching entries in the caller's working directory.
+New relative local install sources MUST resolve from the caller's working
+directory. Replaying saved relative local URLs MUST resolve from `dataDir`.
 Ambiguous bare `.git` spellings such as `example.git` and
 `host.example/group/repo.git` MUST fail with guidance to supply a qualified Git
 URL or explicit local path. Home-relative and non-shorthand multi-segment
@@ -117,6 +121,15 @@ MUST fail with a precise `CLIError`. Preserve prior `dataDir` project state,
 trust, extension registrations, and `node_modules` unchanged, restoring the
 prior state if installation already mutated it. The writer MUST NOT fall back to
 another package manager.
+
+Both `plugins:update` and the native `update` hook MUST validate the freshly
+installed package manifests and dependency identities before committing the
+update, preserving the caller's Oclif root plugin and exit codes during
+validation. If the update fails after mutation, including when a package fails
+native Oclif validation or an unaliased source changes package identity, both
+routes MUST restore the prior manifest, registrations, trust, lockfiles, and
+`node_modules` and report the failure. If restoration itself fails, the error
+MUST report that failure and identify the retained backup when one exists.
 
 For saved `type: "user"` registrations during `plugins:update`, the native
 `update` hook, and `plugins:reset [--hard] --reinstall`, active-source precedence
@@ -152,7 +165,9 @@ For existing blocked dependencies and unsupported saved sources:
   or SCP source of its corresponding registered plugin would conflict with the
   legacy dependency for that key. Matching aliased `github:` shorthands, raw
   unregistered dependencies, and working SSH-backed registrations remain
-  eligible for normal updates. Fresh installs use canonical URLs.
+  eligible for normal updates. Bun may persist the registered SSH locator in
+  place of the legacy shorthand in `dependencies`. Fresh installs use
+  canonical URLs.
   Preflight runs before registration checks, snapshots, alias migration,
   deletion, or Bun launch, leaving `dataDir` and the installed
   tree byte-identical with zero network attempts. Diagnostics MUST name every
@@ -186,10 +201,10 @@ semantics (`absent` vs empty `[]` vs populated array) for both fresh and legacy
 scripts, or implicitly initializing or merging `trustedDependencies`
 (matching `Lockfile.hasTrustedDependency` in Bun `v1.3.14`
 `src/install/lockfile.zig`):
-- When `trustedDependencies` is absent, Bun's built-in default-trusted list applies
-  only to Bun npm-tag resolutions (by package name from an npm registry, including
-  a configured registry); non-registry resolutions and unlisted registry packages
-  with lifecycle scripts remain blocked.
+- When `trustedDependencies` is absent, Bun applies its built-in default-trusted
+  list to eligible npm-tag resolutions, including from a configured registry.
+  Non-registry resolutions and unlisted registry packages with lifecycle scripts
+  remain blocked.
 - When `trustedDependencies` is present (including empty `[]` or populated), that
   explicit array replaces Bun's built-in default-trusted list.
 - Users explicitly trust scripts that Bun blocks directly in the owning project
@@ -213,9 +228,10 @@ scripts, or implicitly initializing or merging `trustedDependencies`
   `dataDir`, returning the data project to the absent state on later install.
 - `plugins:reset --hard --reinstall` MUST snapshot the existing
   `trustedDependencies` tri-state (`absent`, `[]`, or populated copy) before
-  deleting those files, restore that exact tri-state into the recreated
-  `dataDir/package.json` before replaying user reinstalls without auto-trusting
-  anything new, and relink linked extensions with dependency installation disabled
+  deleting the installed tree and lockfiles. The writer MUST atomically replace
+  `dataDir/package.json` with a manifest that restores that exact tri-state
+  before replaying user reinstalls without auto-trusting anything new. It MUST
+  relink linked extensions with dependency installation disabled
   (`install: false`) leaving each linked root unchanged.
 
 External-extension commands and the native `update` hook MUST NOT parse through
@@ -297,16 +313,26 @@ Habitat's admission binding or start the Habitat SDK runtime.
 - **THEN** the `update` hook updates eligible user extensions through the exact
   Bun runtime, preserves exact pins and `trustedDependencies` tri-state, reports
   any blocked scripts, and triggers zero Habitat SDK startup
-- **AND** invoking the `update` hook or any mutating lifecycle command under a
-  non-Bun (Node) host fails closed with a `CLIError` and zero package-manager
-  spawns
+- **AND** invoking the `update` hook or a lifecycle operation that requires
+  Bun under a non-Bun host fails closed with a `CLIError` and zero
+  package-manager spawns
+
+#### Scenario: An invalid update restores the previous installation
+
+- **WHEN** `plugins:update` or the native `update` hook fetches a version that
+  fails Oclif validation or an unaliased Git source that resolves to a renamed
+  package
+- **THEN** the operation reports a failure and restores the prior data
+  manifest, registrations, trust, lockfiles, and installed tree
+- **AND** the previously installed commands remain invokable and validation
+  preserves the caller's Oclif configuration
 
 #### Scenario: Bun native trustedDependencies tri-state is preserved across lifecycle routes
 
 - **WHEN** fresh and legacy `dataDir/package.json` states are exercised across
   `absent`, empty `[]`, and populated `trustedDependencies` using both a
-  built-in-list npm-registry control (including via configured registry) and
-  unlisted script-bearing fixtures
+  built-in-list npm-registry control served from a configured registry at its
+  canonical tarball path and unlisted script-bearing fixtures
 - **THEN** when `trustedDependencies` is absent, only the built-in-list
   npm-registry control runs scripts while unlisted fixtures and non-registry
   resolutions are blocked and reported with `<dataDir>` remediation and the
@@ -359,11 +385,13 @@ Habitat's admission binding or start the Habitat SDK runtime.
 
 - **WHEN** the native lifecycle round trip completes
 - **THEN** its acceptance receipt records the installed Habitat CLI artifact,
-  the verified Bun version (`1.3.14`), the exact external fixture packages,
-  canonical command IDs, aliases, isolated state roots, and terminal native
-  outcomes
-- **AND** no source workspace, Nx project, release member, `@oclif/plugin-plugins`
-  dependency, `npm` executable, or third Habitat package participates
+  the Bun runtime version used and the `@oclif/core` version resolved by that
+  artifact, the exact external fixture packages, canonical command IDs, aliases,
+  isolated state roots, and terminal native outcomes
+- **AND** installed discovery and dispatch run from the isolated consumer
+  without the source workspace or Nx, and the installed lifecycle introduces
+  no additional release member, `@oclif/plugin-plugins` dependency, `npm`
+  executable, or third Habitat package
 
 #### Scenario: Native recovery is requested
 
@@ -394,4 +422,6 @@ the other family.
 #### Scenario: Curated sync executes
 
 - **WHEN** a valid `habitat agent plugins sync` request is dispatched
-- **THEN** Oclif external extension state remains unread and unchanged
+- **THEN** the curated topic and lifecycle service neither read nor mutate
+  Oclif external extension state
+- **AND** stock Oclif discovery retains its native extension state reads

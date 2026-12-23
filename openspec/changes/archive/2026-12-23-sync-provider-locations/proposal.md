@@ -12,7 +12,7 @@ operator program.
   one `--remote-workspace` per SSH destination, and `--selection-pin`.
 - Each SSH location runs the same lifecycle operation on that host, pinned to
   the invocation's selection. Every location passes both preflight rounds
-  before any location is written.
+  before the first convergence command.
 - If the SSH connection drops during an apply, the result marks the affected
   targets uncertain and reports that the remote sync may still be running.
 

@@ -22,10 +22,10 @@ behavior.
   enumerated
 - **THEN** exactly those six commands appear below `habitat agent plugins`
   through `@habitat-ai/plugin-agent-plugins`
-- **AND** bare `habitat plugins` is distributed by `@habitat-ai/cli` directly
-  from `@oclif/plugin-plugins`, contains no curated lifecycle behavior, and
-  every curated create, Rawr-qualified, retired, and curated-lifecycle alias
-  route is absent everywhere
+- **AND** bare `habitat plugins` is distributed by `@habitat-ai/cli` through its
+  app-private native external-extension surface, contains no curated lifecycle
+  behavior, and every curated create, Rawr-qualified, retired, and
+  curated-lifecycle alias route is absent everywhere
 
 ### Requirement: CLI parsing preserves closed procedure requests
 

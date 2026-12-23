@@ -3,17 +3,27 @@
 ### Requirement: Sync can preview the admitted native plan
 
 The governed current-main sync command MUST accept a dry-run option. Preview
-MUST use the same selection, exact source revalidation, all-target admission,
-and ordered planner as sync. Preview MUST issue no native mutation and MUST
-separate proposed steps from confirmed operations. Conditional commands,
-execution-time verification, and retirement decided from post-refresh
-inventory MUST be represented as such.
+MUST use the same governed selection, target admission policy, and ordered
+planner as apply. Preview MUST observe each target once and revalidate the
+selection and exact release tag before returning proposed changes. Apply MUST
+repeat all-target preflight before issuing any convergence mutation. Preview
+MUST issue no convergence commands and MUST separate proposed steps from
+confirmed operations. Conditional commands, execution-time verification, and
+retirement decided from post-refresh inventory MUST be represented as such.
+
+Public preview MUST require the macOS write guard for Codex inventory and report
+the target unavailable when the guard or guarded inventory cannot be obtained.
+Preview MUST report Codex skill discovery separately from the managed plan.
+Only fresh native evidence for the exact local home can establish a complete
+discovery result. Missing or incomplete discovery can coexist with a managed
+plan and confers no retirement authority.
 
 #### Scenario: Governed source and targets admit work
 
-- **WHEN** a dry run passes the same preflight that would admit sync
+- **WHEN** a dry run admits proposed changes and revalidates the selection
+  and release tag
 - **THEN** it returns the ordered plan with empty confirmed operations and
-  leaves the target homes untouched by the lifecycle service
+  issues no convergence commands
 
 #### Scenario: Exact ownership or source preflight blocks
 
@@ -34,11 +44,17 @@ Status and disposable testing MUST share this admission assessment.
 Diagnostics MUST name the runtime surface, lookup and competing selectors.
 MCP precedence and other runtime shadows are observations. Required host
 MCP, native install slot and source-ownership checks retain their existing
-admission rules. Preview MUST identify incomplete runtime evidence and the observed scope,
-including provider-home-only Claude enablement and disabled registrations
-relevant to the selected content. A bounded structured fact MUST preserve the
-observed unread selectors and the number of additional unread selectors
-independently of the issue cap. When issues are capped, decisive failures and
+admission rules. Preview MUST identify incomplete runtime evidence and the
+observed scope, including unresolved Codex skill overrides and provider-home
+Claude enablement. Sync MUST preserve selected disabled Codex registrations
+across refresh when the selected files and installed version establish that
+preservation is possible. When that evidence is insufficient, sync MUST reject
+the affected plan. Preview MUST report bounded Claude registration facts by
+qualified selector, including observed scope, installation, enablement,
+version and marketplace source, separately from runtime evidence and selected
+source confirmation. A bounded structured fact MUST preserve the observed
+unread selectors and the number of additional unread selectors independently
+of the issue cap. When issues are capped, decisive failures and
 blockers MUST take precedence and the response MUST report the omitted count.
 
 #### Scenario: Codex independently registers two qualified plugins
@@ -50,9 +66,10 @@ blockers MUST take precedence and the response MUST report the omitted count.
 
 #### Scenario: A bare runtime name has two enabled owners
 
-- **WHEN** two enabled Codex plugins would expose one bare skill name, or
-  two enabled Claude plugins would expose the same skill or callable slash
-  name in the observed provider-home view
+- **WHEN** two enabled Codex plugins would expose one bare skill name and
+  no unresolved override affects the lookup, or two enabled Claude plugins
+  would expose the same skill or callable slash name in the observed
+  provider-home view
 - **THEN** preflight identifies the lookup and both owners and proposes no
   executable steps for any target
 

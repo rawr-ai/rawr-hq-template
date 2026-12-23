@@ -33,9 +33,10 @@ explicit discovery. Public `@habitat-ai/cli/host` MUST NOT export
 Stock Oclif `Config.load({ root })` owns native root/core/`user`/`link`
 discovery, alias/hook loading, and direct dispatch without `habitatRuntime` for
 app-native and external-extension commands, while selected Habitat commands still
-refuse without an admission binding. Exact root inventory validation and tamper
-rejection belong to `createOclifHost`: `loadNativeConfig()` MUST still compare
-every loaded root command ID against the exact admitted two-source `COMMANDS`
+refuse without an admission binding. The nonterminal in-process Nx reader MUST
+disable Oclif user and development plugin discovery. To reject root inventory
+tampering, `createOclifHost` MUST use `loadNativeConfig()` to compare every
+loaded root command ID against the exact admitted two-source `COMMANDS`
 keys and verify strict class identity (`(await command.load()) === bundle.COMMANDS[id]`)
 for every loaded root command before dispatch, rejecting missing, extra, or
 class-swapped root commands with zero Habitat SDK startup. Live mounting and
