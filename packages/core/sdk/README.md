@@ -56,6 +56,8 @@ for the service implementation owner; it exports no Habitat runner or helper.
 Use `defineServerLocalPlugin` from `@habitat-ai/sdk/plugins/server/local`
 with `createLocalHarness` from `@habitat-ai/sdk/runtime/harnesses/local` to
 [run a service when local state changes](#run-a-service-when-local-state-changes).
+A local-only app can build and run without Inngest. Install the matching
+`inngest` peer if you use the native Inngest harness or its client types.
 
 The isolated `@habitat-ai/sdk/plugins/async` entry exposes cold workflow,
 schedule, and consumer plugin builders and declarations plus `useService(...)`.
@@ -674,7 +676,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.22.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.22.1 effect@4.2.1 @effect/platform-node@4.2.1 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/sdk",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "private": false,
   "repository": {
     "type": "git",
@@ -283,6 +283,12 @@
     ],
     "targets": {
       "typecheck": {
+        "dependsOn": [
+          "^build",
+          "build"
+        ]
+      },
+      "test": {
         "dependsOn": [
           "^build",
           "build"

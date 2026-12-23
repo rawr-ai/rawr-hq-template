@@ -10,12 +10,13 @@ const scan = new Bun.Transpiler({ loader: "js", target: "bun" });
 export async function inspect(build: Bun.BuildOutput, dir: string, id: keyof typeof markers) {
   const other = id === "peer" ? "writer" : "peer";
   const problems = new Set<string>();
-  const sources = (side: keyof typeof markers) => [
-    "app/runtime/" + side + ".ts",
-    "app/runtime/profiles/" + side + ".ts",
-    "app/src/" + side + "-dep.ts",
-    "calendar-" + side + "-only/index.ts",
-  ];
+  const sources = (side: keyof typeof markers) =>
+    [
+      "app/runtime/" + side + ".ts",
+      "app/runtime/profiles/" + side + ".ts",
+      "app/src/" + side + "-dep.ts",
+      "calendar-" + side + "-only/index.ts",
+    ] as const;
   const [plugin, profile, adapter, dependency] = sources(id);
   const forbidden = sources(other);
   const matches = (path: string, suffix: string) =>
@@ -33,6 +34,9 @@ export async function inspect(build: Bun.BuildOutput, dir: string, id: keyof typ
   }
   if (inputs.some(opposite)) problems.add("sibling input");
 
+  const nativeWorkflow = (path: string) => /(?:^|\/)@?inngest\//.test(path.replaceAll("\\", "/"));
+  if (inputs.some(nativeWorkflow)) problems.add("workflow dependency");
+
   const scripts = new Set(
     build.outputs
       .filter((file) => file.kind === "entry-point" || file.kind === "chunk")
@@ -47,6 +51,8 @@ export async function inspect(build: Bun.BuildOutput, dir: string, id: keyof typ
   }
   const entry = build.outputs.filter((file) => file.kind === "entry-point");
   assert.equal(entry.length, 1);
+  const main = entry[0];
+  assert(main);
   for (const file of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, file.name);
     if (!file.isFile() || !expected.delete(path)) {
@@ -54,11 +60,12 @@ export async function inspect(build: Bun.BuildOutput, dir: string, id: keyof typ
       continue;
     }
     const data = await readFile(path, "utf8");
+    if (data.includes("habitat.native-invocation")) problems.add("workflow middleware");
     const leaks = data.toLowerCase().includes(markers[other]);
     if (path === schedule) {
       if (data.trim() !== "asset-" + markers[id]) problems.add("copied asset");
     } else if (scripts.has(path)) {
-      if (leaks) problems.add(path === entry[0].path ? "entry" : "lazy chunk");
+      if (leaks) problems.add(path === main.path ? "entry" : "lazy chunk");
       // An external import can survive in the emitted JavaScript but not the metafile.
       for (const { path: specifier } of scan.scan(data).imports) {
         if (specifier === "bun" || isBuiltin(specifier)) continue;
@@ -68,6 +75,7 @@ export async function inspect(build: Bun.BuildOutput, dir: string, id: keyof typ
     } else {
       const map: { sources: string[]; sourceRoot?: string; sourcesContent?: (string | null)[] } =
         JSON.parse(data);
+      if (map.sources.some(nativeWorkflow)) problems.add("workflow dependency");
       if (
         leaks ||
         map.sources.some(

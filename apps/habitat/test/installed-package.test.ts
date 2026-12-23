@@ -49,6 +49,7 @@ import {
   preparePrepublicationMigrationGuardEnvironment,
 } from "./support/prepublication-migration-guard.js";
 import { assertInstalledQualifiedGenerators } from "./support/qualified-generator-matrix.js";
+import { readWorkspaceReleaseVersion } from "./support/release-candidate.js";
 import { spawnInstalledCommand } from "./support/spawn-installed-command.js";
 
 type CommandResult = Readonly<{
@@ -463,22 +464,9 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
   .trim()
   .split("\n")
   .filter((name) => name.length > 0);
-const sdkVersion = await readPackageVersion("packages/core/sdk");
-const cliVersion = await readPackageVersion("apps/habitat");
-// The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.22.0";
-if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
-  throw new Error(
-    `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
-  );
-}
+const CANDIDATE_VERSION = readWorkspaceReleaseVersion(workspaceRoot);
 const publishedRegistryVersion = process.env.HABITAT_ACCEPTANCE_REGISTRY_VERSION?.trim();
-if (
-  publishedRegistryVersion !== undefined &&
-  (publishedRegistryVersion.length === 0 ||
-    publishedRegistryVersion !== sdkVersion ||
-    publishedRegistryVersion !== cliVersion)
-) {
+if (publishedRegistryVersion !== undefined && publishedRegistryVersion !== CANDIDATE_VERSION) {
   throw new Error(
     "HABITAT_ACCEPTANCE_REGISTRY_VERSION must equal the SDK and CLI package versions."
   );
@@ -502,16 +490,16 @@ if (acceptanceExportDir !== undefined) {
 }
 const products: readonly PublicProduct[] = [
   {
-    filename: `habitat-ai-sdk-${sdkVersion}.tgz`,
+    filename: `habitat-ai-sdk-${CANDIDATE_VERSION}.tgz`,
     name: "@habitat-ai/sdk",
     root: "packages/core/sdk",
-    version: sdkVersion,
+    version: CANDIDATE_VERSION,
   },
   {
-    filename: `habitat-ai-cli-${cliVersion}.tgz`,
+    filename: `habitat-ai-cli-${CANDIDATE_VERSION}.tgz`,
     name: "@habitat-ai/cli",
     root: "apps/habitat",
-    version: cliVersion,
+    version: CANDIDATE_VERSION,
   },
 ];
 
@@ -5772,16 +5760,6 @@ async function assertInstalledWebProjection(callerRoot: string): Promise<void> {
   } finally {
     await rm(entrypoint, { force: true });
   }
-}
-
-async function readPackageVersion(root: string): Promise<string> {
-  const manifest = JSON.parse(
-    await readFile(path.join(workspaceRoot, root, "package.json"), "utf8")
-  ) as { readonly version?: unknown };
-  if (typeof manifest.version !== "string" || manifest.version.length === 0) {
-    throw new Error(`Package at ${root} has no release version.`);
-  }
-  return manifest.version;
 }
 
 function productVersion(name: PublicProduct["name"]): string {

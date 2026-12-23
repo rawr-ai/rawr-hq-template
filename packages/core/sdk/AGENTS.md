@@ -135,8 +135,10 @@
   async children of one temporary complete app@2. Its setup installs a packed
   SDK with one native dependency realm and validates native app laws before
   separately typechecking and building the public-import-only child entries.
-  The same setup installs the private dependencies of `restricted-build`
-  and checks its second app@2. Keep delivery checks on the files that ship,
+  Qualify `restricted-build` first with only the example's dependencies and
+  development types. Neither the app nor the packed SDK may resolve Inngest.
+  Then install the native peers and check both app@2 instances.
+  Keep delivery checks on the files that ship,
   including uncalled chunks and source maps. Derive all roots against the
   complete app before restricting membership in the build.
   Fixture IPC and explicit stop, failure and restart controls are test-only,
@@ -296,7 +298,9 @@
   public npm tag, and build inputs.
 - Run `bunx nx run @habitat-ai/sdk:typecheck` and
   `bunx nx run @habitat-ai/sdk:build`.
-- SDK typechecking retains its own build prerequisite because the independent
-  child fixtures consume the public package declarations from `dist`.
+- SDK typechecking and tests both depend on the SDK build. The child
+  fixtures import the public declarations and JavaScript from `dist`.
+  Run `bunx nx run @habitat-ai/sdk:test` from a clean checkout to exercise
+  that dependency.
 - Inspect `dist/index.js` and `dist/index.d.ts` for private workspace package
   names, and inspect the packed tarball for `dist/blueprints`.
