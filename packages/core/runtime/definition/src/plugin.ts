@@ -38,13 +38,14 @@ export interface PluginDefinition<
   TSurface extends string = string,
   TCapability extends string = string,
   TServices extends ServiceUses = ServiceUses,
+  TInstance extends string = string,
 > {
   readonly kind: "plugin.definition";
   readonly id: string;
   readonly role: TRole;
   readonly surface: TSurface;
   readonly capability: TCapability;
-  readonly instance?: string;
+  readonly instance?: TInstance;
   readonly services: TServices;
   readonly resourceRequirements: readonly ResourceRequirement[];
   readonly project: PluginProjectionFunction;
@@ -55,9 +56,10 @@ export function definePlugin<
   const TSurface extends string,
   const TCapability extends string,
   const TServices extends ServiceUses,
+  const TInstance extends string = string,
 >(
-  input: Omit<PluginDefinition<TRole, TSurface, TCapability, TServices>, "kind">
-): PluginDefinition<TRole, TSurface, TCapability, TServices> {
+  input: Omit<PluginDefinition<TRole, TSurface, TCapability, TServices, TInstance>, "kind">
+): PluginDefinition<TRole, TSurface, TCapability, TServices, TInstance> {
   return Object.freeze({
     ...input,
     kind: "plugin.definition",
@@ -95,9 +97,10 @@ export type LanePluginInput<
   TCapability extends string,
   TServices extends PluginServiceUses,
   TResources extends readonly ResourceRequirement[],
+  TInstance extends string = string,
 > = {
   readonly capability: TCapability;
-  readonly instance?: string;
+  readonly instance?: TInstance;
   readonly services: TServices;
   readonly resourceRequirements?: TResources;
 };

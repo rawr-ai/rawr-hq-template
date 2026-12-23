@@ -27,6 +27,9 @@
   The public service boundary seals it after its implementation exists; the
   upstream declaration does not import its own router. Named dependency slots
   remain distinct even when their coarse topology edges coincide.
+- Keep native MCP values on the explicit MCP entry. Associate them privately
+  with the exact registration callback. Ordinary derivation needs only the
+  lookup. Service keys and verified callers stay outside portable plans.
 - Server API/internal workflow admission uses are named cold capabilities.
   `useWorkflowDispatcher` retains an exact workflow plugin occurrence, a
   nonempty exact-member subset and one required native event-client resource

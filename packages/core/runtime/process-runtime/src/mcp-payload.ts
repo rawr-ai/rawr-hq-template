@@ -3,7 +3,7 @@ import { Cause, Context, Effect, Exit, Layer, Logger, Runtime } from "effect";
 import type { ServerMcpRegistrations } from "../../definition/src/server-mcp-plugin";
 import {
   type RuntimeServerMcpSource,
-  readSelectedServerMcpRuntimeLoader,
+  readSelectedServerMcpRuntime,
 } from "../../derivation/src/server-source";
 import type { ProvisionedProcess } from "../../substrate/effect/src/provisioned-process";
 import {
@@ -64,10 +64,8 @@ export function createMcpMountPayload(input: {
           )
         );
         const program = Effect.gen(function* () {
-          const { middleware, McpErrorBase } = yield* Effect.tryPromise({
-            try: () => readSelectedServerMcpRuntimeLoader(source)(),
-            catch: (error) => error,
-          });
+          if (signal.aborted) return;
+          const { middleware, McpErrorBase } = readSelectedServerMcpRuntime(source);
           const admissionLayer = middleware((effect) =>
             Effect.acquireUseRelease(
               Effect.try({

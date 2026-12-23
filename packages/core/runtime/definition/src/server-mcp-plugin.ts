@@ -1,18 +1,18 @@
 import type { Layer } from "effect";
 import type { McpServer } from "effect/ai";
+import { McpErrorBase } from "effect/ai/McpSchema";
+import { middleware } from "effect/ai/McpServer";
 
 import {
   definePlugin,
   frozenProjection,
   type LanePluginInput,
-  makePluginFactory,
   type PluginDefinition,
-  type PluginFactory,
-  type PluginInputResolver,
   type PluginServiceUses,
 } from "./plugin";
 import type { RuntimeResourceMap } from "./provider";
 import type { ResourceRequirement } from "./resource";
+import { bindServerMcpRuntime } from "./server-mcp-runtime";
 import type { ServiceClients } from "./service";
 
 export interface ServerMcpPluginContext<TServices extends PluginServiceUses = PluginServiceUses> {
@@ -26,7 +26,8 @@ export type ServerMcpPluginInput<
   TCapability extends string = string,
   TServices extends PluginServiceUses = PluginServiceUses,
   TResources extends readonly ResourceRequirement[] = readonly [],
-> = LanePluginInput<TCapability, TServices, TResources> & {
+  TInstance extends string = string,
+> = LanePluginInput<TCapability, TServices, TResources, TInstance> & {
   readonly register: (
     context: ServerMcpPluginContext<NoInfer<TServices>>
   ) => ServerMcpRegistrations;
@@ -36,7 +37,8 @@ export interface ServerMcpPluginDefinition<
   TCapability extends string = string,
   TServices extends PluginServiceUses = PluginServiceUses,
   TResources extends readonly ResourceRequirement[] = readonly ResourceRequirement[],
-> extends PluginDefinition<"server", "server/mcp", TCapability, TServices> {
+  TInstance extends string = string,
+> extends PluginDefinition<"server", "server/mcp", TCapability, TServices, TInstance> {
   readonly id: `server.mcp.${TCapability}`;
   readonly resourceRequirements: TResources;
   readonly register: (context: ServerMcpPluginContext<TServices>) => ServerMcpRegistrations;
@@ -50,31 +52,18 @@ const inputFields = new Set<PropertyKey>([
   "register",
 ]);
 
-// Only the builder references the loader, so ordinary startup can omit its imports.
-const runtimeLoaders = new WeakMap<object, typeof loadServerMcpRuntime>();
+const runtime = Object.freeze({ middleware, McpErrorBase });
 
-async function loadServerMcpRuntime() {
-  const { middleware } = await import("effect/ai/McpServer");
-  const { McpErrorBase } = await import("effect/ai/McpSchema");
-  return { middleware, McpErrorBase };
-}
-
-export function readServerMcpRuntimeLoader(
-  register: ServerMcpPluginDefinition["register"]
-): typeof loadServerMcpRuntime {
-  const loader = runtimeLoaders.get(register);
-  if (!loader)
-    throw new TypeError("Create the MCP registration with defineServerMcpPlugin.factory().");
-  return loader;
-}
-
-function buildServerMcpPlugin<
+/** Declare a cold catalogue. Its register callback runs only on the selected host. */
+export function defineServerMcpPlugin<
   const TCapability extends string,
   const TServices extends PluginServiceUses,
-  const TResources extends readonly ResourceRequirement[],
+  const TResources extends readonly ResourceRequirement[] = readonly [],
+  const TInstance extends string = string,
 >(
-  input: ServerMcpPluginInput<TCapability, TServices, TResources>
-): ServerMcpPluginDefinition<TCapability, TServices, TResources> {
+  input: ServerMcpPluginInput<TCapability, TServices, TResources, TInstance>
+): ServerMcpPluginDefinition<TCapability, TServices, TResources, TInstance> {
+  // Untyped callers can supply non-enumerable host controls or symbols.
   for (const field of Reflect.ownKeys(input)) {
     if (!inputFields.has(field))
       throw new TypeError(`Server MCP plugin input does not admit '${String(field)}'.`);
@@ -94,7 +83,7 @@ function buildServerMcpPlugin<
     resourceRequirements: input.resourceRequirements ?? [],
     project: ({ pluginId }) => frozenProjection({ pluginId, lane: "server/mcp" }),
   });
-  runtimeLoaders.set(register, loadServerMcpRuntime);
+  bindServerMcpRuntime(register, runtime);
   return Object.freeze({
     ...base,
     id,
@@ -102,26 +91,3 @@ function buildServerMcpPlugin<
     register,
   });
 }
-
-export interface ServerMcpPluginBuilder {
-  factory(): <
-    const TCapability extends string,
-    const TServices extends PluginServiceUses,
-    const TResources extends readonly ResourceRequirement[] = readonly [],
-  >(
-    input: ServerMcpPluginInput<TCapability, TServices, TResources>
-  ) => PluginFactory<void, ServerMcpPluginDefinition<TCapability, TServices, TResources>>;
-  factory<TOptions>(): <
-    const TCapability extends string,
-    const TServices extends PluginServiceUses = Readonly<Record<never, never>>,
-    const TResources extends readonly ResourceRequirement[] = readonly [],
-  >(
-    input: (options: TOptions) => ServerMcpPluginInput<TCapability, TServices, TResources>
-  ) => PluginFactory<TOptions, ServerMcpPluginDefinition<TCapability, TServices, TResources>>;
-}
-
-export const defineServerMcpPlugin: ServerMcpPluginBuilder = /* @__PURE__ */ Object.freeze({
-  factory: () =>
-    ((input: PluginInputResolver<unknown, ServerMcpPluginInput>) =>
-      makePluginFactory(input, buildServerMcpPlugin)) as never,
-});

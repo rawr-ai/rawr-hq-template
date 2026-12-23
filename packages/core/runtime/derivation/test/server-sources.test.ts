@@ -6,11 +6,11 @@ import {
   defineRuntimeResource,
   defineServerApiPlugin,
   defineServerInternalPlugin,
-  defineServerMcpPlugin,
   defineService,
   requireResource,
   useService,
 } from "../../definition/src/index";
+import { defineServerMcpPlugin } from "../../definition/src/server-mcp-plugin";
 import { readRuntimeDerivationHandoff } from "../src/index";
 import { deriveServerFixture } from "./helpers/server-source-fixture";
 import { coldService } from "./support/cold-service";
@@ -95,12 +95,12 @@ test("MCP retains its exact selected registration and ordinary capability refere
     registrations++;
     return Layer.empty;
   };
-  const plugin = defineServerMcpPlugin.factory()({
+  const plugin = defineServerMcpPlugin({
     capability: "native",
     services: { selected: useService(service) },
     resourceRequirements: [requirement],
     register,
-  })();
+  });
   const result = deriveServerFixture([plugin]);
   const handoff = readRuntimeDerivationHandoff(result);
   const surface = result.graph.surfaceRuntimePlans[0]!;
@@ -123,11 +123,11 @@ test("MCP retains its exact selected registration and ordinary capability refere
 });
 
 test("derivation refuses selected MCP definitions with a missing or malformed callback", () => {
-  const plugin = defineServerMcpPlugin.factory()({
+  const plugin = defineServerMcpPlugin({
     capability: "native",
     services: {},
     register: () => Layer.empty,
-  })();
+  });
   const { register, ...missing } = plugin;
   expect(() => deriveServerFixture([missing])).toThrow(TypeError);
   const malformed = { ...missing, register: {} };
@@ -138,11 +138,11 @@ test("derivation refuses selected MCP definitions with a missing or malformed ca
 
 test("derivation follows the exact MCP callback through copies and refuses unbuilt replacements", () => {
   const register = () => Layer.empty;
-  const plugin = defineServerMcpPlugin.factory()({
+  const plugin = defineServerMcpPlugin({
     capability: "native",
     services: {},
     register,
-  })();
+  });
   for (const copy of [{ ...plugin }, Object.assign({}, plugin)]) {
     const result = deriveServerFixture([copy]);
     expect(readRuntimeDerivationHandoff(result).serverSources[0]?.[1]).toEqual({
@@ -152,5 +152,5 @@ test("derivation follows the exact MCP callback through copies and refuses unbui
   }
 
   const replaced = { ...plugin, register: () => Layer.empty };
-  expect(() => deriveServerFixture([replaced])).toThrow("defineServerMcpPlugin.factory()");
+  expect(() => deriveServerFixture([replaced])).toThrow("defineServerMcpPlugin()");
 });

@@ -8,12 +8,12 @@ import type { WithEffectContext } from "@orpc/effect";
 import { createRouterClient, implement } from "@orpc/server";
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect";
 import { McpClient, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { Type } from "typebox";
 
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "../../src/app/index";
 import "../../src/plugins/server/effect/index";
-import { defineServerMcpPlugin, useService } from "../../src/plugins/server/index";
+import { defineServerMcpPlugin, mcpHttpCaller, useService } from "../../src/plugins/server/mcp";
 import { createMcpHarness, type McpHarnessConfig } from "../../src/runtime/harnesses/mcp";
 import { defineRuntimeProfile, providerSelection } from "../../src/runtime/profiles/index";
 import { providerFx } from "../../src/runtime/providers/effect/index";
@@ -24,14 +24,11 @@ import { defineService, resourceDep, sealService } from "../../src/service/index
 
 class Caller extends Context.Service<Caller, { readonly actor: string }>()("fixture/mcp/Caller") {}
 
-function actorFor(token: string | null | undefined) {
-  if (token === "fixture-alice") return "alice";
-  if (token === "fixture-bob") return "bob";
-  return undefined;
-}
+const httpCaller = mcpHttpCaller(Caller);
+const visible = McpServer.visibility(() => Effect.map(Caller, ({ actor }) => actor !== "hidden"));
 
 const parameters = Schema.Struct({
-  mode: Schema.Literals(["hold", "probe", "fail", "read", "drain"]),
+  mode: Schema.Literals(["hold", "probe", "fail", "read", "drain", "private"]),
 });
 const output = Schema.Struct({ actor: Schema.String, providerValue: Schema.String });
 const failure = Schema.Struct({ code: Schema.Literal("MISSING"), message: Schema.String });
@@ -55,14 +52,19 @@ interface FixtureLease {
 }
 
 interface FixtureOptions {
+  readonly localActor?: string;
   readonly log?: (message: string) => Effect.Effect<void>;
 }
 
-function connect(url: URL, token: string) {
+function connect(
+  url: URL,
+  token: string,
+  version: typeof protocol | typeof McpProtocol.v2025_11_25 = protocol
+) {
   return Effect.gen(function* () {
     const transport = yield* McpClient.http({
       url: url.href,
-      protocol,
+      protocol: version,
       headers: { authorization: token },
     });
     return yield* McpClient.make({
@@ -73,10 +75,7 @@ function connect(url: URL, token: string) {
   });
 }
 
-const makeFixture = Effect.fnUntraced(function* (
-  resolveActor: (token: string | undefined) => string | undefined,
-  options: FixtureOptions = {}
-) {
+const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
   const log = options.log ?? (() => Effect.void);
   const held = yield* Deferred.make<void>();
   const probing = yield* Deferred.make<void>();
@@ -134,7 +133,7 @@ const makeFixture = Effect.fnUntraced(function* (
           assert(deps.lease.open);
           events.push(`${mode}:${actor}`);
           yield* log("MCP fixture service called");
-          if (mode === "fail")
+          if (mode === "fail" || (mode === "private" && actor !== "alice"))
             return yield* Effect.fail(errors.MISSING({ data: { message: "No fixture record" } }));
           if (mode === "hold" || mode === "drain") {
             return yield* Effect.gen(function* () {
@@ -177,77 +176,79 @@ const makeFixture = Effect.fnUntraced(function* (
       };
     },
   });
-  const identifyCaller = McpServer.middleware<{ provides: Caller }>()((effect, { headers }) => {
-    const actor = resolveActor(headers["authorization"]);
-    return actor === undefined
-      ? Effect.fail(
-          new McpSchema.McpErrorBase({ code: -32001, message: "Unknown fixture caller." })
-        )
-      : Effect.provideService(effect, Caller, { actor });
-  });
-  type PluginOptions = { instance: "reader" | "writer" };
-  const plugin = defineServerMcpPlugin.factory<PluginOptions>()(({ instance }: PluginOptions) => ({
-    capability: "fixture",
-    instance,
-    services: { fixture: useService(service) },
-    resourceRequirements: [requirement],
-    register({ clients, resources }) {
-      if (instance === "writer") {
-        lifecycle.push("writer-register-called");
-        return McpServer.toolkit(writerTools).pipe(
-          Layer.provide(writerTools.toLayer({ write: () => Effect.succeed("written") }))
+  const { localActor } = options;
+  const caller =
+    localActor === undefined
+      ? httpCaller.middleware
+      : McpServer.middleware<{ provides: Caller }>()((next) =>
+          Effect.provideService(next, Caller, { actor: localActor })
         );
-      }
-      const registrationLease = resources.get(requirement);
-      assert(registrationLease.open);
-      assert.throws(
-        () => clients.fixture.withInvocation({ invocation: { actor: "premature" } }),
-        /active MCP handler/
-      );
-      lifecycle.push("register-called");
-      const handlers = tools.toLayer(
-        Effect.gen(function* () {
-          yield* log("MCP fixture registrations acquired");
-          lifecycle.push("registered");
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              assert.equal(resources.get(requirement), registrationLease);
-              assert(registrationLease.open);
-              lifecycle.push("registration-released");
-            })
+  type PluginOptions = { instance: "reader" | "writer" };
+  const plugin = ({ instance }: PluginOptions) =>
+    defineServerMcpPlugin({
+      capability: "fixture",
+      instance,
+      services: { fixture: useService(service) },
+      resourceRequirements: [requirement],
+      register({ clients, resources }) {
+        if (instance === "writer") {
+          lifecycle.push("writer-register-called");
+          return McpServer.toolkit(writerTools).pipe(
+            Layer.provide(writerTools.toLayer({ write: () => Effect.succeed("written") }))
           );
-          return {
-            inspect: (input) =>
-              Effect.gen(function* () {
-                const { actor } = yield* Caller;
-                yield* log("MCP fixture tool called");
-                return yield* clients.fixture
-                  .withInvocation({ invocation: { actor } })
-                  .inspect(input)
-                  .pipe(
-                    Effect.catch((error) => {
-                      assert(error instanceof ORPCError && error.code === "MISSING");
-                      const { data } = error;
-                      assert(
-                        typeof data === "object" &&
-                          data !== null &&
-                          "message" in data &&
-                          typeof data.message === "string"
-                      );
-                      return Effect.fail(failure.make({ code: "MISSING", message: data.message }));
-                    })
-                  );
-              }),
-          };
-        })
-      );
-      const registration = McpServer.toolkit(tools).pipe(
-        Layer.provide(identifyCaller.layer),
-        Layer.provide(handlers)
-      );
-      return Layer.merge(skill, registration);
-    },
-  }));
+        }
+        const registrationLease = resources.get(requirement);
+        assert(registrationLease.open);
+        assert.throws(
+          () => clients.fixture.withInvocation({ invocation: { actor: "premature" } }),
+          /active MCP handler/
+        );
+        lifecycle.push("register-called");
+        const handlers = tools.toLayer(
+          Effect.gen(function* () {
+            yield* log("MCP fixture registrations acquired");
+            lifecycle.push("registered");
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                assert.equal(resources.get(requirement), registrationLease);
+                assert(registrationLease.open);
+                lifecycle.push("registration-released");
+              })
+            );
+            return {
+              inspect: (input) =>
+                Effect.gen(function* () {
+                  const { actor } = yield* Caller;
+                  yield* log("MCP fixture tool called");
+                  return yield* clients.fixture
+                    .withInvocation({ invocation: { actor } })
+                    .inspect(input)
+                    .pipe(
+                      Effect.catch((error) => {
+                        assert(error instanceof ORPCError && error.code === "MISSING");
+                        const { data } = error;
+                        assert(
+                          typeof data === "object" &&
+                            data !== null &&
+                            "message" in data &&
+                            typeof data.message === "string"
+                        );
+                        return Effect.fail(
+                          failure.make({ code: "MISSING", message: data.message })
+                        );
+                      })
+                    );
+                }),
+            };
+          })
+        );
+        const registration = McpServer.toolkit(tools).pipe(
+          Layer.provide(visible.combine(caller).layer),
+          Layer.provide(handlers)
+        );
+        return Layer.merge(skill, registration);
+      },
+    });
   const reader = plugin({ instance: "reader" });
   const app = defineApp({
     id: "mcp.fixture",
@@ -293,7 +294,7 @@ const makeFixture = Effect.fnUntraced(function* (
         id: "mcp",
         name: "fixture",
         version: "1",
-        protocols: [protocol],
+        protocols: transport.kind === "stdio" ? [protocol] : [protocol, McpProtocol.v2025_11_25],
         transport,
       });
       return Effect.acquireRelease(
@@ -317,15 +318,27 @@ const runtimeReleased = [...runtimeReady, "registration-released", "provider-rel
 
 const runHttp = Effect.gen(function* () {
   const listening = Promise.withResolvers<URL>();
+  const sessions: (string | null)[] = [];
+  const checked = new WeakSet<Request>();
+  let revoked = false;
   const transport = {
     kind: "http",
     hostname: "127.0.0.1",
     port: 0,
     path: "/mcp",
-    admit: (request) =>
-      actorFor(request.headers.get("authorization")) === undefined
-        ? new Response(null, { status: 401 })
-        : true,
+    allowSessionTermination: true,
+    admit: httpCaller.admit((request, signal) => {
+      signal.throwIfAborted();
+      assert(!checked.has(request));
+      checked.add(request);
+      sessions.push(request.headers.get("mcp-session-id"));
+      const token = request.headers.get("authorization");
+      if (token === "fixture-alice" && !revoked) return Caller.context({ actor: "alice" });
+      if (token === "fixture-bob" && request.method !== "DELETE")
+        return Caller.context({ actor: "bob" });
+      if (token === "fixture-hidden") return Caller.context({ actor: "hidden" });
+      return new Response(null, { status: 401 });
+    }),
     onListening: listening.resolve,
   } satisfies McpHarnessConfig["transport"];
   const {
@@ -337,7 +350,7 @@ const runHttp = Effect.gen(function* () {
     events,
     lifecycle,
     start,
-  } = yield* makeFixture(actorFor);
+  } = yield* makeFixture();
   const refusal = yield* Effect.flip(start(transport, "all"));
   assert(refusal instanceof TypeError);
   assert.match(refusal.message, /requires exactly one selected server\/mcp catalogue/);
@@ -409,39 +422,65 @@ const runHttp = Effect.gen(function* () {
     connect(url, "unknown").pipe(Effect.flatMap((client) => client.listTools()))
   );
   assert(denied.reason._tag === "HttpError" && denied.reason.status === 401);
-  const unknownCaller = yield* McpClient.http({
-    url,
-    protocol,
-    headers: { authorization: "unknown" },
-  });
-  const deniedCall = yield* Effect.flip(
-    unknownCaller.request(
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: tool.name,
-          arguments: { mode: "read" },
-          _meta: {
-            "io.modelcontextprotocol/protocolVersion": protocol.protocolVersion,
-            "io.modelcontextprotocol/clientInfo": { name: "unknown-fixture-client", version: "1" },
-            "io.modelcontextprotocol/clientCapabilities": {},
-          },
-        },
-      },
-      tool
-    )
+  // The 2026 transport is stateless. Exercise Effect's session-aware protocol as well.
+  let credential = "fixture-alice";
+  const rotating = HttpClient.mapRequest(yield* HttpClient.HttpClient, (request) =>
+    HttpClientRequest.setHeader(request, "authorization", credential)
   );
+  const session = yield* connect(url, credential, McpProtocol.v2025_11_25).pipe(
+    Effect.provideService(HttpClient.HttpClient, rotating)
+  );
+  yield* session.listTools();
+  const sessionId = sessions.at(-1);
+  assert(sessionId);
+  const before = sessions.length;
+  const callPrivate = () =>
+    session.callTool({
+      tool,
+      arguments: { mode: "private", actor: "alice" },
+      schema: output,
+    });
+  assert.equal((yield* callPrivate()).actor, "alice");
+  credential = "fixture-bob";
+  const domainDenial = yield* Effect.flip(callPrivate());
+  assert(domainDenial.reason._tag === "ToolError");
+  credential = "fixture-hidden";
+  assert.deepEqual(yield* session.listTools(), []);
+  const hidden = yield* Effect.flip(callPrivate());
+  assert(hidden.reason._tag === "ProtocolError");
+  assert.equal(hidden.reason.code, McpSchema.INVALID_PARAMS_ERROR_CODE);
+  credential = "unknown";
+  const deniedCall = yield* Effect.flip(callPrivate());
   assert(deniedCall.reason._tag === "HttpError" && deniedCall.reason.status === 401);
-  assert.deepEqual(events, ["fail:alice", "hold:alice", "probe:bob"]);
+  credential = "fixture-alice";
+  revoked = true;
+  const revokedList = yield* Effect.flip(session.listTools());
+  assert(revokedList.reason._tag === "HttpError" && revokedList.reason.status === 401);
+  const terminate = (id: string) =>
+    Effect.promise(() =>
+      fetch(url, {
+        method: "DELETE",
+        headers: {
+          authorization: credential,
+          "mcp-session-id": id,
+          "mcp-protocol-version": McpProtocol.v2025_11_25.protocolVersion,
+        },
+      })
+    );
+  assert.equal((yield* terminate(sessionId)).status, 401);
+  assert.deepEqual(sessions.slice(before), Array(7).fill(sessionId));
+  revoked = false;
+  assert.equal((yield* terminate("unknown-session")).status, 404);
+  assert((yield* terminate(sessionId)).ok);
+  const previous = ["fail:alice", "hold:alice", "probe:bob", "private:alice", "private:bob"];
+  assert.deepEqual(events, previous);
   yield* Fiber.interrupt(hold);
   assert(Exit.hasInterrupts(yield* Fiber.await(hold)));
   assert.deepEqual(yield* Fiber.join(probe), {
     actor: "bob",
     providerValue: "fixture-provider-value",
   });
-  const callerEvents = ["fail:alice", "hold:alice", "probe:bob", "interrupt:alice"];
+  const callerEvents = [...previous, "interrupt:alice"];
   assert.deepEqual(events, callerEvents);
 
   const admitted = yield* bob
@@ -471,7 +510,8 @@ const runHttp = Effect.gen(function* () {
 
 function runStdio(actor: string) {
   return Effect.gen(function* () {
-    const { events, lifecycle, start } = yield* makeFixture(() => actor, {
+    const { events, lifecycle, start } = yield* makeFixture({
+      localActor: actor,
       log: (message) => Effect.log(message),
     });
     const closed = Promise.withResolvers<void>();

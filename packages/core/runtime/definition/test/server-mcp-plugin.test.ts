@@ -4,7 +4,7 @@ import { Layer } from "effect";
 import { defineRuntimeResource, requireResource } from "../src/resource";
 import { defineServerMcpPlugin } from "../src/server-mcp-plugin";
 
-test("server MCP factory snapshots its declaration and leaves native registration cold", () => {
+test("server MCP declaration snapshots its declaration and leaves native registration cold", () => {
   const resource = defineRuntimeResource({ id: "label", title: "Label", purpose: "Cold proof" });
   const requirement = requireResource({ resource, instance: "primary", reason: "Read label" });
   const resourceRequirements = [requirement];
@@ -13,14 +13,15 @@ test("server MCP factory snapshots its declaration and leaves native registratio
     registrations++;
     return Layer.empty;
   };
-  const factory = defineServerMcpPlugin.factory<{ instance: string }>()(({ instance }) => ({
-    capability: "labels",
-    instance,
-    services: {},
-    resourceRequirements,
-    register,
-  }));
-  const plugin = factory({ instance: "primary" });
+  const createPlugin = ({ instance }: { instance: string }) =>
+    defineServerMcpPlugin({
+      capability: "labels",
+      instance,
+      services: {},
+      resourceRequirements,
+      register,
+    });
+  const plugin = createPlugin({ instance: "primary" });
   resourceRequirements.length = 0;
   expect([plugin.id, plugin.role, plugin.surface, plugin.instance]).toEqual([
     "server.mcp.labels",
@@ -36,13 +37,20 @@ test("server MCP factory snapshots its declaration and leaves native registratio
   expect(registrations).toBe(0);
 });
 
-test("server MCP factory refuses authored host controls and noncallable registration", () => {
+test("server MCP declaration refuses authored host controls and noncallable registration", () => {
   const input = { capability: "native", services: {}, register: () => Layer.empty };
   for (const key of ["id", "role", "surface", "host", "url", "path", "identity", "router"]) {
     const invalid = { ...input, [key]: "unexpected" };
-    expect(() => defineServerMcpPlugin.factory()(invalid)()).toThrow(TypeError);
+    expect(() => defineServerMcpPlugin(invalid)).toThrow(TypeError);
   }
-  const invalid = { ...input };
-  Reflect.set(invalid, "register", null);
-  expect(() => defineServerMcpPlugin.factory()(invalid)()).toThrow(TypeError);
+  for (const field of ["host", Symbol("authority")]) {
+    const hidden = Object.defineProperty({ ...input }, field, { value: "untrusted" });
+    expect(() => defineServerMcpPlugin(hidden)).toThrow(TypeError);
+  }
+  const invalid: typeof input = {
+    ...input,
+    // @ts-expect-error Untyped input may provide a malformed registration.
+    register: null,
+  };
+  expect(() => defineServerMcpPlugin(invalid)).toThrow(TypeError);
 });

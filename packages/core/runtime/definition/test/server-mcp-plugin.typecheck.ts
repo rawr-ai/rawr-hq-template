@@ -1,3 +1,4 @@
+import { expectTypeOf } from "bun:test";
 import { type as schemaType } from "@orpc/contract";
 import { Context, Effect, Layer, Schema } from "effect";
 import { McpServer, Tool, Toolkit } from "effect/ai";
@@ -27,8 +28,9 @@ export function assertServerMcpPluginTypes(): void {
   });
   const requirement = requireResource({ resource, instance: "primary", reason: "Read label" });
   const tools = Toolkit.make(Tool.make("label", { success: Schema.String }));
-  const factory = defineServerMcpPlugin.factory()({
+  const plugin = defineServerMcpPlugin({
     capability: "labels",
+    instance: "primary",
     services,
     resourceRequirements: [requirement],
     register(context) {
@@ -47,7 +49,7 @@ export function assertServerMcpPluginTypes(): void {
       );
     },
   });
-  const plugin = factory();
+  expectTypeOf(plugin.instance).toEqualTypeOf<"primary" | undefined>();
   const id: "server.mcp.labels" = plugin.id;
   const surface: "server/mcp" = plugin.surface;
   const resources: readonly [typeof requirement] = plugin.resourceRequirements;
@@ -56,38 +58,39 @@ export function assertServerMcpPluginTypes(): void {
   void [id, surface, resources, register];
 
   type Options = { label: string };
-  const configurable = defineServerMcpPlugin.factory<Options>()((options: Options) => ({
-    capability: "configured",
-    services,
-    register({ clients }) {
-      void clients.selected.withInvocation({}).read;
-      // @ts-expect-error Configurable catalogues expose only selected services.
-      void clients.other;
-      return McpServer.toolkit(tools).pipe(
-        Layer.provide(tools.toLayer({ label: () => Effect.succeed(options.label) }))
-      );
-    },
-  }));
+  const configurable = (options: Options) =>
+    defineServerMcpPlugin({
+      capability: "configured",
+      services,
+      register({ clients }) {
+        void clients.selected.withInvocation({}).read;
+        // @ts-expect-error Configurable catalogues expose only selected services.
+        void clients.other;
+        return McpServer.toolkit(tools).pipe(
+          Layer.provide(tools.toLayer({ label: () => Effect.succeed(options.label) }))
+        );
+      },
+    });
   const configured = configurable({ label: "selected" });
   const selected: typeof services = configured.services;
   void selected;
-  // @ts-expect-error The factory requires explicitly typed options.
+  // @ts-expect-error The configurable function requires its options.
   configurable();
 
-  defineServerMcpPlugin.factory()({
+  defineServerMcpPlugin({
     capability: "invalid",
     services: {},
     // @ts-expect-error A callback must return a native registration layer.
     register: () => Effect.void,
   });
   const Foreign = Context.Service<{ enabled: boolean }>("mcp-type-proof/foreign");
-  defineServerMcpPlugin.factory()({
+  defineServerMcpPlugin({
     capability: "foreign",
     services: {},
     // @ts-expect-error A registration layer cannot require additional host services.
     register: () => Layer.effectDiscard(Foreign),
   });
-  defineServerMcpPlugin.factory()({
+  defineServerMcpPlugin({
     capability: "host-owned",
     services: {},
     register: () => Layer.empty,

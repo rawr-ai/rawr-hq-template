@@ -52,10 +52,14 @@ when it runs. Delivery and workflow completion can still fail.
 > HTTP gate or trusted launcher → native MCP handler → **bind** → service → tool result
 
 For HTTP, the listener checks the path, Host and Origin before the app's
-`admit(request)`. This covers discovery and session requests too. Returning
-`true` allows dispatch. It carries no identity into a tool. In the
-[transport fixture](../../packages/core/sdk/test/fixtures/mcp-runtime.ts)
-the app's native MCP middleware separately derives a caller for the tool.
+`admit(request, signal)`. This covers discovery and session requests too.
+In the [transport fixture](../../packages/core/sdk/test/fixtures/mcp-runtime.ts)
+the app binds `mcpHttpCaller(Caller)` once. Its verifier returns a response
+or `Caller.context({ actor })` for this request. Native visibility and the
+tool share that value. The handler passes the actor to `withInvocation`.
+Plain `true` admits a request without identity. The caller middleware refuses
+a missing binding. It cannot fall back to a process default.
+
 For stdio the launcher supplies local trust. Choose a restricted catalogue
 when the child should have fewer capabilities.
 
@@ -63,7 +67,7 @@ An initialization request never runs tool middleware. Listing can evaluate
 visibility for several registrations without running any tool. Enforce
 access on a direct call too. A session ID, a tool argument and a tunnel
 cannot prove who called. Habitat's global middleware tracks the handler
-lifetime. Effect owns protocol errors and tool results. See
+lifetime and supplies no identity. Effect owns protocol errors and tool results. See
 [protect an HTTP endpoint](#protect-an-http-endpoint).
 
 ## Async

@@ -37,6 +37,7 @@ export default defineConfig({
     "service/schema": "src/service/schema.ts",
     "plugins/server/index": "src/plugins/server/index.ts",
     "plugins/server/effect/index": "src/plugins/server/effect/index.ts",
+    "plugins/server/mcp": "src/plugins/server/mcp.ts",
     "plugins/async/index": "src/plugins/async/index.ts",
     "plugins/async/effect/index": "src/plugins/async/effect/index.ts",
     "plugins/web/index": "src/plugins/web/index.ts",
