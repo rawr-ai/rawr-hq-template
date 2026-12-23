@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.26.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.26.1 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -305,6 +305,14 @@ and the selected commit's `.habitat/release-input.json`. Older `.rawr` paths are
 not fallback aliases. Publishing these records in Marketplace is a separate
 repository-owner adoption action; installing the CLI does not migrate them.
 
+If a Claude Code home skipped a release, preview the group with
+`agent plugins sync --dry-run --json`. Verify the last installed tag against
+the user declaration and registration. Preview again with
+`--selection-pin <destination-pin> --claude-from-ref <installed-tag>` to
+check that specific transition on each Claude host. Use the same flags
+for apply and the zero-operation repeat. Each checkout needs the local
+tags for up to 16 predecessors. Habitat installs only the selected release.
+
 The Codex, Claude, and Antigravity targets can configure a plugin's declared
 loopback HTTP MCP server in the selected host home. Installing this CLI alone
 does not change host settings. Run one sync per home at a time: independent
@@ -527,7 +535,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.26.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.26.1.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -575,7 +583,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.26.0.
+Habitat CLI and SDK at 0.26.1.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

@@ -10,7 +10,11 @@ import type {
 import type { Result } from "effect";
 import { MAX_PAYLOAD_BYTES_PER_MEMBER } from "../../../../model/dto/agent-plugin-payload";
 import type { ContentWorkspaceSnapshot } from "../../../../model/dto/content-workspace";
-import { MAX_CURRENT_MAIN_V3_RECORD_BYTES } from "../../../../model/dto/current-main-record";
+import type { GitLocator } from "../../../../model/dto/current-main-git";
+import {
+  CURRENT_MAIN_V3_RECORD_PATH,
+  MAX_CURRENT_MAIN_V3_RECORD_BYTES,
+} from "../../../../model/dto/current-main-record";
 import type {
   CanonicalChannelSelection,
   CurrentMainSelectionLocator,
@@ -23,7 +27,13 @@ import {
   payloadEntryBytes,
 } from "../../../../model/policy/agent-plugin-payload";
 import { compareCanonicalText } from "../../../../model/policy/canonical-text-ordering";
+import { parseCanonicalRef } from "../../../../model/policy/current-main-git";
 import { decodeCurrentMainRecord } from "../../../../model/policy/current-main-record";
+import {
+  type CurrentMainRecordBinding,
+  classifyCurrentMainRecordBytes,
+  classifySelectedGitBlob,
+} from "../../../../model/policy/current-main-selection";
 import { validateDeclaredPluginTree } from "../../../../model/policy/declared-plugin-tree";
 import { parsePluginId, parseReleaseRelativePath } from "../../../../model/policy/release-identity";
 import { decodeAgentPluginReleaseInput } from "../../../../model/policy/release-input";
@@ -91,6 +101,10 @@ export const CHANNEL_NATIVE_MARKETPLACE_SPARSE_PATHS = Object.freeze([
 ]);
 
 const QUALIFIED_TAG_PREFIX = "refs/tags/";
+const EMBEDDED_SELECTOR_PATH = requireReleasePath(CURRENT_MAIN_V3_RECORD_PATH);
+
+/** Maximum predecessor tags inspected for an explicitly requested Claude ref. */
+export const MAX_CLAUDE_MARKETPLACE_HISTORY_HOPS = 16;
 
 /**
  * Projects the already-verified current-main tag into the spelling accepted by native providers.
@@ -120,14 +134,57 @@ export function previousNativeMarketplaceRevision(
     return undefined;
   }
   const previous = decodeCurrentMainRecord(bytes);
-  return typeof previous !== "string" &&
+  return typeof previous !== "string" && isMarketplacePredecessor(selection, previous)
+    ? nativeMarketplaceRevision(previous.sourceRef)
+    : undefined;
+}
+
+/** Admits the predecessor named by canonical selector bytes bound to the containing release. */
+export function classifyHistoricalMarketplacePredecessor(
+  locator: GitLocator,
+  selection: CanonicalChannelSelection,
+  attempt: Result.Result<GitBlobAtPathObservation, ContentWorkspaceFailure>
+): CurrentMainRecordBinding | undefined {
+  const ref = parseCanonicalRef(selection.sourceRef, "currentMain.sourceRef");
+  if (
+    !ref.ok ||
+    attempt._tag === "Failure" ||
+    attempt.success.bytes.byteLength > MAX_CURRENT_MAIN_V3_RECORD_BYTES
+  ) {
+    return undefined;
+  }
+  const observation = classifySelectedGitBlob(
+    {
+      repositoryIdentity: selection.sourceRepositoryIdentity,
+      ref: ref.value,
+      commit: selection.contentCommit,
+      tree: selection.contentTree,
+      path: EMBEDDED_SELECTOR_PATH,
+    },
+    attempt
+  );
+  if (!observation.ok) return undefined;
+  const previous = classifyCurrentMainRecordBytes(
+    locator,
+    { repositoryIdentity: selection.sourceRepositoryIdentity, headCommit: selection.contentCommit },
+    observation.value.bytes
+  );
+  return previous.ok && isMarketplacePredecessor(selection, previous.value.record)
+    ? previous.value
+    : undefined;
+}
+
+function isMarketplacePredecessor(
+  selection: CanonicalChannelSelection,
+  previous: CanonicalChannelSelection
+): boolean {
+  return (
     previous.contentAuthority === selection.contentAuthority &&
     previous.sourceRepositoryIdentity === selection.sourceRepositoryIdentity &&
     previous.sourceRepositoryUrl === selection.sourceRepositoryUrl &&
     previous.sourceRef !== selection.sourceRef &&
     previous.contentCommit !== selection.contentCommit
-    ? nativeMarketplaceRevision(previous.sourceRef)
-    : undefined;
+  );
 }
 
 type AgentPluginReleaseInput = ReleaseDerivationSource["releaseInput"];

@@ -184,6 +184,37 @@ The preview details up to 32 registrations per target. The
 observations excluded by the report limits. When details are missing, check
 `claude plugin list --json` in the same configuration directory.
 
+### Catch up after a skipped Claude release
+
+An ordinary sync can rotate a Claude user pin from the selected release's
+immediate predecessor. If a home missed a release, first preview the full
+group and record the destination's `selectionPin`. Verify that the registered
+source and the user declaration still match the last tag you actually
+installed. Keep an intentional pin in place.
+
+To authorize that specific transition, keep the same channel, workspace,
+repository and targets in `"$@"`. Include only Claude homes authorized to
+rotate from that tag. Use the bare tag, such as `content-v4`, on a second
+preview.
+
+```sh
+set -- "$@" --selection-pin "${selection_pin:?}" --claude-from-ref "${installed_tag:?}"
+habitat agent plugins sync "$@" --dry-run
+```
+
+Check the old and new refs and every planned operation. If the whole group
+passes, run `habitat agent plugins sync "$@"` and repeat the same command
+to verify zero operations. Never install an intermediate release to advance
+a pin.
+
+Each Claude host needs the reviewed tags and their Git objects in its own
+content checkout. Habitat follows up to 16 embedded predecessor records
+and reads at most 96 MiB of historical release inputs per pass. It verifies
+each tag, commit, tree, repository, reachability from canonical main and
+release-input digest. A missing link, mismatched registration, policy-owned
+declaration or unavailable native preflight stops the group. Check the
+reported host's tags and ownership before retrying.
+
 ## Check Codex skill overlap before syncing
 
 A normal `habitat agent plugins sync --dry-run` reports managed commands and

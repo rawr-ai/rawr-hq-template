@@ -152,6 +152,13 @@ export function selectedContent(
   return buildSelectedContent(pluginIds, {}, source, selectionKind);
 }
 
+/** Returns the canonical release-input bytes for a generated Provider fixture. */
+export function providerFixtureReleaseInputBytes(content: SelectedContent): Uint8Array {
+  const fixture = workspaceFixtures.get(content);
+  if (fixture === undefined) throw new Error("Missing Provider fixture release input");
+  return new Uint8Array(fixture.releaseInputBytes);
+}
+
 /** Builds selected content whose first member includes one executable setup script. */
 export function selectedContentWithExecutableScript(
   pluginIds: readonly string[],

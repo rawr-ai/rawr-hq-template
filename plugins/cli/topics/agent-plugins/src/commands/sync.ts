@@ -11,6 +11,7 @@ import {
   channelFlags,
   readCodexSkillObservation,
   SyncInputError,
+  textFlag,
   withSshSyncStdin,
 } from "../flags.js";
 import { channelTargets, locator } from "../input.js";
@@ -20,6 +21,11 @@ import type { services } from "../services.js";
 const syncFlags = {
   ...channelFlags,
   "dry-run": Flags.boolean({ description: "Preview sync without applying changes" }),
+  "claude-from-ref": textFlag({
+    description:
+      "Bare installed Claude tag to verify against local history on each host. Requires --selection-pin.",
+    dependsOn: ["selection-pin"],
+  }),
   [SSH_SYNC_APPLY_PREFLIGHT_FLAG]: Flags.boolean({
     hidden: true,
     dependsOn: ["selection-pin"],
@@ -87,6 +93,9 @@ export const syncCommand = createOclifCommand({
         ...(flags["selection-pin"] === undefined
           ? {}
           : { expectedSelectionPin: flags["selection-pin"] }),
+        ...(flags["claude-from-ref"] === undefined
+          ? {}
+          : { claudeFromRef: flags["claude-from-ref"] }),
         ...(expectedCodexDisabledPreservation === undefined
           ? {}
           : { expectedCodexDisabledPreservation }),
