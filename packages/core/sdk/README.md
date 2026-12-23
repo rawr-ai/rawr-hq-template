@@ -836,6 +836,12 @@ the app and belong to a declared role. An omitted instance selects only
 the unnamed occurrence. For CLI processes, verify both command help and
 dispatch. Check caller permissions and bundle contents independently.
 
+If the writer's code or data must stay off the reader's machine, use
+[separate builds from one app](https://github.com/rawr-ai/rawr-hq-template/tree/main/packages/core/sdk/test/fixtures/restricted-build).
+The example checks both entrypoints against the complete app, then uses Bun
+to include only the selected members. It checks scripts, lazy chunks, source
+maps, external imports and copied files before treating a build as ready.
+
 ### Launch over stdio
 
 Save this as `stdio.ts`. Have a local MCP client launch `bun stdio.ts` from
