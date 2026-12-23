@@ -1,5 +1,6 @@
 import type { AppRole, RuntimeLaunchIdentity } from "../../definition/src/app";
 import type { RuntimeObservationPort } from "../../definition/src/observation";
+import type { StartupPort } from "../../definition/src/startup";
 import type {
   HarnessDescriptor,
   HarnessHealthKind,
@@ -42,6 +43,7 @@ export interface MountedProcess {
 }
 
 export interface MountProcessInput<TPayload = unknown> {
+  readonly startup?: StartupPort & { commit(): void };
   readonly process: MountReadyProcess<TPayload>;
   readonly harnesses: readonly HarnessDescriptor<MountReadySurfaceRuntimeRecord<TPayload>>[];
   readonly finalization: NativeStopPolicy;
@@ -86,11 +88,20 @@ export async function mountProcess<TPayload>(
   const identity = process.identity;
   const processRoles = process.roles;
   const processStop = Object.freeze({ closeAdmission: process.closeAdmission, stop: process.stop });
+  const { startup } = input;
+  const signal = startup?.signal;
+  // A pending mount still owns its partial setup. Do not snapshot the stop list
+  // until that mount has either failed or handed us its handle.
+  const closeAdmission = () => {
+    if (startup?.signal?.aborted) void process.closeAdmission();
+  };
+  signal?.addEventListener("abort", closeAdmission);
   let cleanup = () => {
     process.closeAdmission();
     return process.stop();
   };
   try {
+    startup?.checkpoint();
     const policy = validateFinalizationPolicy(input.finalization);
     const observation = input.observation;
     const publish = observation?.publish;
@@ -185,6 +196,7 @@ export async function mountProcess<TPayload>(
       });
 
     for (const selection of selections) {
+      startup?.checkpoint();
       const id = selection.id;
       const acceptedReports = selection.reports;
       let published = false;
@@ -220,6 +232,7 @@ export async function mountProcess<TPayload>(
           !sameStrings(selection.descriptor.surfaces, selection.surfaces)
         )
           throw new TypeError("A selected native harness changed after mounting preflight.");
+        startup?.checkpoint();
         const nativeHandle = await selection.mount.call(
           selection.descriptor,
           Object.freeze({
@@ -255,6 +268,7 @@ export async function mountProcess<TPayload>(
         };
         // Take cleanup custody before optional native properties can throw.
         started.push(owned);
+        startup?.checkpoint();
         owned.readiness = nativeHandle.readiness;
         owned.liveness = nativeHandle.liveness;
         if (
@@ -271,11 +285,13 @@ export async function mountProcess<TPayload>(
         published = true;
         for (const report of owned.reports.values()) publishHealth(report);
       } catch (error) {
+        startup?.failed(error);
         observe("harness.mount.failed", { harnessId: selection.id });
         throw error;
       }
     }
 
+    startup?.commit();
     handoff.activate();
     observe("process.started", {});
 
@@ -347,11 +363,14 @@ export async function mountProcess<TPayload>(
       },
     });
   } catch (error) {
+    startup?.failed(error);
     try {
       await cleanup();
     } catch {
-      /* The original startup failure stays primary. */
+      startup?.failed();
     }
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", closeAdmission);
   }
 }

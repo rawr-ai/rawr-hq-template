@@ -107,7 +107,7 @@ export interface HabitatEffectFacade {
     HabitatEffectRequirements<TYieldedEffect>
   >;
   tryPromise<TSuccess, TError>(input: {
-    readonly try: () => Promise<TSuccess> | TSuccess;
+    readonly try: (signal: AbortSignal) => Promise<TSuccess> | TSuccess;
     readonly catch: (cause: unknown) => TError;
   }): HabitatEffect<TSuccess, TError>;
   all<
@@ -321,7 +321,7 @@ const effectFacade: HabitatEffectFacade = {
   fail: NativeEffect.fail,
   gen: NativeEffect.gen,
   tryPromise: ({ try: attempt, catch: recover }) =>
-    NativeEffect.tryPromise({ try: () => Promise.resolve(attempt()), catch: recover }),
+    NativeEffect.tryPromise({ try: (signal) => Promise.resolve(attempt(signal)), catch: recover }),
   all,
   timeout,
   retry,

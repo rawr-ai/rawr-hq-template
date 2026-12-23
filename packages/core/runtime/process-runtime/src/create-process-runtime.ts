@@ -16,6 +16,7 @@ import type {
   ServiceDefinition,
   ServiceRuntimeExport,
 } from "../../definition/src/service";
+import type { StartupPort } from "../../definition/src/startup";
 import type { ExecutionDescriptorTable } from "../../derivation/src/derive-execution-descriptor-table";
 import type { WebRouteModuleTable } from "../../derivation/src/web-route-module-table";
 import {
@@ -59,6 +60,7 @@ export interface ProcessRuntime {
 }
 
 export interface CreateProcessRuntimeInput {
+  readonly startup?: StartupPort;
   readonly compilation: RuntimeCompilationResult;
   readonly provisioned: ProvisionedProcess;
   readonly descriptorTable: ExecutionDescriptorTable;
@@ -92,6 +94,7 @@ export async function createProcessRuntime(
   }
 
   try {
+    input.startup?.checkpoint();
     const { plan, references } = input.compilation;
     assertCompiledExecutionTable(references, input.descriptorTable);
     const serverSources = new Map(readRuntimeCompilationServerSources(references));
@@ -358,10 +361,11 @@ export async function createProcessRuntime(
       stop,
     });
   } catch (error) {
+    input.startup?.failed(error);
     try {
       await stop();
     } catch {
-      /* Assembly failure remains primary. */
+      input.startup?.failed();
     }
     throw error;
   }

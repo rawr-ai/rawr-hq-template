@@ -20,3 +20,4 @@ export type {
 } from "../../../runtime/mounting/src/index";
 export type { NativeIntegration } from "./integrations";
 export { type StartAppOptions, type StartedProcess, startApp } from "./start-app";
+export { isStartAppAbort, type StartAppAbort } from "./startup";

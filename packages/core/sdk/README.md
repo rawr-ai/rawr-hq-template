@@ -1223,6 +1223,60 @@ Keep the provider ID, the original `clock` descriptor and the app's selection.
 Keep the full plan if it carries `policy` or `telemetry`, or if the provider
 owns a handle it must close on rollback or shutdown.
 
+### Cancel a pending start
+
+Keep the controller at the entrypoint. Pass its signal to `startApp` and await
+the same promise after requesting cancellation. If activation wins, use the
+returned handle to stop the running process.
+
+```ts
+import { isStartAppAbort, startApp } from "@habitat-ai/sdk/app";
+
+const owner = new AbortController();
+const starting = startApp(entrypoint, { ...options, signal: owner.signal }).catch(
+  (error: unknown) => {
+    if (!isStartAppAbort(error) || error.additionalFailure) throw error;
+  }
+);
+
+async function shutdown() {
+  owner.abort();
+  const live = await starting;
+  await live?.stop();
+}
+```
+
+The promise settles after Habitat has joined pending work and cleanup. A
+failure observed before cancellation keeps its original identity. If
+cancellation wins, `isStartAppAbort` identifies the rejection, even when
+another library also uses the name `AbortError`. Its `additionalFailure`
+flag reports a separate failure Habitat observed during startup or cleanup.
+It carries no underlying cause or signal reason.
+
+A provider that can interrupt a read opts into `policy.acquire.interruptible`
+and forwards the **Effect** signal to the read. Here a file read returns text and leaves no open lease.
+
+```ts
+import { readFile } from "node:fs/promises";
+import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
+
+const plan = providerFx.acquireRelease({
+  acquire: providerFx.tryPromise({
+    try: signal => readFile(path, { encoding: "utf8", signal }),
+    catch: () => ({ _tag: "InitialStateReadFailed" }) as const,
+  }),
+  release: () => providerFx.succeed(undefined),
+  policy: { acquire: { interruptible: true } },
+});
+```
+
+By default, acquisition stays protected until the value and its release are
+registered. A slow protected acquisition or native mount can delay shutdown.
+A provider owns anything it creates before it returns a value. If an
+interrupted read needs partial cleanup, join it in a finalizer such as
+`Effect.onInterrupt` from `effect`. A detached promise can outlive the start and
+its failure cannot be reported by Habitat.
+
 ### Defer construction until the value is needed
 
 `providerFx.succeed(make())` evaluates `make()` immediately. Inside `build`,

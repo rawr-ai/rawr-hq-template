@@ -1,4 +1,4 @@
-import { type Context, type Effect, type Exit, Layer, Logger, ManagedRuntime } from "effect";
+import { Cause, type Context, Effect, Exit, Layer, Logger, ManagedRuntime } from "effect";
 
 import {
   createProviderLifecycleLayer,
@@ -24,15 +24,44 @@ export interface ManagedRuntimeHandle<TResources> {
 export async function createManagedRuntimeHandle(
   input: ProviderLifecycleInput
 ): Promise<ManagedRuntimeHandle<ProvisionedResourceValues>> {
+  const { startup } = input;
+  startup?.checkpoint();
   const providers = createProviderLifecycleLayer(input);
   const runtime = ManagedRuntime.make(
     input.logToStderr
       ? providers.pipe(Layer.provideMerge(Layer.succeed(Logger.LogToStderr, true)))
       : providers
   );
+  const signal = startup?.signal;
+  let closing: Promise<Exit.Exit<void>> | undefined;
+  const close = () => {
+    // A provider may abort synchronously while using an earlier dependency.
+    // Let that callback return before the native scope starts to close.
+    closing ??= Promise.resolve().then(() => Effect.runPromiseExit(runtime.disposeEffect));
+    return closing;
+  };
+  const interrupt = () => {
+    if (startup?.signal?.aborted) void close();
+  };
+  signal?.addEventListener("abort", interrupt);
   try {
-    const context = await runtime.context();
-    // Native beta.101 cannot retry provisioning after a successful force: dispose installs a defect.
+    // Observe the build independently. Interrupting only this waiter can lose
+    // a dying partial finalizer, even when closing the runtime succeeds.
+    const result = await Effect.runPromiseExit(runtime.contextEffect);
+    if (Exit.isFailure(result) || closing) {
+      if (
+        Exit.isFailure(result) &&
+        (!startup?.signal?.aborted || !Cause.hasInterruptsOnly(result.cause))
+      ) {
+        startup?.failed();
+      }
+      const disposal = await close();
+      if (Exit.isFailure(disposal)) startup?.failed();
+      startup?.checkpoint();
+      if (Exit.isFailure(result)) throw Cause.squash(result.cause);
+    }
+    const context = result.value;
+    // Native disposal prevents provisioning from being retried after a successful force.
     // Retain its methods and fiber ownership; narrow only this private, proven-ready typestate.
     const ready = runtime as ManagedRuntime.ManagedRuntime<ProvisionedResourceValues, never>;
     return Object.freeze({
@@ -49,12 +78,7 @@ export async function createManagedRuntimeHandle(
       ) => ready.runPromiseExit(effect, options),
       dispose: () => runtime.dispose(),
     });
-  } catch (error) {
-    try {
-      await runtime.dispose();
-    } catch {
-      // Startup's native failure remains primary even if runtime closure also fails.
-    }
-    throw error;
+  } finally {
+    signal?.removeEventListener("abort", interrupt);
   }
 }

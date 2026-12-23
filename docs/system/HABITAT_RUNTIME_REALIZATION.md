@@ -2330,10 +2330,19 @@ The launch identity has no profile field. The profile remains the selected
 `entrypoint.profile`, and `profileId === entrypoint.profile.id` remains a
 selection-to-derivation agreement check.
 
-`startApp(...)` is the separate canonical live start operation. The terminal
-SDK exposes it and `runtime-mounting` owns its live coordination over the
-complete private graph. Its future contract consumes the exact accepted
-`Entrypoint`, does not reconstruct selection, and starts one process.
+`startApp(...)` consumes the exact accepted `Entrypoint` and starts one
+process. The terminal SDK composes the private graph and orders owner
+cancellation against startup failure. Each owner records a failure before
+unwinding its own work. `runtime-mounting` owns live mount coordination,
+activation and stop. Activation ends the startup signal's authority.
+
+If an owner cancels a pending start, the substrate interrupts its managed
+build and joins readiness and disposal. Mounting closes invocation admission
+immediately and waits for a pending mount to return or fail before stopping
+the handles in reverse order. The SDK rejects after cleanup. An earlier
+failure keeps its identity. When cancellation wins, `isStartAppAbort`
+identifies the sanitized rejection and `additionalFailure` reports whether
+another failure was observed. Observations cannot change this result.
 
 File (independent downstream Rawr repository): `apps/rawr/server.ts`  
 Layer: entrypoint authoring  
@@ -6965,11 +6974,15 @@ The substrate owns private concrete frozen `RuntimeResourceMap` assembly and pro
 exact declared-reference lookup, structurally copied-requirement misses, and
 the specified `has(...)`/`get(...)` outcomes. It also proves synchronous throws
 and Promise rejections from `tryPromise` map through the author mapper to typed
-acquire error, and constructs and uses the real beta.101
+acquire error, and constructs and uses the native
 `Effect.acquireRelease(acquire, release)` adapter with native-default acquisition
 masking and immediate post-success finalizer registration. Explicit authored
-interruption retains native meaning; partial or unreturned work remains
-provider-owned. A typed acquire failure registers no release, and thrown
+interruption retains native meaning. The callback passed to `tryPromise`
+receives Effect's own signal. The provider owns partial work and must join
+its cleanup. The substrate observes any failed cleanup inside the timed
+acquisition before the timeout race discards the losing exit. An interrupted
+build joins each rollback release on a child fiber so that an explicitly
+interruptible release can still run. A typed acquire failure registers no release, and thrown
 `build(...)`, forged-plan, and Effect-defect paths remain defects. Finalization does not
 construct or re-lower the adapter; it executes and proves expected-cleanup
 recovery and observation, continuation after an unexpected release defect,
