@@ -44,6 +44,39 @@ afterEach(async () => {
 });
 
 describe("Habitat native Nx cache precision", () => {
+  const resource = "@habitat-ai/resource-native-agent-provider";
+  it.each([
+    `${resource}:build`,
+    `${resource}:typecheck`,
+    `${resource}:test`,
+    "@habitat-ai/cli:build",
+    "@habitat-ai/cli:manifest",
+  ])(
+    "tracks the nested Claude implementation in %s",
+    async (target) => {
+      const result = await runCommand(
+        process.execPath,
+        [nxCli, "show", "target", "inputs", target, "--json"],
+        {
+          cwd: repositoryRoot,
+          env: { ...process.env, NX_DAEMON: "false", NX_ISOLATE_PLUGINS: "false" },
+          timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS,
+        }
+      );
+      expect(result.exitCode, result.stderr).toBe(0);
+      const { files }: { files: string[] } = JSON.parse(result.stdout);
+      const claude = "resources/native-agent-provider/providers/claude-effect-platform-node";
+      expect(files).toContain(`${claude}/marketplace-ref.ts`);
+      expect(files).not.toContain(`${claude}/test/provider.test.ts`);
+      if (target.startsWith(resource)) {
+        expect(files).not.toContain(
+          "resources/child-process/providers/effect-platform-node/index.ts"
+        );
+      }
+    },
+    NATIVE_NX_COMMAND_TIMEOUT_MS
+  );
+
   it("keeps the owner union precise while preserving every declared invalidation", async () => {
     const fixture = await createFixture();
 
