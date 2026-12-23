@@ -17,14 +17,18 @@ import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-co
 import { Clock, Effect, Result, Stream } from "effect";
 import { ChildProcess } from "effect/process";
 import { Value } from "typebox/value";
+import type { GitLocator } from "../../../model/dto/current-main-git";
 import {
   CURRENT_MAIN_V3_RECORD_PATH,
   MAX_CURRENT_MAIN_V3_RECORD_BYTES,
 } from "../../../model/dto/current-main-record";
+import type { CanonicalChannelSelection } from "../../../model/dto/current-main-selection";
 import type { ReleaseRelativePath } from "../../../model/dto/release-identity";
+import { parseCanonicalRef } from "../../../model/policy/current-main-git";
 import { decodeGitLocator } from "../../../model/policy/current-main-locator";
 import {
   CURRENT_MAIN_SELECTION_REF,
+  type CurrentMainInspection,
   classifyCurrentMainAncestry,
   classifyCurrentMainInspection,
   classifyCurrentMainRecord,
@@ -153,12 +157,14 @@ import {
   CHANNEL_NATIVE_MARKETPLACE_SPARSE_PATHS,
   CHANNEL_SELECTED_CONTENT_PATHS,
   classifyClosingSelectedContentChannel,
+  classifyHistoricalMarketplacePredecessor,
   classifySelectedContentChannelAnchor,
   classifySelectedContentChannelPayloads,
   classifySelectedContentChannelReleaseInput,
   classifySelectedContentChannelSelection,
   classifySelectedContentChannelTree,
   classifySelectedContentManifestBlob,
+  MAX_CLAUDE_MARKETPLACE_HISTORY_HOPS,
   MAX_NATIVE_MARKETPLACE_MANIFEST_BYTES,
   MAX_SELECTED_CONTENT_MEMBER_PAYLOAD_BYTES,
   MAX_SELECTED_CONTENT_RELEASE_INPUT_BYTES,
@@ -291,6 +297,19 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
   }
   const expectedPreservation = canonicalRequest.expectedCodexDisabledPreservation;
   const expectedPin = canonicalRequest.expectedSelectionPin;
+  const { claudeFromRef } = canonicalRequest;
+  if (
+    claudeFromRef !== undefined &&
+    (expectedPin === undefined ||
+      !canonicalRequest.targets.some((target) => target.provider === "claude") ||
+      !parseCanonicalRef("refs/tags/" + claudeFromRef, "claudeFromRef").ok)
+  ) {
+    return yield* Effect.fail(
+      errors.BAD_REQUEST({
+        message: "Claude catch-up requires a bare Git tag, a Claude target and a selection pin.",
+      })
+    );
+  }
   const codexTargets = canonicalRequest.targets.filter(({ provider }) => provider === "codex");
   if (
     expectedPreservation !== undefined &&
@@ -527,7 +546,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
   const observeTarget = (
     content: SelectedContent,
     target: ProviderTarget,
-    priorMarketplaceRevision: Effect.Effect<string | undefined>,
+    marketplaceRevisionProof: Effect.Effect<string | undefined>,
     previous?: NativeTargetAssessment
   ): Effect.Effect<NativeTargetObservation> =>
     Effect.gen(function* () {
@@ -629,25 +648,68 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         assessment.failed ||
         assessment.collision ||
         session.provider !== "claude" ||
-        session.inspectMarketplaceAdd === undefined ||
         source.kind !== "git"
       ) {
         return Object.freeze(available);
       }
+      if (typeof session.inspectMarketplaceAdd !== "function") {
+        if (claudeFromRef === undefined) return Object.freeze(available);
+        const unavailable = unavailableNativeTarget(
+          target,
+          "Claude catch-up requires native marketplace add preflight."
+        );
+        return Object.freeze({
+          kind: "Unavailable" as const,
+          assessment: dryRun
+            ? withClaudeRegistrationObservations(unavailable, inventory)
+            : unavailable,
+        });
+      }
 
-      const priorRevision = yield* priorMarketplaceRevision;
-      const claudeMarketplaceAdd: ClaudeMarketplaceAddOptions = Object.freeze({
+      const priorRevision =
+        claudeFromRef === undefined ? yield* marketplaceRevisionProof : undefined;
+      let claudeMarketplaceAdd: ClaudeMarketplaceAddOptions = Object.freeze({
         identity,
         ...(priorRevision === undefined ? {} : { authorizedPreviousRevision: priorRevision }),
       });
-      const admission = yield* Effect.result(
+      let admission = yield* Effect.result(
         session.inspectMarketplaceAdd({ ...claudeMarketplaceAdd, source })
       );
+      let historyUnavailable = false;
+      // Native preflight can admit an ordinary add without reading any history.
+      if (
+        claudeFromRef !== undefined &&
+        claudeFromRef !== source.revision &&
+        Result.isSuccess(admission) &&
+        Value.Check(ClaudeMarketplaceAddPlanSchema, admission.success) &&
+        admission.success.kind === "Blocked"
+      ) {
+        const registrations = inventory.marketplaces.filter((entry) => entry.identity === identity);
+        const registeredSource = registrations.length === 1 ? registrations[0]?.source : undefined;
+        if (
+          registeredSource?.kind === "git" &&
+          registeredSource.repositoryUrl === source.repositoryUrl &&
+          registeredSource.revision === claudeFromRef
+        ) {
+          const reviewedRevision = yield* marketplaceRevisionProof;
+          if (reviewedRevision === claudeFromRef) {
+            claudeMarketplaceAdd = Object.freeze({
+              identity,
+              authorizedPreviousRevision: reviewedRevision,
+            });
+            admission = yield* Effect.result(
+              session.inspectMarketplaceAdd({ ...claudeMarketplaceAdd, source })
+            );
+          } else {
+            historyUnavailable = true;
+          }
+        }
+      }
       if (
         Result.isFailure(admission) ||
         !Value.Check(ClaudeMarketplaceAddPlanSchema, admission.success) ||
         (admission.success.kind === "RotatePinnedUserRef" &&
-          admission.success.previousRevision !== priorRevision)
+          admission.success.previousRevision !== claudeMarketplaceAdd.authorizedPreviousRevision)
       ) {
         const unavailable = unavailableNativeTarget(
           target,
@@ -675,7 +737,12 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
           : plan.policyVisibilityNote;
       const issue =
         plan.kind === "Blocked"
-          ? providerIssue("MarketplaceCollision", plan.detail)
+          ? providerIssue(
+              "MarketplaceCollision",
+              historyUnavailable
+                ? `Could not verify Claude ref ${JSON.stringify(claudeFromRef)} in the last ${MAX_CLAUDE_MARKETPLACE_HISTORY_HOPS} releases. Check local tags and selector history on this host. ${plan.detail}`
+                : plan.detail
+            )
           : dryRun && previewDetail !== undefined
             ? providerIssue("MarketplaceDrift", previewDetail)
             : undefined;
@@ -697,13 +764,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
   const observeTargets = (
     content: SelectedContent,
     targets: readonly ProviderTarget[],
-    priorMarketplaceRevision: Effect.Effect<string | undefined>,
+    marketplaceRevisionProof: Effect.Effect<string | undefined>,
     previous?: readonly NativeTargetAssessment[]
   ): Effect.Effect<readonly NativeTargetObservation[]> =>
     Effect.forEach(
       targets,
       (target, index) =>
-        observeTarget(content, target, priorMarketplaceRevision, previous?.[index]),
+        observeTarget(content, target, marketplaceRevisionProof, previous?.[index]),
       { concurrency: 1 }
     ).pipe(Effect.map((observations) => Object.freeze(observations)));
 
@@ -1192,6 +1259,94 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
       );
     });
 
+  /** Walks reviewed selectors and verifies only the older tags and their release inputs. */
+  const proveClaudeMarketplaceRevision = (
+    gitLocator: GitLocator,
+    main: CurrentMainInspection,
+    root: string,
+    selection: CanonicalChannelSelection,
+    requestedRevision: string
+  ): Effect.Effect<string | undefined> =>
+    Effect.gen(function* () {
+      const seenRefs = new Set([selection.sourceRef]);
+      const seenCommits = new Set([selection.contentCommit]);
+      let containingRelease = selection;
+      // Keep the combined historical inputs within one release-input read budget.
+      let remainingBytes = MAX_SELECTED_CONTENT_RELEASE_INPUT_BYTES;
+      for (let hop = 0; hop < MAX_CLAUDE_MARKETPLACE_HISTORY_HOPS; hop += 1) {
+        if (remainingBytes <= 0) return undefined;
+        const selectorAttempt = yield* Effect.result(
+          context.contentWorkspace.readGitBlobAtPath({
+            root,
+            refName: containingRelease.sourceRef,
+            commit: containingRelease.contentCommit,
+            tree: containingRelease.contentTree,
+            path: CURRENT_MAIN_V3_RECORD_PATH,
+            maxBytes: MAX_CURRENT_MAIN_V3_RECORD_BYTES,
+          })
+        );
+        const previous = classifyHistoricalMarketplacePredecessor(
+          gitLocator,
+          containingRelease,
+          selectorAttempt
+        );
+        if (
+          previous === undefined ||
+          seenRefs.has(previous.sourceRef) ||
+          seenCommits.has(previous.contentCommit)
+        ) {
+          return undefined;
+        }
+        seenRefs.add(previous.sourceRef);
+        seenCommits.add(previous.contentCommit);
+
+        const refAttempt = yield* Effect.result(
+          context.contentWorkspace.inspectGitRef({
+            locator: gitLocator.workspacePath,
+            remoteSelection: { kind: "All" },
+            refName: previous.sourceRef,
+          })
+        );
+        const anchor = classifySelectedContentChannelAnchor(previous.record, refAttempt);
+        if (!anchor.ok || anchor.value.observation.root !== root) return undefined;
+
+        const ancestryAttempt = yield* Effect.result(
+          context.contentWorkspace.isLocalGitAncestor({
+            root,
+            ancestorCommit: previous.contentCommit,
+            descendantCommit: main.headCommit,
+          })
+        );
+        if (classifyCurrentMainAncestry(ancestryAttempt) !== undefined) return undefined;
+
+        const inputSelection = currentMainReleaseInputSelection(main, previous);
+        const inputAttempt = yield* Effect.result(
+          context.contentWorkspace.readGitBlobAtPath({
+            root,
+            refName: inputSelection.ref,
+            commit: inputSelection.commit,
+            tree: inputSelection.tree,
+            path: inputSelection.path,
+            maxBytes: remainingBytes,
+          })
+        );
+        const releaseInput = classifySelectedGitBlob(inputSelection, inputAttempt);
+        if (
+          !releaseInput.ok ||
+          releaseInput.value.bytes.byteLength > remainingBytes ||
+          classifyCurrentMainReleaseInput(previous, releaseInput.value) !== undefined
+        ) {
+          return undefined;
+        }
+        if (nativeMarketplaceRevision(previous.sourceRef) === requestedRevision) {
+          return requestedRevision;
+        }
+        remainingBytes -= releaseInput.value.bytes.byteLength;
+        containingRelease = previous.record;
+      }
+      return undefined;
+    });
+
   /**
    * Performs one complete current-main plus selected-content observation.
    *
@@ -1308,7 +1463,14 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
             );
             const closing = classifyCurrentMainInspection(locator.value, closingAttempt);
             if (!closing.ok) return closing.result;
-            return finishCurrentMainSelection(opening.value, closing.value, record.value.record);
+            const finished = finishCurrentMainSelection(
+              opening.value,
+              closing.value,
+              record.value.record
+            );
+            return finished.kind === "CURRENT_ELIGIBLE"
+              ? Object.freeze({ ...finished, main: opening.value })
+              : finished;
           });
           if (currentMain.kind !== "CURRENT_ELIGIBLE") {
             return {
@@ -1460,26 +1622,37 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
           );
           if (!channelClosing.ok) return providerSelectionResolution(channelClosing.result);
 
-          const priorMarketplaceRevision = yield* Effect.cached(
-            context.contentWorkspace
-              .readGitBlobAtPath({
-                root: channelOpening.value.observation.root,
-                refName: channel.value.sourceRef,
-                commit: channel.value.contentCommit,
-                tree: channel.value.contentTree,
-                path: CURRENT_MAIN_V3_RECORD_PATH,
-                maxBytes: MAX_CURRENT_MAIN_V3_RECORD_BYTES,
-              })
-              .pipe(
-                Effect.result,
-                Effect.map((attempt) => previousNativeMarketplaceRevision(channel.value, attempt))
-              )
+          const root = channelOpening.value.observation.root;
+          const marketplaceRevisionProof = yield* Effect.cached(
+            claudeFromRef === undefined
+              ? context.contentWorkspace
+                  .readGitBlobAtPath({
+                    root,
+                    refName: channel.value.sourceRef,
+                    commit: channel.value.contentCommit,
+                    tree: channel.value.contentTree,
+                    path: CURRENT_MAIN_V3_RECORD_PATH,
+                    maxBytes: MAX_CURRENT_MAIN_V3_RECORD_BYTES,
+                  })
+                  .pipe(
+                    Effect.result,
+                    Effect.map((attempt) =>
+                      previousNativeMarketplaceRevision(channel.value, attempt)
+                    )
+                  )
+              : proveClaudeMarketplaceRevision(
+                  locator.value,
+                  currentMain.main,
+                  root,
+                  channel.value,
+                  claudeFromRef
+                )
           );
           return Object.freeze({
             ...constructed,
             sourceRepositoryUrl: channel.value.sourceRepositoryUrl,
             sourceRef: channel.value.sourceRef,
-            priorMarketplaceRevision,
+            marketplaceRevisionProof,
           });
         });
 
@@ -1532,7 +1705,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
           remoteGroups,
           (group) =>
             Effect.gen(function* () {
-              const request = remotePreviewRequest(group, selection, expectedPin, dryRun);
+              const request = remotePreviewRequest(
+                group,
+                selection,
+                expectedPin,
+                dryRun,
+                claudeFromRef
+              );
               const facts = yield* dispatchRemote(request);
               const observed = remotePreviewTargets(
                 facts,
@@ -1619,7 +1798,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
   const initialObservations =
     localTargets.length === 0
       ? Object.freeze([])
-      : yield* observeTargets(selected.content, localTargets, selected.priorMarketplaceRevision);
+      : yield* observeTargets(selected.content, localTargets, selected.marketplaceRevisionProof);
   const initialAssessments = checkPreservation(
     Object.freeze(initialObservations.map((observation) => observation.assessment))
   );
@@ -1678,6 +1857,24 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
       sourceChangedTargets(canonicalRequest.targets)
     );
   }
+  if (
+    planOnly &&
+    claudeFromRef !== undefined &&
+    initialObservations.some(
+      (observation) =>
+        observation.kind === "Available" &&
+        observation.claudeMarketplaceAdd?.authorizedPreviousRevision === claudeFromRef
+    ) &&
+    (yield* revalidated.marketplaceRevisionProof) !== claudeFromRef
+  ) {
+    return finishPreflight(
+      selectedContentObservation(selected.content),
+      sourceChangedTargets(
+        canonicalRequest.targets,
+        "Reviewed Claude selector history could not be revalidated."
+      )
+    );
+  }
 
   // Neither preview nor apply preparation issues mutation commands. Each target
   // was observed under the initial selection, and revalidation above confirmed that
@@ -1692,7 +1889,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
       : yield* observeTargets(
           revalidated.content,
           localTargets,
-          revalidated.priorMarketplaceRevision,
+          revalidated.marketplaceRevisionProof,
           initialAssessments
         );
   const finalAssessments = checkPreservation(
@@ -1840,7 +2037,13 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         results.push(...notAttemptedRemoteTargets(group.targets));
         continue;
       }
-      const applyRequest = remoteApplyRequest(group, previews, selection, selectionPin);
+      const applyRequest = remoteApplyRequest(
+        group,
+        previews,
+        selection,
+        selectionPin,
+        claudeFromRef
+      );
       const applyFacts =
         applyRequest === undefined ? undefined : yield* dispatchRemote(applyRequest);
       const applied = remoteApplyTargets(

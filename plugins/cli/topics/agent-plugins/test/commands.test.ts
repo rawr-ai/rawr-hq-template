@@ -205,6 +205,28 @@ const cases = [
     input: { channel: "current-main", locator, targets, dryRun: true },
   },
   {
+    name: "pinned sync from an older Claude tag",
+    command: syncCommand,
+    argv: [
+      "--channel",
+      "current-main",
+      ...locatorArgv,
+      ...targetArgv,
+      "--selection-pin",
+      `sp1_${"a".repeat(64)}`,
+      "--claude-from-ref",
+      "content-v4",
+    ],
+    operation: "providers.sync",
+    input: {
+      channel: "current-main",
+      locator,
+      targets,
+      expectedSelectionPin: `sp1_${"a".repeat(64)}`,
+      claudeFromRef: "content-v4",
+    },
+  },
+  {
     name: "disposable targeted test",
     command: testCommand,
     argv: [
@@ -523,6 +545,11 @@ const refusals = [
     argv: ["--channel", "current-main", ...locatorArgv],
   },
   { name: "no implicit channel", command: statusCommand, argv: [...locatorArgv, ...targetArgv] },
+  {
+    name: "no Claude catch-up without a pinned destination",
+    command: syncCommand,
+    argv: ["--channel", "current-main", ...locatorArgv, ...targetArgv, "--claude-from-ref", "v4"],
+  },
   {
     name: "unsupported channel",
     command: syncCommand,

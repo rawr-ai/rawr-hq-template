@@ -189,6 +189,14 @@ export const ProviderStatusRequestSchema = ReadonlyObject(Type.Object(channelReq
 export const ProviderSyncRequestSchema = ReadonlyObject(
   Type.Object({
     ...channelRequestProperties,
+    claudeFromRef: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 256,
+        pattern: "^(?!refs/|-)[A-Za-z0-9._/-]+$",
+        description: "Exact installed Claude tag to verify against the pinned selection's history.",
+      })
+    ),
     dryRun: Type.Optional(
       Type.Literal(true, { description: "Preview the admitted sync plan without applying it." })
     ),

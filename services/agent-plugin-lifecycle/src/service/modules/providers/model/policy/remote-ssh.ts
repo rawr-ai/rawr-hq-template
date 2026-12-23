@@ -128,6 +128,7 @@ export function buildRemoteCliCommand(input: {
   readonly targets: readonly ProviderTarget[];
   readonly dryRun?: boolean;
   readonly codexPreview?: "read-only" | "apply-preflight";
+  readonly claudeFromRef?: string;
   readonly expectedCodexDisabledPreservation?: readonly string[];
   readonly executableSearchPath?: readonly string[];
 }): string {
@@ -147,6 +148,11 @@ export function buildRemoteCliCommand(input: {
     "--json",
     ...(input.subcommand === "sync" ? [`--${SSH_SYNC_STDIN_FLAG}`] : []),
     ...(input.dryRun === true ? ["--dry-run"] : []),
+    ...(input.subcommand === "sync" &&
+    input.claudeFromRef !== undefined &&
+    input.targets.some((target) => target.provider === "claude")
+      ? ["--claude-from-ref", input.claudeFromRef]
+      : []),
     ...(input.codexPreview === "apply-preflight" ? [`--${SSH_SYNC_APPLY_PREFLIGHT_FLAG}`] : []),
     ...(input.codexPreview === "read-only" ? [`--${SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG}`] : []),
     ...input.targets.flatMap((target) => ["--target", `${target.provider}=${target.home}`]),
@@ -295,7 +301,8 @@ export function remotePreviewRequest(
   group: RemoteSshTargetGroup,
   selection: SelectedContentObservation,
   expectedSelectionPin: ProviderSelectionPin,
-  requiresReadOnlyInventory: boolean
+  requiresReadOnlyInventory: boolean,
+  claudeFromRef?: string
 ): RemoteSshRequest {
   const codexPreview = group.targets.some((target) => target.provider === "codex")
     ? requiresReadOnlyInventory
@@ -312,6 +319,7 @@ export function remotePreviewRequest(
       targets: group.targets,
       dryRun: codexPreview !== "apply-preflight",
       codexPreview,
+      claudeFromRef,
       executableSearchPath: group.location.executableSearchPath,
     })
   );
@@ -427,7 +435,8 @@ export function remoteApplyRequest(
   group: RemoteSshTargetGroup,
   finalPreviewTargets: readonly ProviderSyncPreviewTarget[],
   selection: SelectedContentObservation,
-  expectedSelectionPin: ProviderSelectionPin
+  expectedSelectionPin: ProviderSelectionPin,
+  claudeFromRef?: string
 ): RemoteSshRequest | undefined {
   const planned = finalPreviewTargets.filter((preview) => preview.classification === "Planned");
   if (planned.length === 0) return undefined;
@@ -449,6 +458,7 @@ export function remoteApplyRequest(
       repositoryIdentity: selection.repositoryIdentity,
       expectedSelectionPin,
       targets: planned.map((preview) => preview.target),
+      claudeFromRef,
       expectedCodexDisabledPreservation,
       executableSearchPath: group.location.executableSearchPath,
     })

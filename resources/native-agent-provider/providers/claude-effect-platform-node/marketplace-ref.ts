@@ -356,7 +356,7 @@ function decideClaudeMarketplaceAdd(
           ? "no admitted prior release ref"
           : `admitted prior ${formatToken(authorizedPreviousRevision)}`;
       return blocked(
-        `Claude ${settingsPath} pins marketplace ${identity} ${refLabel} instead of desired ${formatToken(source.revision)} (${proof}); update extraKnownMarketplaces.${identity}.source.ref in ${settingsPath} or remove the pin.`,
+        `Claude ${settingsPath} pins marketplace ${identity} ${refLabel} instead of desired ${formatToken(source.revision)} (${proof}). Verify the installed tag and its registration before requesting a rotation.`,
         note
       );
     }

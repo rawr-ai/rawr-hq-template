@@ -29,6 +29,11 @@ import {
   fakeNativeSession,
   selectedContent,
 } from "../../../support/modules/providers/fixture";
+import {
+  claudeTarget,
+  oldRevision,
+  skippedReleaseFixture,
+} from "../../../support/modules/providers/skipped-release";
 import { testInvocation } from "../../../support/service/client";
 
 const encoder = new TextEncoder();
@@ -190,6 +195,7 @@ async function executeRemoteClientCli(
   let contentWorkspace: string | undefined;
   let repositoryIdentity: string | undefined;
   let expectedSelectionPin: string | undefined;
+  let claudeFromRef: string | undefined;
   let dryRun = false;
   const targets: ProviderTarget[] = [];
   const expectedCodexDisabledPreservation: string[] = [];
@@ -212,6 +218,8 @@ async function executeRemoteClientCli(
       repositoryIdentity = value;
     } else if (token === "--selection-pin") {
       expectedSelectionPin = value;
+    } else if (token === "--claude-from-ref") {
+      claudeFromRef = value;
     } else if (token === `--${SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG}`) {
       expectedCodexDisabledPreservation.push(value);
     } else if (token === "--target") {
@@ -246,6 +254,7 @@ async function executeRemoteClientCli(
   const result = await client.providers.sync(
     {
       ...requestBase,
+      ...(claudeFromRef === undefined ? {} : { claudeFromRef }),
       ...(dryRun ? { dryRun: true as const } : {}),
       ...(applyPreflight ? { applyPreflight: true as const } : {}),
       ...(expectedCodexDisabledPreservation.length === 0
@@ -261,6 +270,128 @@ async function executeRemoteClientCli(
 }
 
 describe("multi-location SSH sync, selection pinning, and group admission (HAB-12)", () => {
+  it("refuses unbound Claude recovery before opening a provider", async () => {
+    const content = selectedContent();
+    const providers = new FakeNativeProviders([]);
+    const { client } = createProviderLifecycleClient(content, providers);
+    const expectedSelectionPin = selectedContentPin(content)!;
+    const targets = [{ provider: "claude", home: "/tmp/claude" }] as const;
+    for (const input of [
+      { targets, claudeFromRef: "content-v4" },
+      { expectedSelectionPin, claudeFromRef: "content-v4" },
+      { targets, expectedSelectionPin, claudeFromRef: "refs/tags/content-v4" },
+      { targets, expectedSelectionPin, claudeFromRef: "content..v4" },
+    ]) {
+      await expect(
+        client.providers.sync({ ...channelRequest, ...input }, testInvocation)
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(providers.acquisitionCalls).toEqual([]);
+  });
+
+  it("passes both refs only to the SSH phases that actually target Claude", async () => {
+    const peer = skippedReleaseFixture();
+    const content = peer.chosen;
+    const agy = { provider: "antigravity", home: "/tmp/agy" } as const;
+    const session = fakeNativeSession({
+      target: agy,
+      content,
+      marketplace: "stale",
+      installed: ["cognition"],
+    });
+    const remote = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+    const { childProcess, calls } = makeFakeSshChildProcess((call) =>
+      executeRemoteClientCli(
+        call.destination === "host-a" ? peer.client : remote.client,
+        call.remoteArgv
+      )
+    );
+    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([]), {
+      childProcess,
+    });
+    const expectedSelectionPin = selectedContentPin(content)!;
+    const request: ProviderSyncRequest = {
+      ...channelRequest,
+      expectedSelectionPin,
+      claudeFromRef: oldRevision,
+      targets: [
+        {
+          ...claudeTarget,
+          location: { kind: "ssh", destination: "host-a", contentWorkspace: "/srv/a" },
+        },
+        { ...agy, location: { kind: "ssh", destination: "host-b", contentWorkspace: "/srv/b" } },
+      ],
+    };
+    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+    expect(preview.classification).toBe("Planned");
+    expect(peer.claude.mutationCalls()).toEqual([]);
+    expect(session.mutationCalls()).toEqual([]);
+    const applied = await client.providers.sync(request, testInvocation);
+    expect(applied.classification).toBe("Changed");
+    expect(peer.add).toHaveBeenCalledExactlyOnceWith(peer.chosenSource, {
+      identity: "rawr-hq",
+      authorizedPreviousRevision: oldRevision,
+    });
+    for (const host of ["host-a", "host-b"]) {
+      const phases = calls.filter((call) => call.destination === host);
+      expect(phases.map((call) => call.planOnly)).toEqual([true, true, true, false]);
+      for (const { remoteArgv } of phases) {
+        expect(remoteArgv[remoteArgv.indexOf("--selection-pin") + 1]).toBe(expectedSelectionPin);
+        const index = remoteArgv.indexOf("--claude-from-ref");
+        if (host === "host-a") expect(remoteArgv[index + 1]).toBe(request.claudeFromRef);
+        else expect(index).toBe(-1);
+      }
+    }
+  });
+
+  it.each(["unreachable", "missing preflight"])(
+    "blocks local writes when the SSH Claude peer cannot prove recovery (%s)",
+    async (reason) => {
+      const peer = skippedReleaseFixture({ unreachable: reason === "unreachable" });
+      if (reason === "missing preflight")
+        Object.assign(peer.claude, { inspectMarketplaceAdd: undefined });
+      const target = { provider: "antigravity", home: "/tmp/local-agy" } as const;
+      const local = fakeNativeSession({
+        target,
+        content: peer.chosen,
+        marketplace: "stale",
+        installed: ["cognition"],
+      });
+      const { childProcess, calls } = makeFakeSshChildProcess((call) =>
+        executeRemoteClientCli(peer.client, call.remoteArgv)
+      );
+      const { client } = createProviderLifecycleClient(
+        peer.chosen,
+        new FakeNativeProviders([local]),
+        { childProcess }
+      );
+      const result = await client.providers.sync(
+        {
+          ...channelRequest,
+          expectedSelectionPin: selectedContentPin(peer.chosen)!,
+          claudeFromRef: oldRevision,
+          targets: [
+            target,
+            {
+              ...claudeTarget,
+              location: { kind: "ssh", destination: "host-a", contentWorkspace: "/srv/a" },
+            },
+          ],
+        },
+        testInvocation
+      );
+      expect(result.classification).toBe(reason === "unreachable" ? "Blocked" : "Failed");
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: reason === "unreachable" ? "MarketplaceCollision" : "TargetUnavailable",
+        })
+      );
+      expect(calls.map((call) => call.planOnly)).toEqual([true]);
+      expect(local.mutationCalls()).toEqual([]);
+      expect(peer.claude.mutationCalls()).toEqual([]);
+    }
+  );
+
   it("starts no SSH apply after cancellation in the last local postcondition", async () => {
     const controller = new AbortController();
     const content = selectedContent();
