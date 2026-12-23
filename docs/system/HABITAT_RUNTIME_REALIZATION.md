@@ -3131,7 +3131,8 @@ Runtime/host owns telemetry bootstrap and correlation. Service/plugin packages o
 
 ### 12.1 Plugin ownership
 
-Plugins project capabilities.
+Plugins project capabilities. The [plugin invocation guide](plugin-invocation.md)
+traces trust, client binding and results for each supported kind.
 
 A plugin is a lane projection boundary. It projects underlying capabilities into exactly one role/surface/capability lane. The underlying capability may be service-owned domain capability, workflow dispatch capability, host/native capability, agent/shell capability, desktop capability, web/client capability, or another runtime-authorized capability.
 
@@ -3266,22 +3267,13 @@ Layer: public server API plugin authoring
 Exactness: normative for `plugins/server/api/*` plus `defineServerApiPlugin(...)` classification and `useService(...)`; illustrative for route base, function names, and non-`@habitat-ai/sdk` imports.
 
 ```ts
-import {
-  defineServerApiPlugin,
-  useService,
-} from "@habitat-ai/sdk/plugins/server";
-
-import { runtimeService as WorkItemsService } from "@rawr/services/work-items";
-import { createWorkItemsPublicRouter } from "./router";
+import { defineServerApiPlugin } from "@habitat-ai/sdk/plugins/server";
+import { createWorkItemsPublicRouter, services } from "./router";
 
 export const createPlugin = defineServerApiPlugin.factory()({
   capability: "work-items",
   routeBase: "/work-items",
-
-  services: {
-    workItems: useService(WorkItemsService),
-  },
-
+  services,
   api() {
     return createWorkItemsPublicRouter();
   },
@@ -3305,7 +3297,7 @@ plugins/server/api/work-items/
   src/
     index.ts
     plugin.ts
-    contract.ts
+    access.ts
     router.ts
 ```
 
@@ -3330,64 +3322,57 @@ a custom code without a native status defaults to 400 in this cohort. The
 stock host exposes no status map and does not restore a removed wire field.
 Habitat's bounded diagnostic projection does not sanitize vendor spans.
 
+The native context supplies a Web `Request`. Apply
+[oRPC middleware](https://orpc.dev/docs/middleware) to the matched
+procedures that require it. A request may pass several candidate routers.
+The public OpenAPI document bypasses procedure middleware.
+
+Here the application supplies `verifyRequest` in `access.ts`. It observes
+`request.signal` and returns a verified actor or no actor. The route binds
+the actor ID to the service invocation. Its example trace ID is a separate
+correlation value. The service still checks the domain rule for creation.
+
 File: `plugins/server/api/work-items/src/router.ts`  
 Layer: public server API projection router  
-Exactness: normative for official `.effect(function*)`, invocation-bound service
-client creation, declared plugin error mapping, and Effect-facing service
-boundary calls; illustrative for public API body details.
+Exactness: normative for the native Effect bridge and invocation binding.
+The verifier, identifiers, route, permission and domain calls are illustrative.
 
 ```ts
+import { ORPCError } from "@orpc/client";
+import { os } from "@orpc/server";
+import { openapi } from "@orpc/openapi";
 import { Effect } from "effect";
-import { implementServerApiPlugin } from "@habitat-ai/sdk/plugins/server";
+import { Type } from "typebox";
+import "@habitat-ai/sdk/plugins/server/effect";
+import { type ServerPluginContext, useService } from "@habitat-ai/sdk/plugins/server";
+import { standard } from "@habitat-ai/sdk/service/schema";
+import { runtimeService as WorkItemsService } from "@rawr/services/work-items";
+import { verifyRequest } from "./access";
 
-import { workItemsPublicApiContract } from "./contract";
-
-const os = implementServerApiPlugin(workItemsPublicApiContract, {
-  pluginId: "server.api.work-items",
+export const services = { workItems: useService(WorkItemsService) };
+const base = os.$context<ServerPluginContext<typeof services>>();
+const protectedRoute = base.use(async ({ context, next }) => {
+  const actor = await verifyRequest(context.request);
+  if (!actor) throw new ORPCError("UNAUTHORIZED");
+  return next({ context: { actor } });
 });
 
 export function createWorkItemsPublicRouter() {
-  return os.router({
-    create: os.create.effect(function* ({ input: payload, context, execution, errors }) {
-      const actor = yield* context.request.requireActor();
-
-      if (!actor.canCreateWorkItems) {
-        return yield* Effect.fail(
-          errors.FORBIDDEN({
-            data: { reason: "actor_cannot_create_work_items" },
-          }),
-        );
-      }
-
-      const workItems = context.clients.workItems.withInvocation({
-        invocation: {
-          traceId: execution.traceId,
-          actorId: actor.id,
-        },
-      });
-
-      return yield* workItems.items.create({
-        title: payload.title,
-        description: payload.description,
-      });
-    }),
-
-    get: os.get.effect(function* ({ input: payload, context, execution }) {
-      const workItems = context.clients.workItems.withInvocation({
-        invocation: {
-          traceId: execution.traceId,
-        },
-      });
-
-      return yield* workItems.items.get({
-        id: payload.id,
-      });
-    }),
-  });
+  return {
+    create: protectedRoute
+      .meta(openapi({ method: "POST", path: "/create" }))
+      .input(standard(Type.Object({ title: Type.String(), description: Type.String() })))
+      .errors({ FORBIDDEN: {} })
+      .effect(function* ({ input, context, errors }) {
+        if (!context.actor.canCreateWorkItems) return yield* Effect.fail(errors.FORBIDDEN());
+        const workItems = context.clients.workItems.withInvocation({
+          invocation: { traceId: crypto.randomUUID(), actorId: context.actor.id },
+        });
+        return yield* workItems.items.create(input);
+      }),
+  };
 }
 ```
-
-The public API plugin may redact, transform, authenticate, authorize, rate-limit, and publish public contracts. It does not own the domain invariant that determines whether a work item may be created.
 
 Effect-oRPC remains native. SDK helpers may supply contracts, bound service
 clients, and context/wrap composition, but they do not implement a second

@@ -4,6 +4,9 @@
 Habitat service, provider-neutral resources, concrete Node providers, and the
 TypeBox Standard Schema bridge into one conventional npm product.
 
+For a comparison of the ten plugin kinds, see
+[where a plugin gets its caller](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/system/plugin-invocation.md).
+
 ## Public interface
 
 The package root is intentionally empty. Import the subpath that owns the
