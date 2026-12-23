@@ -59,7 +59,12 @@ export async function prepareProcessIsolation(): Promise<{
     const workspace = JSON.parse(await readFile(join(workspaceRoot, "package.json"), "utf8")) as {
       packageManager: string;
     };
-    const files = {
+    const apps = [
+      { id: "process-isolation", path: "app" },
+      { id: "calendar", path: "restricted/app" },
+    ];
+    const dependencies = await stageRestrictedExample(root);
+    const files: Record<string, string> = {
       "package.json": JSON.stringify({
         name: "habitat-process-isolation-proof",
         private: true,
@@ -67,6 +72,7 @@ export async function prepareProcessIsolation(): Promise<{
         packageManager: workspace.packageManager,
         dependencies: {
           "@habitat-ai/sdk": "file:./artifacts/sdk.tgz",
+          ...dependencies,
           ...Object.fromEntries(nativePackages.map((name) => [name, versions[name]])),
         },
         devDependencies: {
@@ -77,30 +83,29 @@ export async function prepareProcessIsolation(): Promise<{
       ".gitignore": "node_modules/\nbuild/\nartifacts/\n.habitat/cache/\n",
       ".habitat/index.json": JSON.stringify({
         schemaVersion: 2,
-        ownerRoots: { "process-isolation-app": "app" },
+        ownerRoots: Object.fromEntries(apps.map(({ id, path }) => [id + "-app", path])),
       }),
-      "app/package.json": JSON.stringify({
-        name: "process-isolation-app",
-        private: true,
-        type: "module",
-      }),
-      "app/project.json": JSON.stringify({
-        name: "process-isolation-app",
+    };
+    for (const { id, path } of apps) {
+      const name = id + "-app";
+      files[join(path, "package.json")] = JSON.stringify({ name, private: true, type: "module" });
+      files[join(path, "project.json")] = JSON.stringify({
+        name,
         projectType: "application",
-        sourceRoot: "app/src",
-      }),
-      "app/habitat.toml": [
+        sourceRoot: path + "/src",
+      });
+      files[join(path, "habitat.toml")] = [
         "schemaVersion = 1",
-        'id = "process-isolation"',
-        'ownerProject = "process-isolation-app"',
+        `id = "${id}"`,
+        `ownerProject = "${name}"`,
         'blueprint = "app"',
         "blueprintVersion = 2",
         "[roots]",
-        'project = "app"',
+        `project = "${path}"`,
         "[selections]",
         "",
-      ].join("\n"),
-      "app/tsconfig.json": JSON.stringify({
+      ].join("\n");
+      files[join(path, "tsconfig.json")] = JSON.stringify({
         compilerOptions: {
           target: "ES2022",
           module: "ESNext",
@@ -112,8 +117,8 @@ export async function prepareProcessIsolation(): Promise<{
           noEmit: true,
         },
         include: ["**/*.ts"],
-      }),
-    };
+      });
+    }
     for (const [name, content] of Object.entries(files)) {
       await writeFile(join(root, name), `${content}\n`);
     }
@@ -139,40 +144,50 @@ export async function prepareProcessIsolation(): Promise<{
       { recursive: true }
     );
     await run(["git", "init", "--quiet"], root);
-    const report = JSON.parse(
-      await run(
-        [
-          join(workspaceRoot, "node_modules/.bin/habitat"),
-          "check",
-          "--instance",
-          "process-isolation",
-        ],
-        root
-      )
-    ) as {
-      _tag: string;
-      ok: boolean;
-      applications: { instanceId: string; ruleId: string; status: string; findings: unknown[] }[];
-    };
-    assert.equal(report._tag, "Completed");
-    assert.equal(report.ok, true);
-    assert.deepEqual(
-      report.applications
-        .map(({ instanceId, ruleId, status, findings }) => ({
-          instanceId,
+    for (const { id } of apps) {
+      const report = JSON.parse(
+        await run(
+          [join(workspaceRoot, "node_modules/.bin/habitat"), "check", "--instance", id],
+          root
+        )
+      ) as {
+        _tag: string;
+        ok: boolean;
+        applications: { instanceId: string; ruleId: string; status: string; findings: unknown[] }[];
+      };
+      assert.equal(report._tag, "Completed");
+      assert.equal(report.ok, true, JSON.stringify(report.applications));
+      assert.deepEqual(
+        report.applications
+          .map(({ instanceId, ruleId, status, findings }) => ({
+            instanceId,
+            ruleId,
+            status,
+            findings,
+          }))
+          .sort((left, right) => left.ruleId.localeCompare(right.ruleId)),
+        ["app_v2_selection", "app_v2_structure"].map((ruleId) => ({
+          instanceId: id,
           ruleId,
-          status,
-          findings,
+          status: "pass",
+          findings: [],
         }))
-        .sort((left, right) => left.ruleId.localeCompare(right.ruleId)),
-      ["app_v2_selection", "app_v2_structure"].map((ruleId) => ({
-        instanceId: "process-isolation",
-        ruleId,
-        status: "pass",
-        findings: [],
-      }))
-    );
+      );
+    }
 
+    await run(
+      [
+        "bun",
+        "node_modules/typescript/bin/tsc",
+        "-p",
+        "restricted/app/tsconfig.json",
+        "--exactOptionalPropertyTypes",
+        "--noUncheckedIndexedAccess",
+      ],
+      root
+    );
+    await run(["bun", "--no-env-file", "--no-install", "restricted/verify.ts"], root);
+    await verifyMembershipFailures(root);
     await verifyServerBundleIsolation(join(root, "build"));
     await verifyInstalledLocalRuntime(root, dirname(sdkManifest));
 
@@ -208,6 +223,55 @@ export async function prepareProcessIsolation(): Promise<{
   } catch (error) {
     await cleanup();
     throw error;
+  }
+}
+
+// In the installed copy, consume both private adapters as real packages.
+// The standalone example keeps ordinary relative imports for a one-step build.
+async function stageRestrictedExample(root: string) {
+  const dir = join(root, "restricted");
+  await cp(join(import.meta.dirname, "restricted-build"), dir, { recursive: true });
+  const dependencies: Record<string, string> = {};
+  for (const side of ["peer", "writer"]) {
+    const name = "calendar-" + side + "-only";
+    const pkg = join(root, name);
+    const adapter = join(dir, "app/src", side + "-dep.ts");
+    await mkdir(pkg);
+    await cp(adapter, join(pkg, "index.ts"));
+    await writeFile(
+      join(pkg, "package.json"),
+      JSON.stringify({
+        name,
+        version: "1.0.0",
+        type: "module",
+        exports: "./index.ts",
+      })
+    );
+    dependencies[name] = "file:./" + name;
+    await writeFile(adapter, `export { render } from "${name}";\n`);
+  }
+  return dependencies;
+}
+
+async function verifyMembershipFailures(root: string) {
+  // Mutate only an extra scratch copy. The full app must fail before the first output.
+  const dir = join(root, "invalid");
+  await cp(join(root, "restricted"), dir, { recursive: true });
+  const runtime = join(dir, "app/runtime");
+  const barrel = join(runtime, "members.ts");
+  const original = await readFile(barrel, "utf8");
+  await cp(join(runtime, "writer.ts"), join(runtime, "replacement.ts"));
+  for (const [changed, expected] of [
+    [original.replace("...writer]", "...writer, ...writer]"), /ambiguous process plugin identity/],
+    [original.replace("./writer.js", "./replacement.js"), /writer: expected the exact app member/],
+  ] as const) {
+    assert.notEqual(changed, original);
+    await writeFile(barrel, changed);
+    await assert.rejects(
+      run(["bun", "--no-env-file", "--no-install", "build.ts", "out"], dir),
+      expected
+    );
+    await assert.rejects(realpath(join(dir, "out")), { code: "ENOENT" });
   }
 }
 

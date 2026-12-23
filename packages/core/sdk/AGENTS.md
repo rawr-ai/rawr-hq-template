@@ -135,6 +135,10 @@
   async children of one temporary complete app@2. Its setup installs a packed
   SDK with one native dependency realm and validates native app laws before
   separately typechecking and building the public-import-only child entries.
+  The same setup installs the private dependencies of `restricted-build`
+  and checks its second app@2. Keep delivery checks on the files that ship,
+  including uncalled chunks and source maps. Derive all roots against the
+  complete app before restricting membership in the build.
   Fixture IPC and explicit stop, failure and restart controls are test-only,
   not a product app, repository Nx project, or production lifecycle controller.
   `workflow-admission.ts` owns server-only publication acceptance against the
