@@ -32,14 +32,17 @@ Neither type constructs a context, binds a service, or defines an execution
 contract. This entry exposes no workflow, database, feedback, or concrete
 adapter mechanics.
 
-For a CLI topic, declare its service uses with `useService` and pass the
-same map to `defineCliTopicPlugin.factory` from `@habitat-ai/sdk/plugins/cli`.
+For a CLI topic, pass the service uses and command list directly to
+`defineCliTopicPlugin` from `@habitat-ai/sdk/plugins/cli`. Select the
+result in `defineApp`. Use a function only when the app must supply options.
+See the fixed calendar topic below.
+
 Use `createOclifCommand` and `OclifCommandContext` from
-`@habitat-ai/sdk/plugins/cli/oclif` to type the command’s service clients.
-The type `ServiceClients<typeof services>` from `@habitat-ai/sdk/service`
-maps each declared service name to its client. TypeScript can emit the
-inferred command and topic factory in a library’s declarations. Packages
-that read those declarations should use the same SDK release.
+`@habitat-ai/sdk/plugins/cli/oclif` to type each command against its own
+arguments and flags. `ServiceClients<typeof services>` from
+`@habitat-ai/sdk/service` maps each declared alias to its client. Keep
+the keys inferred. If you use a dynamic key, check the client exists first.
+Install the same SDK release in the topic and the app that consumes it.
 
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
 trusted-internal server plugin builders, their native oRPC implementers
@@ -508,11 +511,11 @@ const command = createOclifCommand({
     clients.today.withInvocation({}).read(),
   present: (value, cli) => cli.log(value),
 });
-const topic = defineCliTopicPlugin.factory()({
+const topic = defineCliTopicPlugin({
   capability: "calendar",
   services,
   commands: [command],
-})();
+});
 const app = defineApp({ id: "calendar", plugins: [topic] });
 const { cli } = defineProcessCatalog({ cli: { id: "cli", roles: ["cli"], harness: "argv" } });
 const entrypoint = defineEntrypoint({
@@ -527,6 +530,41 @@ const entrypoint = defineEntrypoint({
 These definitions are cold. The host supplies the `argv` harness to
 `startApp(entrypoint, options)` and awaits its own stop handle. Adding a
 service dependency needs no new startup hook.
+
+### Upgrade CLI topics from 0.22
+
+Upgrade the CLI and SDK together. In each CLI topic's `habitat.toml`, select
+`blueprint = "plugin-cli-topic"` with `blueprintVersion = 2`. Update the
+declaration in the same change, including builder aliases and test fixtures.
+An app that already selects the exported value keeps its selection.
+
+* For a fixed topic, replace `defineCliTopicPlugin.factory()({...})()`
+  with `defineCliTopicPlugin({...})`. If the app used to call the exported
+  factory, import the topic value and put it directly in `plugins`.
+* If several topics shared a builder, call `defineCliTopicPlugin` once per
+  topic. A package can export both values. The app selects each independently.
+* For configuration, export a function that accepts the options and returns
+  the definition. For example, this app names each occurrence explicitly.
+
+```ts
+export function calendarFor(instance: string) {
+  return defineCliTopicPlugin({
+    capability: "calendar",
+    instance,
+    services,
+    commands: [command],
+  });
+}
+```
+
+The function runs during app composition. Bind the invocation inside the
+command, even when the same definition runs in two apps. Habitat snapshots
+membership when the topic is declared. Make a new declaration to change it.
+
+Run the blueprint check and typecheck each topic, its tests and the selecting
+apps. The version 1 blueprint can still accept an old builder alias. The 0.23
+SDK removed `.factory`, so TypeScript reports `TS2339` where the old call
+remains. Exercise each selected command after both checks pass.
 
 ### Switch implementations or upgrade an existing profile
 
@@ -676,7 +714,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.22.1 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.23.0 effect@4.2.1 @effect/platform-node@4.2.1 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

@@ -10,7 +10,7 @@ import createCliCommand from "../../src/generators/cli-command";
 const root = "plugins/cli/topics/foundation";
 const index = `import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";
 import { services } from "./services.js";
-export const createPlugin = defineCliTopicPlugin.factory()({
+export const topic = defineCliTopicPlugin({
   capability: "foundation", services, commands: [],
 });
 `;
@@ -34,7 +34,7 @@ project = "apps/habitat"
     `${root}/habitat.toml`,
     `ownerProject = "@habitat-ai/plugin-foundation"
 blueprint = "plugin-cli-topic"
-blueprintVersion = 1
+blueprintVersion = 2
 [roots]
 project = "${root}"
 `
@@ -129,7 +129,12 @@ describe("official CLI command generator", () => {
     try {
       const workspace = path.resolve(import.meta.dirname, "../../../..");
       await symlink(path.join(workspace, "node_modules"), path.join(destination, "node_modules"));
-      for (const name of ["src/commands/echo.ts", "test/commands/echo.test.ts"]) {
+      for (const name of [
+        "src/index.ts",
+        "src/services.ts",
+        "src/commands/echo.ts",
+        "test/commands/echo.test.ts",
+      ]) {
         await mkdir(path.dirname(path.join(destination, name)), { recursive: true });
         await writeFile(path.join(destination, name), tree.read(`${root}/${name}`, "utf8")!);
       }
@@ -148,7 +153,7 @@ describe("official CLI command generator", () => {
           "--types",
           "bun-types",
           "--skipLibCheck",
-          "src/commands/echo.ts",
+          "src/index.ts",
           "test/commands/echo.test.ts",
         ],
         { cwd: destination, encoding: "utf8" }
@@ -162,6 +167,122 @@ describe("official CLI command generator", () => {
       await rm(destination, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("adds a second command to the author's renamed topic without rewriting their work", () => {
+    const tree = fixture();
+    createCliCommand(tree, { topic: "foundation", name: "echo" });
+    const path = `${root}/src/index.ts`;
+    const original = tree.read(path, "utf8")!;
+    const edited =
+      '// Preserve this license\n"use strict";\n' +
+      original
+        .replace("{ defineCliTopicPlugin }", "{ defineCliTopicPlugin as defineTopic }")
+        .replace(
+          'from "@habitat-ai/sdk/plugins/cli";',
+          'from "@habitat-ai/sdk/plugins/cli"; // API'
+        )
+        .replace("const topic = defineCliTopicPlugin(", "const selected = defineTopic(")
+        .replace("[echoCommand]", "[/* first */ echoCommand,]") +
+      "export const version = 1, stable = true;\n" +
+      "export type Selected = typeof selected;\n" +
+      "export interface Options { name: string }\n" +
+      'export { type Config } from "./config.js";\n';
+    tree.write(path, edited);
+    const firstCommand = tree.read(`${root}/src/commands/echo.ts`, "utf8");
+    const firstTest = tree.read(`${root}/test/commands/echo.test.ts`, "utf8");
+    createCliCommand(tree, { topic: "foundation", name: "ping" });
+    expect(tree.read(path, "utf8")).toBe(
+      edited
+        .replace("// API", '// API\nimport { pingCommand } from "./commands/ping.js";')
+        .replace("echoCommand,]", "echoCommand, pingCommand]")
+    );
+    expect(tree.read(`${root}/src/commands/echo.ts`, "utf8")).toBe(firstCommand);
+    expect(tree.read(`${root}/test/commands/echo.test.ts`, "utf8")).toBe(firstTest);
+    const after = snapshot(tree);
+    for (const name of ["echo", "ping"]) createCliCommand(tree, { topic: "foundation", name });
+    expect(snapshot(tree)).toEqual(after);
+  });
+
+  it.each([
+    [
+      "configured",
+      index.replace("= defineCliTopicPlugin(", "= (options: Options) => defineCliTopicPlugin("),
+    ],
+    [
+      "multiple",
+      index +
+        'export const extra = defineCliTopicPlugin({ capability: "other", services, commands: [] });',
+    ],
+    ["alias by assignment", index + "const other = defineCliTopicPlugin;"],
+    [
+      "another topic constructed by an imported function",
+      'import { makeFoundation } from "./configured.js";\n' +
+        index
+          .replace(
+            "export const topic =",
+            "export const foundation = makeFoundation();\nexport const tools ="
+          )
+          .replace('capability: "foundation"', 'capability: "tools"'),
+    ],
+    [
+      "an exported function alongside the fixed topic",
+      'import { makeTools } from "./configured.js";\n' +
+        index +
+        "export function tools() { return makeTools(); }",
+    ],
+    [
+      "two exports in one declaration",
+      'import { makeTools } from "./configured.js";\n' +
+        index.replace("});", "}), tools = makeTools();"),
+    ],
+    ["namespace import", index + 'import * as cli from "@habitat-ai/sdk/plugins/cli";'],
+    ["re-export", index + 'export { other } from "./others.js";'],
+    ["type-only", index.replace("import { define", "import type { define")],
+    ["erased", index.replace("{ defineCliTopicPlugin }", "{ type defineCliTopicPlugin }")],
+    ["lookalike", index.replace("@habitat-ai/sdk/plugins/cli", "other")],
+    ["builder", index.replace("= defineCliTopicPlugin(", "= defineCliTopicPlugin.factory()(")],
+    ["annotated membership", index.replace("const topic =", "const topic: FixedTopic =")],
+    ["foreign binding", index.replace("export const topic", "const nested")],
+    ["mutable", index.replace("export const", "export let")],
+    ["nested", index.replace("export const", "namespace Nested { export const") + "}"],
+    [
+      "indirect",
+      index
+        .replace("= defineCliTopicPlugin(", "= wrap(defineCliTopicPlugin(")
+        .replace("});", "}));"),
+    ],
+    ["spread", index.replace("commands: []", "commands: [...other]")],
+    ["mixed", index.replace("commands: []", "commands: [createCommand(options)]")],
+    ["optional", index.replace("= defineCliTopicPlugin(", "= defineCliTopicPlugin?.(")],
+  ])("explains manual registration for %s and stages nothing", (_, contents) => {
+    const tree = fixture();
+    tree.write(`${root}/src/index.ts`, contents);
+    const before = snapshot(tree);
+    const write = vi.spyOn(tree, "write");
+    try {
+      expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
+        /src\/commands.*commands array by hand/
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(snapshot(tree)).toEqual(before);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it("requires the direct declaration and its blueprint together", () => {
+    const tree = fixture();
+    const path = `${root}/habitat.toml`;
+    tree.write(
+      path,
+      tree.read(path, "utf8")!.replace("blueprintVersion = 2", "blueprintVersion = 1")
+    );
+    const before = snapshot(tree);
+    expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
+      "plugin-cli-topic@2"
+    );
+    expect(snapshot(tree)).toEqual(before);
+  });
 
   it.each(["resolveCommand", "resolveCommand,"])(
     "preserves existing membership with %s",

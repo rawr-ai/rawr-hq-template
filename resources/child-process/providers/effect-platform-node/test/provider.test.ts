@@ -312,11 +312,11 @@ async function startChildProcess(
   > | null = defineNodeFilesystemRuntimeProvider(),
   events: string[] = []
 ) {
-  const plugin = defineCliTopicPlugin.factory()({
+  const plugin = defineCliTopicPlugin({
     capability: "child-process-proof",
     services: {},
     commands: [],
-  })();
+  });
   const app = defineApp({ id: "child-process-proof", plugins: [plugin] });
   const process = defineProcessCatalog({
     test: {

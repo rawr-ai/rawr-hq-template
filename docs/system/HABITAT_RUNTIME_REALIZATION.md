@@ -1090,7 +1090,7 @@ composition, execute `HabitatEffect`, or mount native hosts.
 | Module kind | Import-safe content |
 | --- | --- |
 | Service modules | Boundary schemas, service declarations, service contracts, router factories, native handlers, and official Effect-oRPC bridge calls |
-| Plugin modules | One plugin factory, lane-specific definitions, native oRPC routers/contracts where selected, workflow definitions, command definitions, web/agent/desktop surface definitions, and non-oRPC Effect execution descriptors |
+| Plugin modules | Cold lane-specific definitions and configuration functions, native oRPC routers/contracts where selected, workflow definitions, command definitions, web/agent/desktop surface definitions, and non-oRPC Effect execution descriptors |
 | Resource modules | `RuntimeResource` descriptors, requirement helpers, value types, and no provider imports |
 | Provider modules | Cold `RuntimeProvider` descriptors, provider-local config schemas, and `ProviderEffectPlan` acquisition/release plans behind direct package public faces |
 | App modules | App membership, runtime profile, and process declarations |
@@ -2135,7 +2135,7 @@ import { createPlugin as workItemsPublicApi } from "@rawr/plugins/server/api/wor
 import { createPlugin as workItemsInternalApi } from "@rawr/plugins/server/internal/work-items-ops";
 import { createPlugin as workItemsSyncWorkflow } from "@rawr/plugins/async/workflows/work-items-sync";
 import { createPlugin as workItemsDigestSchedule } from "@rawr/plugins/async/schedules/work-items-digest";
-import { createPlugin as workItemsCli } from "@rawr/plugins/cli/topics/work-items";
+import { workItemsCli } from "@rawr/plugins/cli/topics/work-items";
 import { createPlugin as workItemsWeb } from "@rawr/plugins/web/app/work-items-board";
 import { createPlugin as workItemsAgentTools } from "@rawr/plugins/agent/tools/work-items";
 import { createPlugin as diskStatusDesktop } from "@rawr/plugins/desktop/menubar/disk-status";
@@ -2147,7 +2147,7 @@ export const rawrApp = defineApp({
     workItemsInternalApi(),
     workItemsSyncWorkflow(),
     workItemsDigestSchedule(),
-    workItemsCli(),
+    workItemsCli,
     workItemsWeb(),
     workItemsAgentTools(),
     diskStatusDesktop(),
@@ -3160,9 +3160,15 @@ A plugin does not own the underlying domain authority, provider implementation, 
 
 ### 12.2 `PluginDefinition` and `PluginFactory`
 
-A plugin package exports one canonical `PluginFactory`. That factory is import-safe, runs at app composition time, acquires no resources, and returns exactly one `PluginDefinition`.
+App composition selects cold `PluginDefinition` values. A fixed CLI topic
+exports its definition directly. Use a function when the app supplies options
+or needs a distinct occurrence. Each call returns one definition and acquires
+no resources. Other lanes retain their own declaration contracts.
 
-Grouped plugin helpers may exist for ergonomics. Grouped plugins are not a runtime architecture kind. They are not used for identity, topology, diagnostics, app composition authority, service binding, or harness mounting.
+A package may export several CLI topics. The app selects them independently.
+Each has its own capability and optional instance, even if both use the same
+service or command descriptor. The package groups source files. Each selected
+definition carries its own identity through binding, diagnostics and mounting.
 
 File: `packages/core/runtime/definition/src/plugin.ts`  
 Layer: private `runtime-definition` plugin contract exposed through the SDK facade  
@@ -3198,7 +3204,7 @@ export interface PluginDefinition<
 
 Most authors use lane-specific builders. The generic shape is private `runtime-definition` scaffolding exposed through the SDK, not normal plugin DX.
 
-A plugin exports one `createPlugin` factory, is import-safe, declares service uses through `useService(...)`, declares resource requirements where needed, owns lane-native projection facts, owns projection-local caller and boundary policy, never owns service domain authority, never acquires providers, never selects app membership, and never constructs raw runtime objects. No-option plugin factories are invoked as `createPlugin()`. Optioned plugin factories are invoked as `createPlugin(options)`.
+A plugin declares its service uses through `useService(...)`, resource requirements and native projection. It owns caller and boundary policy for that projection. The service owns domain decisions. App composition selects members. The runtime acquires providers and constructs live objects. Where a lane uses `PluginFactory`, invoke it at composition with the options it declares.
 
 Plugin declarations may produce Effect execution descriptors. They do not execute effects at declaration time.
 
@@ -3217,7 +3223,7 @@ web, agent, desktop and shell.
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
-| `plugins/cli/topics/<topic>` | CLI topic projection builder | Oclif command projections |
+| `plugins/cli/topics/<topic>` | `defineCliTopicPlugin(...)` | Oclif command projections |
 | `plugins/web/app/<capability>` | Web app projection builder | Web surface projection |
 | `plugins/agent/channels/<capability>` | Agent channel projection builder | Agent channel projection |
 | `plugins/agent/shell/<capability>` | Agent shell projection builder | OpenShell projection |
@@ -3719,7 +3725,7 @@ are Rawr application artifacts. They are materialized when selected by
 `rawrApp` and do not become `@habitat-ai/cli` source. The CLI distribution never
 wildcard-includes Rawr or other downstream topic trees.
 
-File: `plugins/cli/topics/work-items/commands/create.ts`  
+File: `plugins/cli/topics/work-items/src/commands/create.ts`
 Layer: Rawr reference CLI command Effect authoring  
 Exactness: normative for native Oclif Args/Flags authoring, one cold Effect body,
 invocation-bound service clients and service invocation lane separation;
@@ -3750,8 +3756,29 @@ export const CreateWorkItemCommand = createOclifCommand({
 
 CLI commands do not import repositories, mutate databases directly, or acquire providers.
 
-`defineCliTopicPlugin.factory()` declares exact command membership and its shared
-`services` map. The host-neutral `defineCommand({ id, input, source, effect })`
+The topic index selects the descriptor and the same service map used to type
+its handler. In §10 the app imports this value directly.
+
+```ts
+import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";
+import { CreateWorkItemCommand } from "./commands/create.js";
+import { services } from "./services.js";
+
+export const workItemsCli = defineCliTopicPlugin({
+  capability: "work-items",
+  services,
+  commands: [CreateWorkItemCommand],
+});
+```
+
+The call snapshots membership and preserves descriptor identity. A configured
+topic can return that declaration from an ordinary function, for example when
+an app supplies a generator runner. Bind the service invocation inside the
+command body. Each selected process constructs and releases its own clients
+and providers. A host dispatching a specific occurrence must check the
+selected capability and instance as well as the command ID.
+
+The host-neutral `defineCommand({ id, input, source, effect })`
 in `plugins/cli/effect` retains a RuntimeSchema and opaque native source;
 `plugins/cli/schema` provides native TypeBox aliases. The Oclif companion
 `plugins/cli/oclif` specializes that grammar without another parser or command

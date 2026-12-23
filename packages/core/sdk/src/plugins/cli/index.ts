@@ -1,5 +1,4 @@
 export {
-  type CliTopicPluginBuilder,
   type CliTopicPluginDefinition,
   type CliTopicPluginInput,
   defineCliTopicPlugin,

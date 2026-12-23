@@ -2,7 +2,7 @@ schemaVersion = 1
 id = "plugin-dev"
 ownerProject = "@habitat-ai/plugin-dev"
 blueprint = "plugin-cli-topic"
-blueprintVersion = 1
+blueprintVersion = 2
 
 [roots]
 project = "plugins/cli/topics/dev"

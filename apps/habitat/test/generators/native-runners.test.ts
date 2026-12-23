@@ -92,13 +92,13 @@ function habitatFixture(): string {
   write(
     root,
     `${topicRoot}/habitat.toml`,
-    `ownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 1\n[roots]\nproject = "${topicRoot}"\n`
+    `ownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 2\n[roots]\nproject = "${topicRoot}"\n`
   );
   write(
     root,
     `${topicRoot}/src/index.ts`,
     'import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";\n' +
-      'export const createPlugin = defineCliTopicPlugin.factory()({ capability: "foundation", services: {}, commands: [] });\n'
+      'export const topic = defineCliTopicPlugin({ capability: "foundation", services: {}, commands: [] });\n'
   );
   write(root, "unrelated.txt", "preserved");
   return root;

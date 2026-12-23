@@ -128,9 +128,9 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       name: "@habitat-ai/plugin-foundation",
       tags: ["type:plugin", "role:cli"],
     }),
-    [`${topic}/habitat.toml`]: `schemaVersion = 1\nid = "plugin-foundation"\nownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 1\n[roots]\nproject = "${topic}"\n[selections]\n`,
+    [`${topic}/habitat.toml`]: `schemaVersion = 1\nid = "plugin-foundation"\nownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 2\n[roots]\nproject = "${topic}"\n[selections]\n`,
     [`${topic}/src/index.ts`]:
-      'import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";\nimport { services } from "./services.js";\nexport const createPlugin = defineCliTopicPlugin.factory()({capability: "foundation", services, commands: []});\n',
+      'import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";\nimport { services } from "./services.js";\nexport const foundation = defineCliTopicPlugin({capability: "foundation", services, commands: []});\n',
     [`${topic}/src/services.ts`]: "export const services = {};\n",
     [`${topic}/tsconfig.json`]: json({
       extends: "../../../../tsconfig.base.json",
@@ -241,6 +241,13 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   ]);
   const habitat = path.join(root, "node_modules/.bin/habitat");
   const cliCommand = ["cli", "command", "create", "foundation", "created"];
+  // A human edits the declaration after Nx adds the first command. The CLI adds the second.
+  const indexPath = path.join(root, topic, "src/index.ts");
+  const editedIndex = (await readFile(indexPath, "utf8"))
+    .replace("{ defineCliTopicPlugin }", "{ defineCliTopicPlugin as defineTopic }")
+    .replace("= defineCliTopicPlugin(", "= defineTopic(")
+    .replace("[echoCommand]", "[/* keep */ echoCommand]");
+  await writeFile(indexPath, editedIndex);
   const beforeCli = await snapshot(root);
   const dryCommand = await succeeds(habitat, [...cliCommand, "--dry-run"]);
   expect(JSON.parse(dryCommand.stdout)).toMatchObject({ status: "dry-run" });
@@ -254,6 +261,9 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       `${topic}/test/commands/created.test.ts`,
     ],
   });
+  const updatedIndex = await readFile(indexPath, "utf8");
+  expect(updatedIndex).toContain("/* keep */ echoCommand, createdCommand");
+  expect(updatedIndex).toContain("foundation = defineTopic(");
   const afterCli = await snapshot(root);
   const repeatCommand = await succeeds(habitat, cliCommand);
   expect(JSON.parse(repeatCommand.stdout)).toEqual({ status: "converged", paths: [] });
@@ -269,6 +279,18 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   expect(refusedCommand.exitCode).not.toBe(0);
   expect(refusedCommand.stdout).toBe("");
   expect(await snapshot(root)).toEqual(afterCli);
+
+  await writeFile(
+    indexPath,
+    updatedIndex +
+      'export const extra = defineTopic({ capability: "extra", services, commands: [echoCommand] });\n'
+  );
+  const ambiguous = await snapshot(root);
+  const refusedExtra = await command(habitat, ["cli", "command", "create", "foundation", "extra"]);
+  expect(refusedExtra.exitCode).not.toBe(0);
+  expect(refusedExtra.stderr).toContain("commands array by hand");
+  expect(await snapshot(root)).toEqual(ambiguous);
+  await writeFile(indexPath, updatedIndex);
 
   // A real installed CLI invocation needs no Nx workspace to create an external extension.
   const foreignRoot = path.join(input.acceptanceRoot, "generator-foreign-authoring");
@@ -574,12 +596,13 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       }),
       [`${reader}/tsconfig.json`]: json({
         extends: "../../../../tsconfig.base.json",
-        compilerOptions: { ...strictCompiler, noEmit: true },
+        // Consumers should get safe indexed access from the SDK on default TS settings.
+        compilerOptions: { ...strictCompiler, noEmit: true, noUncheckedIndexedAccess: false },
         include: ["src"],
       }),
       [`${producer}/src/index.ts`]: `import { defineCliTopicPlugin, useService } from "@habitat-ai/sdk/plugins/cli";
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
-import type { ServiceDefinition, ServiceRuntimeExport, ServiceUse } from "@habitat-ai/sdk/service";
+import type { ServiceDefinition, ServiceRuntimeExport } from "@habitat-ai/sdk/service";
 import { Args, Flags, type Interfaces } from "@oclif/core";
 import type { ProcedureContract, Schema } from "@orpc/contract";
 
@@ -587,7 +610,7 @@ type Contract = { read: ProcedureContract<Schema<string>, Schema<number>, {}> };
 type Reader = ServiceRuntimeExport<ServiceDefinition<"installed.reader", {}, undefined, undefined, undefined>, Contract>;
 // This is the public declaration a sealed service package supplies to its topic.
 declare const reader: Reader;
-const services: { readonly reader: ServiceUse<Contract, Reader> } = { reader: useService(reader) };
+const services = { reader: useService(reader) };
 const args: { text: Interfaces.Arg<string, Record<string, unknown>> } = { text: Args.string({ required: true }) };
 const flags: { upper: Interfaces.BooleanFlag<boolean> } = { upper: Flags.boolean() };
 
@@ -599,16 +622,18 @@ export const command = createOclifCommand({
     return { length: yield* context.clients.reader.withInvocation({}).read(context.args.text), upper: context.flags.upper === true };
   },
 });
-export const createDefault = defineCliTopicPlugin.factory()({ capability: "reader", services, commands: [command] });
-export const createPlugin = defineCliTopicPlugin.factory<{ readonly instance: string }>()((options) => ({
-  capability: "reader", instance: options.instance, services, commands: [command],
-}));
-`,
-      [`${reader}/src/index.ts`]: `import { command, createDefault, createPlugin } from "@fixture/declaration-topic";
-import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";
+export const fixed = defineCliTopicPlugin({ capability: "reader", services, commands: [command] });
+export function createPlugin(options: { readonly instance: string }) {
+  return defineCliTopicPlugin({
+    capability: "reader", instance: options.instance, services, commands: [command],
+  });
+}`,
+      [`${reader}/src/index.ts`]: `import { command, fixed, createPlugin } from "@fixture/declaration-topic";
+import { defineCliTopicPlugin, type CliTopicPluginDefinition, type ServiceUses } from "@habitat-ai/sdk/plugins/cli";
 import type { CommandDescriptor } from "@habitat-ai/sdk/plugins/cli/effect";
-import type { OclifParsedInput } from "@habitat-ai/sdk/plugins/cli/oclif";
+import { createOclifCommand, type OclifCommandContext, type OclifParsedInput } from "@habitat-ai/sdk/plugins/cli/oclif";
 import type { ConstructionBoundServiceClient, ServiceDefinition, ServiceRuntimeExport, ServiceUse } from "@habitat-ai/sdk/service";
+import type { ResourceRequirement } from "@habitat-ai/sdk/runtime/resources";
 import type { Interfaces } from "@oclif/core";
 import type { ProcedureContract, Schema } from "@orpc/contract";
 import type { Effect } from "effect";
@@ -635,19 +660,33 @@ type Exact = [
   Assert<Equal<Client, ConstructionBoundServiceClient<Contract, undefined>>>,
   Assert<Equal<Parameters<Read>[0], string>>,
   Assert<Equal<ReturnType<Read>, Effect.Effect<number, Error, never>>>,
-  Assert<Equal<Parameters<typeof createDefault>, []>>,
-  Assert<ReturnType<typeof createDefault>["resourceRequirements"] extends readonly [] ? true : false>,
+  Assert<Equal<typeof fixed.id, "cli.topic.reader">>,
+  Assert<Equal<typeof fixed.commands, readonly [typeof command]>>,
+  Assert<Equal<typeof fixed.resourceRequirements, readonly []>>,
   Assert<Equal<Parameters<typeof createPlugin>, [options: { readonly instance: string }]>>,
   Assert<Equal<Plugin["capability"], "reader">>,
   Assert<Equal<Plugin["services"], { readonly reader: ServiceUse<Contract, Reader> }>>,
   Assert<Equal<Plugin["commands"], readonly [typeof command]>>,
 ];
+// @ts-expect-error A topic exposes a frozen service selection.
+fixed.services.reader = fixed.services.reader;
+// @ts-expect-error A topic cannot change its command membership.
+fixed.commands[0] = command;
+declare const requirement: ResourceRequirement;
+const required = defineCliTopicPlugin({ capability: "one", services: {}, commands: [], resourceRequirements: [requirement] });
+type One = Assert<Equal<typeof required.resourceRequirements, readonly [ResourceRequirement]>>;
+declare const optionalInput: { capability: "possible"; services: {}; commands: []; resourceRequirements?: readonly [ResourceRequirement] };
+// @ts-expect-error An optional tuple cannot guarantee the first requirement.
+defineCliTopicPlugin(optionalInput);
+// @ts-expect-error Omitted requirements cannot be explicitly typed as nonempty.
+defineCliTopicPlugin<"absent", {}, [], [ResourceRequirement]>({ capability: "absent", services: {}, commands: [] });
+
 declare const context: Context;
 declare const input: Actual[0];
 const plugin = createPlugin({ instance: "installed" });
-// @ts-expect-error The default factory takes no options.
-createDefault({});
-// @ts-expect-error Required factory options cannot be omitted.
+// @ts-expect-error A fixed topic is already a definition.
+fixed();
+// @ts-expect-error Required options cannot be omitted.
 createPlugin();
 // @ts-expect-error Required instance must be a string.
 createPlugin({ instance: 42 });
@@ -663,9 +702,44 @@ const wrongArg: number = input.args.text;
 const wrongFlag: string = input.flags.upper;
 // @ts-expect-error There is exactly one command in the tuple.
 plugin.commands[1];
-// @ts-expect-error The factory must supply the command's declared reader.
-defineCliTopicPlugin.factory()({ capability: "missing", services: {}, commands: [command] });
-`,
+// @ts-expect-error The topic must supply the command's declared reader.
+defineCliTopicPlugin({ capability: "missing", services: {}, commands: [command] });
+
+type Writer = ServiceRuntimeExport<ServiceDefinition<"installed.writer", {}, undefined, undefined, undefined>, {
+  write: ProcedureContract<Schema<number>, Schema<string>, {}>;
+}>;
+declare const writer: ServiceUse<Writer["contract"], Writer>;
+// @ts-expect-error A matching alias cannot substitute a different router.
+defineCliTopicPlugin({ capability: "wrong", services: { reader: writer }, commands: [command] });
+
+const plain = createOclifCommand({ id: "ping", args: {}, flags: {}, effect: function* () { return 1; } });
+const commands = [plain, command];
+const inline = defineCliTopicPlugin({ capability: "both", services: fixed.services, commands: [plain, command] });
+type Ordered = Assert<Equal<typeof inline.commands, readonly [typeof plain, typeof command]>>;
+const both = defineCliTopicPlugin({ capability: "pair", instance: "local", services: fixed.services, commands });
+type Occurrence = Assert<Equal<typeof both.instance, "local" | undefined>>;
+// @ts-expect-error A list still includes the reader command.
+defineCliTopicPlugin({ capability: "missing", services: {}, commands });
+declare const selected: typeof plain | typeof command;
+// @ts-expect-error Every possible command needs to work with the selected services.
+defineCliTopicPlugin({ capability: "missing", services: {}, commands: [selected] });
+type Erased = CliTopicPluginDefinition["commands"][number];
+const erased: Erased = command;
+const batch: readonly Erased[] = [command];
+// @ts-expect-error An erased descriptor cannot establish which clients it accepts.
+defineCliTopicPlugin({ capability: "missing", services: {}, commands: [erased] });
+// @ts-expect-error Erasing the whole list must not bypass the check either.
+defineCliTopicPlugin({ capability: "missing", services: {}, commands: batch });
+
+type Mixed = typeof fixed.services & ServiceUses;
+declare const mixed: OclifCommandContext<{}, {}, Mixed>;
+mixed.clients.reader.withInvocation({}).read("ok");
+mixed.clients.other?.serviceId;
+// @ts-expect-error A string index signature does not guarantee this binding.
+mixed.clients.other.serviceId;
+declare const patterned: OclifCommandContext<{}, {}, Record<\`extra:\${string}\`, ServiceUse>>;
+// @ts-expect-error A patterned index does not guarantee this binding either.
+patterned.clients["extra:unknown"].serviceId;`,
     },
     currentRoot
   );
@@ -752,7 +826,7 @@ import { defineApp, defineEntrypoint, defineProcessCatalog } from "@habitat-ai/s
 import { defineRuntimeProfile } from "@habitat-ai/sdk/runtime/profiles";
 import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";
 import { createOclifSourceBundle } from "@habitat-ai/cli/host";
-import { createPlugin } from "./plugins/cli/topics/foundation/dist/index.js";
+import { foundation } from "./plugins/cli/topics/foundation/dist/index.js";
 const appRequire = createRequire(import.meta.url);
 const hostRequire = createRequire(appRequire.resolve("@habitat-ai/cli/host"));
 const topicRequire = createRequire(new URL("./plugins/cli/topics/foundation/package.json", import.meta.url));
@@ -761,7 +835,7 @@ for (const name of ["@habitat-ai/sdk/plugins/cli/oclif", "@oclif/core", "effect"
   assert.equal(topicRequire.resolve(name), appRequire.resolve(name), name);
   assert.equal(hostRequire.resolve(name), appRequire.resolve(name), name);
 }
-const app = defineApp({id:"fixture", plugins:[createPlugin()]});
+const app = defineApp({id:"fixture", plugins:[foundation]});
 const processes = defineProcessCatalog({cli:{id:"cli",roles:["cli"],harness:"fixture.oclif"}});
 const profile = defineRuntimeProfile({id:"local",providers:[],configSources:[],harnesses:["fixture.oclif"]});
 export const entrypoint = defineEntrypoint({id:"fixture.cli",app,profile,process:processes.cli,identity:{app:"fixture",process:"cli",entrypoint:"fixture.cli",deployment:"test",source:"generator"}});

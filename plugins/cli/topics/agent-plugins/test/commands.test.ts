@@ -15,7 +15,7 @@ import { syncCommand } from "../src/commands/sync.js";
 import { testCommand } from "../src/commands/test.js";
 import { vendorsUpdateCommand } from "../src/commands/vendors/update.js";
 import { readReleaseInput } from "../src/flags.js";
-import { createPlugin } from "../src/index.js";
+import { plugin } from "../src/index.js";
 import { services } from "../src/services.js";
 import {
   clean,
@@ -34,7 +34,6 @@ import {
 } from "./support/fixture.js";
 
 test("cold topic exposes exactly six commands sharing one managed lifecycle use", () => {
-  const plugin = createPlugin();
   expect(plugin.commands).toEqual(commands);
   expect(plugin.commands.map((command) => command.id)).toEqual([
     "agent:plugins:check",

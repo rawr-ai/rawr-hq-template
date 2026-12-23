@@ -6,12 +6,11 @@ import { syncUpstreamCommand } from "../src/commands/repo-sync-upstream.js";
 import { doctorCommand } from "../src/commands/stack-doctor.js";
 import { drainCommand } from "../src/commands/stack-drain.js";
 import { cleanupCommand } from "../src/commands/worktree-cleanup.js";
-import { createPlugin } from "../src/index.js";
+import { plugin } from "../src/index.js";
 import { services } from "../src/services.js";
 import { commands, parse, program, recordingBoundary } from "./support/fixture.js";
 
 test("cold topic exposes exactly four native sources sharing one managed service use", () => {
-  const plugin = createPlugin();
   expect(plugin.commands).toEqual(commands);
   expect(plugin.commands.map((command) => command.id)).toEqual([
     "dev:repo:sync-upstream",
