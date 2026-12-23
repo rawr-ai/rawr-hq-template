@@ -21,7 +21,7 @@
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
         "@catenarycloud/linteffect": "0.0.6",
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@effect/tsgo": "0.79.0",
         "@getgrit/cli": "0.1.0-alpha.1743007075",
         "@habitat-ai/agent-plugin-lifecycle-service": "workspace:*",
@@ -53,7 +53,7 @@
         "cross-spawn": "8.0.0",
         "cytoscape": "^3.35.1",
         "dotenv": "18.0.10",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "elysia": "1.4.32",
         "husky": "9.1.7",
         "inngest": "4.28.0",
@@ -71,7 +71,7 @@
     },
     "packages/core/sdk": {
       "name": "@habitat-ai/sdk",
-      "version": "0.25.0",
+      "version": "0.26.0",
       "dependencies": {
         "@effect/opentelemetry": "4.1.7",
         "@opentelemetry/api": "1.9.1",
@@ -97,7 +97,7 @@
         "@orpc/shared": "2.0.0-beta.54",
         "@standard-schema/spec": "1.1.0",
         "dotenv": "18.0.10",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -124,7 +124,7 @@
         "@habitat-ai/sdk": "workspace:*",
         "@oclif/core": "5.1.18",
         "@orpc/contract": "2.0.0-beta.54",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
       },
       "devDependencies": {
         "@types/node": "^24.19.5",
@@ -138,7 +138,7 @@
       "dependencies": {
         "@habitat-ai/sdk": "workspace:*",
         "@oclif/core": "5.1.18",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
       },
       "devDependencies": {
         "@types/node": "^24.19.5",
@@ -154,7 +154,7 @@
         "@habitat-ai/sdk": "workspace:*",
         "@oclif/core": "5.1.18",
         "@orpc/contract": "2.0.0-beta.54",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
       },
       "devDependencies": {
         "@types/node": "^24.19.5",
@@ -179,9 +179,9 @@
       "name": "@habitat-ai/resource-agent-plugin-package-output",
       "version": "0.1.0",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "yazl": "^3.3.1",
       },
       "devDependencies": {
@@ -193,10 +193,10 @@
       "name": "@habitat-ai/resource-child-process",
       "version": "0.3.1",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/resource-filesystem": "workspace:*",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
       },
       "devDependencies": {
         "bun-types": "1.5.0",
@@ -207,9 +207,9 @@
       "name": "@habitat-ai/resource-content-workspace",
       "version": "0.1.0",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -220,9 +220,9 @@
       "name": "@habitat-ai/resource-filesystem",
       "version": "0.3.1",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
       },
       "devDependencies": {
         "bun-types": "1.5.0",
@@ -233,9 +233,9 @@
       "name": "@habitat-ai/resource-native-agent-provider",
       "version": "0.1.0",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "smol-toml": "1.9.1",
         "typebox": "1.4.9",
       },
@@ -247,9 +247,9 @@
       "name": "@habitat-ai/resource-rule-evaluation",
       "version": "0.3.1",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -262,9 +262,9 @@
       "name": "@habitat-ai/resource-source-inventory",
       "version": "0.3.1",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -292,7 +292,7 @@
         "@opentelemetry/semantic-conventions": "1.45.0",
         "@orpc/opentelemetry": "2.0.0-beta.54",
         "@orpc/shared": "2.0.0-beta.54",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -303,9 +303,9 @@
       "name": "@habitat-ai/resource-versioned-content",
       "version": "0.1.0",
       "dependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@habitat-ai/sdk": "workspace:*",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -326,7 +326,7 @@
         "@orpc/client": "2.0.0-beta.54",
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/server": "2.0.0-beta.54",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
@@ -348,13 +348,13 @@
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/effect": "2.0.0-beta.54",
         "@orpc/server": "2.0.0-beta.54",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "picomatch": "4.0.7",
         "smol-toml": "1.9.1",
         "typebox": "1.4.9",
       },
       "devDependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@types/picomatch": "4.0.3",
         "bun-types": "1.5.0",
         "typescript": "^5.9.3",
@@ -369,11 +369,11 @@
         "@habitat-ai/sdk": "workspace:*",
         "@orpc/contract": "2.0.0-beta.54",
         "@orpc/server": "2.0.0-beta.54",
-        "effect": "4.2.1",
+        "effect": "4.2.2",
         "typebox": "1.4.9",
       },
       "devDependencies": {
-        "@effect/platform-node": "4.2.1",
+        "@effect/platform-node": "4.2.2",
         "@orpc/effect": "2.0.0-beta.54",
         "@types/bun": "1.5.0",
         "@types/node": "^24.19.5",
@@ -656,9 +656,9 @@
 
     "@effect/opentelemetry": ["@effect/opentelemetry@4.1.7", "", { "peerDependencies": { "@opentelemetry/api": ">=1.9.0 <2.0.0", "@opentelemetry/api-logs": ">=0.203.0 <0.300.0", "@opentelemetry/resources": ">=2.0.0 <3.0.0", "@opentelemetry/sdk-logs": ">=0.203.0 <0.300.0", "@opentelemetry/sdk-metrics": ">=2.0.0 <3.0.0", "@opentelemetry/sdk-trace-base": ">=2.0.0 <3.0.0", "@opentelemetry/sdk-trace-node": ">=2.0.0 <3.0.0", "@opentelemetry/sdk-trace-web": ">=2.0.0 <3.0.0", "@opentelemetry/semantic-conventions": ">=1.33.0 <2.0.0", "effect": "^4.1.7" }, "optionalPeers": ["@opentelemetry/api", "@opentelemetry/api-logs", "@opentelemetry/resources", "@opentelemetry/sdk-logs", "@opentelemetry/sdk-metrics", "@opentelemetry/sdk-trace-base", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-web"] }, "sha512-DrUjhfxDBShaH4DZ/bT4gzh1/+dWtefLaHUC/MbpkWP/J9GweGRzlQDVdf0CVb08aZ4ms2GoAnbv9/SjVgYr4g=="],
 
-    "@effect/platform-node": ["@effect/platform-node@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1", "undici": "^8.14.0" }, "peerDependencies": { "effect": "^4.2.1", "redis": ">=5.1.0 <7.0.0" } }, "sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ=="],
+    "@effect/platform-node": ["@effect/platform-node@4.2.2", "", { "dependencies": { "@effect/platform-node-shared": "4.2.2", "undici": "^8.14.0" }, "peerDependencies": { "effect": "^4.2.2", "redis": ">=5.1.0 <7.0.0" } }, "sha512-oZq3tVjlIdZrpBq7ZJs1t/HJwCXRqEWb9p3RI1rfNMiWCmiaohq2hSmXmTo3YxmvfFPfBWteCaJccdRuFJ86mQ=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.2", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.2" } }, "sha512-Q61yhwkWlxfDVQnkl32talb9ZXkeE+Y9TL3l/3iOrpeaSyAz+s2m3HBKlcj9dREdtcaXc4C2IXmWpWkXw3HC5A=="],
 
     "@effect/tsgo": ["@effect/tsgo@0.79.0", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.79.0", "@effect/tsgo-darwin-x64": "0.79.0", "@effect/tsgo-linux-arm": "0.79.0", "@effect/tsgo-linux-arm64": "0.79.0", "@effect/tsgo-linux-x64": "0.79.0", "@effect/tsgo-win32-arm64": "0.79.0", "@effect/tsgo-win32-x64": "0.79.0" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-+9FsYe09SKjfN1SGisNFQpmg8D2pR/n/hVpswrS0NSP8ehJMKMG215/JyBYFPGQsLyYjm48u4FPuY4m3IrnXcg=="],
 
@@ -1486,7 +1486,7 @@
 
     "ee-first": ["ee-first@1.1.1", "", {}, "sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow=="],
 
-    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
+    "effect": ["effect@4.2.2", "", {}, "sha512-iYBilUlMJY+NaRfUTB9XmljxG4Dm/q7NDTo6CP5qocYvB91+3XzcFtJnVxKHqU09HZ509TxPtQegXad6Uqnrpg=="],
 
     "ejs": ["ejs@5.0.1", "", { "bin": { "ejs": "bin/cli.js" } }, "sha512-COqBPFMxuPTPspXl2DkVYaDS3HtrD1GpzOGkNTJ1IYkifq/r9h8SVEFrjA3D9/VJGOEoMQcrlhpntcSUrM8k6A=="],
 
@@ -2368,7 +2368,11 @@
 
     "@babel/preset-env/semver": ["semver@6.3.1", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA=="],
 
+    "@habitat-ai/cli/@effect/platform-node": ["@effect/platform-node@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1", "undici": "^8.14.0" }, "peerDependencies": { "effect": "^4.2.1", "redis": ">=5.1.0 <7.0.0" } }, "sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ=="],
+
     "@habitat-ai/cli/@habitat-ai/sdk": ["@habitat-ai/sdk@0.25.0", "", { "dependencies": { "@effect/opentelemetry": "4.1.7", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.3", "@opentelemetry/context-async-hooks": "2.12.2", "@opentelemetry/core": "2.12.2", "@opentelemetry/exporter-metrics-otlp-http": "0.223.3", "@opentelemetry/instrumentation": "0.223.3", "@opentelemetry/otlp-exporter-base": "0.223.3", "@opentelemetry/otlp-transformer": "0.223.3", "@opentelemetry/resources": "2.12.2", "@opentelemetry/sdk-logs": "0.223.3", "@opentelemetry/sdk-metrics": "2.12.2", "@opentelemetry/sdk-trace-base": "2.12.2", "@opentelemetry/sdk-trace-node": "2.12.2", "@opentelemetry/semantic-conventions": "1.45.0", "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/openapi": "2.0.0-beta.54", "@orpc/opentelemetry": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-schema/spec": "1.1.0", "dotenv": "18.0.10", "effect": "4.2.1", "typebox": "1.4.9" }, "peerDependencies": { "@oclif/core": "^4.13.3 || ^5.1.18", "elysia": "1.4.32", "inngest": "4.28.0" }, "optionalPeers": ["@oclif/core", "elysia", "inngest"] }, "sha512-ayhIHU/X/ChtJKUQagdhHzwkc81aixAAovCi18awx+O9GklWjTk64nH76f7pbq7hRKOlvxAuGxbCNh5o3tUdiA=="],
+
+    "@habitat-ai/cli/effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "@inngest/ai/@types/node": ["@types/node@22.20.1", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q=="],
 
@@ -2887,6 +2891,8 @@
     "vite/rolldown": ["rolldown@1.2.3", "", { "dependencies": { "@oxc-project/types": "=0.143.0", "@rolldown/pluginutils": "^1.0.0" }, "optionalDependencies": { "@rolldown/binding-android-arm64": "1.2.3", "@rolldown/binding-darwin-arm64": "1.2.3", "@rolldown/binding-darwin-x64": "1.2.3", "@rolldown/binding-freebsd-x64": "1.2.3", "@rolldown/binding-linux-arm-gnueabihf": "1.2.3", "@rolldown/binding-linux-arm64-gnu": "1.2.3", "@rolldown/binding-linux-arm64-musl": "1.2.3", "@rolldown/binding-linux-ppc64-gnu": "1.2.3", "@rolldown/binding-linux-s390x-gnu": "1.2.3", "@rolldown/binding-linux-x64-gnu": "1.2.3", "@rolldown/binding-linux-x64-musl": "1.2.3", "@rolldown/binding-openharmony-arm64": "1.2.3", "@rolldown/binding-win32-arm64-msvc": "1.2.3", "@rolldown/binding-win32-x64-msvc": "1.2.3" }, "bin": { "rolldown": "./bin/cli.mjs" } }, "sha512-rn9wpmxplLf7NLNyCk9FyWh3FM43DbY8jOzCdEPzH7uflhTftRbCEpqi6Ly2osgoU8OwObtmavMbWLaWy4LX7A=="],
 
     "@babel/helper-compilation-targets/lru-cache/yallist": ["yallist@3.1.1", "", {}, "sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g=="],
+
+    "@habitat-ai/cli/@effect/platform-node/@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
 
     "@inngest/ai/@types/node/undici-types": ["undici-types@6.21.0", "", {}, "sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ=="],
 

@@ -6,6 +6,7 @@ import { addProjectConfiguration, readJson, type Tree, writeJson } from "@nx/dev
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { describe, expect, it, vi } from "vitest";
 import createCliCommand from "../../src/generators/cli-command";
+import { installedGeneratorVersions } from "../../src/product-version";
 
 const root = "plugins/cli/topics/foundation";
 const index = `import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";
@@ -49,6 +50,14 @@ function snapshot(tree: Tree) {
 }
 
 describe("official CLI command generator", () => {
+  it("uses the installed CLI's Effect version when the topic has no pin", () => {
+    const tree = fixture();
+    createCliCommand(tree, { topic: "foundation", name: "echo" });
+    expect(readJson(tree, `${root}/package.json`).devDependencies.effect).toBe(
+      installedGeneratorVersions().effectVersion
+    );
+  });
+
   it("preserves established test workflows and dependency ranges", () => {
     const tree = fixture();
     writeJson(tree, `${root}/package.json`, {

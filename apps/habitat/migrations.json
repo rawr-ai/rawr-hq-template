@@ -12,6 +12,12 @@
       "description": "Register supported plugin workspaces and check generated TypeScript projects with Effect.",
       "cli": "nx",
       "implementation": "./dist/migrations/0-25-0-project-checks"
+    },
+    "0-26-0-generated-pins": {
+      "version": "0.26.0",
+      "description": "Advance generated Habitat and Effect dependency pins to the installed versions.",
+      "cli": "nx",
+      "implementation": "./dist/migrations/0-26-0-generated-pins"
     }
   }
 }

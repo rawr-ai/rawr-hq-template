@@ -37,8 +37,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@effect/platform-node": "4.2.1",
-    "effect": "4.2.1",
+    "@effect/platform-node": "4.2.2",
+    "effect": "4.2.2",
     "typebox": "1.4.9",
     "@habitat-ai/sdk": "workspace:*"
   },

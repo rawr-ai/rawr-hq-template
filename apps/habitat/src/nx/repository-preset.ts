@@ -711,10 +711,8 @@ export function initializeHabitatBunRepository(
   return { packageChanged: !isDeepStrictEqual(packageJson, nextPackage) };
 }
 
-/** An upgrade only extends the owned workspace list and check defaults.
- * Running the full initializer here would reinstall unrelated foundation files.
- */
-export function upgradePresetChecks(tree: Tree, binding: HabitatConsumerBinding) {
+/** Identify workspaces that adopted the Habitat Bun preset. */
+export function readAdoptedPresetPackage(tree: Tree, binding: HabitatConsumerBinding) {
   if (
     !tree.isFile(HABITAT_PROJECT_PATH) ||
     readJson(tree, HABITAT_PROJECT_PATH).name !== "habitat" ||
@@ -723,6 +721,15 @@ export function upgradePresetChecks(tree: Tree, binding: HabitatConsumerBinding)
     return;
   const manifest = readRootPackage(tree);
   if (!manifest.packageManager?.startsWith("bun@") || !manifest.workspaces) return;
+  return manifest;
+}
+
+/** An upgrade only extends the owned workspace list and check defaults.
+ * Running the full initializer here would reinstall unrelated foundation files.
+ */
+export function upgradePresetChecks(tree: Tree, binding: HabitatConsumerBinding) {
+  const manifest = readAdoptedPresetPackage(tree, binding);
+  if (!manifest) return;
   const workspaces = planWorkspaces(tree, manifest);
   const nx = requireNxJson(tree);
   const current = effectDiagnosticsEnabled(tree);

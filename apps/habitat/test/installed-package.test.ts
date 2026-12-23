@@ -2181,6 +2181,7 @@ describe("installed Habitat products", () => {
   it.each([
     { previousVersion: "0.5.15", nxVersion: "23.1.1", bunVersion: "1.3.14", lockVersion: 1 },
     { previousVersion: "0.24.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
+    { previousVersion: "0.25.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
   ] as const)(
     "migrates the $previousVersion foundation to the exact candidate pair idempotently",
     async ({ previousVersion, nxVersion, bunVersion, lockVersion }) => {
@@ -2188,6 +2189,7 @@ describe("installed Habitat products", () => {
       const packagePath = path.join(root, "package.json");
       const migrationPath = path.join(root, "migrations.json");
       const legacy = bunVersion === "1.3.14";
+      const alreadyEnrolled = previousVersion === "0.25.0";
       const historicalBun = legacy ? await previousMigrationBun() : "bun";
       const historicalEnvironment: NodeJS.ProcessEnv = legacy
         ? historicalMigrationEnvironment(root, historicalBun)
@@ -2276,12 +2278,18 @@ describe("installed Habitat products", () => {
           { cwd: root, env: historicalEnvironment, timeoutMs: 120_000 }
         );
         expect(generated, generated.stderr || generated.stdout).toMatchObject({ exitCode: 0 });
-        expect(
-          JSON.parse(await readFile(path.join(root, service.directory, "package.json"), "utf8"))
-        ).toMatchObject({ dependencies: { "@habitat-ai/sdk": previousVersion } });
+        const servicePath = path.join(root, service.directory, "package.json");
+        const manifest = JSON.parse(await readFile(servicePath, "utf8"));
+        expect(manifest.dependencies["@habitat-ai/sdk"]).toBe(previousVersion);
+        expect(manifest.dependencies.effect).toBeUndefined();
+        if (alreadyEnrolled) {
+          // An author can add a direct Effect dependency to a generated service.
+          manifest.dependencies.effect = "4.2.1";
+          await writeFile(servicePath, JSON.stringify(manifest));
+        }
         expect(
           JSON.parse(await readFile(path.join(root, service.directory, "tsconfig.json"), "utf8"))
-        ).toMatchObject({ include: ["src"] });
+        ).toMatchObject({ include: alreadyEnrolled ? ["src", "test"] : ["src"] });
         const selection = path.join(service.directory, "habitat.toml");
         const prior = await readFile(path.join(root, selection), "utf8");
         expect(prior).toContain("blueprintVersion = 5");
@@ -2326,13 +2334,19 @@ describe("installed Habitat products", () => {
       expect(JSON.parse(await readFile(packagePath, "utf8"))).toMatchObject({
         devDependencies: { "@habitat-ai/cli": installVersion, "@habitat-ai/sdk": installVersion },
       });
-      expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual([
-        expect.objectContaining({
-          name: "0-25-0-project-checks",
-          package: "@habitat-ai/cli",
-          version: "0.25.0",
-        }),
-      ]);
+      const projectChecks = expect.objectContaining({
+        name: "0-25-0-project-checks",
+        package: "@habitat-ai/cli",
+        version: "0.25.0",
+      });
+      const generatedPins = expect.objectContaining({
+        name: "0-26-0-generated-pins",
+        package: "@habitat-ai/cli",
+        version: "0.26.0",
+      });
+      expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual(
+        alreadyEnrolled ? [generatedPins] : [projectChecks, generatedPins]
+      );
 
       const installed = await run("bun", ["install", "--ignore-scripts"], {
         cwd: root,
@@ -2363,6 +2377,16 @@ describe("installed Habitat products", () => {
           { cwd: root, env: migrationEnvironment, timeoutMs: 120_000 }
         );
         expect(applied, applied.stderr || applied.stdout).toMatchObject({ exitCode: 0 });
+        if (alreadyEnrolled && !repeated) {
+          // Nx does not notice changes limited to child manifests.
+          expect(applied.stdout + applied.stderr).toContain("bun install");
+          const refreshed = await run("bun", ["install", "--ignore-scripts"], {
+            cwd: root,
+            env: guardEnvironment,
+            timeoutMs: 120_000,
+          });
+          expect(refreshed, refreshed.stderr || refreshed.stdout).toMatchObject({ exitCode: 0 });
+        }
         const beforeFrozen = await sha256FileSet(root, stateFiles);
         const frozen = await run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
           cwd: root,
@@ -2442,10 +2466,12 @@ describe("installed Habitat products", () => {
         ...originalBaseConfig,
         compilerOptions: {
           ...originalBaseConfig.compilerOptions,
-          plugins: [
-            ...originalEditorPlugins,
-            expect.objectContaining({ name: "@effect/language-service" }),
-          ],
+          plugins: alreadyEnrolled
+            ? originalEditorPlugins
+            : [
+                ...originalEditorPlugins,
+                expect.objectContaining({ name: "@effect/language-service" }),
+              ],
         },
       });
       expect(await sha256FileSet(root, untouchedFiles)).toBe(untouched);
@@ -2505,9 +2531,11 @@ describe("installed Habitat products", () => {
           }
         );
         expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
-        expect(
-          JSON.parse(await readFile(path.join(root, service.directory, "package.json"), "utf8"))
-        ).toMatchObject({ dependencies: { "@habitat-ai/sdk": installVersion } });
+        const upgraded = JSON.parse(
+          await readFile(path.join(root, service.directory, "package.json"), "utf8")
+        );
+        expect(upgraded.dependencies["@habitat-ai/sdk"]).toBe(installVersion);
+        expect(upgraded.dependencies.effect).toBe(alreadyEnrolled ? "4.2.2" : undefined);
         expect(
           JSON.parse(await readFile(path.join(root, service.directory, "tsconfig.json"), "utf8"))
         ).toMatchObject({ include: ["src", "test"] });
@@ -3139,7 +3167,7 @@ describe("installed Habitat products", () => {
       "@orpc/contract": "2.0.0-beta.54",
       "@orpc/effect": "2.0.0-beta.54",
       "@orpc/server": "2.0.0-beta.54",
-      effect: "4.2.1",
+      effect: "4.2.2",
       typebox: "1.4.9",
     });
     expect(Object.values(sdkManifest.dependencies ?? {})).not.toContain("2.0.0-beta.20");
@@ -3151,7 +3179,7 @@ describe("installed Habitat products", () => {
       "smol-toml",
     ])
       expect(sdkManifest.dependencies).not.toHaveProperty(concrete);
-    expect(cliManifest.dependencies?.["@effect/platform-node"]).toBe("4.2.1");
+    expect(cliManifest.dependencies?.["@effect/platform-node"]).toBe("4.2.2");
     expect(
       Object.keys(sdkManifest.dependencies ?? {}).filter((name) => name.startsWith("@habitat-ai/"))
     ).toEqual([]);
@@ -6353,7 +6381,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
         dependencies: {
           ...servicePackage.dependencies,
           "@orpc/effect": "2.0.0-beta.54",
-          effect: "4.2.1",
+          effect: "4.2.2",
         },
       },
       null,
@@ -6405,16 +6433,20 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
 
   expect(JSON.parse(await readFile(installedEffectManifestPath, "utf8"))).toMatchObject({
     name: "effect",
-    version: "4.2.1",
+    version: "4.2.2",
   });
   const platformNodeRequire = createRequire(
     await realpath(cliHostRequire.resolve("@effect/platform-node"))
+  );
+  const platformNodeSharedRequire = createRequire(
+    await realpath(platformNodeRequire.resolve("@effect/platform-node-shared/package.json"))
   );
   const telemetryRequire = createRequire(
     await realpath(installedSdkRequire.resolve("@effect/opentelemetry/OtelTracer"))
   );
   for (const [name, version, owner] of [
-    ["@effect/platform-node", "4.2.1", platformNodeRequire],
+    ["@effect/platform-node", "4.2.2", platformNodeRequire],
+    ["@effect/platform-node-shared", "4.2.2", platformNodeSharedRequire],
     ["@effect/opentelemetry", "4.1.7", telemetryRequire],
   ] as const) {
     const manifest = owner.resolve(`${name}/package.json`);

@@ -783,7 +783,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.25.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.26.0 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -1158,7 +1158,7 @@ error object, use the
 [native server result API](https://effect.website/docs/v4/api/effect/ai/McpServer)
 and test that contract. Arbitrary text need not be JSON.
 
-| Feature | Verified with Effect 4.2.1 and Bun 1.5.0 |
+| Feature | Verified with Effect 4.2.2 and Bun 1.5.0 |
 | --- | --- |
 | Tools | Discovery, invalid input, structured success, declared failure and interrupted work on stdio and HTTP with MCP `2026-07-28` |
 | TypeScript client 2.6.0 | Calendar discovery and calls on both transports with automatic negotiation, the July 2026 pin and the optional November 2025 handshake. HTTP session termination leaves a sibling session usable. |

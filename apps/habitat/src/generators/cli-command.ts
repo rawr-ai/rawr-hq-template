@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { Validator } from "typebox/schema";
 import ts from "typescript";
 import { admittedBunVersion, DEFAULT_BUN_VERSION } from "../nx/repository-preset.js";
+import { installedGeneratorVersions } from "../product-version.js";
 import { stageVerifiedWrites } from "./verified-writes.js";
 
 const optionsValidator = new Validator(
@@ -137,7 +138,9 @@ function packageWithTestContract(contents: string, rootPackage: Record<string, a
     const existing = manifest.dependencies?.[name] ?? manifest.devDependencies[name];
     if (existing === undefined) {
       manifest.devDependencies[name] =
-        name === "effect" ? "4.2.1" : rootBunTypesVersion(rootPackage);
+        name === "effect"
+          ? installedGeneratorVersions().effectVersion
+          : rootBunTypesVersion(rootPackage);
     }
   }
   return `${JSON.stringify(manifest, null, 2)}\n`;

@@ -86,7 +86,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@catenarycloud/linteffect": "0.0.6",
-    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node": "4.2.2",
     "@effect/tsgo": "0.79.0",
     "@getgrit/cli": "0.1.0-alpha.1743007075",
     "@habitat-ai/agent-plugin-lifecycle-service": "workspace:*",
@@ -118,7 +118,7 @@
     "cross-spawn": "8.0.0",
     "cytoscape": "^3.35.1",
     "dotenv": "18.0.10",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "elysia": "1.4.32",
     "husky": "9.1.7",
     "inngest": "4.28.0",
