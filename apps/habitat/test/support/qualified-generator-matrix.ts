@@ -138,7 +138,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     }),
     [`${topic}/tsconfig.build.json`]: json({
       extends: "./tsconfig.json",
-      compilerOptions: { rootDir: "src", outDir: "dist" },
+      compilerOptions: { rootDir: "src", outDir: "dist", declaration: true, noEmitOnError: true },
       include: ["src"],
     }),
   });
@@ -554,7 +554,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   expect(await readFile(path.join(currentTopic, "src/index.ts"), "utf8")).toContain(
     "commands: [echoCommand]"
   );
-  // A declaration-only topic and its independent reader share this installed workspace.
+  // The reader checks declarations from the generated and service-bearing topics.
   const producer = "plugins/cli/topics/declaration-producer";
   const reader = "plugins/cli/topics/declaration-reader";
   const appPackage = createRequire(path.join(currentRoot, "package.json"));
@@ -571,8 +571,18 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   };
   const manifest = { private: true, type: "module", version: "1.0.0", dependencies };
   const strictCompiler = { skipLibCheck: false, types: ["node"], noEmitOnError: true };
+  const generatedManifest = JSON.parse(
+    await readFile(path.join(currentTopic, "package.json"), "utf8")
+  );
   await files(
     {
+      [`${topic}/package.json`]: json({
+        ...generatedManifest,
+        exports: {
+          ".": { types: "./dist/index.d.ts" },
+          "./commands/echo": { types: "./dist/commands/echo.d.ts" },
+        },
+      }),
       [`${producer}/package.json`]: json({
         ...manifest,
         name: "@fixture/declaration-topic",
@@ -581,7 +591,11 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       [`${reader}/package.json`]: json({
         ...manifest,
         name: "@fixture/declaration-reader",
-        dependencies: { ...dependencies, "@fixture/declaration-topic": "workspace:*" },
+        dependencies: {
+          ...dependencies,
+          "@fixture/declaration-topic": "workspace:*",
+          "@habitat-ai/plugin-foundation": "workspace:*",
+        },
       }),
       [`${producer}/tsconfig.json`]: json({
         extends: "../../../../tsconfig.base.json",
@@ -629,6 +643,8 @@ export function createPlugin(options: { readonly instance: string }) {
   });
 }`,
       [`${reader}/src/index.ts`]: `import { command, fixed, createPlugin } from "@fixture/declaration-topic";
+import { foundation } from "@habitat-ai/plugin-foundation";
+import { echoCommand } from "@habitat-ai/plugin-foundation/commands/echo";
 import { defineCliTopicPlugin, type CliTopicPluginDefinition, type ServiceUses } from "@habitat-ai/sdk/plugins/cli";
 import type { CommandDescriptor } from "@habitat-ai/sdk/plugins/cli/effect";
 import { createOclifCommand, type OclifCommandContext, type OclifParsedInput } from "@habitat-ai/sdk/plugins/cli/oclif";
@@ -641,6 +657,19 @@ import type { Effect } from "effect";
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Assert<T extends true> = T;
 type Parts<C> = C extends CommandDescriptor<infer I, infer A, infer E, infer R, infer Context> ? [I, A, E, R, Context] : never;
+type Echo = Parts<typeof echoCommand>;
+type Generated = [
+  Assert<Equal<typeof foundation.id, "cli.topic.foundation">>,
+  Assert<Equal<typeof foundation.commands, readonly [typeof echoCommand]>>,
+  Assert<Equal<Echo[0]["args"]["message"], string>>,
+  Assert<Equal<Echo[0]["flags"]["uppercase"], boolean>>,
+  Assert<Equal<Echo[1], { message: string }>>,
+  Assert<Equal<keyof Echo[4]["clients"], never>>,
+];
+declare const echoInput: Echo[0];
+// @ts-expect-error The generated echo accepts a string message.
+const numericMessage: typeof echoInput.args.message = 42;
+
 type Input = OclifParsedInput<{ text: Interfaces.Arg<string, Record<string, unknown>> }, { upper: Interfaces.BooleanFlag<boolean> }>;
 type Contract = { read: ProcedureContract<Schema<string>, Schema<number>, {}> };
 type Reader = ServiceRuntimeExport<ServiceDefinition<"installed.reader", {}, undefined, undefined, undefined>, Contract>;
@@ -749,6 +778,12 @@ patterned.clients["extra:unknown"].serviceId;`,
       await readFile(path.join(root, topic, file))
     );
   }
+  // A /service import in the same compilation can hide a declaration emit failure.
+  for (const file of await listFiles(path.join(currentTopic, "src"))) {
+    expect(await readFile(path.join(currentTopic, "src", file), "utf8"), file).not.toContain(
+      "@habitat-ai/sdk/service"
+    );
+  }
   await qualifyTopic(currentRoot, "5.1.18", "24.19.5");
   const sdkRoot = path.dirname(await realpath(appPackage.resolve("@habitat-ai/sdk/package.json")));
   for (const owner of [producer, reader]) {
@@ -763,14 +798,21 @@ patterned.clients["extra:unknown"].serviceId;`,
   }
   const compiler = path.join(currentRoot, "node_modules/typescript/bin/tsc");
   await succeeds("node", [compiler, "-p", "tsconfig.json"], path.join(currentRoot, producer));
-  const declaration = await readFile(path.join(currentRoot, producer, "dist/index.d.ts"), "utf8");
-  expect(declaration).not.toMatch(/@habitat-ai\/sdk\/dist\/|(?:node_modules|\.bun)[/\\]/u);
-  for (const [, specifier] of declaration.matchAll(/["'](@habitat-ai\/sdk(?:\/[^"']*)?)["']/gu)) {
-    expect(Object.keys(sdkManifest.exports)).toContain(
-      specifier === "@habitat-ai/sdk" ? "." : specifier.replace("@habitat-ai/sdk", ".")
-    );
+  for (const file of [
+    `${topic}/dist/index.d.ts`,
+    `${topic}/dist/commands/echo.d.ts`,
+    `${producer}/dist/index.d.ts`,
+  ]) {
+    const declaration = await readFile(path.join(currentRoot, file), "utf8");
+    expect(declaration, file).not.toMatch(/@habitat-ai\/sdk\/dist\/|(?:node_modules|\.bun)[/\\]/u);
+    for (const [, specifier] of declaration.matchAll(/["'](@habitat-ai\/sdk(?:\/[^"']*)?)["']/gu)) {
+      expect(Object.keys(sdkManifest.exports), file).toContain(
+        specifier === "@habitat-ai/sdk" ? "." : specifier.replace("@habitat-ai/sdk", ".")
+      );
+    }
   }
-  // The reader imports only the workspace package's types-only export.
+  // The reader resolves the workspace packages through their types-only exports.
+  await rm(path.join(currentTopic, "src"), { recursive: true });
   await rm(path.join(currentRoot, producer, "src"), { recursive: true });
   await succeeds("node", [compiler, "-p", "tsconfig.json"], path.join(currentRoot, reader));
 }

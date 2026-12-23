@@ -9,6 +9,9 @@ import {
   type LocalProgramOutput,
 } from "../effect/index";
 
+// Declaration emit needs a public name for inferred clients even in a command with no services.
+export type { ServiceClients } from "../../../service/index";
+
 const sourceIdentity = Symbol("habitat.oclif-command-source");
 
 export interface OclifParsedInput<
