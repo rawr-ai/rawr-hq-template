@@ -13,8 +13,9 @@ Vendor management MUST derive its selected sources from versioned per-plugin dec
 
 ### Requirement: An explicit file declaration binds one regular Git blob
 
-A `rawr-vendor-source@v1` declaration MAY include `file` with exactly
-`commit` and `blob`, each a full Git object ID. With this field, `sourcePath`
+When present, `file` MUST contain exactly `commit` and `blob`.
+Each value is a full Git object ID. A `rawr-vendor-source@v1` declaration
+MAY omit `file`. With this field, `sourcePath`
 selects one regular Git file and `destinationPath` selects one regular
 workspace file. Existing declarations without `file` select a skill tree.
 The CLI that evaluates a file declaration MUST support the file form. Earlier
