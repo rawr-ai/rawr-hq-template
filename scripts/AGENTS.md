@@ -85,9 +85,9 @@
 ## Required Repository Check
 - `bun run check` is the public required command. It invokes one
   `nx run-many -t check` scheduler graph over every admitted non-root project.
-- Shared Nx target defaults connect every public check to the single
-  workspace-owned `habitat:lint`, project-owned typecheck, optional owner
-  `verify`, Habitat `check:policy`, and dependency checks.
+- Every public check shares `habitat:lint` and `habitat:diagnostics:effect`
+  through the Nx target defaults. Each project keeps its typecheck, optional
+  `verify`, Habitat `check:policy` and dependency checks.
   Individual owners add only their qualified prerequisites: CLI owns Oclif
   source/build parity, while Habitat owns structural, repository-script, and
   source policy. `check:policy` is reserved for Habitat policy rather than
@@ -95,8 +95,8 @@
 - `verify` is a narrow optional extension for deterministic required checks
   that do not reduce to lint, typecheck, or Habitat policy. It is owner-local,
   has no root aggregate, and grants no release or deployment authority.
-- `habitat:check` composes workspace lint and the inferred owner-local
-  `check:policy` target. Habitat's Nx plugin derives rule selection, exact
+- `habitat:check` composes workspace lint, Effect diagnostics and the inferred
+  owner-local `check:policy` target. Habitat's Nx plugin derives rule selection, exact
   inputs, caching, and dependencies from the registry. Candidate packets under
   `.habitat/staged/**` remain reviewable without registering unfinished laws in
   the admission graph.

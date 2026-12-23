@@ -84,12 +84,12 @@ export function assertServerMcpPluginTypes(): void {
     register: () => Effect.void,
   });
   const Foreign = Context.Service<{ enabled: boolean }>("mcp-type-proof/foreign");
-  defineServerMcpPlugin({
-    capability: "foreign",
-    services: {},
-    // @ts-expect-error A registration layer cannot require additional host services.
-    register: () => Layer.effectDiscard(Foreign),
-  });
+  const foreignRegistration = () => Layer.effectDiscard(Foreign);
+  type Register = Parameters<typeof defineServerMcpPlugin<"foreign", {}>>[0]["register"];
+  expectTypeOf<Layer.Services<ReturnType<typeof foreignRegistration>>>().toEqualTypeOf<{
+    enabled: boolean;
+  }>();
+  expectTypeOf(foreignRegistration).not.toExtend<Register>();
   defineServerMcpPlugin({
     capability: "host-owned",
     services: {},

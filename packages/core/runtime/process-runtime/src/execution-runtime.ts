@@ -92,7 +92,7 @@ const telemetry: BoundaryTelemetry = Object.freeze({
       const span = yield* Effect.currentSpan;
       const time = yield* Clock.currentTimeNanos;
       span.event(name, time, attributes);
-    }).pipe(Effect.catchCause(() => Effect.void)),
+    }).pipe(Effect.ignoreCause),
 });
 
 export function createProcessExecutionRuntime(input: {

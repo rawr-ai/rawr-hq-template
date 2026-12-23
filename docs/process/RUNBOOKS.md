@@ -421,14 +421,14 @@ operations. Stop on any mismatch.
   `bun run ci`, one Nx invocation over the complete `build`, `check`, and
   `test` graph.
 - The root command starts one Nx `check` scheduler graph over every admitted non-root
-  project. Shared defaults connect each plain public check to one
-  workspace-owned `habitat:lint`, project-owned typecheck, optional owner
-  verification, Habitat policy, and dependency checks.
+  project. Each project shares `habitat:lint` and `habitat:diagnostics:effect`
+  through the Nx target defaults and keeps its typecheck, optional owner
+  verification, Habitat policy and dependency checks.
 - Repository separation, Habitat topology and source law, and CLI Oclif parity
   remain qualified owner work. Habitat's inferred owner targets own only the
   registered laws selected by current conforming owners.
-- `habitat:check` composes workspace lint and the inferred `check:policy`
-  target. The package-owned Nx plugin discovers the registry, exact inputs, and
+- `habitat:check` composes workspace lint, [Effect diagnostics](NX_AGENT_WORKFLOW.md#run-effect-diagnostics-in-the-platform)
+  and the inferred `check:policy` target. The package-owned Nx plugin discovers the registry, exact inputs, and
   owner graph.
 - Habitat targets are cacheable only when their Nx inputs cover every
   Git-visible tree the rule inspects. Domain behavior tests remain explicit

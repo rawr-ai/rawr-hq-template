@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
   MAX_CODEX_SKILL_OBSERVATION_BYTES,
@@ -9,10 +10,19 @@ import {
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
   SSH_SYNC_STDIN_FLAG,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
+import { Effect } from "effect";
 import { checkCommand } from "../src/commands/check.js";
 import { syncCommand } from "../src/commands/sync.js";
 import { readCodexSkillObservation, readReleaseInput } from "../src/flags.js";
-import { locator, locatorArgv, parse, targetArgv, targets } from "./support/fixture.js";
+import {
+  locator,
+  locatorArgv,
+  parse,
+  program,
+  recordingBoundary,
+  targetArgv,
+  targets,
+} from "./support/fixture.js";
 
 async function* chunks(...values: unknown[]) {
   yield* values;
@@ -332,7 +342,7 @@ test("SSH sync refuses a missing, malformed, or already closed handshake before 
     Uint8Array.of(1, 1),
   ]) {
     const child = await nativeStdin(bytes, "./support/sync-stdin.ts", argv);
-    expect(child.code, child.stderr).toBe(2);
+    expect(child.code, child.stderr).toBe(1);
     expect(child.stdout).toBe("");
     expect(child.stderr).toMatch(/SSH sync stdin/);
   }
@@ -351,12 +361,48 @@ test("native sync rejects invalid piped observations without reporting their con
     ],
   ] as const) {
     const child = await syncStdin(bytes, ["--dry-run", observationFlag]);
-    expect(child.code).toBe(2);
+    expect(child.code).toBe(1);
     expect(child.stdout).toBe("");
-    expect(child.stderr).toContain(message);
+    expect(child.stderr.replace(/\s+/g, " ").split(message)).toHaveLength(2);
+    expect(child.stderr).not.toContain("Caused by:");
     expect(child.stderr).not.toContain(sentinel);
   }
 }, 15_000);
+
+test.each(["EIO", "EPIPE"])(
+  "native sync retains the %s stdin failure before dispatch",
+  async (code) => {
+    const parsed = await parse(syncCommand, [...syncArgv, "--dry-run", observationFlag]);
+    const original = Object.assign(new Error("stdin read failed"), { code, syscall: "read" });
+    const stdin = new Readable({
+      read() {
+        this.destroy(original);
+      },
+    });
+    const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin");
+    if (originalStdin === undefined) throw new Error("Expected process stdin.");
+    const recording = recordingBoundary();
+
+    Object.defineProperty(process, "stdin", { configurable: true, value: stdin });
+    try {
+      const outcome = await Effect.runPromise(
+        Effect.result(program(syncCommand, parsed, recording))
+      );
+      if (outcome._tag !== "Failure" || !(outcome.failure instanceof Error)) {
+        throw new Error("Expected the command to fail with an error.");
+      }
+      expect(outcome.failure.message).toBe(original.message);
+      expect(outcome.failure).toHaveProperty("code", code);
+      expect(outcome.failure).toHaveProperty("original", original);
+      expect(outcome.failure.cause).toBeUndefined();
+      expect(recording.invocations).toEqual([]);
+      expect(recording.calls).toEqual([]);
+    } finally {
+      Object.defineProperty(process, "stdin", originalStdin);
+      stdin.destroy();
+    }
+  }
+);
 
 test("Codex observation stdin requires piped bytes", async () => {
   await expect(readCodexSkillObservation(chunks(), true)).rejects.toThrow("requires piped stdin");

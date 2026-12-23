@@ -19,6 +19,8 @@ import path from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import {
   MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
+  type NativeAgentProviderFailure,
+  type NativeProviderInventory,
   NativeProviderInventorySchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { ByteSize, Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
@@ -745,7 +747,7 @@ esac
         );
         yield* TestClock.adjust("3 minutes");
         return yield* Fiber.await(fiber);
-      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+      }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
     );
     expect(failure(timedOutExit)).toMatchObject({
       operation: "mcp-add",
@@ -1190,7 +1192,7 @@ esac
         yield* waitForCommandStart(timeoutFixture.home, "plugin add hang@rawr-hq --json");
         yield* TestClock.adjust("3 minutes");
         return yield* Fiber.await(fiber);
-      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+      }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
     );
     expect(failure(timedOut)).toMatchObject({
       reason: "CommandTimedOut",
@@ -1210,7 +1212,7 @@ esac
         yield* waitForEvent(forceKillFixture.home, "ready:ignore-term\n");
         yield* TestClock.adjust("186 seconds");
         return yield* Fiber.await(fiber);
-      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+      }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
     );
     expect(failure(forceKilled)).toMatchObject({
       reason: "CommandTimedOut",
@@ -1231,7 +1233,9 @@ esac
       readyEvent: string;
       pendingSeconds: `${number} seconds`;
       releaseAfterPending?: boolean;
-      run: (session: Awaited<ReturnType<typeof acquire>>) => Effect.Effect<A, unknown, never>;
+      run: (
+        session: Awaited<ReturnType<typeof acquire>>
+      ) => Effect.Effect<A, NativeAgentProviderFailure>;
     }) => {
       const fixture = await makeInstalledPluginFixture(spec.registerMarketplace);
       const waitPath = path.join(fixture.home, spec.waitFile);
@@ -1251,7 +1255,7 @@ esac
             yield* TestClock.adjust("2 seconds");
           }
           return yield* Fiber.await(fiber);
-        }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+        }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
       );
       return { exit, commands: await commandLines(fixture.home) };
     };
@@ -1817,7 +1821,9 @@ esac
       cacheRoot: path.dirname(readableRoot),
       sourceRoot: readableRoot,
       registration: "unknown",
-    };
+    } satisfies NonNullable<
+      NativeProviderInventory["localMarketplaceCatalogCacheOverlaps"]
+    >[number];
     expect(catalog.localMarketplaceCatalogCacheOverlaps).toEqual([readableSource]);
 
     await writeCatalog([readable, restored, unusable]);
@@ -2248,7 +2254,9 @@ async function commandLines(home: string): Promise<readonly string[]> {
   return lines(path.join(home, "commands.log"));
 }
 
-function failure<A>(exit: Exit.Exit<A, unknown>): Readonly<Record<string, unknown>> | undefined {
+function failure<A>(
+  exit: Exit.Exit<A, NativeAgentProviderFailure>
+): NativeAgentProviderFailure | undefined {
   if (!Exit.isFailure(exit)) return undefined;
   const failed = exit.cause.reasons.find(Cause.isFailReason);
   const value = failed?.error;

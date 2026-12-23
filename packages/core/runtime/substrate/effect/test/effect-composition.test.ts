@@ -36,9 +36,9 @@ describe("native Habitat Effect composition", () => {
       const native = NativeEffect.gen(function* () {
         nativeTrace.push("entered");
         try {
-          if (outcome === "failure") yield* NativeEffect.fail("failed");
+          if (outcome === "failure") return yield* NativeEffect.fail("failed");
           if (outcome === "defect") throw new Error("defect");
-          if (outcome === "interruption") yield* NativeEffect.never;
+          if (outcome === "interruption") return yield* NativeEffect.never;
           return "value";
         } finally {
           nativeTrace.push("finally");

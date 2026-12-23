@@ -1829,10 +1829,9 @@ function cutOverContentTree(
       // scratch below the disposable parent and must not turn success into a lie.
       if (hadPreimage) {
         yield* removeContentTreeDirectory(fs, parent, backup).pipe(
-          Effect.catchCause((cleanupCause) =>
-            cleanupCause.reasons.every(Cause.isFailReason)
-              ? Effect.void
-              : Effect.failCause(cleanupCause)
+          Effect.catchCauseIf(
+            (cleanupCause) => cleanupCause.reasons.every(Cause.isFailReason),
+            () => Effect.void
           )
         );
       }
@@ -2709,10 +2708,9 @@ function requireExactCommit(
     ["rev-parse", "--verify", "--end-of-options", `${candidate}^{commit}`],
     operation
   ).pipe(
-    Effect.flatMap((observed) =>
-      candidate === "HEAD" || candidate.startsWith("refs/") || observed === candidate
-        ? Effect.succeed(observed)
-        : fail(operation, "IdentityChanged", candidate, "Git commit selection is not exact")
+    Effect.filterOrElse(
+      (observed) => candidate === "HEAD" || candidate.startsWith("refs/") || observed === candidate,
+      () => fail(operation, "IdentityChanged", candidate, "Git commit selection is not exact")
     )
   );
 }

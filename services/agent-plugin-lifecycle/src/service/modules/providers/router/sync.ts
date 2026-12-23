@@ -218,7 +218,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         Stream.runForEach(stream, (chunk) =>
           appendRemoteOutput(into, chunk)
             ? Effect.void
-            : Effect.fail(new Error(`SSH output exceeded ${into.limit} bytes.`))
+            : Effect.fail(`SSH output exceeded ${into.limit} bytes.`)
         );
       let started = false;
       let exitCode: number | undefined;
@@ -429,19 +429,19 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
           : { observePluginConfigForMarketplace: marketplaceIdentity }),
       })
       .pipe(
-        Effect.flatMap((inventory) =>
-          marketplaceIdentity === undefined ||
-          inventory?.pluginConfig?.marketplaceIdentity === marketplaceIdentity
-            ? Effect.succeed(inventory)
-            : Effect.fail({
-                _tag: "NativeAgentProviderFailure",
-                provider: "codex",
-                operation: "inventory",
-                commandPhase: "not-started",
-                reason: "ProtocolFailed",
-                detail:
-                  "Codex did not report user-config plugin selectors for the selected marketplace.",
-              } satisfies NativeAgentProviderFailure)
+        Effect.filterOrFail(
+          (inventory) =>
+            marketplaceIdentity === undefined ||
+            inventory?.pluginConfig?.marketplaceIdentity === marketplaceIdentity,
+          (): NativeAgentProviderFailure => ({
+            _tag: "NativeAgentProviderFailure",
+            provider: "codex",
+            operation: "inventory",
+            commandPhase: "not-started",
+            reason: "ProtocolFailed",
+            detail:
+              "Codex did not report user-config plugin selectors for the selected marketplace.",
+          })
         )
       );
   };

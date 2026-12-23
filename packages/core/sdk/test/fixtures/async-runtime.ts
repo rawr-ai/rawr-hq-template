@@ -4,7 +4,7 @@ import { closeSync, fstatSync, openSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 import { Inngest, Middleware, version as sdkVersion } from "inngest";
 import { Type } from "typebox";
 import { decodeOpenTelemetryNodeConfig } from "../../../../../resources/telemetry/providers/opentelemetry-node/index";
@@ -29,6 +29,10 @@ import { defineRuntimeResource, requireResource } from "../../src/runtime/resour
 import { RuntimeSchema } from "../../src/runtime/schema";
 import { freePort, startDevServer, until } from "./async-native/dev-server";
 import { createFileService } from "./server/service/impl";
+
+class RetryStepFailure extends Data.TaggedError("RetryStepFailure") {
+  readonly message = "deliberate-native-retry";
+}
 
 const root = await mkdtemp(join(tmpdir(), "habitat-async-runtime-"));
 const received: { path: string; body: string }[] = [];
@@ -202,7 +206,7 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
         Effect.suspend(() => {
           count.retry++;
           return count.retry === 1
-            ? Effect.fail(new Error("deliberate-native-retry"))
+            ? Effect.fail(new RetryStepFailure())
             : Effect.succeed("retried");
         }),
     });

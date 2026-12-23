@@ -81,13 +81,10 @@ export const middleware = base.middleware(async ({ context, next }) => {
     }
 
     const parsedPackage = yield* Effect.result(
-      Effect.try({ try: (): unknown => JSON.parse(packageRead.success), catch: (cause) => cause })
+      Effect.try((): unknown => JSON.parse(packageRead.success))
     );
     const parsedManifest = yield* Effect.result(
-      Effect.try({
-        try: (): unknown => JSON.parse(manifestRead.success),
-        catch: (cause) => cause,
-      })
+      Effect.try((): unknown => JSON.parse(manifestRead.success))
     );
     if (parsedPackage._tag === "Failure") {
       policyPackIssues.push({
@@ -156,9 +153,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
         policyPackIssues.push(memberRead.issue);
         continue;
       }
-      const parsedMember = yield* Effect.result(
-        Effect.try({ try: () => parseToml(memberRead.contents), catch: (cause) => cause })
-      );
+      const parsedMember = yield* Effect.result(Effect.try(() => parseToml(memberRead.contents)));
       if (parsedMember._tag === "Failure") {
         policyPackIssues.push({
           code: "authority-toml-invalid",
@@ -245,12 +240,10 @@ export const middleware = base.middleware(async ({ context, next }) => {
     }
     const workspaceRealRoot = workspaceRealPathAttempt.success;
     // Only repository-relative strings should be parsed as glob patterns.
-    const globResults = yield* Effect.all(
-      authorityGlobs.map(({ kind, pattern }) =>
-        Effect.result(
-          fileSystem.glob([pattern, ...excludedRepositoryGlobs], { root: workspaceRoot })
-        ).pipe(Effect.map((result) => ({ kind, result })))
-      )
+    const globResults = yield* Effect.forEach(authorityGlobs, ({ kind, pattern }) =>
+      Effect.result(
+        fileSystem.glob([pattern, ...excludedRepositoryGlobs], { root: workspaceRoot })
+      ).pipe(Effect.map((result) => ({ kind, result })))
     );
 
     const enumerationIssues: CatalogIssue[] = [];
@@ -462,10 +455,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
     for (const relativePath of blueprintPaths) {
       const text = sourceText.get(relativePath);
       if (text === undefined) continue;
-      const parse = Effect.try({
-        try: () => parseToml(text),
-        catch: (cause) => cause,
-      });
+      const parse = Effect.try(() => parseToml(text));
       const parsed = yield* Effect.result(parse);
       if (parsed._tag === "Failure") {
         issues.push({
@@ -484,10 +474,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
     for (const relativePath of manifestPaths) {
       const text = sourceText.get(relativePath);
       if (text === undefined) continue;
-      const parse = Effect.try({
-        try: () => parseToml(text),
-        catch: (cause) => cause,
-      });
+      const parse = Effect.try(() => parseToml(text));
       const parsed = yield* Effect.result(parse);
       if (parsed._tag === "Failure") {
         issues.push({
@@ -507,10 +494,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
     if (compatibilityIndexPath !== undefined) {
       const text = sourceText.get(compatibilityIndexPath);
       if (text !== undefined) {
-        const parse = Effect.try({
-          try: (): unknown => JSON.parse(text),
-          catch: (cause) => cause,
-        });
+        const parse = Effect.try((): unknown => JSON.parse(text));
         const parsed = yield* Effect.result(parse);
         if (parsed._tag === "Failure") {
           issues.push({
@@ -530,10 +514,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
     for (const relativePath of compatibilityRulePaths) {
       const text = sourceText.get(relativePath);
       if (text === undefined) continue;
-      const parse = Effect.try({
-        try: (): unknown => JSON.parse(text),
-        catch: (cause) => cause,
-      });
+      const parse = Effect.try((): unknown => JSON.parse(text));
       const parsed = yield* Effect.result(parse);
       if (parsed._tag === "Failure") {
         issues.push({
@@ -614,10 +595,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
         continue;
       }
       const baselineParsed = yield* Effect.result(
-        Effect.try({
-          try: (): unknown => JSON.parse(baselineRead.success),
-          catch: (cause) => cause,
-        })
+        Effect.try((): unknown => JSON.parse(baselineRead.success))
       );
       if (baselineParsed._tag === "Failure") {
         issues.push({

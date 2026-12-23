@@ -19,7 +19,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { NodeServices } from "@effect/platform-node";
-import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
+import {
+  type NativeAgentProviderFailure,
+  projectAntigravityPluginBundle,
+} from "@habitat-ai/resource-native-agent-provider";
 import { Cause, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect";
 import { TestClock } from "effect/testing";
 
@@ -1526,7 +1529,7 @@ describe("antigravity-effect-platform-node", () => {
         );
         yield* TestClock.adjust("3 minutes");
         return yield* Fiber.await(fiber);
-      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+      }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
     );
     expect(failure(timedOutExit)).toMatchObject({
       operation: "mcp-add",
@@ -2634,7 +2637,9 @@ function findUnusedDeadPid(): number {
   throw new Error("Could not find an unused PID");
 }
 
-function failure<A>(exit: Exit.Exit<A, unknown>): Readonly<Record<string, unknown>> | undefined {
+function failure<A>(
+  exit: Exit.Exit<A, NativeAgentProviderFailure>
+): NativeAgentProviderFailure | undefined {
   if (!Exit.isFailure(exit)) return undefined;
   const failed = exit.cause.reasons.find(Cause.isFailReason);
   const value = failed?.error;

@@ -7,7 +7,12 @@ import {
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Flags } from "@oclif/core";
 import { Effect } from "effect";
-import { channelFlags, readCodexSkillObservation, withSshSyncStdin } from "../flags.js";
+import {
+  channelFlags,
+  readCodexSkillObservation,
+  SyncInputError,
+  withSshSyncStdin,
+} from "../flags.js";
 import { channelTargets, locator } from "../input.js";
 import { present } from "../output.js";
 import type { services } from "../services.js";
@@ -60,7 +65,7 @@ export const syncCommand = createOclifCommand({
   }: OclifCommandContext<{}, typeof syncFlags, typeof services>) {
     const sshStdin = flags[SSH_SYNC_STDIN_FLAG] === true;
     if (sshStdin && flags.target.some((target) => "ssh" in target)) {
-      return yield* Effect.fail(new Error("SSH sync stdin requires local targets."));
+      return yield* Effect.fail(new SyncInputError("SSH sync stdin requires local targets."));
     }
     const targets = channelTargets(flags);
     const applyPreflight = flags[SSH_SYNC_APPLY_PREFLIGHT_FLAG] === true;
@@ -68,7 +73,10 @@ export const syncCommand = createOclifCommand({
     const codexSkillObservation = flags["codex-skills-observation-stdin"]
       ? yield* Effect.tryPromise({
           try: () => readCodexSkillObservation(process.stdin, process.stdin.isTTY),
-          catch: (error) => error,
+          catch: (cause) =>
+            cause instanceof Error
+              ? new SyncInputError(cause.message, cause)
+              : new SyncInputError("Failed to read Codex skills observation."),
         })
       : undefined;
     const sync = Effect.suspend(() =>

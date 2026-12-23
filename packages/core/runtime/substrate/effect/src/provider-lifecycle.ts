@@ -51,7 +51,7 @@ function observeReleaseFailure(
         interrupted: Cause.hasInterrupts(cause),
       }),
     })
-  ).pipe(Effect.catchCause(() => Effect.void));
+  ).pipe(Effect.ignoreCause);
 }
 
 export function createProviderLifecycleLayer(

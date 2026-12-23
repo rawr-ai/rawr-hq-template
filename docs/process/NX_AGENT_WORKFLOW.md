@@ -91,6 +91,77 @@ the package script. Each resolved task has one command owner; a leaf command
 must not start another Nx scheduler. See
 [[../../openspec/changes/archive/2026-08-05-complete-agent-plugin-lifecycle-public-interface/design#Required checks follow the Nx graph|the archived Nx design record]].
 
+## Run Effect diagnostics in the platform
+
+From the repository root, run `bunx nx run habitat:diagnostics:effect`. The
+first run builds the workspace declarations used by SDK consumers. A missing
+declaration can hide a discarded Effect even when the compiler lists the
+consumer file. Nx restores or rebuilds those outputs before the check. Every
+project's `check` shares this one task. This includes pre-push, affected CI and
+full CI.
+
+Only the diagnostics command sets `--checkers 1`. This pins the
+[type-checking order](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)
+for the shared project. With the same declarations, both stock TypeScript
+7.1.2 and the Effect build reported TS2315 on Inngest's generic
+`GetFunctionInput` with four checkers and accepted it with one. Recheck
+that control when updating the compiler. Leave the language server arguments
+and Nx parallelism unchanged.
+
+### Connect an editor
+
+From the workspace root, run `bunx nx run habitat:diagnostics:effect` before
+starting the server on a fresh checkout. It builds the declarations that let
+the editor recognize SDK calls as Effects. Run it again after changing a
+workspace package's public types.
+
+Set the TypeScript language server command to the absolute path of this
+checkout's `node_modules/.bin/effect-tsgo` and pass these arguments in order.
+
+```text
+tsc@7.1.2 --lsp --stdio
+```
+
+This is [Effect's direct launch](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.79.0/README.md#run-the-patched-tools-without-patching).
+It leaves the existing `tsc`, TypeScript API and package installations intact.
+The [Effect v4 language service](https://effect.website/docs/v4/getting-started/devtools/)
+reads the `@effect/language-service` plugin options from
+[`tsconfig.base.json`](../../tsconfig.base.json). Selecting the workspace's
+ordinary TypeScript 5 compiler alone will miss the Effect diagnostics.
+
+To check the connection, open a source file in the workspace and add this
+unsaved example.
+
+```ts
+import type { TelemetryResource } from "@habitat-ai/sdk/telemetry"
+
+export function read(telemetry: TelemetryResource) {
+  telemetry.readDiagnostics()
+}
+```
+
+The call should report `TS377001`. Add `return` before the call, confirm the
+diagnostic clears and discard the edit. If the editor cannot resolve the
+import, check the declaration build. If it resolves the import but misses
+the diagnostic, check the active server command and whether a nearer
+TypeScript config replaces the inherited plugin list.
+
+### Keep the check useful
+
+The [workspace project](../../tsconfig.json) includes source, fixtures, tests
+and tools. Owner typechecks still enforce their own compiler options. The
+[activation test](../../scripts/habitat/effect-diagnostics.test.ts) compares
+the file set and checks that discarding a real SDK Effect fails while returning
+it passes.
+
+Use the [native API settings](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.79.0/README.md#configuration)
+to review stability warnings. The platform uses specific unstable modules
+for its Effect platform, HTTP, telemetry and MCP adapters. Only the two SDK
+client fixtures opt into the three experimental MCP client exports they need.
+A new use outside those files should still produce a warning. Prefer a stable
+API where it covers the same behavior. Keep any necessary exception as narrow
+as the dependency and test that another caller still gets a diagnostic.
+
 ## Repo Documentation Policy
 
 - Keep repo-owned routing and invariants in `AGENTS.md` and nested `AGENTS.md` files.

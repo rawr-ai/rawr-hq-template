@@ -295,7 +295,7 @@ export function acquireEffectPlatformNodeProvider(
       }
     }
 
-    const wrapper = yield* options.acquireCommandWrapper?.(home) ?? Effect.succeed(undefined);
+    const wrapper = yield* options.acquireCommandWrapper?.(home) ?? Effect.undefined;
     const semaphore = processSemaphore(provider, provider === "antigravity" ? geminiRoot : home);
 
     const serialized: EffectPlatformNodeProviderKernel["serialized"] = (operation, effect) =>
@@ -576,17 +576,17 @@ export function decodeProviderJson<const Schema extends TSchema>(
         errorMessage(cause)
       ),
   }).pipe(
-    Effect.flatMap((value) =>
-      Value.Check(schema, value)
-        ? Effect.succeed(value)
-        : fail(
-            provider,
-            operation,
-            "ProtocolFailed",
-            "command-returned",
-            undefined,
-            "Provider JSON did not match the expected native response schema"
-          )
+    Effect.filterOrElse(
+      (value) => Value.Check(schema, value),
+      () =>
+        fail(
+          provider,
+          operation,
+          "ProtocolFailed",
+          "command-returned",
+          undefined,
+          "Provider JSON did not match the expected native response schema"
+        )
     )
   );
 }

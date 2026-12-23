@@ -659,7 +659,7 @@ describe("cumulative product-separation absence", () => {
             .filter((target) => target in graph.nodes)
         ),
       ].sort()
-    ).toEqual(EXPECTED_SDK_DEPENDENCIES);
+    ).toEqual([...EXPECTED_SDK_DEPENDENCIES]);
     expect(
       (graph.dependencies["runtime-substrate-effect"] ?? [])
         .map(({ target }) => target)
@@ -702,7 +702,7 @@ describe("cumulative product-separation absence", () => {
         )
         .map(([source]) => source)
         .sort()
-    ).toEqual(EXPECTED_SDK_DEPENDENTS);
+    ).toEqual([...EXPECTED_SDK_DEPENDENTS]);
 
     // The self-host composes ordinary SDK consumers; the topic must not import
     // the CLI back, and resource providers must not acquire a private SDK realm.

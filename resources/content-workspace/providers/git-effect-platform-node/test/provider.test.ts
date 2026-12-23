@@ -222,36 +222,37 @@ describe("Git Effect Platform content workspace provider", () => {
     const parentRoot = await createFixtureDirectory();
     let stage: string | undefined;
     let injected = false;
-    const exit = await Effect.runPromise(
-      Effect.exit(
-        provideTransformedNodeFileSystem(
-          makeContentWorkspaceResource().materializeContentTree({
-            parentRoot,
-            directoryName: DISPOSABLE_TREE_DIRECTORY,
-            entries: [{ path: "value.txt", mode: "100644", bytes: bytes("value\n") }],
-            maxEntries: 1,
-            maxBytes: 32,
-          }),
-          (base) => ({
-            ...base,
-            makeTempDirectory: (options) =>
-              base
-                .makeTempDirectory(options)
-                .pipe(Effect.tap((candidate) => Effect.sync(() => (stage = candidate)))),
-            realPath: (candidate) => {
-              if (!injected && candidate === stage) {
-                injected = true;
-                return Effect.die("injected stage admission defect");
-              }
-              return base.realPath(candidate);
-            },
-          })
-        )
+    const exit = await Effect.runPromiseExit(
+      provideTransformedNodeFileSystem(
+        makeContentWorkspaceResource().materializeContentTree({
+          parentRoot,
+          directoryName: DISPOSABLE_TREE_DIRECTORY,
+          entries: [{ path: "value.txt", mode: "100644", bytes: bytes("value\n") }],
+          maxEntries: 1,
+          maxBytes: 32,
+        }),
+        (base) => ({
+          ...base,
+          makeTempDirectory: (options) =>
+            base
+              .makeTempDirectory(options)
+              .pipe(Effect.tap((candidate) => Effect.sync(() => (stage = candidate)))),
+          realPath: (candidate) => {
+            if (!injected && candidate === stage) {
+              injected = true;
+              return Effect.die("injected stage admission defect");
+            }
+            return base.realPath(candidate);
+          },
+        })
       )
     );
 
     expect(injected).toBe(true);
-    expect(Exit.isFailure(exit)).toBe(true);
+    if (Exit.isSuccess(exit)) throw new Error("Expected stage admission to die");
+    expect(exit.cause.reasons.filter(Cause.isDieReason).map((reason) => reason.defect)).toEqual([
+      "injected stage admission defect",
+    ]);
     expect(privateContentTreeEntries(await readdir(parentRoot))).toEqual([]);
   });
 
@@ -264,44 +265,42 @@ describe("Git Effect Platform content workspace provider", () => {
       const cleanupDefect = Object.freeze({ failureKind, phase: "cleanup" });
       let stage: string | undefined;
       let stageRealPathCalls = 0;
-      const exit = await Effect.runPromise(
-        Effect.exit(
-          provideTransformedNodeFileSystem(
-            makeContentWorkspaceResource().materializeContentTree({
-              parentRoot,
-              directoryName: DISPOSABLE_TREE_DIRECTORY,
-              entries: [{ path: "value.txt", mode: "100644", bytes: bytes("value\n") }],
-              maxEntries: 1,
-              maxBytes: 32,
-            }),
-            (base) => ({
-              ...base,
-              makeTempDirectory: (options) =>
-                base.makeTempDirectory(options).pipe(
-                  Effect.tap((candidate) =>
-                    Effect.sync(() => {
-                      stage = candidate;
-                    })
-                  )
-                ),
-              realPath: (candidate) => {
-                if (candidate !== stage) return base.realPath(candidate);
-                stageRealPathCalls += 1;
-                if (stageRealPathCalls > 1) return Effect.die(cleanupDefect);
-                if (failureKind === "typed") {
-                  return Effect.fail(
-                    PlatformError.systemError({
-                      _tag: "Busy",
-                      module: "FileSystem",
-                      method: "realPath",
-                      pathOrDescriptor: candidate,
-                    })
-                  );
-                }
-                return failureKind === "defect" ? Effect.die(originalDefect) : Effect.interrupt;
-              },
-            })
-          )
+      const exit = await Effect.runPromiseExit(
+        provideTransformedNodeFileSystem(
+          makeContentWorkspaceResource().materializeContentTree({
+            parentRoot,
+            directoryName: DISPOSABLE_TREE_DIRECTORY,
+            entries: [{ path: "value.txt", mode: "100644", bytes: bytes("value\n") }],
+            maxEntries: 1,
+            maxBytes: 32,
+          }),
+          (base) => ({
+            ...base,
+            makeTempDirectory: (options) =>
+              base.makeTempDirectory(options).pipe(
+                Effect.tap((candidate) =>
+                  Effect.sync(() => {
+                    stage = candidate;
+                  })
+                )
+              ),
+            realPath: (candidate) => {
+              if (candidate !== stage) return base.realPath(candidate);
+              stageRealPathCalls += 1;
+              if (stageRealPathCalls > 1) return Effect.die(cleanupDefect);
+              if (failureKind === "typed") {
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "Busy",
+                    module: "FileSystem",
+                    method: "realPath",
+                    pathOrDescriptor: candidate,
+                  })
+                );
+              }
+              return failureKind === "defect" ? Effect.die(originalDefect) : Effect.interrupt;
+            },
+          })
         )
       );
 
@@ -494,27 +493,25 @@ describe("Git Effect Platform content workspace provider", () => {
     );
     const cleanupDefect = Object.freeze({ phase: "post-commit-cleanup" });
     let injected = false;
-    const exit = await Effect.runPromise(
-      Effect.exit(
-        provideTransformedNodeFileSystem(
-          makeContentWorkspaceResource().materializeContentTree({
-            parentRoot,
-            directoryName: DISPOSABLE_TREE_DIRECTORY,
-            entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
-            maxEntries: 1,
-            maxBytes: 32,
-          }),
-          (base) => ({
-            ...base,
-            remove: (candidate, options) => {
-              if (!injected && candidate.endsWith(".previous")) {
-                injected = true;
-                return Effect.die(cleanupDefect);
-              }
-              return base.remove(candidate, options);
-            },
-          })
-        )
+    const exit = await Effect.runPromiseExit(
+      provideTransformedNodeFileSystem(
+        makeContentWorkspaceResource().materializeContentTree({
+          parentRoot,
+          directoryName: DISPOSABLE_TREE_DIRECTORY,
+          entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
+          maxEntries: 1,
+          maxBytes: 32,
+        }),
+        (base) => ({
+          ...base,
+          remove: (candidate, options) => {
+            if (!injected && candidate.endsWith(".previous")) {
+              injected = true;
+              return Effect.die(cleanupDefect);
+            }
+            return base.remove(candidate, options);
+          },
+        })
       )
     );
 
@@ -542,39 +539,37 @@ describe("Git Effect Platform content workspace provider", () => {
     );
     const cleanupDefect = Object.freeze({ phase: "mixed-post-commit-cleanup" });
     let injected = false;
-    const exit = await Effect.runPromise(
-      Effect.exit(
-        provideTransformedNodeFileSystem(
-          makeContentWorkspaceResource().materializeContentTree({
-            parentRoot,
-            directoryName: DISPOSABLE_TREE_DIRECTORY,
-            entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
-            maxEntries: 1,
-            maxBytes: 32,
-          }),
-          (base) => ({
-            ...base,
-            remove: (candidate, options) => {
-              if (!injected && candidate.endsWith(".previous")) {
-                injected = true;
-                return Effect.failCause(
-                  Cause.combine(
-                    Cause.fail(
-                      PlatformError.systemError({
-                        _tag: "Busy",
-                        module: "FileSystem",
-                        method: "remove",
-                        pathOrDescriptor: candidate,
-                      })
-                    ),
-                    Cause.die(cleanupDefect)
-                  )
-                );
-              }
-              return base.remove(candidate, options);
-            },
-          })
-        )
+    const exit = await Effect.runPromiseExit(
+      provideTransformedNodeFileSystem(
+        makeContentWorkspaceResource().materializeContentTree({
+          parentRoot,
+          directoryName: DISPOSABLE_TREE_DIRECTORY,
+          entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
+          maxEntries: 1,
+          maxBytes: 32,
+        }),
+        (base) => ({
+          ...base,
+          remove: (candidate, options) => {
+            if (!injected && candidate.endsWith(".previous")) {
+              injected = true;
+              return Effect.failCause(
+                Cause.combine(
+                  Cause.fail(
+                    PlatformError.systemError({
+                      _tag: "Busy",
+                      module: "FileSystem",
+                      method: "remove",
+                      pathOrDescriptor: candidate,
+                    })
+                  ),
+                  Cause.die(cleanupDefect)
+                )
+              );
+            }
+            return base.remove(candidate, options);
+          },
+        })
       )
     );
 
@@ -602,29 +597,27 @@ describe("Git Effect Platform content workspace provider", () => {
       })
     );
     let injected = false;
-    const exit = await Effect.runPromise(
-      Effect.exit(
-        provideTransformedNodeFileSystem(
-          makeContentWorkspaceResource().materializeContentTree({
-            parentRoot,
-            directoryName: DISPOSABLE_TREE_DIRECTORY,
-            entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
-            maxEntries: 1,
-            maxBytes: 32,
-          }),
-          (base) => ({
-            ...base,
-            rename: (from, to) => {
-              if (!injected && from === stable.root) {
-                injected = true;
-                return base
-                  .rename(from, to)
-                  .pipe(Effect.andThen(Effect.die("injected content tree cutover defect")));
-              }
-              return base.rename(from, to);
-            },
-          })
-        )
+    const exit = await Effect.runPromiseExit(
+      provideTransformedNodeFileSystem(
+        makeContentWorkspaceResource().materializeContentTree({
+          parentRoot,
+          directoryName: DISPOSABLE_TREE_DIRECTORY,
+          entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
+          maxEntries: 1,
+          maxBytes: 32,
+        }),
+        (base) => ({
+          ...base,
+          rename: (from, to) => {
+            if (!injected && from === stable.root) {
+              injected = true;
+              return base
+                .rename(from, to)
+                .pipe(Effect.andThen(Effect.die("injected content tree cutover defect")));
+            }
+            return base.rename(from, to);
+          },
+        })
       )
     );
 
@@ -649,31 +642,29 @@ describe("Git Effect Platform content workspace provider", () => {
     const rollbackDefect = Object.freeze({ phase: "rollback" });
     let moved = false;
     let rollbackAttempted = false;
-    const exit = await Effect.runPromise(
-      Effect.exit(
-        provideTransformedNodeFileSystem(
-          makeContentWorkspaceResource().materializeContentTree({
-            parentRoot,
-            directoryName: DISPOSABLE_TREE_DIRECTORY,
-            entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
-            maxEntries: 1,
-            maxBytes: 32,
-          }),
-          (base) => ({
-            ...base,
-            rename: (from, to) => {
-              if (!moved && from === stable.root) {
-                moved = true;
-                return base.rename(from, to).pipe(Effect.andThen(Effect.die(attemptedDefect)));
-              }
-              if (moved && from.endsWith(".previous") && to === stable.root) {
-                rollbackAttempted = true;
-                return Effect.die(rollbackDefect);
-              }
-              return base.rename(from, to);
-            },
-          })
-        )
+    const exit = await Effect.runPromiseExit(
+      provideTransformedNodeFileSystem(
+        makeContentWorkspaceResource().materializeContentTree({
+          parentRoot,
+          directoryName: DISPOSABLE_TREE_DIRECTORY,
+          entries: [{ path: "value.txt", mode: "100644", bytes: bytes("after\n") }],
+          maxEntries: 1,
+          maxBytes: 32,
+        }),
+        (base) => ({
+          ...base,
+          rename: (from, to) => {
+            if (!moved && from === stable.root) {
+              moved = true;
+              return base.rename(from, to).pipe(Effect.andThen(Effect.die(attemptedDefect)));
+            }
+            if (moved && from.endsWith(".previous") && to === stable.root) {
+              rollbackAttempted = true;
+              return Effect.die(rollbackDefect);
+            }
+            return base.rename(from, to);
+          },
+        })
       )
     );
 

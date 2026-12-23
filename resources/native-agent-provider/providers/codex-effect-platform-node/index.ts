@@ -606,7 +606,7 @@ function observeCodexPluginRuntime(
       if (!pathContains(cacheRoot, localRoot)) return Effect.succeed(plugin);
       return kernel.requireLocalDirectory("inventory", localRoot).pipe(
         Effect.map((canonical) => withCodexCacheOverlap(plugin, cacheRoot, canonical)),
-        Effect.catch(() => Effect.succeed(plugin))
+        Effect.orElseSucceed(() => plugin)
       );
     });
     return Object.freeze({

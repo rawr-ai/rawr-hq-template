@@ -662,15 +662,15 @@ function gitObjectFormat(
   ChildProcessSpawner.ChildProcessSpawner
 > {
   return gitText(executable, root, ["rev-parse", "--show-object-format"], operation).pipe(
-    Effect.flatMap((format) =>
-      format === "sha1" || format === "sha256"
-        ? Effect.succeed(format)
-        : fail(
-            operation,
-            "CommandFailed",
-            root,
-            `Git reported unsupported object format ${format || "<empty>"}`
-          )
+    Effect.filterOrElse(
+      (format) => format === "sha1" || format === "sha256",
+      (format) =>
+        fail(
+          operation,
+          "CommandFailed",
+          root,
+          `Git reported unsupported object format ${format || "<empty>"}`
+        )
     )
   );
 }

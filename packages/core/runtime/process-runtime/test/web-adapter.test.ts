@@ -211,8 +211,7 @@ test("native Request abort interrupts the actual web Effect and awaits its final
         signal = context.input.signal;
         return Effect.gen(function* () {
           entered.resolve();
-          yield* Effect.never;
-          return new Response("must not return");
+          return yield* Effect.map(Effect.never, () => new Response("must not return"));
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {

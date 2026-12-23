@@ -13,7 +13,11 @@ import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { defineRuntimeResource, requireResource } from "@habitat-ai/sdk/runtime/resources";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
+
+class WebFailure extends Data.TaggedError("WebFailure") {
+  readonly message = "web effect failure";
+}
 
 const port = Number(process.env.HABITAT_WEB_PORT);
 assert(Number.isInteger(port) && port > 0);
@@ -97,15 +101,14 @@ const failure = defineWebEffect({
     Effect.gen(function* () {
       live(context);
       failureCalls++;
-      return yield* Effect.fail(new Error("web effect failure"));
+      return yield* new WebFailure();
     }),
 });
 const cancellable = defineWebEffect({
   effect: (context) =>
     Effect.gen(function* () {
       executionEntered.resolve();
-      yield* Effect.never;
-      return new Response();
+      return yield* Effect.map(Effect.never, () => new Response());
     }).pipe(
       Effect.ensuring(
         Effect.sync(() => {

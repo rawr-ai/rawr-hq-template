@@ -104,21 +104,21 @@
   small change. Follow [the Graphite branch and stack workflow](docs/process/GRAPHITE.md).
 - `bun install` configures the repository-owned hooks. Before a push, the local
   hook runs `bun run check`. The root command schedules every admitted
-  non-root project's public `check` once through one Nx scheduler graph. Shared defaults connect
-  those checks to one workspace-owned `habitat:lint`, project-owned typecheck,
-  optional owner verification, Habitat policy, and dependency checks. The
-  repository, Habitat, and CLI each retain their qualified work. The installed
+  non-root project's public `check` once through one Nx scheduler graph. All
+  checks share `habitat:lint` and `habitat:diagnostics:effect`. Each project
+  keeps its typecheck, optional verification, Habitat policy and dependency
+  checks. The installed
   `@habitat-ai/cli` Nx plugin discovers registered laws and infers cacheable rule
   targets plus owner-local `check:policy` composition. No root script maintains
   a second rule list.
 - `verify` is the optional owner-local extension for deterministic checks that
   do not reduce to lint, typecheck, or Habitat policy. It is not release,
   deployment, or acceptance authority and has no root aggregate.
-- `habitat:check` composes workspace lint and the inferred Habitat policy
-  target. Codex Stop delegates to `habitat hook agent-stop`, which selects the
-  registered hook rules through the same selected policy package and repository
-  selection records; it does
-  not schedule lint or the complete repository graph.
+- `habitat:check` composes workspace lint, Effect diagnostics and the inferred
+  Habitat policy target. See [the editor and CI instructions](docs/process/NX_AGENT_WORKFLOW.md#run-effect-diagnostics-in-the-platform).
+  Codex Stop delegates to `habitat hook agent-stop`, which selects registered
+  hook rules through the same policy package and repository selection records.
+  It leaves lint, Effect diagnostics and the full graph to the repository check.
 - The ordinary `pull_request`, `merge_group`, and `push`-to-`main` workflow
   named `Repository Ratchet` publishes the job context
   `Required lint, typecheck, and topology` for the candidate SHA. Remote branch

@@ -300,15 +300,13 @@ const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
         transport,
       });
       return Effect.acquireRelease(
-        Effect.tryPromise({
-          try: () =>
-            startApp(entrypoint, {
-              sources: { appRoot: tmpdir() },
-              integrations: [{ surface: "server/mcp", harness }],
-              finalization: { policy: "waitForNativeStop", deadlineMs: 1000 },
-            }),
-          catch: (error) => error,
-        }),
+        Effect.tryPromise(() =>
+          startApp(entrypoint, {
+            sources: { appRoot: tmpdir() },
+            integrations: [{ surface: "server/mcp", harness }],
+            finalization: { policy: "waitForNativeStop", deadlineMs: 1000 },
+          })
+        ),
         (started) => Effect.promise(() => started.stop())
       );
     },
@@ -359,7 +357,7 @@ const runHttp = Effect.gen(function* () {
       Effect.andThen(Deferred.await(resumeRead))
     ),
   });
-  const refusal = yield* Effect.flip(start(transport, "all"));
+  const { cause: refusal } = yield* Effect.flip(start(transport, "all"));
   assert(refusal instanceof TypeError);
   assert.match(refusal.message, /requires exactly one selected server\/mcp catalogue/);
   assert.deepEqual(lifecycle, []);
@@ -409,10 +407,13 @@ const runHttp = Effect.gen(function* () {
   assert.deepEqual(result._meta?.["website.effect/toolError"], { kind: "failure" });
   const [block] = result.content;
   assert(block?.type === "text");
-  assert.deepEqual(Schema.decodeUnknownSync(Schema.fromJsonString(failure))(block.text), {
-    code: "MISSING",
-    message: "No fixture record",
-  });
+  assert.deepEqual(
+    yield* Schema.decodeEffect(Schema.fromJsonString(failure))(block.text).pipe(Effect.orDie),
+    {
+      code: "MISSING",
+      message: "No fixture record",
+    }
+  );
 
   const hold = yield* alice
     .callTool({ tool, arguments: { mode: "hold", actor: "bob" } })

@@ -516,20 +516,38 @@ export async function readCodexSkillObservation(
   return observation;
 }
 
+/** Rejects a malformed or interrupted stdin exchange at the CLI boundary. */
+export class SyncInputError extends Error {
+  readonly _tag = "SyncInputError";
+  readonly code?: string;
+
+  constructor(
+    message: string,
+    readonly original?: Error
+  ) {
+    // Oclif prints every cause. Forward the original chain without repeating its first message.
+    super(message, { cause: original?.cause });
+    if (original && "code" in original && typeof original.code === "string") {
+      this.code = original.code;
+    }
+  }
+}
+
 /** Admits the one-byte SSH handshake and interrupts sync if its stdin transport closes. */
 export function withSshSyncStdin<A, E, R>(
   stdin: Readable,
   isTTY: boolean | undefined,
   sync: Effect.Effect<A, E, R>
-): Effect.Effect<A, E | Error, R> {
+): Effect.Effect<A, E | SyncInputError, R> {
   return Effect.scoped(
     Effect.gen(function* () {
-      if (isTTY === true) return yield* Effect.fail(new Error("SSH sync requires piped stdin."));
+      if (isTTY === true)
+        return yield* Effect.fail(new SyncInputError("SSH sync requires piped stdin."));
       const ready = yield* Deferred.make<void>();
-      const disconnected = yield* Deferred.make<never, Error>();
+      const disconnected = yield* Deferred.make<never, SyncInputError>();
       const isClosed = () => !stdin.readable || stdin.destroyed || stdin.readableEnded;
       const reject = (message: string) => {
-        Deferred.doneUnsafe(disconnected, Effect.fail(new Error(message)));
+        Deferred.doneUnsafe(disconnected, Effect.fail(new SyncInputError(message)));
       };
       const onClose = () => reject("SSH sync stdin closed.");
       const onError = () => reject("SSH sync stdin failed.");

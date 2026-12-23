@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
-import { Deferred, Effect } from "effect";
-import { withSshSyncStdin } from "../src/flags.js";
+import { Cause, Deferred, Effect, Exit } from "effect";
+import { SyncInputError, withSshSyncStdin } from "../src/flags.js";
 
 function expectDetached(stdin: PassThrough) {
   for (const event of ["data", "end", "close", "error"]) {
@@ -62,11 +62,16 @@ for (const [name, disconnect] of [
         })
       )
     );
-    const result = Effect.runPromise(Effect.exit(withSshSyncStdin(stdin, false, sync)));
+    const result = Effect.runPromiseExit(withSshSyncStdin(stdin, false, sync));
     stdin.write(Uint8Array.of(1));
     await Effect.runPromise(Deferred.await(started));
     disconnect(stdin);
-    expect((await result)._tag).toBe("Failure");
+    const exit = await result;
+    if (Exit.isSuccess(exit)) throw new Error("Expected the SSH exchange to fail");
+    expect(exit.cause.reasons.filter(Cause.isFailReason).map((reason) => reason.error)).toEqual([
+      expect.any(SyncInputError),
+    ]);
+    expect(Cause.hasDies(exit.cause)).toBe(false);
     expect(released).toBe(true);
     expect(laterWrite).toBe(false);
     expectDetached(stdin);

@@ -15,7 +15,7 @@ import {
   ClaudeMarketplaceAddOptionsSchema,
   ClaudeMarketplaceAddPlanInputSchema,
 } from "@habitat-ai/resource-native-agent-provider";
-import { Cause, Effect, Exit, type PlatformError } from "effect";
+import { Cause, Effect, Exit, type PlatformError, Result } from "effect";
 import { Value } from "typebox/value";
 import type { EffectPlatformNodeProviderKernel } from "#native-agent-provider-effect-platform-node";
 import { readBoundedOptionalHomeJson } from "../host-mcp-ledger";
@@ -491,27 +491,25 @@ function readRegularSettingsSnapshot(
     }
     if (bytes.success.byteLength !== size)
       return { kind: "Error" as const, detail: "settings.json size changed while reading" };
-    try {
-      const parsed: unknown = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(bytes.success)
-      );
-      if (!isPlainRecord(parsed))
-        return {
-          kind: "Error" as const,
-          detail: "settings.json top-level value must be a JSON object",
-        };
-      return {
-        kind: "Present" as const,
-        snapshot: Object.freeze({
-          path: settingsPath,
-          bytes: bytes.success,
-          mode: Number(info.success.mode) & 0o777,
-          doc: parsed,
-        }),
-      };
-    } catch {
+    const parsed = Result.try((): unknown =>
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.success))
+    );
+    if (parsed._tag === "Failure")
       return { kind: "Error" as const, detail: "settings.json is not valid UTF-8 JSON" };
-    }
+    if (!isPlainRecord(parsed.success))
+      return {
+        kind: "Error" as const,
+        detail: "settings.json top-level value must be a JSON object",
+      };
+    return {
+      kind: "Present" as const,
+      snapshot: Object.freeze({
+        path: settingsPath,
+        bytes: bytes.success,
+        mode: Number(info.success.mode) & 0o777,
+        doc: parsed.success,
+      }),
+    };
   });
 }
 

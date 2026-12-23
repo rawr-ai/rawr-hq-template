@@ -197,13 +197,17 @@ describe("Git Effect Platform Node versioned-content provider", () => {
       );
 
       const selectedTree = gitOutput(root, "rev-parse", `${selectedCommit}:payload`);
+      const objectFormat = gitOutput(root, "rev-parse", "--show-object-format");
+      if (objectFormat !== "sha1" && objectFormat !== "sha256") {
+        throw new Error(`Unexpected Git object format: ${objectFormat}`);
+      }
       expect(observed).toEqual({
         repositoryIdentity: root,
         refName: "refs/heads/selected",
         sourcePath: "payload",
         commit: selectedCommit,
         tree: selectedTree,
-        objectFormat: gitOutput(root, "rev-parse", "--show-object-format"),
+        objectFormat,
         entries: [
           {
             path: "nested/value.txt",
