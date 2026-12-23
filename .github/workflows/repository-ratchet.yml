@@ -25,6 +25,9 @@ jobs:
       GRIT_DOWNLOADS_DISABLED: "true"
       GRIT_MAX_FILE_SIZE_BYTES: "0"
       HABITAT_COMMAND_TIMEOUT_MS: "600000"
+      # Restore task outputs and their index together across fresh runners.
+      NX_CACHE_DIRECTORY: .nx/cache
+      NX_DB_NAME: habitat-ratchet
     steps:
       - name: Check out exact candidate
         uses: actions/checkout@v4
@@ -38,16 +41,17 @@ jobs:
         shell: bash
         run: test "bun@$(bun --version)" = "$(bun -p 'require("./package.json").packageManager')"
 
-      - name: Restore Nx cache
-        uses: actions/cache@v4
+      - name: Restore Nx task results
+        id: nx-cache
+        uses: actions/cache/restore@v4
+        env:
+          CACHE_PREFIX: nx-ratchet-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'nx.json', 'package.json', '**/package.json', '**/project.json', '.github/workflows/repository-ratchet.yml') }}-
         with:
-          path: |
-            .nx/cache
-            .nx/workspace-data/*-v3.db
-          key: nx-${{ runner.os }}-${{ hashFiles('bun.lock', 'nx.json', 'package.json', '**/package.json', '**/project.json') }}-${{ github.sha }}
-          restore-keys: |
-            nx-${{ runner.os }}-${{ hashFiles('bun.lock', 'nx.json', 'package.json', '**/package.json', '**/project.json') }}-
-            nx-${{ runner.os }}-
+          path: &nx-cache-paths |
+            ${{ env.NX_CACHE_DIRECTORY }}
+            .nx/workspace-data/${{ env.NX_DB_NAME }}-v*.db
+          key: ${{ env.CACHE_PREFIX }}${{ github.sha }}
+          restore-keys: ${{ env.CACHE_PREFIX }}
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -62,3 +66,12 @@ jobs:
       - name: Verify full repository gates
         if: github.event_name != 'pull_request'
         run: bun run ci
+
+      - name: Save Nx task results from main
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.nx-cache.outputs.cache-primary-key != '' && steps.nx-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *nx-cache-paths
+          key: ${{ steps.nx-cache.outputs.cache-primary-key }}
