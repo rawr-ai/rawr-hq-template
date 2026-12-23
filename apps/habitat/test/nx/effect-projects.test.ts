@@ -122,17 +122,22 @@ describe("Effect diagnostics project migration", () => {
     expect(tree.listChanges()).toEqual(after);
   });
 
-  it.each([formerVersion, installedGeneratorVersions().cliVersion])(
-    "enrolls a service@6 with SDK %s without changing its selected blueprint",
-    async (sdk) => {
+  it.each([
+    { blueprintVersion: 6, sdk: formerVersion },
+    { blueprintVersion: 6, sdk: installedGeneratorVersions().cliVersion },
+    { blueprintVersion: 7, sdk: formerVersion },
+    { blueprintVersion: 7, sdk: installedGeneratorVersions().cliVersion },
+  ])(
+    "enrolls a service@$blueprintVersion with SDK $sdk without changing its selected blueprint",
+    async ({ blueprintVersion, sdk }) => {
       const tree = await predecessorProjects();
       const root = jobs.directory;
       const selection = `${root}/habitat.toml`;
       const candidate = (tree.read(selection, "utf8") ?? "").replace(
         "blueprintVersion = 5",
-        "blueprintVersion = 6"
+        `blueprintVersion = ${blueprintVersion}`
       );
-      expect(candidate).toContain("blueprintVersion = 6");
+      expect(candidate).toContain(`blueprintVersion = ${blueprintVersion}`);
       tree.write(selection, candidate);
       const pkg = `${root}/package.json`;
       updateJson(tree, pkg, (manifest) => ({
@@ -224,12 +229,19 @@ describe("Generated dependency pin migration", () => {
   it("advances exact pins in selected example projects and services without changing checks", async () => {
     const tree = await predecessorProjects(priorVersion);
     const [app, service, topic, resource] = exampleProjects;
-    // A selected service may already use blueprint v6 and carry custom checks.
-    const selection = `${service}/habitat.toml`;
-    tree.write(
-      selection,
-      tree.read(selection, "utf8")!.replace("blueprintVersion = 5", "blueprintVersion = 6")
-    );
+    // Explicitly selected successor blueprints remain eligible for pin upgrades.
+    const serviceSelections = [
+      { root: service, blueprintVersion: 6 },
+      { root: jobs.directory, blueprintVersion: 7 },
+    ];
+    for (const { root, blueprintVersion } of serviceSelections) {
+      const selection = `${root}/habitat.toml`;
+      const candidate = tree
+        .read(selection, "utf8")!
+        .replace("blueprintVersion = 5", `blueprintVersion = ${blueprintVersion}`);
+      expect(candidate).toContain(`blueprintVersion = ${blueprintVersion}`);
+      tree.write(selection, candidate);
+    }
     updateJson(tree, `${service}/project.json`, (project) => ({
       ...project,
       targets: { ...project.targets, check: { command: "custom-check" } },

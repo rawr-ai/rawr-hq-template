@@ -174,7 +174,7 @@ function* generatedPackages(tree: Tree, previousVersion: string, currentVersion:
       example?.name === name
         ? example
         : tags?.includes("type:service") && tags.includes("role:servicepackage")
-          ? { name, blueprint: "service", versions: [5, 6] }
+          ? { name, blueprint: "service", versions: [5, 6, 7] }
           : undefined;
     if (!shape) continue;
 

@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.26.2 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.26.3 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -535,7 +535,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.26.2.** Installed-package acceptance runs on
+**Windows is not supported in 0.26.3.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -566,11 +566,16 @@ must do the same or run uncached; a cached POSIX pass is not a Windows result.
 
 The CLI/SDK upgrade preserves the selected service policy. For the bundled
 service blueprint, change the service's own `habitat.toml` from version 3
-to 5, or from 4 to 6, preserving its existing base policy. Do not infer the
-selection from the installed package version. From the workspace root, run
-`habitat resolve --json`, then `habitat check --owner <project> --json`.
-Look for the evaluated `service_v5_effect_bridge` or `service_v6_effect_bridge`
-rule. A pass on the older rule does not cover the renamed bridge. Align any
+to 5, or from 4 to 6, preserving its existing base policy. Select version 7
+explicitly for stores without SQL migrations. It keeps version 6's optional
+base. Only SQL files belong in `db/migrations/`. The generator still selects
+version 5.
+
+From the workspace root, run `habitat resolve --json`, then
+`habitat check --owner <project> --json`. Look for the evaluated
+`service_v5_effect_bridge`, `service_v6_effect_bridge` or
+`service_v7_effect_bridge` rule for your selection.
+A pass on the older rule does not cover the renamed bridge. Align any
 direct native dependencies with the selected SDK; a single physical oRPC
 and Effect installation is required. Plain handlers need no bootstrap;
 Effect services use only the SDK facade in `src/service/impl.ts`.
@@ -583,7 +588,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.26.2.
+Habitat CLI and SDK at 0.26.3.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

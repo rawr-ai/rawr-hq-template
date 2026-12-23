@@ -200,6 +200,11 @@
       "id": "service",
       "version": 6,
       "path": "dist/blueprints/service/versions/6/blueprint.toml"
+    },
+    {
+      "id": "service",
+      "version": 7,
+      "path": "dist/blueprints/service/versions/7/blueprint.toml"
     }
   ]
 }
