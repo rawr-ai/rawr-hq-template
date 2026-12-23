@@ -3,11 +3,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Flags } from "@oclif/core";
+import { type as schemaType } from "@orpc/contract";
+import type { WithEffectContext } from "@orpc/effect";
+import "@orpc/effect/extensions/effect";
+import { createRouterClient, implement } from "@orpc/server";
 import { Effect } from "effect";
 import { Type } from "typebox";
 import { expect, test } from "vitest";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "../src/app/index";
-import { defineCommand } from "../src/plugins/cli/effect/index";
+import { type CommandExecutionContext, defineCommand } from "../src/plugins/cli/effect/index";
 import { defineCliTopicPlugin } from "../src/plugins/cli/index";
 import {
   createOclifCommand,
@@ -21,7 +25,7 @@ import { providerFx } from "../src/runtime/providers/effect/index";
 import { defineRuntimeProvider } from "../src/runtime/providers/index";
 import { defineRuntimeResource, requireResource } from "../src/runtime/resources/index";
 import { RuntimeSchema } from "../src/runtime/schema";
-import { defineService, sealService, useService } from "../src/service/index";
+import { defineService, resourceDep, sealService, useService } from "../src/service/index";
 
 test("CLI retains cold source identity, decodes once across native retries, and owns cancellation cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "habitat-cli-runtime-"));
@@ -91,12 +95,12 @@ test("CLI retains cold source identity, decodes once across native retries, and 
         })
       ),
   });
-  const plugin = defineCliTopicPlugin.factory()({
+  const plugin = defineCliTopicPlugin({
     capability: "proof",
     services: {},
     resourceRequirements: [required],
     commands: [command, cancel],
-  })();
+  });
   const app = defineApp({ id: "cli.app", plugins: [plugin] });
   const profile = defineRuntimeProfile({
     id: "local",
@@ -208,6 +212,241 @@ test("native authoring retains metadata without parsing or evaluating the body",
   expect(called).toBe(false);
 });
 
+test("a topic snapshots membership and preserves the caller's command descriptors", () => {
+  const required = requireResource({
+    resource: defineRuntimeResource<"topic.input", string>({
+      id: "topic.input",
+      title: "Input",
+      purpose: "Check membership timing",
+    }),
+    reason: "A cold selection",
+  });
+  const command = defineCommand({
+    id: "show",
+    input: RuntimeSchema.fromTypeBox(Type.String()),
+    source: {},
+    effect: ({ input }) => Effect.succeed(input),
+  });
+  const definition = defineService({ id: "topic.reader", deps: {} });
+  const reader = useService(
+    sealService(definition, {
+      contract: definition.oc.router({ read: definition.oc }),
+      construct() {
+        throw new Error("A definition cannot construct the service.");
+      },
+    })
+  );
+  const services = { reader };
+  const commands = [command];
+  const resourceRequirements = [required];
+  const plugin = defineCliTopicPlugin({
+    capability: "show",
+    services,
+    commands,
+    resourceRequirements,
+  });
+  commands.pop();
+  resourceRequirements.pop();
+  services.reader = { ...reader, serviceId: "changed" };
+  expect(plugin.services.reader).toBe(reader);
+  expect(plugin.resourceRequirements).toEqual([required]);
+  expect(plugin.commands).toHaveLength(1);
+  expect(plugin.commands[0]).toBe(command);
+  for (const value of [plugin, plugin.services, plugin.commands, plugin.resourceRequirements]) {
+    expect(Object.isFrozen(value)).toBe(true);
+  }
+});
+
+test("two apps share a CLI topic but keep their bindings, invocations and shutdown separate", async () => {
+  const events: string[] = [];
+  const data = defineRuntimeResource<"calendar.data", string>({
+    id: "calendar.data",
+    title: "Calendar",
+    purpose: "Identify the selected provider",
+  });
+  const definition = defineService({
+    id: "calendar.reader",
+    deps: { data: resourceDep(data) },
+    invocation: RuntimeSchema.fromTypeBox(Type.Object({ request: Type.String() })),
+  });
+  const contract = definition.oc.router({
+    read: definition.oc.input(schemaType<string>()).output(schemaType<string>()),
+  });
+  const reader = sealService(definition, {
+    contract,
+    construct({ clients, deps }) {
+      const native = implement(contract).$context<{ request: string } & WithEffectContext<never>>();
+      const router = native.router({
+        read: native.read.effect(function* ({ context, input }) {
+          yield* Effect.yieldNow;
+          events.push(`read:${context.request}`);
+          return [deps.data, context.request, input].join("/");
+        }),
+      });
+      return {
+        kind: "service.client.construction-bound",
+        serviceId: definition.id,
+        withInvocation: ({ invocation }) =>
+          clients.bind({
+            context: () => ({ request: invocation.request }),
+            createNativeClient: (options) => createRouterClient(router, options),
+          }),
+      };
+    },
+  });
+  const services = { reader: useService(reader) };
+  function commandFor(label: string) {
+    return defineCommand({
+      id: "show",
+      input: RuntimeSchema.fromTypeBox(Type.Null()),
+      source: {},
+      effect: ({ clients, execution }: CommandExecutionContext<null, typeof services>) => {
+        if (!execution.requestId) throw new Error("Missing request");
+        const client = clients.reader.withInvocation({
+          invocation: { request: execution.requestId },
+        });
+        return client.read(label);
+      },
+    });
+  }
+  const command = commandFor("fixed");
+  const calendar = defineCliTopicPlugin({ capability: "calendar", services, commands: [command] });
+  const other = defineCliTopicPlugin({ capability: "other", services, commands: [command] });
+  const named = defineCliTopicPlugin({
+    capability: "calendar",
+    instance: "personal",
+    services,
+    commands: [command],
+  });
+  function configure(label: string) {
+    return defineCliTopicPlugin({ capability: "summary", services, commands: [commandFor(label)] });
+  }
+  const selected = { pluginId: calendar.id };
+  const summary = { pluginId: "cli.topic.summary" };
+  async function launch(
+    name: string,
+    pluginIdentities: { pluginId: string; instance?: string }[],
+    expected: readonly string[]
+  ) {
+    const provider = defineRuntimeProvider({
+      id: "calendar.provider",
+      title: "Selected calendar",
+      provides: data,
+      requires: [],
+      build: () =>
+        providerFx.acquireRelease({
+          acquire: Effect.sync(() => {
+            events.push(`open:${name}`);
+            return name;
+          }),
+          release: () =>
+            Effect.sync(() => {
+              events.push(`close:${name}`);
+            }),
+        }),
+    });
+    const app = defineApp({ id: name, plugins: [calendar, other, named, configure(name)] });
+    const profile = defineRuntimeProfile({
+      id: "local",
+      providers: [providerSelection({ resource: data, provider })],
+      harnesses: ["cli.native"],
+    });
+    const process = defineProcessCatalog({
+      cli: { id: "cli", roles: ["cli"], pluginIdentities },
+    }).cli;
+    const entrypoint = defineEntrypoint({
+      id: "cli",
+      app,
+      profile,
+      process,
+      identity: {
+        app: name,
+        process: "cli",
+        entrypoint: "cli",
+        deployment: "local",
+        source: "test",
+      },
+    });
+    const commands = new Map<string, LoweredCliCommand>();
+    const started = await startApp(entrypoint, {
+      sources: { appRoot: tmpdir() },
+      integrations: [
+        {
+          surface: "cli/commands",
+          harness: {
+            id: "cli.native",
+            roles: ["cli"],
+            surfaces: ["cli/commands"],
+            async mount({ mountReadyPayloads }) {
+              // This host requires exactly the requested unnamed topics. Command ID alone is ambiguous.
+              for (const { capability, instance, payload } of mountReadyPayloads) {
+                if (
+                  instance !== undefined ||
+                  !expected.includes(capability) ||
+                  commands.has(capability) ||
+                  payload.length !== 1 ||
+                  payload[0].ref.commandId !== "show"
+                ) {
+                  events.push(`refused:${name}`);
+                  throw new Error("Unexpected calendar selection");
+                }
+                commands.set(capability, payload[0]);
+              }
+              if (commands.size !== expected.length) throw new Error("Missing calendar selection");
+              return { stop: async () => {} };
+            },
+          },
+        },
+      ],
+      finalization: { policy: "waitForNativeStop", deadlineMs: 1000 },
+    });
+    return {
+      show: (requestId: string, topic = "calendar") =>
+        commands.get(topic)!.invoke(null, { requestId }),
+      stop: () => started.stop(),
+    };
+  }
+  expect(events).toEqual([]);
+  for (const wrong of [{ pluginId: other.id }, { pluginId: named.id, instance: named.instance }]) {
+    for (const selection of [[wrong], [selected, wrong]]) {
+      await expect(launch("wrong", selection, ["calendar"])).rejects.toThrow();
+      expect(events.splice(0)).toEqual(["open:wrong", "refused:wrong", "close:wrong"]);
+    }
+  }
+  const east = await launch("east", [selected, summary], ["calendar", "summary"]);
+  try {
+    const west = await launch("west", [selected, summary], ["calendar", "summary"]);
+    try {
+      await expect(
+        Promise.all([
+          east.show("one"),
+          west.show("two"),
+          east.show("three"),
+          west.show("four", "summary"),
+        ])
+      ).resolves.toEqual([
+        "east/one/fixed",
+        "west/two/fixed",
+        "east/three/fixed",
+        "west/four/west",
+      ]);
+      await east.stop();
+      await expect(east.show("closed")).rejects.toThrow();
+      await expect(west.show("five")).resolves.toBe("west/five/fixed");
+    } finally {
+      await west.stop();
+    }
+  } finally {
+    await east.stop();
+  }
+  expect(events.filter((event) => !event.startsWith("read:"))).toEqual([
+    "open:east",
+    "open:west",
+    "close:east",
+    "close:west",
+  ]);
+});
+
 test("native CLI typing preserves client membership and exact Effect channels", () => {
   const definition = defineService({ id: "cli.typed", deps: {} });
   const service = sealService(definition, {
@@ -231,7 +470,7 @@ test("native CLI typing preserves client membership and exact Effect channels", 
       return yield* Effect.fail({ _tag: "TypedCliFailure" as const });
     },
   });
-  defineCliTopicPlugin.factory()({ capability: "typed", services, commands: [command] });
+  defineCliTopicPlugin({ capability: "typed", services, commands: [command] });
   const constant = createOclifCommand({
     id: "constant",
     args: {},
@@ -256,7 +495,7 @@ test("native CLI typing preserves client membership and exact Effect channels", 
   expect(channels).toBe(true);
   if (false) {
     // @ts-expect-error The plugin must actually supply the declared reader.
-    defineCliTopicPlugin.factory()({ capability: "missing", services: {}, commands: [command] });
+    defineCliTopicPlugin({ capability: "missing", services: {}, commands: [command] });
     // @ts-expect-error Promise is not a native local Effect program.
     createOclifCommand({ id: "promise", args: {}, flags: {}, effect: async () => "wrong" });
   }

@@ -13,11 +13,13 @@ export type {
 } from "./options.js";
 
 /** Selects exactly two cold authoring projections with app-owned native runners. */
-export const createPlugin = defineCliTopicPlugin.factory<AuthoringOptions>()((options) => ({
-  capability: "authoring",
-  services,
-  commands: [
-    createCommandCreateCommand(options.runCliCommandGenerator),
-    createExtensionCreateCommand(options.runCliExtensionGenerator),
-  ],
-}));
+export function createPlugin(options: AuthoringOptions) {
+  return defineCliTopicPlugin({
+    capability: "authoring",
+    services,
+    commands: [
+      createCommandCreateCommand(options.runCliCommandGenerator),
+      createExtensionCreateCommand(options.runCliExtensionGenerator),
+    ],
+  });
+}

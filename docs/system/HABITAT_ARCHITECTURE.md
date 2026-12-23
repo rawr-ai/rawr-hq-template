@@ -1734,9 +1734,15 @@ A plugin is not:
 
 ### 8.2 Plugin definition
 
-A plugin package exports one canonical `PluginFactory`. That factory is import-safe, runs at app composition time, acquires no resources, and returns exactly one `PluginDefinition`.
+App composition selects cold `PluginDefinition` values. A fixed CLI topic
+exports its definition directly. Use a function when the app supplies options
+or needs a distinct occurrence. Each call returns one definition and acquires
+no resources. Other lanes retain their own declaration contracts.
 
-Grouped plugin helpers may exist for ergonomics. Grouped plugins are not a runtime architecture kind. They are not used for identity, topology, diagnostics, app composition authority, service binding, or harness mounting.
+A package may export several CLI topics. The app selects them independently.
+Each has its own capability and optional instance, even if both use the same
+service or command descriptor. The package groups source files. Each selected
+definition carries its own identity through binding, diagnostics and mounting.
 
 Most authors use lane-specific builders. Generic plugin definition shape is SDK/runtime scaffolding, not the normal plugin authoring experience.
 
@@ -1754,7 +1760,7 @@ No generic projection-classification field declares projection identity.
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
-| `plugins/cli/topics/<topic>` | CLI topic projection builder | Oclif command projections |
+| `plugins/cli/topics/<topic>` | `defineCliTopicPlugin(...)` | Oclif command projections |
 | `plugins/web/app/<capability>` | Web app projection builder | Web surface projection |
 | `plugins/agent/channels/<capability>` | Agent channel projection builder | Agent channel projection |
 | `plugins/agent/shell/<capability>` | Agent shell projection builder | OpenShell projection |
@@ -1915,8 +1921,10 @@ Event names, cron strings, and function ids identify triggers. Any read event da
 ### 8.8 CLI projection
 
 CLI topic plugins live under `plugins/cli/topics/<topic>`. A topic groups the
-commands and adjacent native Oclif contributions selected as one plugin;
-individual commands remain explicit within that topic.
+commands and adjacent native Oclif contributions selected as one plugin.
+`defineCliTopicPlugin` snapshots the command list, service uses and resource
+requirements when called. The app can reuse that definition across processes.
+Each process gets its own bindings. Each command binds its caller at invocation.
 
 Oclif owns command dispatch semantics. The plugin owns projection. The service owns capability truth.
 

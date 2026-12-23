@@ -22,26 +22,28 @@ test("app v2 resolves independently with closed runtime selection topology", asy
   });
 }, 60_000);
 
-test("CLI topic has a positive package and command grammar", async () => {
-  await assertNativeRuntimeImportLaw({
-    owner: "plugin-cli-topic",
-    version: 1,
-    rule: "plugin_cli_topic_v1_structure",
-    allowed: {
-      "owner/AGENTS.md": "# Topic",
-      "owner/package.json": "{}",
-      "owner/tsconfig.json": "{}",
-      "owner/tsconfig.build.json": "{}",
-      "owner/src/index.ts": "export {};",
-      "owner/src/services.ts": "export {};",
-      "owner/src/commands/check.ts": "export {};",
-    },
-    forbidden: {
-      "owner/rogue.json": "{}",
-      "owner/src/acquisition.json": "{}",
-    },
-  });
-}, 60_000);
+for (const version of [1, 2]) {
+  test(`CLI topic v${version} has a positive package and command grammar`, async () => {
+    await assertNativeRuntimeImportLaw({
+      owner: "plugin-cli-topic",
+      version,
+      rule: `plugin_cli_topic_v${version}_structure`,
+      allowed: {
+        "owner/AGENTS.md": "# Topic",
+        "owner/package.json": "{}",
+        "owner/tsconfig.json": "{}",
+        "owner/tsconfig.build.json": "{}",
+        "owner/src/index.ts": "export {};",
+        "owner/src/services.ts": "export {};",
+        "owner/src/commands/check.ts": "export {};",
+      },
+      forbidden: {
+        "owner/rogue.json": "{}",
+        "owner/src/acquisition.json": "{}",
+      },
+    });
+  }, 60_000);
+}
 
 test("app selection law accepts SDK declarations and refuses reconstructed selection", async () => {
   await assertNativeRuntimeImportLaw({
@@ -86,6 +88,36 @@ test("CLI topic law accepts typed projections and rejects selection and acquisit
     },
     forbidden: {
       "owner/src/index.ts": "export const createPlugin = () => ({});",
+      "owner/src/commands/start.ts": 'import { startApp } from "@habitat-ai/sdk/app";',
+      "owner/src/commands/profile.ts": 'export * from "@habitat-ai/sdk/runtime/profiles";',
+      "owner/src/commands/provider.ts": 'void import("resource/providers/native");',
+      "owner/src/commands/private.ts": 'require("../../runtime/process-runtime/src/index");',
+    },
+  });
+}, 60_000);
+
+test("CLI topics v2 use the public declaration and keep host and provider work outside", async () => {
+  await assertNativeRuntimeImportLaw({
+    owner: "plugin-cli-topic",
+    version: 2,
+    rule: "plugin_cli_topic_v2_boundary",
+    allowed: {
+      "owner/src/index.ts":
+        'import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli"; export const topic = defineCliTopicPlugin({ capability: "first", services, commands: [first] }); export const sibling = defineCliTopicPlugin({ capability: "second", services, commands: [second] });',
+      "owner/src/commands/configured/src/index.ts":
+        'import { defineCliTopicPlugin as topic } from "@habitat-ai/sdk/plugins/cli"; export function select(options) { return topic({commands: [command(options)]}); }',
+      "owner/src/commands/check.ts":
+        'import { Effect } from "effect"; import { Command } from "host/contract"; const example = "resource/providers/native";',
+    },
+    forbidden: {
+      "owner/src/index.ts":
+        'import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli"; export const create = defineCliTopicPlugin.factory()({commands: []});',
+      "owner/src/commands/configured/src/index.ts":
+        'import { defineCliTopicPlugin } from "lookalike"; export const topic = defineCliTopicPlugin({});',
+      "owner/src/commands/inline/src/index.ts":
+        'import { type defineCliTopicPlugin as topic } from "@habitat-ai/sdk/plugins/cli"; export const plugin = topic({});',
+      "owner/src/commands/erased/src/index.ts":
+        'import type { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli"; export const topic = defineCliTopicPlugin({});',
       "owner/src/commands/start.ts": 'import { startApp } from "@habitat-ai/sdk/app";',
       "owner/src/commands/profile.ts": 'export * from "@habitat-ai/sdk/runtime/profiles";',
       "owner/src/commands/provider.ts": 'void import("resource/providers/native");',

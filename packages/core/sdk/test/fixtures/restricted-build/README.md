@@ -10,7 +10,7 @@ Copy this directory outside any workspace. Use Bun 1.5.0 in the copy. The
 commands create one package and two output directories.
 
 ```sh
-bun add --exact --ignore-scripts @habitat-ai/sdk@0.22.1 @orpc/contract@2.0.0-beta.54 @orpc/server@2.0.0-beta.54 effect@4.2.1
+bun add --exact --ignore-scripts @habitat-ai/sdk@0.23.0 @orpc/contract@2.0.0-beta.54 @orpc/server@2.0.0-beta.54 effect@4.2.1
 bun --no-install build.ts dist
 bun --no-install dist/peer/server.js
 bun --no-install dist/writer/dev.js

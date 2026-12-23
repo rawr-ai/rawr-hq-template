@@ -182,12 +182,12 @@ const command = createOclifCommand({
     await writeJsonResult(value);
   },
 });
-const plugin = defineCliTopicPlugin.factory()({
+const plugin = defineCliTopicPlugin({
   capability: "native-fixture",
   services: {},
   resourceRequirements: [required],
   commands: [command],
-})();
+});
 const app = defineApp({ id: "native-oclif-fixture", plugins: [plugin] });
 const profile = defineRuntimeProfile({
   id: "native-fixture",

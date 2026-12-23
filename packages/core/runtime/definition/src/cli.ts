@@ -12,10 +12,9 @@ import {
 import {
   assertNoPluginClassificationFields,
   definePlugin,
+  frozenProjection,
   type LanePluginInput,
-  makePluginFactory,
   type PluginDefinition,
-  type PluginFactoryArgs,
 } from "./plugin";
 import type { RuntimeResourceMap } from "./provider";
 import type { ResourceRequirement } from "./resource";
@@ -82,77 +81,68 @@ export function defineCommand<
 }
 
 type AnyCommand = CommandDescriptor<unknown, unknown, unknown, unknown, never>;
-type CompatibleCommands<U extends ServiceUses, T extends readonly AnyCommand[]> = {
-  readonly [K in keyof T]: T[K] extends CommandDescriptor<
-    infer I,
-    unknown,
-    unknown,
-    unknown,
-    infer C
-  >
-    ? [C] extends [never]
-      ? T[K]
-      : CommandExecutionContext<I, NoInfer<U>> extends C
-        ? T[K]
-        : never
+
+// Check each command against its own parsed input and the topic's shared services.
+// A widened descriptor whose callback accepts only never cannot satisfy this contract.
+type TopicCommand<C, U extends ServiceUses> =
+  C extends CommandDescriptor<infer I, unknown, unknown, unknown, never>
+    ? CommandDescriptor<I, unknown, unknown, unknown, CommandExecutionContext<I, U>>
     : never;
-};
 
 export type CliTopicPluginInput<
   K extends string = string,
   U extends ServiceUses = ServiceUses,
   T extends readonly AnyCommand[] = readonly AnyCommand[],
   Q extends readonly ResourceRequirement[] = readonly [],
-> = LanePluginInput<K, U, Q> & { readonly commands: T & CompatibleCommands<U, T> };
+  Name extends string = string,
+> = LanePluginInput<K, U, Q, Name> & {
+  readonly commands: T & { readonly [P in keyof T]: TopicCommand<T[P], NoInfer<U>> };
+} & ([] extends Q ? unknown : { readonly resourceRequirements: NoInfer<Q> });
 
-export type CliTopicPluginDefinition<
+export interface CliTopicPluginDefinition<
   K extends string = string,
   U extends ServiceUses = ServiceUses,
   T extends readonly AnyCommand[] = readonly AnyCommand[],
   Q extends readonly ResourceRequirement[] = readonly ResourceRequirement[],
-> = PluginDefinition<"cli", "cli/commands", K, U> & {
-  readonly commands: T;
-  readonly resourceRequirements: Q;
-};
-
-export interface CliTopicPluginBuilder {
-  factory<O = void>(): <
-    const K extends string,
-    const U extends ServiceUses,
-    const T extends readonly AnyCommand[],
-    const Q extends readonly ResourceRequirement[] = readonly [],
-  >(
-    input: [O] extends [void]
-      ? CliTopicPluginInput<K, U, T, Q>
-      : (options: O) => CliTopicPluginInput<K, U, T, Q>
-  ) => (...args: PluginFactoryArgs<O>) => CliTopicPluginDefinition<K, U, T, Q>;
+  Name extends string = string,
+> extends PluginDefinition<"cli", "cli/commands", K, Readonly<U>, Name> {
+  readonly id: `cli.topic.${K}`;
+  readonly commands: readonly [...T];
+  readonly resourceRequirements: Readonly<Q>;
 }
 
-export const defineCliTopicPlugin: CliTopicPluginBuilder = Object.freeze({
-  factory: () => (input: CliTopicPluginInput | ((options: unknown) => CliTopicPluginInput)) =>
-    makePluginFactory(input, (resolved) => {
-      assertNoPluginClassificationFields(resolved);
-      const commands = Object.freeze([...resolved.commands]);
-      return Object.freeze({
-        ...definePlugin({
-          id: `cli.topic.${resolved.capability}`,
-          role: "cli",
-          surface: "cli/commands",
-          capability: resolved.capability,
-          ...(resolved.instance === undefined ? {} : { instance: resolved.instance }),
-          services: resolved.services,
-          resourceRequirements: resolved.resourceRequirements ?? [],
-          project: ({ pluginId }) =>
-            Object.freeze({
-              kind: "plugin.projection",
-              facts: Object.freeze({
-                pluginId,
-                lane: "cli/commands",
-                definitions: Object.freeze(commands.map((command) => command.id)),
-              }),
-            }),
-        }),
-        commands,
-      });
-    }),
-}) as CliTopicPluginBuilder;
+/** Snapshot membership now. Parsing, acquisition and execution belong to the selected host. */
+export function defineCliTopicPlugin<
+  const K extends string,
+  const U extends ServiceUses,
+  const T extends readonly AnyCommand[],
+  const Q extends readonly ResourceRequirement[] = readonly [],
+  const Name extends string = string,
+>(input: CliTopicPluginInput<K, U, T, Q, Name>): CliTopicPluginDefinition<K, U, T, Q, Name> {
+  assertNoPluginClassificationFields(input);
+  const { capability, instance, services } = input;
+  const id = `cli.topic.${capability}` as const;
+  const members: T = input.commands;
+  const commands = Object.freeze([...members] as const);
+  const base = definePlugin({
+    id,
+    role: "cli",
+    surface: "cli/commands",
+    capability,
+    ...(instance === undefined ? {} : { instance }),
+    services,
+    resourceRequirements: input.resourceRequirements ?? [],
+    project: ({ pluginId }) =>
+      frozenProjection({
+        pluginId,
+        lane: "cli/commands",
+        definitions: Object.freeze(commands.map((command) => command.id)),
+      }),
+  });
+  return Object.freeze({
+    ...base,
+    id,
+    commands,
+    resourceRequirements: base.resourceRequirements as Readonly<Q>,
+  });
+}

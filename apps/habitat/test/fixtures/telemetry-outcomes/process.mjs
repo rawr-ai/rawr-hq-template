@@ -232,12 +232,12 @@ async function inspect() {
       process.exitCode = value;
     },
   });
-  const plugin = defineCliTopicPlugin.factory()({
+  const plugin = defineCliTopicPlugin({
     capability: "demo",
     services: { lookup: useService(lookup) },
     resourceRequirements: [demand],
     commands: [command],
-  })();
+  });
 
   class Inspect extends Command {
     static id = "inspect";

@@ -56,10 +56,14 @@ export default function createCliCommand(tree: Tree, options: CliCommandGenerato
     projectFile.name !== projectName ||
     selection.ownerProject !== projectName ||
     selection.blueprint !== "plugin-cli-topic" ||
-    selection.blueprintVersion !== 1 ||
     (selection.roots as { project?: unknown } | undefined)?.project !== root
   ) {
     throw new Error("Topic package, project, and Habitat selection must agree.");
+  }
+  if (selection.blueprintVersion !== 2) {
+    throw new Error(
+      "Automatic command registration requires plugin-cli-topic@2. Migrate the topic declaration and selection together before generating."
+    );
   }
   const indexPath = `${root}/src/index.ts`;
   const before = requiredText(tree, indexPath);
@@ -161,97 +165,153 @@ function parseSource(path: string, contents: string): ts.SourceFile {
   return source;
 }
 
-function registerCommand(contents: string, symbol: string, modulePath: string): string {
-  const source = parseSource("index.ts", contents);
-  const imports = source.statements.filter(ts.isImportDeclaration);
-  const factoryImports = imports
-    .filter(
-      (node) =>
-        !node.importClause?.isTypeOnly &&
-        ts.isStringLiteral(node.moduleSpecifier) &&
-        node.moduleSpecifier.text === "@habitat-ai/sdk/plugins/cli"
-    )
-    .flatMap((node) => {
-      const bindings = node.importClause?.namedBindings;
-      return bindings && ts.isNamedImports(bindings)
-        ? bindings.elements.filter(
-            (element) =>
-              !element.isTypeOnly &&
-              (element.propertyName ?? element.name).text === "defineCliTopicPlugin"
-          )
-        : [];
-    });
-  if (factoryImports.length !== 1)
-    throw new Error("Topic requires one explicit SDK topic factory import.");
-  const factoryName = factoryImports[0].name.text;
-  const arrays: ts.ArrayLiteralExpression[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isCallExpression(node.expression)) {
-      const factory = node.expression.expression;
-      if (
-        ts.isPropertyAccessExpression(factory) &&
-        ts.isIdentifier(factory.expression) &&
-        factory.expression.text === factoryName &&
-        factory.name.text === "factory"
-      ) {
-        const declaration = node.parent;
-        const statement = declaration.parent?.parent;
-        if (
-          !ts.isVariableDeclaration(declaration) ||
-          !ts.isIdentifier(declaration.name) ||
-          declaration.name.text !== "createPlugin" ||
-          !statement ||
-          !ts.isVariableStatement(statement) ||
-          !statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
-        ) {
-          throw new Error(
-            "Topic factory must directly initialize the exported createPlugin declaration."
-          );
-        }
-        if (node.arguments.length !== 1 || !ts.isObjectLiteralExpression(node.arguments[0])) {
-          throw new Error("Topic factory requires one explicit membership object.");
-        }
-        const properties = node.arguments[0].properties;
-        const commands = properties.filter(
-          (property) => literalPropertyName(property.name) === "commands"
-        );
-        if (
-          commands.length !== 1 ||
-          !ts.isPropertyAssignment(commands[0]) ||
-          !ts.isArrayLiteralExpression(commands[0].initializer)
-        ) {
-          throw new Error("Topic commands must be one explicit array.");
-        }
-        if (
-          properties
-            .slice(properties.indexOf(commands[0]) + 1)
-            .some(
-              (property) =>
-                ts.isSpreadAssignment(property) ||
-                (property.name &&
-                  ts.isComputedPropertyName(property.name) &&
-                  literalPropertyName(property.name) === undefined)
-            )
-        ) {
-          throw new Error("Later topic properties must not overwrite command membership.");
-        }
-        arrays.push(commands[0].initializer);
-      }
+function manualRegistration(reason: string): never {
+  throw new Error(
+    `${reason} Add the command descriptor under src/commands and list it in the intended topic's commands array by hand.`
+  );
+}
+
+// An imported builder can export a second topic without mentioning the SDK here.
+function mayExportAnotherTopic(node: ts.Statement, fixed: ts.VariableDeclaration): boolean {
+  if (ts.isExportAssignment(node)) return true;
+  if (ts.isExportDeclaration(node)) {
+    return (
+      !node.isTypeOnly &&
+      (!node.exportClause ||
+        !ts.isNamedExports(node.exportClause) ||
+        node.exportClause.elements.some((entry) => !entry.isTypeOnly))
+    );
+  }
+  if (
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node) ||
+    !ts.canHaveModifiers(node) ||
+    !ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+  ) {
+    return false;
+  }
+  if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const))
+    return true;
+  return node.declarationList.declarations.some(
+    (entry) =>
+      entry !== fixed &&
+      (!ts.isIdentifier(entry.name) ||
+        !entry.initializer ||
+        !ts.isLiteralTypeLiteral(entry.initializer))
+  );
+}
+
+/** Several topics can share one package. Edit only a single fixed SDK declaration. */
+function editableTopic(source: ts.SourceFile, imports: readonly ts.ImportDeclaration[]) {
+  const declarations = imports.filter(
+    (node) =>
+      !node.importClause?.isTypeOnly &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      node.moduleSpecifier.text === "@habitat-ai/sdk/plugins/cli"
+  );
+  const constructors = declarations.flatMap((node) => {
+    const bindings = node.importClause?.namedBindings;
+    if (node.importClause?.name || (bindings && ts.isNamespaceImport(bindings))) {
+      manualRegistration("Use one named SDK topic import for automatic registration.");
     }
+    return bindings
+      ? bindings.elements
+          .filter(
+            (entry) =>
+              !entry.isTypeOnly &&
+              (entry.propertyName ?? entry.name).text === "defineCliTopicPlugin"
+          )
+          .map((entry) => ({ name: entry.name.text, sdkImport: node }))
+      : [];
+  });
+  if (constructors.length !== 1) {
+    manualRegistration("Expected one value import of defineCliTopicPlugin from the CLI SDK.");
+  }
+  const { name, sdkImport } = constructors[0];
+  const uses: ts.Identifier[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isTypeNode(node)) return;
+    if (ts.isIdentifier(node) && node.text === name) uses.push(node);
     ts.forEachChild(node, visit);
   };
   visit(source);
-  if (arrays.length !== 1 || arrays[0].elements.some((element) => !ts.isIdentifier(element))) {
-    throw new Error("Topic membership must have one unambiguous identifier-only array.");
+  if (uses.length !== 1) {
+    manualRegistration("Cannot choose one topic from the SDK declaration uses.");
   }
-  const array = arrays[0];
-  const entries = array.elements.map((element) => element.getText(source));
-  if (new Set(entries).size !== entries.length)
-    throw new Error("Topic membership contains duplicates.");
+  const call = uses[0].parent;
+  const declaration = call.parent;
+  const statement = declaration.parent?.parent;
+  if (
+    !ts.isCallExpression(call) ||
+    call.expression !== uses[0] ||
+    call.questionDotToken ||
+    call.typeArguments ||
+    !ts.isVariableDeclaration(declaration) ||
+    declaration.initializer !== call ||
+    declaration.type ||
+    !ts.isIdentifier(declaration.name) ||
+    !statement ||
+    !ts.isVariableStatement(statement) ||
+    statement.parent !== source ||
+    !(statement.declarationList.flags & ts.NodeFlags.Const) ||
+    !statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+  ) {
+    manualRegistration(
+      "Automatic registration needs an exported const initialized directly by defineCliTopicPlugin."
+    );
+  }
+  if (source.statements.some((node) => mayExportAnotherTopic(node, declaration))) {
+    manualRegistration("Another export could define a second topic.");
+  }
+  if (call.arguments.length !== 1 || !ts.isObjectLiteralExpression(call.arguments[0])) {
+    manualRegistration("The topic needs one explicit membership object.");
+  }
+  const properties = call.arguments[0].properties;
+  const commands = properties.filter(
+    (property) => literalPropertyName(property.name) === "commands"
+  );
+  if (
+    commands.length !== 1 ||
+    !ts.isPropertyAssignment(commands[0]) ||
+    !ts.isArrayLiteralExpression(commands[0].initializer)
+  ) {
+    manualRegistration("Topic commands must be one explicit array of identifiers.");
+  }
+  if (
+    properties
+      .slice(properties.indexOf(commands[0]) + 1)
+      .some(
+        (property) =>
+          ts.isSpreadAssignment(property) ||
+          (property.name &&
+            ts.isComputedPropertyName(property.name) &&
+            literalPropertyName(property.name) === undefined)
+      )
+  ) {
+    manualRegistration("Later topic properties must not overwrite command membership.");
+  }
+  const array = commands[0].initializer;
+  const entries = array.elements.map((element) => {
+    if (!ts.isIdentifier(element))
+      manualRegistration("Topic membership requires simple identifiers.");
+    return element.text;
+  });
+  return { array, entries, sdkImport };
+}
+
+function registerCommand(contents: string, symbol: string, modulePath: string): string {
+  const source = parseSource("index.ts", contents);
+  const imports = source.statements.filter(ts.isImportDeclaration);
   const matching = imports.filter(
     (node) => ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === modulePath
   );
   const bindings = topLevelBindings(source).get(symbol) ?? [];
+  if (matching.length === 0 && bindings.length > 0) {
+    throw new Error("Command name collides with an existing topic declaration.");
+  }
+  const { array, entries, sdkImport } = editableTopic(source, imports);
+  if (new Set(entries).size !== entries.length)
+    throw new Error("Topic membership contains duplicates.");
   if (matching.length > 0 || entries.includes(symbol)) {
     const binding = matching[0]?.importClause?.namedBindings;
     if (
@@ -273,13 +333,15 @@ function registerCommand(contents: string, symbol: string, modulePath: string): 
     }
     return contents;
   }
-  if (bindings.length > 0)
-    throw new Error("Command name collides with an existing topic declaration.");
   const insertion = array.elements.end;
   const addition =
     entries.length === 0 ? symbol : `${array.elements.hasTrailingComma ? "" : ","} ${symbol}`;
   const withMembership = contents.slice(0, insertion) + addition + contents.slice(insertion);
-  return `import { ${symbol} } from "${modulePath}";\n${withMembership}`;
+  const afterImport =
+    ts.getTrailingCommentRanges(contents, sdkImport.end)?.at(-1)?.end ?? sdkImport.end;
+  const offset = afterImport > insertion ? afterImport + addition.length : afterImport;
+  const newline = contents.includes("\r\n") ? "\r\n" : "\n";
+  return `${withMembership.slice(0, offset)}${newline}import { ${symbol} } from "${modulePath}";${withMembership.slice(offset)}`;
 }
 
 function literalPropertyName(name: ts.PropertyName | undefined): string | undefined {

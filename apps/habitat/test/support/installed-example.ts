@@ -419,7 +419,8 @@ if (false) {
   // @ts-expect-error Only the client is public.
   await import("@example/greeting-service/service/router");
 }
-if (typeof greeting !== "function") throw new Error("Missing topic factory");
+const topicId: "cli.topic.greeting" = greeting.id;
+if (topicId !== "cli.topic.greeting" || greeting.commands.length !== 1) throw new Error("Missing greeting topic");
 console.log(message);
 `
   );

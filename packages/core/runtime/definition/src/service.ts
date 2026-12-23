@@ -218,9 +218,10 @@ export interface ServiceUse<
 
 export type ServiceUses = Readonly<Record<string, ServiceUse>>;
 
+// A declared alias is required. An index signature can describe a map with no entries.
 export type ServiceClients<TUses extends ServiceUses> = {
   readonly [TKey in keyof TUses]: TUses[TKey] extends ServiceUse<unknown, infer TService>
-    ? ReturnType<TService["construct"]>
+    ? ReturnType<TService["construct"]> | ({} extends Record<TKey, unknown> ? undefined : never)
     : never;
 };
 

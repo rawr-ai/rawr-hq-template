@@ -4,7 +4,7 @@ import { hookCommand } from "./commands/hook.js";
 import { resolveCommand } from "./commands/resolve.js";
 import { services } from "./services.js";
 
-export const createPlugin = defineCliTopicPlugin.factory()({
+export const plugin = defineCliTopicPlugin({
   capability: "foundation",
   services,
   commands: [resolveCommand, checkCommand, hookCommand],

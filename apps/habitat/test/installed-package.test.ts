@@ -2948,7 +2948,7 @@ describe("installed Habitat products", () => {
         'const cliNative = await import("@habitat-ai/sdk/plugins/cli/oclif");',
         'if (Object.keys(cli).sort().join(",") !== "defineCliTopicPlugin,useService" || Object.keys(cliEffect).join() !== "defineCommand" || Object.keys(cliSchema).join() !== "cliSchema" || Object.keys(cliNative).sort().join(",") !== "createOclifCommand,readOclifCommandSource") throw new Error("CLI authoring export drift");',
         'const command = cliNative.createOclifCommand({ id: "cold", args: {}, flags: {}, effect: () => { throw new Error("Cold native command executed"); } });',
-        'const topic = cli.defineCliTopicPlugin.factory()({ capability: "installed-cli", services: {}, commands: [command] })();',
+        'const topic = cli.defineCliTopicPlugin({ capability: "installed-cli", services: {}, commands: [command] });',
         'if (topic.commands[0] !== command || cliNative.readOclifCommandSource(command.source) !== command.source) throw new Error("Cold native CLI lost identity");',
         'const desktop = await import("@habitat-ai/sdk/plugins/desktop");',
         'const desktopEffect = await import("@habitat-ai/sdk/plugins/desktop/effect");',
@@ -3119,6 +3119,7 @@ describe("installed Habitat products", () => {
       "package@1",
       "plugin@1",
       "plugin-cli-topic@1",
+      "plugin-cli-topic@2",
       "plugin-nx@1",
       "provider@1",
       "resource@1",
@@ -3180,6 +3181,7 @@ describe("installed Habitat products", () => {
     });
     expect(nestedStructureFiles).toEqual([
       "app/versions/2/structure.toml",
+      "plugin-cli-topic/versions/2/structure.toml",
       "resource/versions/2/structure.toml",
       "resource/versions/3/structure.toml",
       "runtime-bootgraph/versions/2/structure.toml",
@@ -3716,6 +3718,11 @@ describe("installed Habitat products", () => {
         id: "plugin-cli-topic",
         path: "dist/blueprints/plugin-cli-topic/blueprint.toml",
         version: 1,
+      },
+      {
+        id: "plugin-cli-topic",
+        path: "dist/blueprints/plugin-cli-topic/versions/2/blueprint.toml",
+        version: 2,
       },
       { id: "plugin-nx", path: "dist/blueprints/plugin-nx/blueprint.toml", version: 1 },
       { id: "provider", path: "dist/blueprints/provider/blueprint.toml", version: 1 },

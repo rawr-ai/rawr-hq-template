@@ -11,6 +11,7 @@ import {
   type InvocationTracker,
   invocationContinuationContext,
 } from "./invocation-tracker";
+import type { BoundServiceBindingMap } from "./surface-adapter";
 
 export interface McpMountPayload {
   readonly kind: "server/mcp";
@@ -35,7 +36,7 @@ function isExpectedInterruption(cause: Cause.Cause<unknown>, signal: AbortSignal
 
 export function createMcpMountPayload(input: {
   readonly source: RuntimeServerMcpSource;
-  readonly clients: McpCapabilities["clients"];
+  readonly clients: BoundServiceBindingMap;
   readonly resources: (continuation: Continuation) => McpCapabilities["resources"];
   readonly admission: InvocationTracker;
   readonly managedRuntime: ProvisionedProcess["managedRuntime"];
