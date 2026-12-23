@@ -213,6 +213,13 @@ function copyExecutionRef(ref: ExecutionDescriptorRef): ExecutionDescriptorRef {
         boundary: ref.boundary,
         backgroundId: ref.backgroundId,
       });
+    case "plugin.server-local":
+      return Object.freeze({
+        kind: ref.kind,
+        executionId: ref.executionId,
+        ownerId: ref.ownerId,
+        boundary: ref.boundary,
+      });
   }
 }
 

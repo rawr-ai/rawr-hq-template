@@ -6,13 +6,15 @@ import type {
   HabitatTimeoutPolicy,
 } from "./effect";
 import type { ProcedureExecutionContext } from "./execution-context";
+import type { ServerLocalSubscribe } from "./server-local-plugin";
 
 export type ExecutionBoundaryKind =
   | "plugin.async-step"
   | "plugin.cli-command"
   | "plugin.web-surface"
   | "plugin.agent-tool"
-  | "plugin.desktop-background";
+  | "plugin.desktop-background"
+  | "plugin.server-local";
 
 export type ProviderEffectBoundaryKind = "provider.acquire" | "provider.release";
 
@@ -47,6 +49,10 @@ export type ExecutionProjection<TInput = unknown> =
   | {
       readonly kind: "web.route";
       readonly path: string;
+    }
+  | {
+      readonly kind: "server.local";
+      readonly subscribe: ServerLocalSubscribe;
     };
 
 export type ExecutionDescriptor<

@@ -27,7 +27,7 @@ export async function createManagedRuntimeHandle(
   const providers = createProviderLifecycleLayer(input);
   const runtime = ManagedRuntime.make(
     input.logToStderr
-      ? providers.pipe(Layer.provide(Layer.succeed(Logger.LogToStderr, true)))
+      ? providers.pipe(Layer.provideMerge(Layer.succeed(Logger.LogToStderr, true)))
       : providers
   );
   try {

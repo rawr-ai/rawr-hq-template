@@ -671,13 +671,15 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
       executionDescriptorRefTuple,
       "surface execution order"
     );
+    if (surface.surface === "server/local" && surface.executionDescriptorRefs.length !== 1)
+      refuse("local surface handler cardinality");
     for (const ref of surface.executionDescriptorRefs) {
       assertSurfaceReferenceRelation(surface, ref);
       const key = canonicalJson(ref);
       if (ref.ownerId !== plugin.ownerId || !executionRefs.has(key))
         refuse("surface execution reference");
       if (ref.boundary === "plugin.web-surface") {
-        const descriptor = input.derivation.executionDescriptorTable.get(ref);
+        const descriptor = handoff.executionDescriptorTable.get(ref);
         const projection = readExecutionProjection(descriptor);
         if (
           descriptor.kind !== "execution.effect" ||
@@ -687,6 +689,20 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
           typeof projection.path !== "string"
         )
           refuse("selected web execution projection");
+      }
+      if (ref.boundary === "plugin.server-local") {
+        const descriptor = handoff.executionDescriptorTable.get(ref);
+        const projection = readExecutionProjection(descriptor);
+        if (
+          descriptor.kind !== "execution.effect" ||
+          descriptor.executionId !== ref.executionId ||
+          descriptor.boundary !== ref.boundary ||
+          typeof descriptor.run !== "function" ||
+          descriptor.policy !== executionPolicies.get(key) ||
+          projection?.kind !== "server.local" ||
+          typeof projection.subscribe !== "function"
+        )
+          refuse("selected local execution projection");
       }
       reachedExecutions.add(key);
     }
@@ -891,6 +907,7 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
   const references = createRuntimeCompilationReferenceTable({
     providers: handoff.providers,
     services: handoff.services,
+    executionDescriptorTable: handoff.executionDescriptorTable,
     resources: handoff.resourceReferences,
     serverSources: handoff.serverSources,
     asyncSources: handoff.asyncSources,

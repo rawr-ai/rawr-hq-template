@@ -276,6 +276,7 @@ export async function mountProcess<TPayload>(
       }
     }
 
+    handoff.activate();
     observe("process.started", {});
 
     async function query(kind: HarnessHealthKind): Promise<ProcessHealthSnapshot> {

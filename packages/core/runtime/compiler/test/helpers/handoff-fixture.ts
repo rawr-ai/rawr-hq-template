@@ -323,6 +323,7 @@ export function alterHandoff(
       ...derivation,
       graph: handoff.graph,
       topology: handoff.graph.topology,
+      executionDescriptorTable: handoff.executionDescriptorTable,
     })
   );
   Object.defineProperty(copy, symbol, { value: handoff, enumerable: false });

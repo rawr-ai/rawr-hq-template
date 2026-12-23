@@ -202,6 +202,7 @@ The same capability can be realized across multiple output shapes without changi
 | Public server API | Service + declared resource and service dependencies | `plugins/server/api/<capability>` | App selects plugin, profile, entrypoint, and `server` role; server harness mounts the callable surface |
 | Trusted server internal API | Service clients or workflow event-admission dispatcher access | `plugins/server/internal/<capability>` | App selects internal projection and `server` role; trusted first-party callable surface stays distinct from public API |
 | MCP server | Selected service clients and declared resources | `plugins/server/mcp/<capability>` | The app selects one catalogue in a server process. The entrypoint supplies its stdio or HTTP harness. |
+| Local server trigger | Selected service clients and a scoped wake source | `plugins/server/local/<capability>` | A local driver requests and awaits each pass in the selected server process. |
 | Durable workflow | Service clients + async resource requirements | `plugins/async/workflows/<capability>` | App selects workflow projection and `async` role; durable execution mounts through the async harness |
 | Durable schedule | Service clients + schedule definition | `plugins/async/schedules/<capability>` | App selects schedule projection and `async` role; scheduled durable work mounts through the async harness |
 | Durable consumer | Service clients + schema-backed event payload | `plugins/async/consumers/<capability>` | App selects consumer projection and `async` role; durable event consumption mounts through the async harness |
@@ -883,6 +884,10 @@ plugins/
       <capability>/
     internal/
       <capability>/
+    mcp/
+      <capability>/
+    local/
+      <capability>/
   async/
     workflows/
       <capability>/
@@ -947,6 +952,7 @@ Canonical public imports are SDK-shaped:
 | `@habitat-ai/sdk/service/schema` | Service-owned callable data schema facade |
 | `@habitat-ai/sdk/plugins/server` | Server projection authoring |
 | `@habitat-ai/sdk/plugins/server/effect` | Server projection executable authoring helpers |
+| `@habitat-ai/sdk/plugins/server/local` | Local server trigger authoring |
 | `@habitat-ai/sdk/plugins/async` | Async projection authoring |
 | `@habitat-ai/sdk/plugins/async/effect` | Async step-local executable authoring helpers |
 | `@habitat-ai/sdk/plugins/cli` | CLI projection authoring |
@@ -1113,7 +1119,7 @@ The second-level split exists only when the role composes different contribution
 
 That is why:
 
-- `server` splits into `api` and `internal`;
+- `server` splits into `api`, `internal`, `mcp`, and `local`;
 - `async` splits into `workflows`, `schedules`, and `consumers`;
 - `cli` uses `topics` whose selected members own native `commands/`;
 - `web` uses `app`;
@@ -1744,6 +1750,7 @@ No generic projection-classification field declares projection identity.
 | `plugins/server/api/<capability>` | `defineServerApiPlugin(...)` | Public server API projection |
 | `plugins/server/internal/<capability>` | `defineServerInternalPlugin(...)` | Trusted first-party server internal API projection |
 | `plugins/server/mcp/<capability>` | `defineServerMcpPlugin(...)` | Native Effect MCP catalogue |
+| `plugins/server/local/<capability>` | `defineServerLocalPlugin(...)` | Synchronous process-local trigger |
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
@@ -1859,6 +1866,19 @@ the application must select and verify each boundary separately.
 
 See the [runtime contract](HABITAT_RUNTIME_REALIZATION.md#1261-native-mcp-server)
 and the [SDK example](../../packages/core/sdk/README.md#serve-a-service-over-mcp).
+
+### 8.6.2 Local server trigger projection
+
+A `server/local` plugin projects one synchronous operation. A driver in the
+selected server process waits for each pass to settle before requesting the
+next. The app can select the local harness alone or alongside an interactive
+surface. When both select the same construction identity under the `server`
+role, they use one service instance and contend on its in-memory locks.
+
+The application owns the wake source, caller identity and retry policy. The
+service authorizes each invocation. Use an `async` projection when the work
+needs durable delivery, replay or a schedule managed by the host. See the
+[local runtime contract](HABITAT_RUNTIME_REALIZATION.md#1262-local-server-trigger).
 
 ### 8.7 Async projection
 
@@ -2702,6 +2722,7 @@ Typical server surfaces include:
 
 - public oRPC APIs;
 - trusted first-party oRPC APIs;
+- synchronous local triggers whose caller waits for each pass;
 - workflow event-admission surfaces that acknowledge quickly and hand off
   durable execution, plus separately selected run-status/cancel control
   surfaces where required;

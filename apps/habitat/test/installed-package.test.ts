@@ -111,6 +111,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
     "@habitat-ai/sdk/service/schema",
     "@habitat-ai/sdk/plugins/server",
     "@habitat-ai/sdk/plugins/server/effect",
+    "@habitat-ai/sdk/plugins/server/local",
     "@habitat-ai/sdk/plugins/server/mcp",
     "@habitat-ai/sdk/plugins/async",
     "@habitat-ai/sdk/plugins/async/effect",
@@ -128,6 +129,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
     "@habitat-ai/sdk/runtime/harnesses",
     "@habitat-ai/sdk/runtime/harnesses/elysia",
     "@habitat-ai/sdk/runtime/harnesses/inngest",
+    "@habitat-ai/sdk/runtime/harnesses/local",
     "@habitat-ai/sdk/runtime/harnesses/mcp",
     "@habitat-ai/sdk/runtime/harnesses/web",
     "@habitat-ai/sdk/runtime/observation",
@@ -464,7 +466,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.20.0";
+const CANDIDATE_VERSION = "0.21.0";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -1282,7 +1284,7 @@ describe("installed Habitat products", () => {
     180_000
   );
 
-  function runtimeHarnessFixture(version: 4 | 5) {
+  function runtimeHarnessFixture(version: 4 | 5 | 6) {
     const fixtureId = `runtime-harnesses-v${version}-acceptance`;
     const relativeRoot = `packages/${fixtureId}`;
     const fixtureRoot = path.join(consumerRoot, relativeRoot);
@@ -1396,6 +1398,30 @@ describe("installed Habitat products", () => {
       await check("imports", { path: `${relativeRoot}/mcp/index.ts` });
     } finally {
       await writeFile(entry, entryBytes);
+    }
+    await check("structure");
+    await check("imports");
+  }, 180_000);
+
+  it("qualifies the packed runtime-harnesses@6 local structure and import boundary", async () => {
+    const { check, fixtureRoot, relativeRoot } = runtimeHarnessFixture(6);
+    const entry = path.join(fixtureRoot, "local/index.ts");
+    const driver = path.join(fixtureRoot, "local/driver/loop.ts");
+    const [entryBytes, driverBytes] = await Promise.all([readFile(entry), readFile(driver)]);
+
+    await check("structure");
+    await check("imports");
+    await rm(entry);
+    try {
+      await check("structure", { code: "missing-required-child", path: `${relativeRoot}/local` });
+    } finally {
+      await writeFile(entry, entryBytes);
+    }
+    await writeFile(driver, 'export { startApp } from "@habitat-ai/sdk/app";\n');
+    try {
+      await check("imports", { path: `${relativeRoot}/local/driver/loop.ts` });
+    } finally {
+      await writeFile(driver, driverBytes);
     }
     await check("structure");
     await check("imports");
@@ -2916,6 +2942,12 @@ describe("installed Habitat products", () => {
         'if (Object.keys(elysia).join() !== "createElysiaHarness") throw new Error("Native companion export drift");',
         'const inngest = await import("@habitat-ai/sdk/runtime/harnesses/inngest");',
         'if (Object.keys(inngest).join() !== "createInngestHarness") throw new Error("Async companion export drift");',
+        'const localPlugins = await import("@habitat-ai/sdk/plugins/server/local");',
+        'if (Object.keys(localPlugins).sort().join() !== "defineServerLocalPlugin,useService") throw new Error("Local declaration export drift");',
+        'const local = await import("@habitat-ai/sdk/runtime/harnesses/local");',
+        'if (Object.keys(local).join() !== "createLocalHarness") throw new Error("Local companion export drift");',
+        'const localDescriptor = local.createLocalHarness({ id: "cold-local" });',
+        'if (localDescriptor.id !== "cold-local" || localDescriptor.roles.join() !== "server" || localDescriptor.surfaces.join() !== "server/local") throw new Error("Cold local descriptor failed");',
         'const mcpPlugins = await import("@habitat-ai/sdk/plugins/server/mcp");',
         'if (Object.keys(mcpPlugins).sort().join() !== "defineServerMcpPlugin,mcpHttpCaller,useService") throw new Error("MCP declaration export drift");',
         'const mcp = await import("@habitat-ai/sdk/runtime/harnesses/mcp");',
@@ -3079,6 +3111,7 @@ describe("installed Habitat products", () => {
       "runtime-harnesses@3",
       "runtime-harnesses@4",
       "runtime-harnesses@5",
+      "runtime-harnesses@6",
       "runtime-mounting@1",
       "runtime-mounting@2",
       "runtime-observation@1",
@@ -3131,6 +3164,7 @@ describe("installed Habitat products", () => {
       "runtime-harnesses/versions/3/structure.toml",
       "runtime-harnesses/versions/4/structure.toml",
       "runtime-harnesses/versions/5/structure.toml",
+      "runtime-harnesses/versions/6/structure.toml",
       "runtime-mounting/versions/2/structure.toml",
       "runtime-process-runtime/versions/2/structure.toml",
       "service/versions/2/structure.toml",
@@ -3742,6 +3776,11 @@ describe("installed Habitat products", () => {
         id: "runtime-harnesses",
         path: "dist/blueprints/runtime-harnesses/versions/5/blueprint.toml",
         version: 5,
+      },
+      {
+        id: "runtime-harnesses",
+        path: "dist/blueprints/runtime-harnesses/versions/6/blueprint.toml",
+        version: 6,
       },
       {
         id: "runtime-mounting",
@@ -7462,6 +7501,7 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     ...runtimeDerivationAcceptanceFiles(),
     ...runtimeHarnessesAcceptanceFiles(4),
     ...runtimeHarnessesAcceptanceFiles(5),
+    ...runtimeHarnessesAcceptanceFiles(6),
     ...runtimePolicySuccessorAcceptanceFiles(),
     "tools/hook-check/project.json": `${JSON.stringify(
       {
@@ -7987,10 +8027,12 @@ project = "packages/root-pattern-acceptance"
 `;
 }
 
-function runtimeHarnessesAcceptanceFiles(version: 4 | 5): Readonly<Record<string, string>> {
+function runtimeHarnessesAcceptanceFiles(version: 4 | 5 | 6): Readonly<Record<string, string>> {
   const fixtureId = `runtime-harnesses-v${version}-acceptance`;
   const root = `packages/${fixtureId}`;
-  const mcpSources = version === 5 ? ["mcp/**/*.ts"] : [];
+  const hasMcp = version >= 5;
+  const hasLocal = version === 6;
+  const hostEntries = [...(hasLocal ? ["local"] : []), ...(hasMcp ? ["mcp"] : [])];
   return {
     [`${root}/AGENTS.md`]: "# Native Harness Acceptance Fixture\n",
     [`${root}/habitat.toml`]: `schemaVersion = 1
@@ -8018,7 +8060,13 @@ project = "${root}"
     [`${root}/tsconfig.json`]: `${JSON.stringify(
       {
         compilerOptions: { noEmit: true },
-        include: ["src/**/*.ts", "elysia/**/*.ts", "inngest/**/*.ts", ...mcpSources, "web/**/*.ts"],
+        include: [
+          "src/**/*.ts",
+          "elysia/**/*.ts",
+          "inngest/**/*.ts",
+          ...hostEntries.map((name) => `${name}/**/*.ts`),
+          "web/**/*.ts",
+        ],
       },
       null,
       2
@@ -8028,14 +8076,20 @@ project = "${root}"
       null,
       2
     )}\n`,
-    [`${root}/tsdown.config.ts`]:
-      version === 5
-        ? 'export default { entry: ["src/index.ts", "mcp/index.ts", "web/index.ts"] };\n'
-        : 'export default { entry: ["src/index.ts", "web/index.ts"] };\n',
+    [`${root}/tsdown.config.ts`]: `export default { entry: [${["src", ...hostEntries, "web"]
+      .map((name) => JSON.stringify(`${name}/index.ts`))
+      .join(", ")}] };\n`,
     [`${root}/src/index.ts`]: "export interface HarnessContract { readonly id: string }\n",
     [`${root}/elysia/index.ts`]: "export {};\n",
     [`${root}/inngest/index.ts`]: "export {};\n",
-    ...(version === 5
+    ...(hasLocal
+      ? {
+          [`${root}/local/index.ts`]: 'export { makeWakeQueue } from "./driver/loop";\n',
+          [`${root}/local/driver/loop.ts`]:
+            'import { Queue } from "effect";\nexport const makeWakeQueue = () => Queue.sliding<void>(1);\n',
+        }
+      : {}),
+    ...(hasMcp
       ? {
           [`${root}/mcp/index.ts`]: 'export { McpServer } from "effect/ai";\n',
         }

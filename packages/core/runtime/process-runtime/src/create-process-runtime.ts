@@ -4,6 +4,7 @@ import {
   type CompiledSurfacePlan,
 } from "../../compiler/src/compiled-process-plan";
 import {
+  assertCompiledExecutionTable,
   readRuntimeCompilationAsyncSources,
   readRuntimeCompilationServerSources,
   readRuntimeCompilationWorkflowAdmissions,
@@ -25,6 +26,7 @@ import { createInngestFunctionBundle } from "./async-function-bundle";
 import { createExecutionRegistry, type ExecutionRegistry } from "./execution-registry";
 import { createProcessExecutionRuntime, type ProcessExecutionRuntime } from "./execution-runtime";
 import { type Continuation, createInvocationTracker } from "./invocation-tracker";
+import { createLocalLifetime, createLocalMount } from "./local-mount";
 import { createMcpMountPayload } from "./mcp-payload";
 import {
   createMountPreparation,
@@ -76,14 +78,22 @@ export async function createProcessRuntime(
   const admission = createInvocationTracker();
   const cache = createServiceBindingCache();
   const clients = createServiceClientAssembly(admission);
+  let local: ReturnType<typeof createLocalLifetime> | undefined;
+  function closeAdmission() {
+    const drain = admission.closeAndDrain();
+    // A sibling may be waiting on a lock held by a local pass. Signal before any joins.
+    local?.close();
+    return drain;
+  }
   let stopping: Promise<void> | undefined;
   function stop(): Promise<void> {
-    stopping ??= admission.closeAndDrain().then(() => input.provisioned.managedRuntime.dispose());
+    stopping ??= closeAdmission().then(() => input.provisioned.managedRuntime.dispose());
     return stopping;
   }
 
   try {
     const { plan, references } = input.compilation;
+    assertCompiledExecutionTable(references, input.descriptorTable);
     const serverSources = new Map(readRuntimeCompilationServerSources(references));
     const asyncSources = new Map(readRuntimeCompilationAsyncSources(references));
     const workflowDispatchers = createWorkflowDispatcherBindings({
@@ -253,6 +263,17 @@ export async function createProcessRuntime(
         resources: capabilities.resources,
         executionRegistry: registry,
         executionRuntime: execution,
+        ...(surface.surface === "server/local"
+          ? {
+              local: createLocalMount({
+                lifetime: (local ??= createLocalLifetime()),
+                admission,
+                managedRuntime: input.provisioned.managedRuntime,
+                resources: (lease) => selectedCapabilities(lease).resources,
+                execution,
+              }),
+            }
+          : {}),
         ...(input.webRouteModuleTable === undefined
           ? {}
           : { webRouteModuleTable: input.webRouteModuleTable }),
@@ -311,9 +332,9 @@ export async function createProcessRuntime(
         references.getProvider(selectionId).health?.required === true,
       assertOpen: admission.assertOpen,
       lower,
+      activate: () => local?.activate(),
       closeAdmission: () => {
-        // Native stop may settle admitted work, so close now without awaiting its drain.
-        void admission.closeAndDrain();
+        void closeAdmission();
       },
       stop,
     });

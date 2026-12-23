@@ -86,6 +86,12 @@
   `createElysiaHarness` factory and exact companion types. Only native mount
   dynamically imports the optional Elysia peer. The factory adds no host
   selector, registration singleton, or second integration representation.
+- `@habitat-ai/sdk/plugins/server/local` exposes the cold
+  `defineServerLocalPlugin` declaration and `useService`. Its scoped
+  subscription receives only declared resources. Each pass receives fresh
+  clients. Select `createLocalHarness` from
+  `@habitat-ai/sdk/runtime/harnesses/local` for `server/local`. The app owns
+  buffering, identity and retry signals.
 - `@habitat-ai/sdk/plugins/server/mcp` exposes the cold `defineServerMcpPlugin`
   declaration, `useService` and the key-bound `mcpHttpCaller` helper.
   `@habitat-ai/sdk/runtime/harnesses/mcp` exposes the matching
@@ -190,8 +196,9 @@
   `runtime-harnesses@1` remains immutable; its complete version-2 successor
   admits the owner-local `elysia/` native host beside generic contracts.
   Version 3 independently carries that closure plus `inngest/`.
-  Version 4 admits `web/`. Selected version 5 adds `mcp/` to that complete
-  closure with matching source acquisition. Earlier versions stay immutable.
+  Version 4 admits `web/` and version 5 adds `mcp/`. Selected version 6 adds
+  `local/` to that complete closure with matching source acquisition.
+  Earlier versions stay immutable.
 - The selected package owns reusable definitions, versions, runner assets, and
   policy-pack provenance. Repository manifests alone select instances and
   qualified overlays remain repository-owned.
@@ -255,6 +262,8 @@
 - Public type-only companion contract: `@habitat-ai/sdk/runtime/harnesses`.
 - Public cold Elysia companion: `@habitat-ai/sdk/runtime/harnesses/elysia`.
 - Public cold Inngest companion: `@habitat-ai/sdk/runtime/harnesses/inngest`.
+- Public cold local companion: `@habitat-ai/sdk/runtime/harnesses/local`.
+- Public cold MCP companion: `@habitat-ai/sdk/runtime/harnesses/mcp`.
 - Public cold Bun web companion: `@habitat-ai/sdk/runtime/harnesses/web`.
 - Public type-only read models: `@habitat-ai/sdk/runtime/observation`.
 - Public telemetry substrate: `@habitat-ai/sdk/telemetry`.

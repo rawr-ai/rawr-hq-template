@@ -127,6 +127,11 @@
       "path": "dist/blueprints/runtime-harnesses/versions/5/blueprint.toml"
     },
     {
+      "id": "runtime-harnesses",
+      "version": 6,
+      "path": "dist/blueprints/runtime-harnesses/versions/6/blueprint.toml"
+    },
+    {
       "id": "runtime-mounting",
       "version": 1,
       "path": "dist/blueprints/runtime-mounting/blueprint.toml"

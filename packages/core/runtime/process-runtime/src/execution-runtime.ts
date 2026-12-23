@@ -133,6 +133,7 @@ export function createProcessExecutionRuntime(input: {
           ? { resources: input.surfaceCapabilities(surface, continuation).resources }
           : boundary.ref.boundary === "plugin.agent-tool" ||
               boundary.ref.boundary === "plugin.desktop-background" ||
+              boundary.ref.boundary === "plugin.server-local" ||
               boundary.ref.boundary === "plugin.cli-command" ||
               boundary.ref.boundary === "plugin.async-step"
             ? { ...invocation.context, ...input.surfaceCapabilities(surface, continuation) }
@@ -193,15 +194,20 @@ export function createProcessExecutionRuntime(input: {
   const runtime = Object.freeze<ProcessExecutionRuntime>({
     execute,
     executeExit(request) {
-      return input.admission.runExit(
-        (lease) =>
-          input.provisioned.managedRuntime.runExit(
-            Effect.provideContext(prepare(request, lease), invocationContinuationContext(lease)),
-            { signal: request.invocation.signal }
-          ),
-        undefined,
-        { responseBody: request.boundary.ref.boundary === "plugin.web-surface" }
-      );
+      const run = (lease: Continuation) =>
+        input.provisioned.managedRuntime.runExit(
+          Effect.provideContext(prepare(request, lease), invocationContinuationContext(lease)),
+          { signal: request.invocation.signal }
+        );
+      if (request.boundary.ref.boundary === "plugin.server-local") {
+        // The interrupted Effect caller can finish before its native service client.
+        // A pass returns no stream. Join just its descendants before waking or unsubscribing.
+        const pass = input.admission.group();
+        return pass.run(run).finally(() => pass.closeAndDrain());
+      }
+      return input.admission.runExit(run, undefined, {
+        responseBody: request.boundary.ref.boundary === "plugin.web-surface",
+      });
     },
   });
   return Object.freeze({

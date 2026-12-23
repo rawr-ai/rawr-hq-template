@@ -326,9 +326,19 @@ test("descriptor and registration refusals precede acquisition and preserve sele
     ).rejects.toThrow(/plugin requirement for "start.file".*different resource descriptors/);
     expect(f.calls).toEqual([]);
 
+    const malformed: NativeIntegration = {
+      ...valid,
+      // @ts-expect-error Reject an untyped registration before adapter lookup can coerce its key.
+      surface: {
+        toString() {
+          throw new Error("coerced registration");
+        },
+      },
+    };
     for (const integrations of [
       [],
       [valid, valid],
+      [malformed],
       [{ ...valid, harness: { ...harness, id: "foreign" } }],
       [{ surface: "none", harness: { ...harness, surfaces: [] } }],
     ] satisfies (readonly NativeIntegration[])[]) {

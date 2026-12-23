@@ -2,12 +2,14 @@ import type { RuntimeProvider } from "../../definition/src/provider";
 import type { ResourceRequirement } from "../../definition/src/resource";
 import type { ServiceRuntimeExport } from "../../definition/src/service";
 import type { RuntimeAsyncSource } from "../../derivation/src/async-source";
+import type { ExecutionDescriptorTable } from "../../derivation/src/derive-execution-descriptor-table";
 import type { ProviderSelection } from "../../derivation/src/normalized-authoring-graph";
 import type { RuntimeServerSource } from "../../derivation/src/server-source";
 import type { ServiceBindingPlan } from "../../derivation/src/service-binding-plan";
 
 import {
   asyncSourceCarrier,
+  executionTableCarrier,
   type RuntimeCompilationReferenceTable,
   resourceReferenceCarrier,
   serverSourceCarrier,
@@ -26,6 +28,7 @@ function compareStrings(left: string, right: string): number {
 export function createRuntimeCompilationReferenceTable(input: {
   readonly providers: readonly (readonly [ProviderSelection["selectionId"], RuntimeProvider])[];
   readonly services: readonly (readonly [ServiceBindingPlan["bindingId"], ServiceRuntimeExport])[];
+  readonly executionDescriptorTable: ExecutionDescriptorTable;
   readonly resources: ResourceReferenceEntries;
   readonly serverSources: ServerSourceEntries;
   readonly asyncSources: AsyncSourceEntries;
@@ -56,6 +59,7 @@ export function createRuntimeCompilationReferenceTable(input: {
 
   const table = {
     kind: "runtime.compilation-reference-table" as const,
+    [executionTableCarrier]: input.executionDescriptorTable,
     [resourceReferenceCarrier]: Object.freeze(
       input.resources.map(([id, requirement]) => Object.freeze([id, requirement] as const))
     ),
@@ -124,6 +128,15 @@ export function readRuntimeCompilationResourceReferences(
   if (!hasResourceReferences(table))
     throw new TypeError("Compilation lost its resource-reference handoff.");
   return table[resourceReferenceCarrier];
+}
+
+/** A valid ID and policy cannot establish which application's callbacks were selected. */
+export function assertCompiledExecutionTable(
+  table: RuntimeCompilationReferenceTable,
+  descriptors: ExecutionDescriptorTable
+): void {
+  if (table[executionTableCarrier] !== descriptors)
+    throw new TypeError("The process must use the compiled execution descriptor table.");
 }
 
 // The private constructor is the only producer; consumers receive opaque carrier types.

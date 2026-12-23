@@ -106,3 +106,16 @@ test("web Effect refs require the exact web/app lane while remaining distinct fr
     TypeError
   );
 });
+
+test("local handler refs require the exact server/local role and surface", () => {
+  const ref = { ...base, boundary: "plugin.server-local" as const };
+  expect(() =>
+    assertSurfaceReferenceRelation({ role: "server", surface: "server/local" }, ref)
+  ).not.toThrow();
+  expect(() =>
+    assertSurfaceReferenceRelation({ role: "server", surface: "server/api" }, ref)
+  ).toThrow(TypeError);
+  expect(() =>
+    assertSurfaceReferenceRelation({ role: "web", surface: "server/local" }, ref)
+  ).toThrow(TypeError);
+});

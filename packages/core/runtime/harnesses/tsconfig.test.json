@@ -1,7 +1,7 @@
 {
   "extends": "../../../../tsconfig.base.json",
   "compilerOptions": { "noEmit": true, "types": ["bun-types"] },
-  "include": ["src", "elysia", "inngest", "mcp", "web", "test"],
+  "include": ["src", "elysia", "inngest", "local", "mcp", "web", "test"],
   "references": [
     { "path": "../definition" },
     { "path": "../compiler" },
