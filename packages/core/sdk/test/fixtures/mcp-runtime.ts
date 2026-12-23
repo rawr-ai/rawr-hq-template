@@ -6,7 +6,19 @@ import { ORPCError } from "@orpc/client";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import { createRouterClient, implement } from "@orpc/server";
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect";
+import {
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  PlatformError,
+  Schema,
+  Sink,
+  Stdio,
+  Stream,
+} from "effect";
 import { McpClient, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { Type } from "typebox";
@@ -558,6 +570,68 @@ function runStdio(actor: string) {
   });
 }
 
+function runStdioOutputFailure(actor: string) {
+  return Effect.gen(function* () {
+    const { lifecycle, start } = yield* makeFixture({ localActor: actor });
+    const request = yield* Deferred.make<Uint8Array>();
+    const closed = yield* Deferred.make<void>();
+    const writeFailure = PlatformError.systemError({
+      _tag: "Unknown",
+      module: "Stdio",
+      method: "stdout",
+      description: "MCP fixture stdout write failed",
+    });
+    let writeAttempts = 0;
+    let closeCount = 0;
+    const stdio = Stdio.layerTest({
+      stdin: Stream.concat(Stream.fromEffect(Deferred.await(request)), Stream.never),
+      stdout: () =>
+        Sink.forEach(() => {
+          writeAttempts++;
+          return Effect.fail(writeFailure);
+        }),
+    });
+    const stopped = yield* Effect.exit(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* start({
+            kind: "stdio",
+            stdio,
+            onClose: () => {
+              closeCount++;
+              Deferred.doneUnsafe(closed, Effect.void);
+            },
+          });
+          assert.deepEqual(lifecycle, runtimeReady);
+
+          const line = JSON.stringify({
+            jsonrpc: "2.0",
+            id: 49,
+            method: "tools/list",
+            params: {
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": protocol.protocolVersion,
+                "io.modelcontextprotocol/clientInfo": {
+                  name: "fixture-stdio-client",
+                  version: "1",
+                },
+                "io.modelcontextprotocol/clientCapabilities": {},
+              },
+            },
+          });
+          yield* Deferred.succeed(request, new TextEncoder().encode(`${line}\n`));
+          yield* Deferred.await(closed);
+          // Leaving the fixture scope calls and awaits runtime.stop().
+        })
+      )
+    );
+    assert(Exit.isFailure(stopped), "MCP runtime stop should reject after stdout fails");
+    assert.equal(writeAttempts, 1);
+    assert.equal(closeCount, 1);
+    assert.deepEqual(lifecycle, runtimeReleased);
+  });
+}
+
 const localActor = process.argv[2];
 if (localActor !== undefined) {
   assert(localActor.length > 0);
@@ -567,5 +641,6 @@ if (localActor !== undefined) {
   Object.defineProperty(Bun, "serve", { value: denyNetwork });
   Object.defineProperty(globalThis, "fetch", { value: denyNetwork });
 }
-const program = localActor === undefined ? runHttp : runStdio(localActor);
+const runLocal = process.argv[3] === "stdout-failure" ? runStdioOutputFailure : runStdio;
+const program = localActor === undefined ? runHttp : runLocal(localActor);
 await Effect.runPromise(program.pipe(Effect.scoped, Effect.timeout("8 seconds")));

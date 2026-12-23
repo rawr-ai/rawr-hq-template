@@ -29,7 +29,7 @@
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/effect": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "picomatch": "4.0.7",
     "smol-toml": "1.9.1",
     "typebox": "1.4.9",
@@ -37,7 +37,7 @@
     "@habitat-ai/resource-filesystem": "workspace:*"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node": "4.2.2",
     "@types/picomatch": "4.0.3",
     "bun-types": "1.5.0",
     "typescript": "^5.9.3"

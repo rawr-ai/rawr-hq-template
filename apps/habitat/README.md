@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.25.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.26.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -428,8 +428,10 @@ export function read(telemetry: TelemetryResource) {
 }
 ```
 
-Both the Effect server and the project check should flag the discarded call
-with `TS377001`. Return the Effect to the caller to clear the diagnostic.
+With the preset's compiler, both the Effect server and the project check
+report `TS377001` on the discarded call. A custom language service may
+number `floatingEffect` differently. Compare the rule and source location.
+Return the Effect to the caller to clear the diagnostic in both places.
 If only one reports it, verify the selected editor command, the nearest
 TypeScript project's included files and any local override of `plugins`.
 
@@ -480,19 +482,22 @@ Before installing, check the selected SDK's dependencies and optional peers
 against the manifests of every participating host, topic and service. For
 this release, set each generated service's `@habitat-ai/sdk` to the selected
 version, `@orpc/contract` and `@orpc/server` to `2.0.0-beta.54`, and `typebox`
-to `1.4.9`. Align existing direct oRPC pins on the same beta. Use `4.2.1` for
+to `1.4.9`. Align existing direct oRPC pins on the same beta. Use `4.2.2` for
 `effect` and `@effect/platform-node`. Keep `@effect/opentelemetry` on `4.1.7`
 for OpenTelemetry SDK 2. Use `elysia@1.4.32` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
 
-The 0.25 migration advances exact 0.24.0 SDK pins on generated services
-and greeting packages, plus the matching CLI pin on the greeting app.
-It updates those pins even when you own the workspace's Effect tooling.
-Generated services on either blueprint 5 or 6 can adopt diagnostics even
-if you have already set their SDK to the new exact version. Review
-custom ranges, overrides and other package pins yourself. Keep generated source
-and any current service@5 or service@6 policy selection. Plain generated services
-need no new Effect dependency. In custom code importing `AugmentedContractRouter`
+In a Habitat preset workspace, the 0.25 and 0.26 migrations advance exact
+0.24.0 and 0.25.0 SDK pins on recognized generated services and greeting
+packages, plus the matching CLI pin on the greeting app. The 0.26 migration
+also advances an existing exact `effect@4.2.1` there to `4.2.2`. A service
+without a direct Effect import still needs no Effect dependency.
+
+These dependency updates preserve your own Effect checks and the selected
+service blueprint (5 or 6). Review custom ranges, catalogs, overrides and
+other package pins yourself. When upgrading from 0.24.0, the preset can
+also enroll generated services in diagnostics if their SDK is already
+aligned. In custom code importing `AugmentedContractRouter`
 from `@orpc/contract`, use its new name, `AugmentedRouterContract`. If an Effect
 service and its host load different copies of the server, the implementation
 can lose its `.effect()` method.
@@ -522,7 +527,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.25.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.26.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -570,7 +575,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.25.0.
+Habitat CLI and SDK at 0.26.0.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

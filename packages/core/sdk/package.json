@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/sdk",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "private": false,
   "repository": {
     "type": "git",
@@ -249,7 +249,7 @@
     "@orpc/server": "2.0.0-beta.54",
     "@orpc/shared": "2.0.0-beta.54",
     "@standard-schema/spec": "1.1.0",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "dotenv": "18.0.10",
     "typebox": "1.4.9"
   },

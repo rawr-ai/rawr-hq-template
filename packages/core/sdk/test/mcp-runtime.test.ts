@@ -13,6 +13,12 @@ test("isolates verified MCP callers across shared sessions, selection and shutdo
   await promisify(execFile)("bun", [fixture], { timeout: 12_000 });
 }, 15_000);
 
+test("closes MCP stdio once, rejects stop, and releases the provider when stdout fails", async () => {
+  await promisify(execFile)("bun", [fixture, "fixture-local", "stdout-failure"], {
+    timeout: 12_000,
+  });
+}, 15_000);
+
 test("serves the same selected MCP plugin over stdio and releases the process on EOF", async () => {
   const localActor = "fixture-local";
   const child = spawn("bun", [fixture, localActor], {
@@ -43,16 +49,24 @@ test("serves the same selected MCP plugin over stdio and releases the process on
   const decodeResponse = Schema.decodeUnknownSync(Schema.fromJsonString(McpSchema.JsonRpcResponse));
   const decodeToolResult = Schema.decodeUnknownSync(McpSchema.CallToolResult);
 
-  async function send(id: number, method: string, params: Readonly<Record<string, unknown>>) {
-    const request = JSON.stringify({
-      jsonrpc: "2.0",
-      id,
-      method,
-      params: { ...params, _meta: metadata },
-    });
+  async function send(
+    id: number | "9007199254740993" | "1.00000000000000001",
+    method: string,
+    params: Readonly<Record<string, unknown>>
+  ) {
+    // Preserve the raw token. JSON.parse rounds the long fraction to the valid integer 1.
+    const methodJson = JSON.stringify(method);
+    const paramsJson = JSON.stringify({ ...params, _meta: metadata });
+    const request = `{"jsonrpc":"2.0","id":${id},"method":${methodJson},"params":${paramsJson}}`;
     await new Promise<void>((resolve, reject) => {
       child.stdin.write(`${request}\n`, (error) => (error ? reject(error) : resolve()));
     });
+  }
+
+  async function readResponse(method: string) {
+    const line = await lines.next();
+    if (line.done) throw new Error(`Stdio closed before ${method} returned. ${stderr}`);
+    return decodeResponse(line.value);
   }
 
   async function exchange(
@@ -61,17 +75,22 @@ test("serves the same selected MCP plugin over stdio and releases the process on
     params: Readonly<Record<string, unknown>> = {}
   ) {
     await send(id, method, params);
-    const line = await lines.next();
-    if (line.done) throw new Error(`Stdio closed before ${method} returned. ${stderr}`);
-    const reply = decodeResponse(line.value);
+    const reply = await readResponse(method);
     expect(reply.id).toBe(id);
     if ("error" in reply) throw new Error(`MCP ${method} failed with code ${reply.error.code}.`);
     return reply.result;
   }
 
   try {
+    for (const id of [1.5, "9007199254740993", "1.00000000000000001"] as const) {
+      await send(id, "tools/list", {});
+      expect(await readResponse("tools/list"), `response to raw request id ${id}`).toMatchObject({
+        id: null,
+        error: { code: -32600 },
+      });
+    }
     const listing = Schema.decodeUnknownSync(McpSchema.ListToolsResult)(
-      await exchange(1, "tools/list")
+      await exchange(49, "tools/list")
     );
     expect(listing.tools.map(({ name }) => name)).toEqual(["inspect"]);
     const invalid = decodeToolResult(

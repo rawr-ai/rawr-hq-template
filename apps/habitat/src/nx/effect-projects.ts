@@ -19,7 +19,6 @@ const target = "diagnostics:effect";
 // Keep this edge local. A different workspace package can infer a target of
 // the same name from a script or plugin without enrolling in these checks.
 const projectCheck = { executor: "nx:noop", dependsOn: ["...", target] };
-const previousVersion = "0.24.0";
 const examples = new Map([
   ["apps/greeting", { name: "@example/greeting-app", blueprint: "app", versions: [2] }],
   [
@@ -46,6 +45,7 @@ interface GeneratedManifest {
   type: string;
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
   exports?: Record<string, unknown>;
   nx?: { targets?: Record<string, TargetConfiguration> };
 }
@@ -106,7 +106,68 @@ function writeProjectDiagnostics(tree: Tree, directory: string, includeProviders
 export function migrateGeneratedEffectProjects(tree: Tree, enroll: boolean): boolean {
   let dependenciesChanged = false;
   const { cliVersion: version } = installedGeneratorVersions();
+  const previousVersion = "0.24.0";
 
+  for (const { root, name, shape, manifestPath, manifest } of generatedPackages(
+    tree,
+    previousVersion,
+    version
+  )) {
+    if (enroll) {
+      const includeProviders = shape.blueprint === "resource";
+      const skip = migrationSkipReason(tree, root, name, manifest, includeProviders);
+      if (!skip) writeProjectDiagnostics(tree, root, includeProviders);
+      else if (skip !== "already enrolled") {
+        logger.warn(`Skipped Effect diagnostics for '${name}' at '${root}'. ${skip}`);
+      }
+    }
+
+    const sdk = manifest.dependencies?.["@habitat-ai/sdk"];
+    const upgradeCli =
+      shape.blueprint === "app" && manifest.dependencies?.["@habitat-ai/cli"] === previousVersion;
+    if (version === previousVersion || (sdk === version && !upgradeCli)) continue;
+    const dependencies = {
+      ...manifest.dependencies,
+      "@habitat-ai/sdk": version,
+      ...(upgradeCli && { "@habitat-ai/cli": version }),
+    };
+    writeJson(tree, manifestPath, { ...manifest, dependencies });
+    dependenciesChanged = true;
+  }
+
+  return dependenciesChanged;
+}
+
+/** Advance the generated 0.25.0 cohort without editing project configuration. */
+export function migrateGeneratedDependencyPins(tree: Tree): boolean {
+  const { cliVersion, effectVersion } = installedGeneratorVersions();
+  const previousVersion = "0.25.0";
+  const previousEffect = "4.2.1";
+  let changed = false;
+
+  for (const { shape, manifestPath, manifest } of generatedPackages(
+    tree,
+    previousVersion,
+    cliVersion
+  )) {
+    const dependencies = { ...manifest.dependencies };
+    dependencies["@habitat-ai/sdk"] = cliVersion;
+    if (shape.blueprint === "app" && dependencies["@habitat-ai/cli"] === previousVersion) {
+      dependencies["@habitat-ai/cli"] = cliVersion;
+    }
+    if (dependencies.effect === previousEffect) dependencies.effect = effectVersion;
+    const next = { ...manifest, dependencies };
+    if (manifest.devDependencies?.effect === previousEffect) {
+      next.devDependencies = { ...manifest.devDependencies, effect: effectVersion };
+    }
+    if (isDeepStrictEqual(manifest, next)) continue;
+    writeJson(tree, manifestPath, next);
+    changed = true;
+  }
+  return changed;
+}
+
+function* generatedPackages(tree: Tree, previousVersion: string, currentVersion: string) {
   for (const [name, { root, tags }] of getProjects(tree)) {
     const example = examples.get(root);
     const shape =
@@ -121,31 +182,10 @@ export function migrateGeneratedEffectProjects(tree: Tree, enroll: boolean): boo
     if (!tree.isFile(manifestPath)) continue;
     const manifest = readJson<GeneratedManifest>(tree, manifestPath);
     const sdk = manifest.dependencies?.["@habitat-ai/sdk"];
-    if (sdk !== previousVersion && sdk !== version) continue;
+    if (sdk !== previousVersion && sdk !== currentVersion) continue;
     if (!isGeneratedPackage(tree, root, shape, manifest)) continue;
-
-    if (enroll) {
-      const includeProviders = shape.blueprint === "resource";
-      const skip = migrationSkipReason(tree, root, name, manifest, includeProviders);
-      if (!skip) writeProjectDiagnostics(tree, root, includeProviders);
-      else if (skip !== "already enrolled") {
-        logger.warn(`Skipped Effect diagnostics for '${name}' at '${root}'. ${skip}`);
-      }
-    }
-
-    const upgradeCli =
-      shape.blueprint === "app" && manifest.dependencies?.["@habitat-ai/cli"] === previousVersion;
-    if (version === previousVersion || (sdk === version && !upgradeCli)) continue;
-    const dependencies = {
-      ...manifest.dependencies,
-      "@habitat-ai/sdk": version,
-      ...(upgradeCli && { "@habitat-ai/cli": version }),
-    };
-    writeJson(tree, manifestPath, { ...manifest, dependencies });
-    dependenciesChanged = true;
+    yield { root, name, shape, manifestPath, manifest };
   }
-
-  return dependenciesChanged;
 }
 
 function isGeneratedPackage(
