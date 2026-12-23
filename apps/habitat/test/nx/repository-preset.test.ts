@@ -1,12 +1,36 @@
-import { readJson, type Tree, writeJson } from "@nx/devkit";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { logger, readJson, type Tree, updateJson, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
+import { FsTree } from "nx/src/generators/tree";
 import { describe, expect, it, vi } from "vitest";
 import migrateRepositoryFoundation from "../../src/migrations/0-5-7-repository-foundation";
+import migrateProjectChecks from "../../src/migrations/0-25-0-project-checks";
 import {
   type HabitatRepositoryPresetOptions,
   initializeHabitatBunRepository,
 } from "../../src/nx/repository-preset";
 import { habitatConsumerBinding } from "../../src/nx-generators";
+
+const presetWorkspaces = [
+  "apps/*",
+  "services/*",
+  "packages/*",
+  "resources/*",
+  "plugins/cli/topics/*",
+  "plugins/web/app/*",
+  "plugins/server/api/*",
+  "plugins/server/internal/*",
+  "plugins/server/mcp/*",
+  "plugins/server/local/*",
+  "plugins/async/workflows/*",
+  "plugins/async/schedules/*",
+  "plugins/async/consumers/*",
+  "plugins/agent/tools/*",
+  "plugins/desktop/background/*",
+];
 
 function bunRepository(input?: {
   readonly biome?: string;
@@ -79,17 +103,7 @@ describe("Habitat Bun repository preset", () => {
       type: "module",
       packageManager: "bun@1.5.0",
       nx: { includedScripts: [] },
-      workspaces: [
-        "apps/*",
-        "services/*",
-        "packages/*",
-        "resources/*",
-        "plugins/cli/topics/*",
-        "plugins/web/*",
-        "plugins/server/api/*",
-        "plugins/async/workflows/*",
-        "plugins/async/schedules/*",
-      ],
+      workspaces: presetWorkspaces,
       scripts: {
         build: "nx run-many -t build",
         check: "nx run-many -t check",
@@ -102,6 +116,7 @@ describe("Habitat Bun repository preset", () => {
       },
       devDependencies: {
         "@biomejs/biome": "2.5.15",
+        "@effect/tsgo": "0.79.0",
         "@nx/eslint": "24.1.1",
         "@nx/eslint-plugin": "24.1.1",
         "@typescript-eslint/parser": "8.76.0",
@@ -127,7 +142,19 @@ describe("Habitat Bun repository preset", () => {
       },
       targetDefaults: {
         build: { cache: true, dependsOn: ["^build"] },
-        check: { cache: false, dependsOn: expect.arrayContaining(["check:boundaries"]) },
+        check: {
+          cache: false,
+          dependsOn: expect.arrayContaining(["check:boundaries"]),
+        },
+        "diagnostics:effect": {
+          cache: true,
+          dependsOn: ["^build"],
+          inputs: expect.arrayContaining(["default", "^default", "typescriptRuntime"]),
+          options: {
+            cwd: "{projectRoot}",
+            command: "effect-tsgo tsc@7.1.2 --checkers 1 --noEmit --pretty false -p tsconfig.json",
+          },
+        },
         test: { cache: true },
         typecheck: { cache: true },
         verify: { cache: false },
@@ -152,11 +179,126 @@ describe("Habitat Bun repository preset", () => {
     expect(tree.read("eslint.config.mjs", "utf8")).toContain('files: ["**/*.{ts,tsx,cts,mts}"]');
     expect(tree.read("bunfig.toml", "utf8")).toContain('linker = "isolated"');
     expect(readJson(tree, "tsconfig.base.json")).toMatchObject({
-      compilerOptions: { types: ["bun-types", "node"] },
+      compilerOptions: {
+        types: ["bun-types", "node"],
+        plugins: [{ name: "@effect/language-service" }],
+      },
     });
     expect(tree.exists(".habitat")).toBe(false);
     expect(tree.exists("AGENTS.md")).toBe(false);
     expect(tree.exists(".github/workflows/repository-ratchet.yml")).toBe(false);
+  });
+
+  it("extends only adopted projects and keeps the author's editor and solution choices", () => {
+    const tree = bunRepository();
+    const plugins = [
+      { name: "editor-plugin" },
+      {
+        name: "@effect/language-service",
+        diagnostics: true,
+        diagnosticSeverity: { floatingEffect: "warning" },
+      },
+    ];
+    writeJson(tree, "tsconfig.base.json", { compilerOptions: { plugins } });
+    tree.write("tsconfig.json", '{"files":[],"references":[{"path":"apps/site"}]}');
+    tree.write(".vscode/settings.json", '{"typescript.tsdk":"custom"}');
+    writeJson(tree, "apps/site/project.json", {
+      name: "site",
+      targets: { check: { executor: "nx:noop" } },
+    });
+    const state = ["tsconfig.json", ".vscode/settings.json", "apps/site/project.json"].map(
+      (path) => [path, tree.read(path, "utf8")] as const
+    );
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "tsconfig.base.json").compilerOptions.plugins).toEqual(plugins);
+    for (const [path, contents] of state) expect(tree.read(path, "utf8")).toBe(contents);
+    const write = vi.spyOn(tree, "write");
+    expect(migrateProjectChecks(tree)).toBeUndefined();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("respects a package script even when getProjects only sees an explicit check", () => {
+    const tree = bunRepository({ workspaces: ["packages/*"] });
+    writeJson(tree, "packages/report/project.json", {
+      name: "report",
+      targets: { check: { executor: "nx:noop" } },
+    });
+    writeJson(tree, "packages/report/package.json", {
+      name: "report",
+      scripts: { "diagnostics:effect": "exit 79" },
+    });
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      migrateProjectChecks(tree);
+      const defaults = readJson(tree, "nx.json").targetDefaults;
+      expect(defaults.check.dependsOn).not.toContain("diagnostics:effect");
+      expect(defaults).not.toHaveProperty("diagnostics:effect");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("report:diagnostics:effect"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each(["diagnostics:effect", "check:effect", "@effect/language-service", "@effect/tsgo"])(
+    "respects a pre-existing owner for %s through initialization and migration",
+    (owner) => {
+      const tool = owner.startsWith("@");
+      const tree = bunRepository({ devDependencies: tool ? { [owner]: "0.1.0" } : {} });
+      if (!tool)
+        writeJson(tree, "tools/quality/project.json", {
+          name: "quality",
+          targets: { [owner]: { command: "bun my-check" } },
+        });
+      const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+      try {
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+        expect(readJson(tree, "nx.json").targetDefaults).not.toHaveProperty("diagnostics:effect");
+        expect(readJson(tree, "tsconfig.base.json").compilerOptions.plugins).toBeUndefined();
+        if (tool) expect(readJson(tree, "package.json").devDependencies[owner]).toBe("0.1.0");
+        else
+          expect(readJson(tree, "tools/quality/project.json").targets[owner]).toEqual({
+            command: "bun my-check",
+          });
+        const write = vi.spyOn(tree, "write");
+        expect(migrateProjectChecks(tree)).toBeUndefined();
+        expect(write).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
+  it("leaves standalone CLI users alone and adds workspaces without resetting custom checks", () => {
+    const tree = bunRepository({ nxPlugins: ["@habitat-ai/cli/nx-plugin"] });
+    const before = tree.listChanges();
+    expect(migrateProjectChecks(tree)).toBeUndefined();
+    expect(tree.listChanges()).toEqual(before);
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    updateJson(tree, "nx.json", (nx) => {
+      delete nx.targetDefaults["diagnostics:effect"];
+      nx.targetDefaults.check.dependsOn = ["typecheck", "check:effect"];
+      return nx;
+    });
+    updateJson(tree, "package.json", (manifest) => {
+      delete manifest.devDependencies["@effect/tsgo"];
+      manifest.workspaces = ["apps/*", "packages/*", "!plugins/server/mcp/local"];
+      return manifest;
+    });
+    tree.write("tsconfig.base.json", '{"compilerOptions":{"strict":true}}');
+    tree.write("eslint.config.mjs", "export default [];");
+    const nxBefore = tree.read("nx.json", "utf8");
+    expect(migrateProjectChecks(tree)).toEqual([expect.stringContaining("bun install")]);
+    expect(readJson(tree, "package.json").workspaces).toEqual([
+      ...presetWorkspaces,
+      "!plugins/server/mcp/local",
+    ]);
+    expect(readJson(tree, "package.json").devDependencies["@effect/tsgo"]).toBeUndefined();
+    expect(tree.read("nx.json", "utf8")).toBe(nxBefore);
+    expect(tree.read("tsconfig.base.json", "utf8")).toBe('{"compilerOptions":{"strict":true}}');
+    expect(tree.read("eslint.config.mjs", "utf8")).toBe("export default [];");
+    expect(migrateProjectChecks(tree)).toBeUndefined();
   });
 
   it.each(["1.3.14", "1.4.5", "1.5.0"])(
@@ -581,8 +723,11 @@ describe("Habitat Bun repository preset", () => {
       packageManager: "bun@1.3.14",
       scripts: { docs: "bun docs.ts" },
       targetDefaults: { docs: { cache: true } },
-      workspaces: ["domain/*"],
+      workspaces: ["domain/*", "domain/tools", "plugins/web/*"],
     });
+    writeJson(tree, "domain/tools/package.json", { name: "@fixture/tools" });
+    writeJson(tree, "plugins/web/legacy/package.json", { name: "@fixture/legacy" });
+    writeJson(tree, "plugins/web/app/console/package.json", { name: "@fixture/console" });
     const habitatProject = `${JSON.stringify(
       {
         ...baselineProject,
@@ -614,18 +759,7 @@ describe("Habitat Bun repository preset", () => {
         check: "nx run-many -t check",
         docs: "bun docs.ts",
       },
-      workspaces: [
-        "apps/*",
-        "services/*",
-        "packages/*",
-        "resources/*",
-        "plugins/cli/topics/*",
-        "plugins/web/*",
-        "plugins/server/api/*",
-        "plugins/async/workflows/*",
-        "plugins/async/schedules/*",
-        "domain/*",
-      ],
+      workspaces: [...presetWorkspaces, "domain/*", "domain/tools", "plugins/web/*"],
     });
     expect(readJson<{ readonly plugins: readonly unknown[] }>(tree, "nx.json").plugins).toEqual([
       "consumer-plugin",
@@ -655,6 +789,104 @@ describe("Habitat Bun repository preset", () => {
     ).toEqual({ packageChanged: false });
     expect(write).not.toHaveBeenCalled();
     expect(tree.listChanges()).toEqual(before);
+  });
+
+  it("keeps fixture, unsupported, and deeper paths outside fresh preset membership", () => {
+    const tree = bunRepository();
+    for (const directory of [
+      "plugins/server/mcp/catalog",
+      "plugins/server/mcp/catalog/test/fixture",
+      "plugins/server/unsupported/catalog",
+      "plugins/web/legacy",
+      "test/fixtures/plugins/server/mcp/catalog",
+    ]) {
+      writeJson(tree, `${directory}/package.json`, { name: "@fixture/catalog" });
+    }
+
+    expect(
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toEqual({ packageChanged: true });
+  });
+
+  it("keeps existing exclusions effective for newly selected workspaces", () => {
+    const exclusion = "!plugins/server/mcp/scratch";
+    const tree = bunRepository({ workspaces: [exclusion] });
+    writeJson(tree, "plugins/server/mcp/catalog/package.json", { name: "@fixture/catalog" });
+    writeJson(tree, "plugins/server/mcp/scratch/package.json", { name: "@fixture/catalog" });
+
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject({
+      workspaces: [...presetWorkspaces, exclusion],
+    });
+  });
+
+  it.each([
+    {
+      label: "two newly admitted workspaces",
+      workspaces: [],
+      first: "plugins/agent/tools/catalog/package.json",
+      second: "plugins/server/mcp/catalog/package.json",
+    },
+    {
+      label: "a new workspace and an existing custom workspace",
+      workspaces: ["./domain/*", "domain/catalog"],
+      first: "plugins/server/mcp/catalog/package.json",
+      second: "domain/catalog/package.json",
+    },
+  ])(
+    "refuses duplicate Bun package names between $label before writing",
+    ({ workspaces, first, second }) => {
+      const tree = bunRepository({ workspaces });
+      writeJson(tree, first, { name: "@fixture/catalog" });
+      writeJson(tree, second, { name: "@fixture/catalog" });
+      const before = tree.listChanges();
+      const write = vi.spyOn(tree, "write");
+
+      expect(() =>
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+      ).toThrow(
+        `duplicate Bun workspace package '@fixture/catalog' at '${first}' and '${second}'.`
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
+
+  it("checks disk members ignored by Nx and Git against packages staged by a generator", () => {
+    const root = mkdtempSync(join(tmpdir(), "habitat-bun-members-"));
+    try {
+      const existing = "domain/other";
+      mkdirSync(join(root, existing), { recursive: true });
+      writeFileSync(join(root, ".gitignore"), `${existing}/\n`);
+      writeFileSync(join(root, ".nxignore"), `${existing}/\n`);
+      writeFileSync(join(root, "lerna.json"), JSON.stringify({ packages: ["domain/*"] }));
+      writeFileSync(
+        join(root, existing, "package.json"),
+        JSON.stringify({ name: "@fixture/other" })
+      );
+      const tree = new FsTree(root, false);
+      writeJson(tree, "package.json", { private: true, workspaces: ["./domain/*"] });
+      writeJson(tree, "nx.json", {});
+      writeJson(tree, "packages/added/package.json", { name: "@fixture/other" });
+      const before = tree.listChanges();
+      expect(() =>
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+      ).toThrow(
+        "duplicate Bun workspace package '@fixture/other' at 'packages/added/package.json' and 'domain/other/package.json'"
+      );
+      expect(tree.listChanges()).toEqual(before);
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  });
+
+  it("retains an explicit Bun member covered by a negative glob", () => {
+    const tree = bunRepository({ workspaces: ["domain/other", "!domain/*"] });
+    writeJson(tree, "domain/other/package.json", { name: "@fixture/other" });
+    writeJson(tree, "plugins/server/mcp/added/package.json", { name: "@fixture/other" });
+    expect(() =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toThrow("duplicate Bun workspace package '@fixture/other'");
   });
 
   it("completes empty foundation placeholders", () => {

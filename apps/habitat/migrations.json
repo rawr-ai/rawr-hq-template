@@ -6,6 +6,12 @@
       "description": "Converge an existing Habitat consumer on the released repository foundation.",
       "cli": "nx",
       "implementation": "./dist/migrations/0-5-7-repository-foundation"
+    },
+    "0-25-0-project-checks": {
+      "version": "0.25.0",
+      "description": "Register supported plugin workspaces and check generated TypeScript projects with Effect.",
+      "cli": "nx",
+      "implementation": "./dist/migrations/0-25-0-project-checks"
     }
   }
 }

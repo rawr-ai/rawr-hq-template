@@ -19,6 +19,7 @@ export default defineConfig({
     "generators/cli-command": "src/generators/cli-command.ts",
     "generators/cli-extension": "src/generators/cli-extension.ts",
     "migrations/0-5-7-repository-foundation": "src/migrations/0-5-7-repository-foundation.ts",
+    "migrations/0-25-0-project-checks": "src/migrations/0-25-0-project-checks.ts",
   },
   outDir: "dist",
   format: "esm",

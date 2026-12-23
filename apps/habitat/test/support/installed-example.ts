@@ -266,6 +266,30 @@ async function checkConsumerGates(
   expect(warm.exitCode, output(warm)).toBe(0);
   expect(warm.stdout).toContain("existing outputs match the cache");
 
+  // A test outside src must invalidate a warm check even when tsc accepts it.
+  const tests = path.join(root, topic, "test");
+  const probe = path.join(tests, "discard.test.ts");
+  const dropped = [
+    'import type { TelemetryResource } from "@habitat-ai/sdk/telemetry";',
+    "export function read(telemetry: TelemetryResource) {",
+    "  telemetry.readDiagnostics();",
+    "}",
+    "",
+  ].join("\n");
+  const check = () => nx(["nx", "run", "@example/greeting-topic:check", "--outputStyle=static"]);
+  await mkdir(tests);
+  try {
+    await writeFile(probe, dropped);
+    const broken = await check();
+    expect(broken.exitCode, output(broken)).not.toBe(0);
+    expect(output(broken)).toMatch(/discard\.test\.ts[^\n]*TS377001/u);
+    await writeFile(probe, dropped.replace("  telemetry.", "  return telemetry."));
+    const repaired = await check();
+    expect(repaired.exitCode, output(repaired)).toBe(0);
+  } finally {
+    await rm(tests, { recursive: true });
+  }
+
   const providerPath = path.join(root, words, "providers/dictionary/index.ts");
   const provider = await readFile(providerPath, "utf8");
   try {
@@ -386,8 +410,34 @@ async function checkDeclarationConsumer({
   run,
   assertCandidateLockfile,
 }: InstalledExampleInput) {
-  const caller = "packages/greeting-reader";
+  const caller = "apps/greeting-reader";
   await mkdir(path.join(root, caller), { recursive: true });
+  // Require real workspace resolution in the app for each newly covered path.
+  const pluginDependencies: Record<string, string> = {};
+  for (const lane of [
+    "web/app",
+    "server/internal",
+    "server/mcp",
+    "server/local",
+    "async/consumers",
+    "agent/tools",
+    "desktop/background",
+  ]) {
+    const directory = path.join(root, "plugins", lane, "reader");
+    const name = `@example/reader-${lane.replace("/", "-")}`;
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      path.join(directory, "package.json"),
+      JSON.stringify({
+        name,
+        private: true,
+        type: "module",
+        exports: "./index.ts",
+      })
+    );
+    await writeFile(path.join(directory, "index.ts"), `export const id = "${lane}";\n`);
+    pluginDependencies[name] = "workspace:*";
+  }
   const manifest = {
     name: "@example/greeting-reader",
     private: true,
@@ -396,6 +446,7 @@ async function checkDeclarationConsumer({
       "@example/greeting-topic": "workspace:*",
       "@example/greeting-service": "workspace:*",
       "@example/words": "workspace:*",
+      ...pluginDependencies,
     },
   };
   await writeFile(path.join(root, caller, "package.json"), JSON.stringify(manifest));
@@ -406,6 +457,9 @@ async function checkDeclarationConsumer({
 import { createClient } from "@example/greeting-service/client";
 import { greeting } from "@example/greeting-topic";
 import type { Words } from "@example/words/contract";
+
+const { id } = await import("@example/reader-server-mcp");
+if (id !== "server/mcp") throw new Error("Missing MCP package");
 
 const words: Words = { say: () => "From the caller" };
 const client = createClient({ deps: { greeting: words }, scope: {}, config: {} });

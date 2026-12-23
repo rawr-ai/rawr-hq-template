@@ -11,12 +11,10 @@ import {
   readJson,
   type Tree,
 } from "@nx/devkit";
-import {
-  buildPackageJsonPatterns,
-  buildPackageJsonWorkspacesMatcher,
-} from "nx/src/plugins/package-json";
 import { Type } from "typebox";
 import { Validator } from "typebox/schema";
+import { bunWorkspaces } from "../nx/bun-workspaces.js";
+import { enableGeneratedEffectProject } from "../nx/effect-projects.js";
 import { assertHabitatBunConsumer } from "../nx/repository-preset.js";
 import { cliPackageRoot, installedGeneratorVersions } from "../product-version.js";
 
@@ -167,6 +165,8 @@ export default async function createService(
     },
   });
 
+  enableGeneratedEffectProject(tree, options.directory);
+
   return () => installPackagesTask(tree, true, "", "bun");
 }
 
@@ -195,9 +195,8 @@ function assertPortableDirectory(directory: string): void {
 
 /** Require each generated package to belong to an existing Bun workspace. */
 export function assertWorkspaceDestination(tree: Tree, directory: string): void {
-  const patterns = buildPackageJsonPatterns(tree.root, (path) => readJson(tree, path));
-  const isWorkspacePackage = buildPackageJsonWorkspacesMatcher(patterns);
-  if (!isWorkspacePackage(`${directory}/package.json`)) {
+  const { workspaces = [] } = readJson<{ workspaces?: string[] }>(tree, "package.json");
+  if (!bunWorkspaces(workspaces).contains(directory)) {
     throw new Error(
       `Cannot generate a package in '${directory}'. Add its directory to the workspaces in package.json first.`
     );
