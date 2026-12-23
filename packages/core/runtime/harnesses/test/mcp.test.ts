@@ -451,11 +451,18 @@ test("client cancellation and stop interrupt pending verification before dispatc
       )
     )
   );
+  const waitForVerifier = (posted: ReturnType<typeof discover>, ready: Promise<AbortSignal>) =>
+    Promise.race([
+      ready,
+      posted.then(({ status }) => {
+        throw new Error(`Discovery returned ${status} before the verifier started.`);
+      }),
+    ]);
   try {
     const url = await listening.promise;
     const client = new AbortController();
     const disconnected = discover(url, { "x-disconnect": "yes" }, { signal: client.signal });
-    const signal = await pending.promise;
+    const signal = await waitForVerifier(disconnected, pending.promise);
     const aborted = Promise.withResolvers<void>();
     signal.addEventListener("abort", () => aborted.resolve(), { once: true });
     client.abort();
@@ -463,7 +470,7 @@ test("client cancellation and stop interrupt pending verification before dispatc
     await aborted.promise;
     expect(signal.aborted).toBe(true);
     const late = discover(url);
-    const stoppingSignal = await second.promise;
+    const stoppingSignal = await waitForVerifier(late, second.promise);
     expect(stoppingSignal.aborted).toBe(false);
     const stop = host.stop();
     expect((await late).status).toBe(503);

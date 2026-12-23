@@ -52,6 +52,7 @@ interface FixtureLease {
 }
 
 interface FixtureOptions {
+  readonly beforeRead?: Effect.Effect<void>;
   readonly localActor?: string;
   readonly log?: (message: string) => Effect.Effect<void>;
 }
@@ -218,6 +219,7 @@ const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
             return {
               inspect: (input) =>
                 Effect.gen(function* () {
+                  if (input.mode === "read" && options.beforeRead) yield* options.beforeRead;
                   const { actor } = yield* Caller;
                   yield* log("MCP fixture tool called");
                   return yield* clients.fixture
@@ -319,6 +321,8 @@ const runtimeReleased = [...runtimeReady, "registration-released", "provider-rel
 const runHttp = Effect.gen(function* () {
   const listening = Promise.withResolvers<URL>();
   const sessions: (string | null)[] = [];
+  const reading = yield* Deferred.make<void>();
+  const resumeRead = yield* Deferred.make<void>();
   const checked = new WeakSet<Request>();
   let revoked = false;
   const transport = {
@@ -350,7 +354,11 @@ const runHttp = Effect.gen(function* () {
     events,
     lifecycle,
     start,
-  } = yield* makeFixture();
+  } = yield* makeFixture({
+    beforeRead: Deferred.succeed(reading, undefined).pipe(
+      Effect.andThen(Deferred.await(resumeRead))
+    ),
+  });
   const refusal = yield* Effect.flip(start(transport, "all"));
   assert(refusal instanceof TypeError);
   assert.match(refusal.message, /requires exactly one selected server\/mcp catalogue/);
@@ -441,9 +449,16 @@ const runHttp = Effect.gen(function* () {
       schema: output,
     });
   assert.equal((yield* callPrivate()).actor, "alice");
+  // Hold Alice after MCP dispatch, before she reads her caller. Bob completes on the same session.
+  const read = yield* session
+    .callTool({ tool, arguments: { mode: "read", actor: "bob" }, schema: output })
+    .pipe(Effect.forkChild);
+  yield* Deferred.await(reading);
   credential = "fixture-bob";
   const domainDenial = yield* Effect.flip(callPrivate());
   assert(domainDenial.reason._tag === "ToolError");
+  yield* Deferred.succeed(resumeRead, undefined);
+  assert.equal((yield* Fiber.join(read)).actor, "alice");
   credential = "fixture-hidden";
   assert.deepEqual(yield* session.listTools(), []);
   const hidden = yield* Effect.flip(callPrivate());
@@ -468,11 +483,18 @@ const runHttp = Effect.gen(function* () {
       })
     );
   assert.equal((yield* terminate(sessionId)).status, 401);
-  assert.deepEqual(sessions.slice(before), Array(7).fill(sessionId));
+  assert.deepEqual(sessions.slice(before), Array(8).fill(sessionId));
   revoked = false;
   assert.equal((yield* terminate("unknown-session")).status, 404);
   assert((yield* terminate(sessionId)).ok);
-  const previous = ["fail:alice", "hold:alice", "probe:bob", "private:alice", "private:bob"];
+  const previous = [
+    "fail:alice",
+    "hold:alice",
+    "probe:bob",
+    "private:alice",
+    "private:bob",
+    "read:alice",
+  ];
   assert.deepEqual(events, previous);
   yield* Fiber.interrupt(hold);
   assert(Exit.hasInterrupts(yield* Fiber.await(hold)));
