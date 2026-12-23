@@ -20,7 +20,7 @@ send a disputed claim to a second role when independent judgment is needed.
 | `resource-contract` | Define the external capability a consumer needs and who owns its binding, lifetime, and guarantees. Trace implementation and data custody to their own owners. |
 | `native-runtime` | Identify the pinned Effect, oRPC, Elysia, or Inngest mechanism and distinguish its observed behavior from a proposed platform guarantee. |
 | `realization` | Trace what the selected app provisions, mounts, observes, and settles on the specified host. Name the evidence needed for readiness or rollback claims. |
-| `author-experience` | Walk a downstream author's task through the public SDK or CLI. Use the actual packed or released artifact when the claim is about an installed consumer. |
+| `author-experience` | Decide what authors should declare and what Habitat should infer or provide. Compare a first task and a change through the public SDK, CLI or generated files. Use a packed or released artifact for claims about an installed consumer. |
 | `evidence` | Reconcile the original statement, owner disposition, implementation, and observed result. Identify any disputed claim or missing receipt. |
 | `test-design` | Design or independently review an oracle that rejects a plausible wrong answer and admits the justified behavior. |
 | `steward-design` | Determine whether a recurring judgment needs a different commission, a consult, or a new or revised role. |
@@ -64,17 +64,18 @@ supports and who owns any necessary correction to a skill or document.
 The ten [Codex TOMLs](../../../.codex/agents) own the shared role instructions.
 The [renderer](../../../.claude/render-habitat-agents.ts) supplies deliberate
 Claude Code model, effort, and tool settings and writes the ten
-[Claude project agents](../../../.claude/agents). Codex model, effort, and
-sandbox requests live in the TOMLs. Claude settings are specific to its host
-and account. Compare both against the actual available routes before assigning
-a required reviewer.
+[Claude project agents](../../../.claude/agents). Codex role files select
+the model and effort. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+inherit the parent session’s permissions. Set any required sandbox at the
+parent. Verify the available model on each host before assigning a review.
 
 | Claude role | Model | Requested effort |
 | --- | --- | --- |
 | `platform-judgment`, `steward-design` | `claude-fable-5-2` | `xhigh` |
 | `designer`, `resource-contract`, `realization`, `test-design` | `claude-opus-5-5` | `xhigh` |
 | `evidence` | `claude-opus-5-5` | `max` |
-| `engineer`, `author-experience`, `native-runtime` | `claude-sonnet-5-5` | `high` |
+| `author-experience` | `claude-opus-5-5` | `high` |
+| `engineer`, `native-runtime` | `claude-sonnet-5-5` | `high` |
 
 Each Claude role declares `Read`, `Grep`, and `Glob`. The engineer also
 declares `Edit`, `Write`, and `Bash` for the accepted slice. Native runtime
@@ -127,6 +128,17 @@ loading on this nested route. Verify a skill's actual use separately when it
 is explicitly requested or read from its source in a commission.
 
 ### Verify the role and the judgment
+
+For an authoring review, give `habitat-author-experience` a task and a change
+in intent. For example, the [calendar](../../../packages/core/sdk/README.md#select-a-reader-or-a-writer)
+gains a second audience with a different set of tools. Then try the
+[service that checks the caller](../../../packages/core/sdk/test/fixtures/mcp-runtime.ts).
+Two callers use the same process and tool at once. Only one has permission
+to perform the private operation. Ask what an author should write, which
+fact each step supplies and what would break if a step disappeared. Check
+[caller permissions](../../system/plugin-invocation.md) and the contents of
+each build separately. Keep the expected answer for comparison after the
+review. The Director decides which changes to adopt.
 
 Use a bounded case with a plausible wrong answer. Check source and projection
 parity, discovery of the exact role, execution by that role, and the quality of

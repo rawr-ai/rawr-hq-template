@@ -23,7 +23,7 @@ const routes: Record<string, [string, string]> = {
   "habitat-realization": ["claude-opus-5-5", "xhigh"],
   "habitat-evidence": ["claude-opus-5-5", "max"],
   "habitat-engineer": ["claude-sonnet-5-5", "high"],
-  "habitat-author-experience": ["claude-sonnet-5-5", "high"],
+  "habitat-author-experience": ["claude-opus-5-5", "high"],
   "habitat-native-runtime": ["claude-sonnet-5-5", "high"],
 };
 const roots: string[] = [];
