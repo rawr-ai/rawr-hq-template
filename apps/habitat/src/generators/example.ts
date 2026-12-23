@@ -8,6 +8,7 @@ import {
   type Tree,
   updateJson,
 } from "@nx/devkit";
+import { enableGeneratedEffectProject } from "../nx/effect-projects.js";
 import { assertExampleFoundation } from "../nx/repository-preset.js";
 import { habitatConsumerBinding } from "../nx-generators.js";
 import { cliPackageRoot, installedGeneratorVersions } from "../product-version.js";
@@ -128,6 +129,9 @@ export default async function createExample(tree: Tree): Promise<GeneratorCallba
         emitDeclarationOnly: false,
       },
     }));
+  }
+  for (const { directory } of packages.slice(1)) {
+    enableGeneratedEffectProject(tree, directory, directory === "resources/words");
   }
   return install;
 }

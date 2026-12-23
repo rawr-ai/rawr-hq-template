@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   getProjects,
+  joinPathFragments,
+  logger,
   type NxJsonConfiguration,
   type PluginConfiguration,
   readJson,
@@ -14,6 +16,7 @@ import semver from "semver";
 import { type Static, Type } from "typebox";
 import { Validator } from "typebox/schema";
 
+import { assertAddedWorkspaceNames } from "./bun-workspaces.js";
 import { type HabitatConsumerBinding, planHabitatNxRegistration } from "./initialization.js";
 
 const PACKAGE_PATH = "package.json";
@@ -39,6 +42,10 @@ const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.76.0";
 const PREVIOUS_TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
 const NODE_TYPES_VERSION = "24.19.5";
 const PREVIOUS_NODE_TYPES_VERSION = "24.13.3";
+const EFFECT_COMPILER_VERSION = "0.79.0";
+const effectTools = { "@effect/tsgo": EFFECT_COMPILER_VERSION };
+const EFFECT_PLUGIN = "@effect/language-service";
+const EFFECT_TARGET = "diagnostics:effect";
 
 const RootPackageSchema = Type.Object(
   {
@@ -120,6 +127,9 @@ const TypeScriptConfigSchema = Type.Object(
     compilerOptions: Type.Optional(
       Type.Object(
         {
+          plugins: Type.Optional(
+            Type.Array(Type.Object({ name: Type.String() }, { additionalProperties: true }))
+          ),
           types: Type.Optional(
             Type.Array(Type.String(), {
               description: "Ambient type packages loaded by the repository compiler.",
@@ -177,10 +187,16 @@ const standardWorkspaces = [
   "packages/*",
   "resources/*",
   "plugins/cli/topics/*",
-  "plugins/web/*",
+  "plugins/web/app/*",
   "plugins/server/api/*",
+  "plugins/server/internal/*",
+  "plugins/server/mcp/*",
+  "plugins/server/local/*",
   "plugins/async/workflows/*",
   "plugins/async/schedules/*",
+  "plugins/async/consumers/*",
+  "plugins/agent/tools/*",
+  "plugins/desktop/background/*",
 ] as const;
 
 const standardScripts = {
@@ -258,7 +274,7 @@ const nxEslintPlugin = {
   options: { targetName: "check:boundaries" },
 } as const satisfies PluginConfiguration;
 
-const standardTargetDefaults: NonNullable<NxJsonConfiguration["targetDefaults"]> = {
+const standardTargetDefaults = {
   build: {
     cache: true,
     dependsOn: ["^build"],
@@ -294,7 +310,68 @@ const standardTargetDefaults: NonNullable<NxJsonConfiguration["targetDefaults"]>
     dependsOn: ["build", "^build"],
     outputs: [],
   },
+} satisfies NonNullable<NxJsonConfiguration["targetDefaults"]>;
+
+// A project opts in with a target of its own. Each editor and check then see
+// the same TypeScript project, including its own JSX, ambient types and tests.
+const effectTarget = {
+  executor: "nx:run-commands",
+  cache: true,
+  dependsOn: ["^build"],
+  inputs: [
+    "default",
+    "^default",
+    "typescriptRuntime",
+    { runtime: "bun --version" },
+    { dependentTasksOutputFiles: "**/*.d.{ts,mts,cts}", transitive: true },
+  ],
+  outputs: [],
+  options: {
+    cwd: "{projectRoot}",
+    command: "effect-tsgo tsc@7.1.2 --checkers 1 --noEmit --pretty false -p tsconfig.json",
+  },
+} satisfies NonNullable<NxJsonConfiguration["targetDefaults"]>[string];
+
+const effectTargetDefaults = {
+  ...standardTargetDefaults,
+  [EFFECT_TARGET]: effectTarget,
 };
+
+/** Only emit project opt-ins where the preset supplies their executor. */
+export function effectDiagnosticsEnabled(tree: Tree): boolean {
+  const defaults = readNxJson(tree)?.targetDefaults;
+  return isDeepStrictEqual(defaults?.[EFFECT_TARGET], effectTarget);
+}
+
+function existingEffectOwner(
+  tree: Tree,
+  manifest: RootPackage,
+  projects: ReturnType<typeof getProjects>
+): string | undefined {
+  if (effectDiagnosticsEnabled(tree)) return;
+  const dependencies = [
+    manifest.devDependencies,
+    manifest.dependencies,
+    manifest.optionalDependencies,
+    manifest.peerDependencies,
+  ];
+  if (dependencies.some((deps) => deps?.[EFFECT_PLUGIN] || deps?.["@effect/tsgo"])) {
+    return "package.json";
+  }
+  const defaults = readNxJson(tree)?.targetDefaults;
+  const targets = [EFFECT_TARGET, "check:effect"];
+  for (const target of targets) {
+    if (defaults?.[target] || manifest.scripts?.[target]) return target;
+  }
+  // The generator's getProjects omits targets inferred from package scripts.
+  for (const [name, project] of projects) {
+    const path = joinPathFragments(project.root, "package.json");
+    const scripts = tree.isFile(path) ? readJson<RootPackage>(tree, path).scripts : undefined;
+    for (const target of targets) {
+      if (project.targets?.[target] || scripts?.[target] !== undefined) return `${name}:${target}`;
+    }
+  }
+}
 
 const bunfig = `env = false
 
@@ -608,13 +685,20 @@ export function initializeHabitatBunRepository(
     ...biomeSettings,
   });
   assertCanonicalTextFoundation(tree, biomeConfig);
-  assertHabitatProjectAuthority(tree, biomeVersion);
+  const workspaces = planWorkspaces(tree, packageJson);
+  const projects = assertHabitatProjectAuthority(tree, biomeVersion);
+  const owner = existingEffectOwner(tree, packageJson, projects);
+  const enableEffect = owner === undefined;
+  const tools = enableEffect ? { ...toolDependencies, ...effectTools } : toolDependencies;
+  if (enableEffect) assertBunTools(packageJson, effectTools);
+  if (owner)
+    logger.warn(`Kept existing Effect tooling at ${owner}. Habitat did not add its Effect check.`);
+  const nextPackage = planRootPackage(packageJson, packageManager, tools, workspaces);
   const typescriptConfig = readTypeScriptConfig(tree);
   const nxJson = requireNxJson(tree);
   const nxRegistration = planHabitatNxRegistration(nxJson, binding);
-  const nextPackage = planRootPackage(packageJson, packageManager, toolDependencies);
-  const nextNx = planNxJson(nxRegistration.value);
-  const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig);
+  const nextNx = planNxJson(nxRegistration.value, enableEffect);
+  const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig, enableEffect);
   const files = plannedTextFiles(tree, biomeConfig);
 
   if (!isDeepStrictEqual(packageJson, nextPackage)) writeJson(tree, PACKAGE_PATH, nextPackage);
@@ -625,6 +709,59 @@ export function initializeHabitatBunRepository(
   for (const file of files) tree.write(file.path, file.contents);
 
   return { packageChanged: !isDeepStrictEqual(packageJson, nextPackage) };
+}
+
+/** An upgrade only extends the owned workspace list and check defaults.
+ * Running the full initializer here would reinstall unrelated foundation files.
+ */
+export function upgradePresetChecks(tree: Tree, binding: HabitatConsumerBinding) {
+  if (
+    !tree.isFile(HABITAT_PROJECT_PATH) ||
+    readJson(tree, HABITAT_PROJECT_PATH).name !== "habitat" ||
+    !readNxJson(tree)?.plugins?.includes(binding.nxPlugin)
+  )
+    return;
+  const manifest = readRootPackage(tree);
+  if (!manifest.packageManager?.startsWith("bun@") || !manifest.workspaces) return;
+  const workspaces = planWorkspaces(tree, manifest);
+  const nx = requireNxJson(tree);
+  const current = effectDiagnosticsEnabled(tree);
+  const owner = existingEffectOwner(tree, manifest, getProjects(tree));
+  const enroll =
+    current ||
+    (!owner &&
+      manifest.scripts?.check === standardScripts.check &&
+      isDeepStrictEqual(nx.targetDefaults?.check, standardTargetDefaults.check) &&
+      nx.namedInputs?.typescriptRuntime !== undefined);
+  const nextPackage = { ...manifest, workspaces };
+  if (!enroll) {
+    logger.warn(
+      `Kept consumer checks at ${owner ?? "the workspace root"}. Review Effect diagnostics separately.`
+    );
+  } else if (!current) {
+    const config = readTypeScriptConfig(tree);
+    if (!config) throw new Error(`Missing preset file '${TYPESCRIPT_CONFIG_PATH}'.`);
+    assertBunTools(manifest, effectTools);
+    nextPackage.devDependencies = { ...manifest.devDependencies, ...effectTools };
+    const compilerOptions = config.compilerOptions ?? {};
+    const editor = withEffectPlugin(compilerOptions.plugins);
+    if (editor !== compilerOptions.plugins) {
+      writeJson(tree, TYPESCRIPT_CONFIG_PATH, {
+        ...config,
+        compilerOptions: { ...compilerOptions, plugins: editor },
+      });
+    }
+    updateNxJson(tree, {
+      ...nx,
+      targetDefaults: {
+        ...nx.targetDefaults,
+        [EFFECT_TARGET]: effectTarget,
+      },
+    });
+  }
+  const packageChanged = !isDeepStrictEqual(manifest, nextPackage);
+  if (packageChanged) writeJson(tree, PACKAGE_PATH, nextPackage);
+  return { packageChanged, enroll, addedCompiler: enroll && !current };
 }
 
 function readRootPackage(tree: Tree): RootPackage {
@@ -791,6 +928,13 @@ function assertBunPackage(
       );
     }
   }
+  assertBunTools(packageJson, toolDependencies);
+}
+
+function assertBunTools(
+  packageJson: RootPackage,
+  toolDependencies: Readonly<Record<string, string>>
+): void {
   for (const [name, version] of Object.entries(toolDependencies)) {
     for (const bucket of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
       if (packageJson[bucket]?.[name] !== undefined) {
@@ -821,7 +965,7 @@ function assertBunPackage(
   }
 }
 
-function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string): void {
+function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string) {
   const emptyHabitatProject = isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
   const projects = getProjects(emptyHabitatProject ? withoutHabitatProject(tree) : tree);
   const project = projects.get("habitat");
@@ -838,7 +982,7 @@ function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string): void {
       `Habitat repository preset found root 'scripts/habitat' owned by incompatible project '${conflictingRootOwner[0]}'.`
     );
   }
-  if (!tree.exists(HABITAT_PROJECT_PATH) || emptyHabitatProject) return;
+  if (!tree.exists(HABITAT_PROJECT_PATH) || emptyHabitatProject) return projects;
 
   const input: unknown = readJson<Record<string, unknown>>(tree, HABITAT_PROJECT_PATH);
   if (!habitatProjectValidator.Check(input)) {
@@ -858,39 +1002,49 @@ function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string): void {
       throw new Error(`${HABITAT_PROJECT_PATH} has incompatible Habitat target '${target}'.`);
     }
   }
+  return projects;
+}
+
+function planWorkspaces(tree: Tree, manifest: RootPackage) {
+  const previous = manifest.workspaces ?? [];
+  const next = [...new Set([...standardWorkspaces, ...previous])];
+  assertAddedWorkspaceNames(tree, previous, next);
+  return next;
 }
 
 function planRootPackage(
   packageJson: RootPackage,
   packageManager: string,
-  toolDependencies: Readonly<Record<string, string>>
+  toolDependencies: Readonly<Record<string, string>>,
+  workspaces: string[]
 ): RootPackage {
   return {
     ...packageJson,
     private: true,
     type: "module",
     packageManager,
-    workspaces: [...new Set([...standardWorkspaces, ...(packageJson.workspaces ?? [])])],
+    workspaces,
     scripts: { ...standardScripts, ...packageJson.scripts },
     nx: { ...packageJson.nx, includedScripts: [...(packageJson.nx?.includedScripts ?? [])] },
     devDependencies: { ...packageJson.devDependencies, ...toolDependencies },
   };
 }
 
-function planNxJson(nxJson: NxJsonConfiguration): NxJsonConfiguration {
+function planNxJson(nxJson: NxJsonConfiguration, enableEffect: boolean): NxJsonConfiguration {
   assertReservedNxValues(
     "named input",
     nxJson.namedInputs,
     standardNamedInputs,
     nativeNxPresetNamedInputs
   );
-  assertReservedNxValues("target default", nxJson.targetDefaults, standardTargetDefaults);
+  const targets = enableEffect ? effectTargetDefaults : standardTargetDefaults;
+  assertReservedNxValues("target default", nxJson.targetDefaults, targets, standardTargetDefaults);
   const plugins = planNxEslintRegistration(nxJson.plugins);
   return {
     ...nxJson,
     plugins,
     namedInputs: { ...nxJson.namedInputs, ...standardNamedInputs },
-    targetDefaults: { ...nxJson.targetDefaults, ...standardTargetDefaults },
+    targetDefaults: { ...nxJson.targetDefaults, ...targets },
   };
 }
 
@@ -930,7 +1084,16 @@ function assertReservedNxValues(
   }
 }
 
-function planTypeScriptConfig(config: TypeScriptConfig | undefined): TypeScriptConfig {
+function withEffectPlugin(plugins: { name: string }[] = []) {
+  return plugins.some((plugin) => plugin.name === EFFECT_PLUGIN)
+    ? plugins
+    : [...plugins, { name: EFFECT_PLUGIN }];
+}
+
+function planTypeScriptConfig(
+  config: TypeScriptConfig | undefined,
+  enableEffect: boolean
+): TypeScriptConfig {
   const existing = (config?.compilerOptions ?? {}) as TypeScriptCompilerOptions;
   for (const [name, value] of Object.entries(standardTypeScriptCompilerOptions)) {
     if (name === "types") continue;
@@ -946,6 +1109,7 @@ function planTypeScriptConfig(config: TypeScriptConfig | undefined): TypeScriptC
     compilerOptions: {
       ...standardTypeScriptCompilerOptions,
       ...existing,
+      ...(enableEffect && { plugins: withEffectPlugin(config?.compilerOptions?.plugins) }),
       types: [...new Set([...standardTypeScriptCompilerOptions.types, ...(existing.types ?? [])])],
     },
   };

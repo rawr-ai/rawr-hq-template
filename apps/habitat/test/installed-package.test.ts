@@ -2178,116 +2178,282 @@ describe("installed Habitat products", () => {
     360_000
   );
 
-  it("migrates the current 0.5.15 foundation to the exact candidate pair idempotently", async () => {
-    const root = path.join(acceptanceRoot, "migration-consumer-current-foundation");
-    const packagePath = path.join(root, "package.json");
-    const migrationPath = path.join(root, "migrations.json");
-    const historicalBun = await previousMigrationBun();
-    const historicalEnvironment = historicalMigrationEnvironment(root, historicalBun);
-    await mkdir(root, { recursive: true });
-    await writeFile(path.join(root, "nx.json"), '{"plugins":["@habitat-ai/cli/nx-plugin"]}\n');
-    await writeFile(
-      packagePath,
-      `${JSON.stringify(
-        {
-          name: "habitat-current-foundation-migration-consumer",
+  it.each([
+    { previousVersion: "0.5.15", nxVersion: "23.1.1", bunVersion: "1.3.14", lockVersion: 1 },
+    { previousVersion: "0.24.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
+  ] as const)(
+    "migrates the $previousVersion foundation to the exact candidate pair idempotently",
+    async ({ previousVersion, nxVersion, bunVersion, lockVersion }) => {
+      const root = path.join(acceptanceRoot, `migration-consumer-foundation-${previousVersion}`);
+      const packagePath = path.join(root, "package.json");
+      const migrationPath = path.join(root, "migrations.json");
+      const legacy = bunVersion === "1.3.14";
+      const historicalBun = legacy ? await previousMigrationBun() : "bun";
+      const historicalEnvironment: NodeJS.ProcessEnv = legacy
+        ? historicalMigrationEnvironment(root, historicalBun)
+        : { ...publicMigrationEnvironment(), PATH: migrationFixturePath(root) };
+      await mkdir(root, { recursive: true });
+
+      const nxPath = path.join(root, "nx.json");
+      const baseConfigPath = path.join(root, "tsconfig.base.json");
+      const customTarget = { executor: "nx:noop" };
+      await writeFile(
+        nxPath,
+        JSON.stringify({
+          plugins: ["@habitat-ai/cli/nx-plugin"],
+          targetDefaults: { "fixture:untouched": customTarget },
+        })
+      );
+      await writeFile(
+        packagePath,
+        JSON.stringify({
+          name: "habitat-foundation-migration-consumer",
           private: true,
           type: "module",
-          packageManager: "bun@1.3.14",
+          packageManager: `bun@${bunVersion}`,
+          workspaces: ["plugins/web/*", "tools/fixture/*"],
+          scripts: { report: "bun ./tools/report.ts" },
           devDependencies: {
-            "@habitat-ai/cli": "0.5.15",
-            "@habitat-ai/sdk": "0.5.15",
-            "@nx/workspace": "23.1.1",
-            nx: "23.1.1",
+            "@habitat-ai/cli": previousVersion,
+            "@habitat-ai/sdk": previousVersion,
+            "@nx/workspace": nxVersion,
+            nx: nxVersion,
           },
-        },
-        null,
-        2
-      )}\n`
-    );
-    const installedPreviousPair = await run(
-      historicalBun,
-      ["install", "--ignore-scripts", `--registry=${PUBLIC_NPM_REGISTRY}`],
-      { cwd: root, env: historicalEnvironment, timeoutMs: 120_000 }
-    );
-    expect(
-      installedPreviousPair,
-      installedPreviousPair.stderr || installedPreviousPair.stdout
-    ).toMatchObject({ exitCode: 0 });
-    await assertMigrationVersions(root, "0.5.15", "23.1.1");
-    const git = await run("git", ["init", "--quiet"], { cwd: root, env: historicalEnvironment });
-    expect(git, git.stderr || git.stdout).toMatchObject({ exitCode: 0 });
-    const nx = path.join(root, "node_modules/.bin/nx");
-    const initialized = await run(nx, ["generate", "@habitat-ai/cli:init", "--no-interactive"], {
-      cwd: root,
-      env: historicalEnvironment,
-      timeoutMs: 120_000,
-    });
-    expect(initialized, initialized.stderr || initialized.stdout).toMatchObject({ exitCode: 0 });
-    await assertMigrationVersions(root, "0.5.15", "23.1.1");
-    const foundationFiles = [
-      "nx.json",
-      "scripts/habitat/project.json",
-      "eslint.config.mjs",
-      "biome.json",
-      "bunfig.toml",
-      "tsconfig.base.json",
-    ];
-    const foundation = await sha256FileSet(root, foundationFiles);
-    const guardEnvironment = await prepublicationMigrationGuardEnvironment(root);
-    const migrationEnvironment = {
-      ...guardEnvironment,
-      NX_MIGRATE_CLI_VERSION: ORDINARY_MIGRATION_CLI_VERSION,
-      // Only the local unpublished Verdaccio cohort lacks npm provenance and runs without npm.
-      NX_SKIP_PROVENANCE_CHECK: publishedRegistryVersion === undefined ? "true" : undefined,
-      ...(publishedRegistryVersion === undefined
-        ? { NX_MIGRATE_USE_REGISTRY_RESOLUTION: "false" }
-        : {}),
-    };
-    let migratedState:
-      | { package: string; lock: string; migrations: string | undefined }
-      | undefined;
-    for (const repeated of [false, true]) {
-      const migrated = await run(
-        nx,
-        ["migrate", `@habitat-ai/cli@${installVersion}`, "--interactive=false"],
-        { cwd: root, env: migrationEnvironment, timeoutMs: 120_000 }
+        })
       );
-      expect(migrated, migrated.stderr || migrated.stdout).toMatchObject({ exitCode: 0 });
+      const installedPreviousPair = await run(
+        historicalBun,
+        ["install", "--ignore-scripts", `--registry=${PUBLIC_NPM_REGISTRY}`],
+        { cwd: root, env: historicalEnvironment, timeoutMs: 120_000 }
+      );
+      expect(
+        installedPreviousPair,
+        installedPreviousPair.stderr || installedPreviousPair.stdout
+      ).toMatchObject({ exitCode: 0 });
+      await assertMigrationVersions(root, previousVersion, nxVersion, lockVersion);
+      const git = await run("git", ["init", "--quiet"], { cwd: root, env: historicalEnvironment });
+      expect(git, git.stderr || git.stdout).toMatchObject({ exitCode: 0 });
+
+      const nx = path.join(root, "node_modules/.bin/nx");
+      const initialized = await run(nx, ["generate", "@habitat-ai/cli:init", "--no-interactive"], {
+        cwd: root,
+        env: historicalEnvironment,
+        timeoutMs: 120_000,
+      });
+      expect(initialized, initialized.stderr || initialized.stdout).toMatchObject({ exitCode: 0 });
+      await assertMigrationVersions(root, previousVersion, nxVersion, lockVersion);
+
+      const untouchedApp = "apps/untouched/project.json";
+      await mkdir(path.join(root, "apps/untouched"), { recursive: true });
+      await writeFile(
+        path.join(root, untouchedApp),
+        JSON.stringify({
+          name: "untouched-app",
+          projectType: "application",
+          targets: { "fixture:untouched": customTarget },
+        })
+      );
+      const untouchedFiles = [
+        untouchedApp,
+        "scripts/habitat/project.json",
+        "eslint.config.mjs",
+        "biome.json",
+        "bunfig.toml",
+      ];
+      const service = { name: "@fixture/upgrade-service", directory: "services/upgrade" };
+      if (!legacy) {
+        const generated = await run(
+          nx,
+          [
+            "generate",
+            "@habitat-ai/cli:service",
+            `--name=${service.name}`,
+            `--directory=${service.directory}`,
+            "--module=greeting",
+            "--operation=greet",
+            "--no-interactive",
+          ],
+          { cwd: root, env: historicalEnvironment, timeoutMs: 120_000 }
+        );
+        expect(generated, generated.stderr || generated.stdout).toMatchObject({ exitCode: 0 });
+        expect(
+          JSON.parse(await readFile(path.join(root, service.directory, "package.json"), "utf8"))
+        ).toMatchObject({ dependencies: { "@habitat-ai/sdk": previousVersion } });
+        expect(
+          JSON.parse(await readFile(path.join(root, service.directory, "tsconfig.json"), "utf8"))
+        ).toMatchObject({ include: ["src"] });
+        const selection = path.join(service.directory, "habitat.toml");
+        const prior = await readFile(path.join(root, selection), "utf8");
+        expect(prior).toContain("blueprintVersion = 5");
+        await writeFile(
+          path.join(root, selection),
+          prior.replace("blueprintVersion = 5", "blueprintVersion = 6")
+        );
+        untouchedFiles.push(selection);
+        const serviceSource = path.join(service.directory, "src");
+        untouchedFiles.push(
+          ...(await listFiles(path.join(root, serviceSource))).map((file) =>
+            path.join(serviceSource, file)
+          )
+        );
+      }
+
+      const originalPackage = JSON.parse(await readFile(packagePath, "utf8"));
+      const originalNx = JSON.parse(await readFile(nxPath, "utf8"));
+      const originalBaseConfig = JSON.parse(await readFile(baseConfigPath, "utf8"));
+      const untouched = await sha256FileSet(root, untouchedFiles);
+      const guard = await prepublicationMigrationGuardEnvironment(root);
+      const guardEnvironment = {
+        ...guard,
+        // The generated service still requests the public predecessor until this migration runs.
+        ...(!legacy ? { BUN_INSTALL_CACHE_DIR: historicalEnvironment.BUN_INSTALL_CACHE_DIR } : {}),
+      };
+      const migrationEnvironment = {
+        ...guardEnvironment,
+        NX_MIGRATE_CLI_VERSION: ORDINARY_MIGRATION_CLI_VERSION,
+        NX_SKIP_PROVENANCE_CHECK: publishedRegistryVersion === undefined ? "true" : undefined,
+        ...(publishedRegistryVersion === undefined
+          ? { NX_MIGRATE_USE_REGISTRY_RESOLUTION: "false" }
+          : {}),
+      };
+      const planArguments = ["migrate", `@habitat-ai/cli@${installVersion}`, "--interactive=false"];
+      const planned = await run(nx, planArguments, {
+        cwd: root,
+        env: migrationEnvironment,
+        timeoutMs: 120_000,
+      });
+      expect(planned, planned.stderr || planned.stdout).toMatchObject({ exitCode: 0 });
       expect(JSON.parse(await readFile(packagePath, "utf8"))).toMatchObject({
         devDependencies: { "@habitat-ai/cli": installVersion, "@habitat-ai/sdk": installVersion },
       });
-      const migrations = await readFile(migrationPath, "utf8").catch((error: unknown) => {
-        if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      // This foundation already contains 0.5.7. Do not fabricate or replay that migration.
-      if (migrations !== undefined) expect(JSON.parse(migrations).migrations).toEqual([]);
-      if (!repeated) {
-        const installed = await run("bun", ["install", "--ignore-scripts"], {
-          cwd: root,
-          env: guardEnvironment,
-          timeoutMs: 120_000,
-        });
-        expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
-      }
-      const frozen = await run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
+      expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual([
+        expect.objectContaining({
+          name: "0-25-0-project-checks",
+          package: "@habitat-ai/cli",
+          version: "0.25.0",
+        }),
+      ]);
+
+      const installed = await run("bun", ["install", "--ignore-scripts"], {
         cwd: root,
         env: guardEnvironment,
         timeoutMs: 120_000,
       });
-      expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
-      await assertBunLockVersion(root, 1);
-      for (const product of products) {
-        const installedRoot = await realpath(path.join(root, "node_modules", product.name));
+      expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
+
+      const stateFiles = [
+        "package.json",
+        "nx.json",
+        "tsconfig.base.json",
+        "bun.lock",
+        ...untouchedFiles,
+      ];
+      if (!legacy) {
+        stateFiles.push(
+          ...["package.json", "project.json", "tsconfig.json", "tsconfig.build.json"].map((file) =>
+            path.join(service.directory, file)
+          )
+        );
+      }
+      let migratedState: string | undefined;
+      for (const repeated of [false, true]) {
+        const applied = await run(
+          nx,
+          ["migrate", "--run-migrations=migrations.json", "--interactive=false", "--agentic=false"],
+          { cwd: root, env: migrationEnvironment, timeoutMs: 120_000 }
+        );
+        expect(applied, applied.stderr || applied.stdout).toMatchObject({ exitCode: 0 });
+        const beforeFrozen = await sha256FileSet(root, stateFiles);
+        const frozen = await run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], {
+          cwd: root,
+          env: guardEnvironment,
+          timeoutMs: 120_000,
+        });
+        expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
+        await assertMigrationVersions(root, installVersion, nxVersion, lockVersion);
+        await assertInstalledVersions(root, { "@effect/tsgo": "0.79.0" });
+        expect(await sha256FileSet(root, stateFiles)).toBe(beforeFrozen);
+        if (repeated) expect(beforeFrozen).toBe(migratedState);
+        else migratedState = beforeFrozen;
+      }
+
+      await rm(migrationPath);
+      const plannedAgain = await run(nx, planArguments, {
+        cwd: root,
+        env: migrationEnvironment,
+        timeoutMs: 120_000,
+      });
+      expect(plannedAgain, plannedAgain.stderr || plannedAgain.stdout).toMatchObject({
+        exitCode: 0,
+      });
+      await expect(readFile(migrationPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await sha256FileSet(root, stateFiles)).toBe(migratedState);
+
+      const migratedPackage = JSON.parse(await readFile(packagePath, "utf8"));
+      expect(migratedPackage).toEqual({
+        ...originalPackage,
+        workspaces: expect.any(Array),
+        devDependencies: {
+          ...originalPackage.devDependencies,
+          "@habitat-ai/cli": installVersion,
+          "@habitat-ai/sdk": installVersion,
+          "@effect/tsgo": "0.79.0",
+        },
+      });
+      const supportedPluginWorkspaces = [
+        "plugins/cli/topics/*",
+        "plugins/web/app/*",
+        "plugins/server/api/*",
+        "plugins/server/internal/*",
+        "plugins/server/mcp/*",
+        "plugins/server/local/*",
+        "plugins/async/workflows/*",
+        "plugins/async/schedules/*",
+        "plugins/async/consumers/*",
+        "plugins/agent/tools/*",
+        "plugins/desktop/background/*",
+      ];
+      expect([...migratedPackage.workspaces].sort()).toEqual(
+        [...new Set([...originalPackage.workspaces, ...supportedPluginWorkspaces])].sort()
+      );
+      expect(migratedPackage.workspaces).toContain("plugins/web/*");
+      expect(migratedPackage.workspaces).toContain("tools/fixture/*");
+
+      const diagnostics = {
+        executor: "nx:run-commands",
+        cache: true,
+        dependsOn: ["^build"],
+        options: {
+          cwd: "{projectRoot}",
+          command: "effect-tsgo tsc@7.1.2 --checkers 1 --noEmit --pretty false -p tsconfig.json",
+        },
+      };
+      const migratedNx = JSON.parse(await readFile(nxPath, "utf8"));
+      expect(migratedNx).toEqual({
+        ...originalNx,
+        targetDefaults: {
+          ...originalNx.targetDefaults,
+          "diagnostics:effect": expect.objectContaining(diagnostics),
+        },
+      });
+      const migratedBaseConfig = JSON.parse(await readFile(baseConfigPath, "utf8"));
+      const originalEditorPlugins = originalBaseConfig.compilerOptions.plugins ?? [];
+      expect(migratedBaseConfig).toEqual({
+        ...originalBaseConfig,
+        compilerOptions: {
+          ...originalBaseConfig.compilerOptions,
+          plugins: [
+            ...originalEditorPlugins,
+            expect.objectContaining({ name: "@effect/language-service" }),
+          ],
+        },
+      });
+      expect(await sha256FileSet(root, untouchedFiles)).toBe(untouched);
+
+      for (const { name } of products) {
+        const installedRoot = await realpath(path.join(root, "node_modules", name));
         expect(installedRoot.startsWith(path.join(root, "node_modules"))).toBe(true);
         expect(installedRoot.startsWith(workspaceRoot)).toBe(false);
-        expect(
-          JSON.parse(await readFile(path.join(installedRoot, "package.json"), "utf8"))
-        ).toMatchObject({
-          name: product.name,
-          version: installVersion,
-        });
       }
       const cliRequire = createRequire(
         path.join(root, "node_modules/@habitat-ai/cli/package.json")
@@ -2296,19 +2462,66 @@ describe("installed Habitat products", () => {
         path.dirname(cliRequire.resolve("@habitat-ai/sdk/package.json"))
       );
       expect(cliSdk).toBe(await realpath(path.join(root, "node_modules/@habitat-ai/sdk")));
-      expect(await sha256FileSet(root, foundationFiles)).toBe(foundation);
-      const state = {
-        package: await readFile(packagePath, "utf8"),
-        lock: await readFile(path.join(root, "bun.lock"), "utf8"),
-        migrations,
-      };
-      if (repeated) expect(state).toEqual(migratedState);
-      else migratedState = state;
-    }
-    await assertCandidateLockfile(root);
-    await assertMigratedGraph(root, nx, guardEnvironment);
-    await assertInstalledRuntimeStart(root);
-  }, 360_000);
+      await assertCandidateLockfile(root);
+      const projects = await run(nx, ["show", "projects", "--json"], {
+        cwd: root,
+        env: guardEnvironment,
+        timeoutMs: 120_000,
+      });
+      expect(projects, projects.stderr || projects.stdout).toMatchObject({ exitCode: 0 });
+      expect(JSON.parse(projects.stdout)).toEqual(
+        expect.arrayContaining(["habitat", "untouched-app", ...(!legacy ? [service.name] : [])])
+      );
+      if (!legacy) {
+        const project = await run(nx, ["show", "project", service.name, "--json"], {
+          cwd: root,
+          env: guardEnvironment,
+          timeoutMs: 120_000,
+        });
+        expect(project, project.stderr || project.stdout).toMatchObject({ exitCode: 0 });
+        expect(JSON.parse(project.stdout)).toMatchObject({
+          targets: {
+            check: {
+              dependsOn: [...originalNx.targetDefaults.check.dependsOn, "diagnostics:effect"],
+            },
+            "diagnostics:effect": {
+              ...diagnostics,
+              options: { ...diagnostics.options, cwd: service.directory },
+            },
+            build: {},
+          },
+        });
+        const serviceRequire = createRequire(path.join(root, service.directory, "package.json"));
+        expect(
+          await realpath(path.dirname(serviceRequire.resolve("@habitat-ai/sdk/package.json")))
+        ).toBe(cliSdk);
+        const checked = await run(
+          nx,
+          ["run", `${service.name}:diagnostics:effect`, "--outputStyle=static"],
+          {
+            cwd: root,
+            env: guardEnvironment,
+            timeoutMs: 60_000,
+          }
+        );
+        expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
+        expect(
+          JSON.parse(await readFile(path.join(root, service.directory, "package.json"), "utf8"))
+        ).toMatchObject({ dependencies: { "@habitat-ai/sdk": installVersion } });
+        expect(
+          JSON.parse(await readFile(path.join(root, service.directory, "tsconfig.json"), "utf8"))
+        ).toMatchObject({ include: ["src", "test"] });
+        expect(
+          JSON.parse(
+            await readFile(path.join(root, service.directory, "tsconfig.build.json"), "utf8")
+          )
+        ).toMatchObject({ include: ["src"] });
+      } else {
+        await assertInstalledRuntimeStart(root);
+      }
+    },
+    360_000
+  );
 
   it("protects the installed pair's native service and command outcomes across telemetry modes", async () => {
     await assertCandidateLockfile(consumerRoot);
@@ -7905,9 +8118,10 @@ async function assertMigratedGraph(
 async function assertMigrationVersions(
   root: string,
   productVersion: string,
-  nxVersion: string
+  nxVersion: string,
+  lockVersion: 1 | 2 = 1
 ): Promise<void> {
-  await assertBunLockVersion(root, 1);
+  await assertBunLockVersion(root, lockVersion);
   await assertInstalledVersions(root, {
     "@habitat-ai/cli": productVersion,
     "@habitat-ai/sdk": productVersion,

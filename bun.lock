@@ -71,7 +71,7 @@
     },
     "packages/core/sdk": {
       "name": "@habitat-ai/sdk",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "dependencies": {
         "@effect/opentelemetry": "4.1.7",
         "@opentelemetry/api": "1.9.1",

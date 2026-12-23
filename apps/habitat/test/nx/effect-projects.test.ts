@@ -1,0 +1,217 @@
+import {
+  addProjectConfiguration,
+  logger,
+  readJson,
+  type Tree,
+  updateJson,
+  writeJson,
+} from "@nx/devkit";
+import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
+import { describe, expect, it, vi } from "vitest";
+
+import createExample from "../../src/generators/example";
+import createService from "../../src/generators/service";
+import { migrateGeneratedEffectProjects } from "../../src/nx/effect-projects";
+import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
+import { habitatConsumerBinding } from "../../src/nx-generators";
+import { installedGeneratorVersions } from "../../src/product-version";
+
+const formerVersion = "0.24.0";
+const jobs = {
+  name: "@fixture/jobs-service",
+  directory: "domains/jobs",
+  module: "work",
+  operation: "list",
+};
+const exampleProjects = [
+  "apps/greeting",
+  "services/greeting",
+  "plugins/cli/topics/greeting",
+  "resources/words",
+];
+const provider = "resources/words/providers/dictionary";
+
+async function predecessorProjects(): Promise<Tree> {
+  const tree = createTreeWithEmptyWorkspace({ layout: "apps-libs" });
+  writeJson(tree, "nx.json", {});
+  writeJson(tree, "package.json", {
+    name: "@fixture/source",
+    private: true,
+    devDependencies: { "@habitat-ai/cli": installedGeneratorVersions().cliVersion },
+  });
+  initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+  const currentNx = readJson(tree, "nx.json");
+  updateJson(tree, "nx.json", (nx) => {
+    delete nx.targetDefaults["diagnostics:effect"];
+    return nx;
+  });
+  updateJson(tree, "package.json", (manifest) => ({
+    ...manifest,
+    workspaces: [...manifest.workspaces, "domains/*"],
+  }));
+
+  // With the pre-adoption defaults, the generators retain the 0.24.0 project shape.
+  await createExample(tree);
+  await createService(tree, jobs);
+  for (const root of [...exampleProjects, jobs.directory]) {
+    updateJson(tree, `${root}/package.json`, (manifest) => {
+      manifest.dependencies["@habitat-ai/sdk"] = formerVersion;
+      if (root === "apps/greeting" || root === jobs.directory) {
+        manifest.dependencies["@habitat-ai/cli"] = formerVersion;
+      }
+      return manifest;
+    });
+  }
+  writeJson(tree, "nx.json", currentNx);
+  return tree;
+}
+
+describe("Effect diagnostics project migration", () => {
+  it("upgrades the greeting example and a service at a custom destination once", async () => {
+    const tree = await predecessorProjects();
+    const providerProject = tree.read(`${provider}/project.json`, "utf8");
+    const providerConfig = tree.read(`${provider}/tsconfig.json`, "utf8");
+    const roots = [...exampleProjects, jobs.directory];
+    const original = roots.map((root) => ({
+      root,
+      project: readJson(tree, `${root}/project.json`),
+      editor: readJson(tree, `${root}/tsconfig.json`),
+      build: readJson(tree, `${root}/tsconfig.build.json`),
+      manifest: readJson(tree, `${root}/package.json`),
+    }));
+    const { cliVersion } = installedGeneratorVersions();
+
+    expect(migrateGeneratedEffectProjects(tree, true)).toBe(cliVersion !== formerVersion);
+    for (const { root, project, editor, build, manifest } of original) {
+      expect(readJson(tree, `${root}/project.json`)).toEqual({
+        ...project,
+        targets: {
+          ...project.targets,
+          check: { executor: "nx:noop", dependsOn: ["...", "diagnostics:effect"] },
+          "diagnostics:effect": root === "resources/words" ? { inputs: ["...", "providers"] } : {},
+        },
+      });
+      expect(readJson(tree, `${root}/tsconfig.json`)).toEqual({
+        ...editor,
+        compilerOptions: { ...editor.compilerOptions, rootDir: "." },
+        include: [...editor.include, "test"],
+      });
+      expect(readJson(tree, `${root}/tsconfig.build.json`)).toEqual({
+        ...build,
+        compilerOptions: { ...build.compilerOptions, rootDir: editor.compilerOptions.rootDir },
+        include: editor.include,
+      });
+      expect(readJson(tree, `${root}/package.json`)).toEqual({
+        ...manifest,
+        dependencies: {
+          ...manifest.dependencies,
+          "@habitat-ai/sdk": cliVersion,
+          ...(root === "apps/greeting" ? { "@habitat-ai/cli": cliVersion } : {}),
+        },
+      });
+    }
+    expect(tree.read(`${provider}/project.json`, "utf8")).toBe(providerProject);
+    expect(tree.read(`${provider}/tsconfig.json`, "utf8")).toBe(providerConfig);
+
+    const after = tree.listChanges();
+    expect(migrateGeneratedEffectProjects(tree, true)).toBe(false);
+    expect(tree.listChanges()).toEqual(after);
+  });
+
+  it.each([formerVersion, installedGeneratorVersions().cliVersion])(
+    "enrolls a service@6 with SDK %s without changing its selected blueprint",
+    async (sdk) => {
+      const tree = await predecessorProjects();
+      const root = jobs.directory;
+      const selection = `${root}/habitat.toml`;
+      const candidate = (tree.read(selection, "utf8") ?? "").replace(
+        "blueprintVersion = 5",
+        "blueprintVersion = 6"
+      );
+      expect(candidate).toContain("blueprintVersion = 6");
+      tree.write(selection, candidate);
+      const pkg = `${root}/package.json`;
+      updateJson(tree, pkg, (manifest) => ({
+        ...manifest,
+        dependencies: { ...manifest.dependencies, "@habitat-ai/sdk": sdk },
+      }));
+      const before = tree.read(pkg, "utf8");
+      const { cliVersion } = installedGeneratorVersions();
+      migrateGeneratedEffectProjects(tree, true);
+      expect(tree.read(selection, "utf8")).toBe(candidate);
+      expect(readJson(tree, pkg).dependencies["@habitat-ai/sdk"]).toBe(cliVersion);
+      if (sdk === cliVersion) expect(tree.read(pkg, "utf8")).toBe(before);
+      expect(readJson(tree, `${root}/project.json`).targets.check.dependsOn).toEqual([
+        "...",
+        "diagnostics:effect",
+      ]);
+      expect(readJson(tree, `${root}/tsconfig.json`).include).toEqual(["src", "test"]);
+      const after = tree.listChanges();
+      expect(migrateGeneratedEffectProjects(tree, true)).toBe(false);
+      expect(tree.listChanges()).toEqual(after);
+    }
+  );
+
+  it("updates generated SDK pins without opting a consumer into a second checker", async () => {
+    const tree = await predecessorProjects();
+    const root = jobs.directory;
+    const files = ["project.json", "tsconfig.json", "tsconfig.build.json"];
+    const before = files.map((file) => tree.read(`${root}/${file}`, "utf8"));
+    expect(migrateGeneratedEffectProjects(tree, false)).toBe(true);
+    expect(readJson(tree, `${root}/package.json`).dependencies).toMatchObject({
+      "@habitat-ai/sdk": installedGeneratorVersions().cliVersion,
+      "@habitat-ai/cli": formerVersion,
+    });
+    expect(files.map((file) => tree.read(`${root}/${file}`, "utf8"))).toEqual(before);
+    expect(migrateGeneratedEffectProjects(tree, false)).toBe(false);
+  });
+
+  it("keeps custom configs, targets, package ranges, and unrelated projects", async () => {
+    const tree = await predecessorProjects();
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const customEditor = `${jobs.directory}/tsconfig.json`;
+      const customProject = "apps/greeting/project.json";
+      const customManifest = "plugins/cli/topics/greeting/package.json";
+      updateJson(tree, customEditor, (config) => ({ ...config, include: ["src", "scripts"] }));
+      updateJson(tree, customProject, (project) => ({
+        ...project,
+        targets: { ...project.targets, "diagnostics:effect": { command: "custom-diagnostics" } },
+      }));
+      updateJson(tree, customManifest, (manifest) => ({
+        ...manifest,
+        dependencies: { ...manifest.dependencies, "@habitat-ai/sdk": "^0.24.0" },
+      }));
+      addProjectConfiguration(tree, "unrelated", {
+        root: "packages/unrelated",
+        targets: { check: { executor: "nx:noop" } },
+      });
+      const untouched = [
+        customEditor,
+        customProject,
+        customManifest,
+        `${jobs.directory}/project.json`,
+        "apps/greeting/tsconfig.json",
+        "plugins/cli/topics/greeting/project.json",
+        "packages/unrelated/project.json",
+      ].map((path) => ({ path, text: tree.read(path, "utf8") }));
+
+      migrateGeneratedEffectProjects(tree, true);
+      expect(readJson(tree, `${jobs.directory}/package.json`).dependencies["@habitat-ai/sdk"]).toBe(
+        installedGeneratorVersions().cliVersion
+      );
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/@fixture\/jobs-service.*customized TypeScript configuration/)
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/@example\/greeting-app.*customized Nx configuration/)
+      );
+      for (const { path, text } of untouched) {
+        expect(tree.read(path, "utf8")).toBe(text);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

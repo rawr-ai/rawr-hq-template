@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.24.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.25.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -398,6 +398,72 @@ files your project needs. The preset rejects Bun overrides and resolutions
 that replace a pinned root tool, including matches through version ranges.
 Rules for other parents or disjoint versions can stay in place.
 
+### Check Effects in a generated project
+
+Run `bun run check` or select a single project, for example
+`bunx nx run @example/greeting-topic:check`. A generated service and the
+greeting packages use their own `tsconfig.json` for both editor diagnostics
+and the Nx target `diagnostics:effect`. That project includes `test`. The
+build keeps its original source list and output paths. A nested dictionary
+provider belongs to the resource's TypeScript project.
+
+If your editor supports a custom TypeScript language server, set its
+executable to the absolute path of `node_modules/.bin/effect-tsgo` in this
+workspace. Pass these arguments in order.
+
+```text
+tsc@7.1.2 --lsp --stdio
+```
+
+The preset installs the [Effect compiler](https://effect.website/docs/v4/getting-started/devtools/)
+and adds its plugin settings to `tsconfig.base.json`. You choose the active
+server. Ordinary TypeScript still builds the packages. In a generated topic,
+try the following in a test file.
+
+```ts
+import type { TelemetryResource } from "@habitat-ai/sdk/telemetry"
+
+export function read(telemetry: TelemetryResource) {
+  telemetry.readDiagnostics()
+}
+```
+
+Both the Effect server and the project check should flag the discarded call
+with `TS377001`. Return the Effect to the caller to clear the diagnostic.
+If only one reports it, verify the selected editor command, the nearest
+TypeScript project's included files and any local override of `plugins`.
+
+For an existing hand-written project, review its TypeScript inputs first.
+If the workspace uses Habitat's Effect defaults, declare the target and
+add it to that project's `check` dependencies. For a standard `project.json`,
+the following entries under `targets` retain the shared checks with `"..."`.
+
+```json
+{
+  "check": { "executor": "nx:noop", "dependsOn": ["...", "diagnostics:effect"] },
+  "diagnostics:effect": {}
+}
+```
+
+Keep existing local check dependencies and a separate build config if tests
+should stay out of the package. If the workspace already manages Effect or
+has a custom Effect check, the preset preserves that choice and reports it.
+Review the existing check before adopting another.
+
+### Add a plugin package
+
+The preset includes `plugins/cli/topics/*`, `plugins/web/app/*`,
+`plugins/server/{api,internal,mcp,local}/*`,
+`plugins/async/{workflows,schedules,consumers}/*`, `plugins/agent/tools/*`
+and `plugins/desktop/background/*` as individual Bun workspace patterns.
+Declare the package as a `workspace:*` dependency of its app. The package
+name must be unique. Existing exclusions still apply.
+
+Bun resolves imports. Habitat checks the blueprint selected in the
+package's `habitat.toml`. For a generic plugin with its own `package.json`,
+select `blueprint = "plugin"` and `blueprintVersion = 2` explicitly.
+Keep a specialized selection such as `plugin-cli-topic` when it applies.
+
 ### Upgrade the CLI and SDK
 
 Before 1.0, Habitat supports the current CLI and SDK as a matched pair.
@@ -419,8 +485,13 @@ to `1.4.9`. Align existing direct oRPC pins on the same beta. Use `4.2.1` for
 for OpenTelemetry SDK 2. Use `elysia@1.4.32` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
 
-The root migration leaves service manifests alone. Keep generated source and
-any current service@5 or service@6 policy selection. Plain generated services
+The 0.25 migration advances exact 0.24.0 SDK pins on generated services
+and greeting packages, plus the matching CLI pin on the greeting app.
+It updates those pins even when you own the workspace's Effect tooling.
+Generated services on either blueprint 5 or 6 can adopt diagnostics even
+if you have already set their SDK to the new exact version. Review
+custom ranges, overrides and other package pins yourself. Keep generated source
+and any current service@5 or service@6 policy selection. Plain generated services
 need no new Effect dependency. In custom code importing `AugmentedContractRouter`
 from `@orpc/contract`, use its new name, `AugmentedRouterContract`. If an Effect
 service and its host load different copies of the server, the implementation
@@ -435,8 +506,14 @@ If Nx generated a nonempty migration plan, review it and apply the
 package-owned changes.
 
 ```sh
-bunx nx migrate --run-migrations=migrations.json
+bunx nx migrate --run-migrations=migrations.json --agentic=false
 ```
+
+The migration adds supported plugin directories to an adopted preset. It
+enrolls unchanged generated projects in the Effect check and reports
+customized configurations for review. When only child manifests or the
+workspace list change, Nx can skip installation. Follow its next step and
+run `bun install` before verifying with `bun install --frozen-lockfile`.
 
 For a package-only upgrade Nx may generate no migration file. Run
 `bun run check`, build the participating services and exercise an operation
@@ -445,7 +522,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.24.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.25.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -493,7 +570,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.24.0.
+Habitat CLI and SDK at 0.25.0.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

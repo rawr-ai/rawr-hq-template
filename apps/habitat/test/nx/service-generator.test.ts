@@ -5,6 +5,8 @@ import { addProjectConfiguration, readJson, type Tree, writeJson } from "@nx/dev
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { describe, expect, it } from "vitest";
 import createService, { type ServiceGeneratorOptions } from "../../src/generators/service";
+import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
+import { habitatConsumerBinding } from "../../src/nx-generators";
 
 const options = {
   name: "jobs-service",
@@ -84,6 +86,9 @@ describe("Habitat service generator", () => {
       tags: ["type:service", "role:servicepackage"],
       targets: { check: { executor: "nx:noop" } },
     });
+    expect(readJson(tree, `${options.directory}/project.json`).targets).not.toHaveProperty(
+      "diagnostics:effect"
+    );
     expect(tree.read(`${options.directory}/habitat.toml`, "utf8")).toBe(
       `schemaVersion = 1\nid = "${options.name}"\nownerProject = "${options.name}"\n` +
         `blueprint = "service"\nblueprintVersion = 5\n\n[roots]\n` +
@@ -119,6 +124,29 @@ describe("Habitat service generator", () => {
     expect(tree.read(`${options.directory}/AGENTS.md`, "utf8")).not.toContain(
       "ProcessExecutionRuntime"
     );
+  });
+
+  it("adds test diagnostics in an adopted repository and keeps service output at the same path", async () => {
+    const tree = createTreeWithEmptyWorkspace({ layout: "apps-libs" });
+    writeJson(tree, "nx.json", {});
+    writeJson(tree, "package.json", { name: "@fixture/source", private: true });
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+
+    await createService(tree, options);
+
+    expect(readJson(tree, `${options.directory}/project.json`).targets).toMatchObject({
+      check: { executor: "nx:noop", dependsOn: ["...", "diagnostics:effect"] },
+      "diagnostics:effect": {},
+    });
+    expect(readJson(tree, `${options.directory}/tsconfig.json`)).toMatchObject({
+      compilerOptions: { rootDir: "." },
+      include: ["src", "test"],
+    });
+    expect(readJson(tree, `${options.directory}/tsconfig.build.json`)).toEqual({
+      extends: "./tsconfig.json",
+      compilerOptions: { declaration: true, noEmit: false, rootDir: "src" },
+      include: ["src"],
+    });
   });
 
   it("preserves one scoped name as the project, package, instance, and owner identity", async () => {

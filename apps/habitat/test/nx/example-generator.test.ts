@@ -64,6 +64,35 @@ describe("Habitat greeting example", () => {
     await refuses(tree, /Cannot generate the greeting example/);
   });
 
+  it.each([
+    ["apps/greeting", ".", ["*.ts", "src", "runtime"], false],
+    ["services/greeting", "src", ["src"], true],
+    ["plugins/cli/topics/greeting", "src", ["src"], true],
+    ["resources/words", ".", ["contract.ts", "providers/**/*.ts"], true],
+  ] as const)(
+    "includes tests in the %s editor project while preserving build scope",
+    async (directory, rootDir, include, declaration) => {
+      const tree = initializedTree();
+      await createExample(tree);
+
+      const inputs = directory === "resources/words" ? { inputs: ["...", "providers"] } : {};
+      const project = readJson(tree, `${directory}/project.json`);
+      expect(project.targets["diagnostics:effect"]).toEqual(inputs);
+      expect(readJson(tree, `${directory}/tsconfig.json`)).toMatchObject({
+        compilerOptions: { rootDir: ".", outDir: "dist" },
+        include: [...include, "test"],
+      });
+      expect(readJson(tree, `${directory}/tsconfig.build.json`)).toEqual({
+        extends: "./tsconfig.json",
+        compilerOptions: { rootDir, declaration, noEmit: false },
+        include,
+      });
+      expect(
+        readJson(tree, "resources/words/providers/dictionary/project.json").targets
+      ).not.toHaveProperty("diagnostics:effect");
+    }
+  );
+
   it.each(["services/greeting", "resources/words", "plugins/cli/topics/greeting", "apps/greeting"])(
     "refuses occupied %s before staging any other project",
     async (directory) => {
