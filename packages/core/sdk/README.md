@@ -42,9 +42,10 @@ inferred command and topic factory in a library’s declarations. Packages
 that read those declarations should use the same SDK release.
 
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
-trusted-internal server plugin builders, their native oRPC implementers,
-`defineServerMcpPlugin` and the shared `useService(...)` declaration.
-Pair the MCP builder with `@habitat-ai/sdk/runtime/harnesses/mcp` to
+trusted-internal server plugin builders, their native oRPC implementers
+and `useService(...)`. Import `defineServerMcpPlugin`, `useService` and
+`mcpHttpCaller` from `@habitat-ai/sdk/plugins/server/mcp`. Pair that
+entry with `@habitat-ai/sdk/runtime/harnesses/mcp` to
 [serve a service over MCP](#serve-a-service-over-mcp).
 Native `.handler(...)` remains the
 synchronous and Promise terminal, while Effect-backed operations use the
@@ -474,7 +475,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.19.0 effect@4.2.1 @effect/platform-node@4.2.1 \
+bun add --exact @habitat-ai/sdk@0.20.0 effect@4.2.1 @effect/platform-node@4.2.1 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -486,7 +487,7 @@ of `today`. Stop before the CLI topic. Append this code.
 
 ```ts
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
-import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/server";
+import { defineServerMcpPlugin, useService } from "@habitat-ai/sdk/plugins/server/mcp";
 import { createMcpHarness, type McpHarnessConfig } from "@habitat-ai/sdk/runtime/harnesses/mcp";
 import { Effect, Layer, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
@@ -498,7 +499,7 @@ const tools = Toolkit.make(
     failure: Schema.Struct({ message: Schema.String }),
   })
 );
-const calendar = defineServerMcpPlugin.factory()({
+const calendar = defineServerMcpPlugin({
   capability: "calendar",
   services: { today: useService(today) },
   register({ clients }) {
@@ -510,7 +511,7 @@ const calendar = defineServerMcpPlugin.factory()({
     });
     return McpServer.toolkit(tools).pipe(Layer.provide(handlers));
   },
-})();
+});
 
 const app = defineApp({ id: "calendar", plugins: [calendar] });
 const { server } = defineProcessCatalog({
@@ -547,10 +548,11 @@ when they share an audience. The harness ID must match the selected process
 or profile. A mismatched integration or two catalogues fail before providers
 start. The SDK never publishes a whole service router automatically.
 
-Build the catalogue with `defineServerMcpPlugin.factory()` from the same
-SDK installation as `startApp`. If you wrap `register`, pass the wrapper to
-the factory. To keep MCP out of a CLI or API bundle, keep the catalogue
-and its harness outside that entrypoint's imports.
+Use the same SDK installation for `defineServerMcpPlugin` and `startApp`.
+For a configurable package, export an ordinary `createPlugin(options)`
+function that returns the declaration. Pass the final `register` callback
+to the builder. Keep the catalogue and harness outside CLI and API imports
+when those bundles should exclude MCP.
 
 Bind `withInvocation` inside the handler. The call then uses the current
 admission and the selected service's in-process router client. Registration
@@ -592,7 +594,7 @@ const writerProfile = defineRuntimeProfile({
 const edits = Toolkit.make(Tool.make("reserve_slot", {
   success: Schema.Struct({ booking: Schema.Number }),
 }));
-const editor = defineServerMcpPlugin.factory()({
+const editor = defineServerMcpPlugin({
   capability: "calendar", instance: "writer", services: {},
   resourceRequirements: [access],
   register({ resources }) {
@@ -601,7 +603,7 @@ const editor = defineServerMcpPlugin.factory()({
     });
     return McpServer.toolkit(edits).pipe(Layer.provide(handlers));
   },
-})();
+});
 
 const app = defineApp({ id: "calendar", plugins: [calendar, editor] });
 const processes = defineProcessCatalog({
@@ -681,10 +683,12 @@ import { launch } from "./calendar";
 const token = process.env.MCP_LOCAL_TOKEN;
 if (!token?.trim()) throw new Error("Set MCP_LOCAL_TOKEN before starting.");
 const closed = Promise.withResolvers<void>();
-process.once("SIGTERM", () => closed.resolve());
-process.once("SIGINT", () => closed.resolve());
+const close = () => closed.resolve();
+process.on("SIGTERM", close);
+process.on("SIGINT", close);
 const started = await launch({
   kind: "http", hostname: "127.0.0.1", port: 0, path: "/mcp",
+  maxRequestBodySize: 1024 * 1024,
   admit: (request) =>
     request.headers.get("authorization") === `Bearer ${token}`
       ? true
@@ -696,10 +700,72 @@ await started.stop();
 ```
 
 The HTTP host checks the path, Host and Origin before calling `admit` for
-every request, including discovery. Only `true` forwards the request. A
-returned `Response` ends it. The default accepts the listener's own Host and
-requests without an Origin. Use exact `allowedHosts` and `allowedOrigins` for
-a trusted ingress. Subscriptions are disabled.
+every eligible request, including discovery. Returning `true` forwards the
+request without a caller. A returned `Response` ends it. The default accepts
+the listener's own Host and requests without an Origin. Use exact
+`allowedHosts` and `allowedOrigins` for a trusted ingress. This example limits
+request bodies to 1 MiB. Omit the option to use Bun's default. Subscriptions
+are disabled.
+
+### Pass a verified HTTP caller to a tool
+
+The single-user launcher needs only an access decision. When handlers need
+a principal, bind the application's Effect key once. The following variant
+protects the original reader catalogue over HTTP. Add this to `calendar.ts`
+before `const tools`.
+
+```ts
+import { mcpHttpCaller } from "@habitat-ai/sdk/plugins/server/mcp";
+import { Context as Services } from "effect";
+
+export class Caller extends Services.Service<Caller, {
+  readonly actor: string;
+  readonly canRead: boolean;
+}>()("calendar/Caller") {}
+
+export const http = mcpHttpCaller(Caller);
+const visible = McpServer.visibility(() => Effect.map(Caller, (caller) => caller.canRead));
+```
+
+Add `dependencies: [Caller]` to the options for `Tool.make("read_date", …)`.
+Replace the return statement in `register` with this one.
+
+```ts
+return McpServer.toolkit(tools).pipe(
+  Layer.provide(visible.combine(http.middleware).layer),
+  Layer.provide(handlers)
+);
+```
+
+In `http.ts`, import `Caller` and `http` alongside `launch` and replace the transport's
+`admit` field with the following. This example maps a single local credential
+to a reader. In a hosted app call your verifier here and pass it `signal` so
+it can cancel pending I/O on disconnect or stop.
+
+```ts
+admit: http.admit((request, signal) => {
+  signal.throwIfAborted();
+  if (request.headers.get("authorization") !== `Bearer ${token}`)
+    return new Response(null, { status: 401 });
+  return Caller.context({ actor: "local-reader", canRead: true });
+}),
+```
+
+Set `canRead` to `false` and restart. The authenticated client should see an
+empty list and fail on a direct call. All eligible HTTP requests go through
+admission, including initialization and session deletion. A session ID
+carries no authority. Only the selected key crosses into the request.
+The helper refuses a missing binding even when that key has a default.
+
+The date service needs no actor. For a service with an actor in its invocation
+schema, read `const { actor } = yield* Caller` inside the tool and call
+`clients.records.withInvocation({ invocation: { actor } })`. The service
+checks its own grants. The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/mcp-runtime.ts)
+uses this pattern, checks overlapping calls, and provides a trusted local
+identity instead for stdio. Keep tool arguments and tokens out of that
+identity. Global MCP middleware tracks work during shutdown and supplies no
+authentication. For OAuth, serve [public metadata and challenges](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/system/plugin-invocation.md#protect-an-http-endpoint)
+at the public ingress and the protected endpoint respectively.
 
 ### Verify the client and deploy
 

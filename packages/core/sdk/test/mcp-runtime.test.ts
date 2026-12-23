@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 
 const fixture = fileURLToPath(new URL("./fixtures/mcp-runtime.ts", import.meta.url));
 
-test("selects the exact MCP plugin instance over HTTP and drains a canceled call on stop", async () => {
+test("isolates verified MCP callers across shared sessions, selection and shutdown", async () => {
   await promisify(execFile)("bun", [fixture], { timeout: 12_000 });
 }, 15_000);
 

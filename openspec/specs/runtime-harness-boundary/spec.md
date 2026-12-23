@@ -589,8 +589,10 @@ contract or make one host's vocabulary part of every harness.
 Habitat MUST let an application declare a `server/mcp` plugin and select a
 native MCP harness at its entrypoint. MCP remains a server projection. A new role,
 app kind, supervisor, service registry or provider graph MUST NOT be required.
-The SDK MUST expose the cold plugin factory on `@habitat-ai/sdk/plugins/server`
-and the host factory on `@habitat-ai/sdk/runtime/harnesses/mcp`. The generic
+The SDK MUST expose a direct cold declaration on
+`@habitat-ai/sdk/plugins/server/mcp` and the host factory on
+`@habitat-ai/sdk/runtime/harnesses/mcp`. An API-only consumer MUST NOT
+need the MCP builder or its native runtime imports. The generic
 harness face MUST remain type-only.
 
 Derivation MUST associate registration with the exact selected plugin
@@ -645,6 +647,9 @@ validation, cancellation and result envelopes.
 The HTTP host MUST check the selected route, authority and Origin before
 application admission. It MUST require positive admission before forwarding
 any request to Effect, including static discovery and session management.
+The HTTP host MUST apply any configured native body limit. A verifier
+MUST receive the original request and a signal observing disconnection and
+process shutdown. The host MUST NOT dispatch a late verification success.
 The stdio host MUST use native Effect Stdio and reserve stdout for the
 protocol. The default Effect logger for this projection and its provider
 lifecycle MUST use stderr. A normal EOF MUST notify the entrypoint after
@@ -673,6 +678,11 @@ MUST NOT own application authorization or become a runtime role.
 - **THEN** one native drain awaits the operation before registration release
 - **AND** the listener no longer accepts calls after settlement
 
+#### Scenario: Process stop reaches a pending verifier
+
+- **WHEN** a cooperative verifier is waiting during stop
+- **THEN** its signal aborts and shutdown can settle without starting the tool
+
 ### Requirement: An independent MCP companion retains its own qualification
 
 An external `mcp-openapi@1.0.0` companion MUST attach through the public generic
@@ -686,3 +696,27 @@ of that artifact MUST NOT block an independently qualified native release.
 - **WHEN** only a native host or only an independent companion has passed acceptance
 - **THEN** the release advertises only that verified path
 - **AND** the other host and any external connector require their own receipts
+
+### Requirement: An admitted HTTP caller belongs only to its request
+
+For a protected endpoint the selected HTTP policy MUST run once per request
+that passes intake, including initialization, listing and session operations.
+The key-bound adapter MUST reject an absent, null or unrelated caller before
+dispatch and preserve an application refusal response. Only the explicit
+binding for that request may satisfy the associated MCP middleware.
+A session ID, registration, argument, earlier request or ambient service MUST
+NOT supply a missing caller. Plain admission MUST convey no caller.
+The application MUST retain control of its resource, claims, visibility,
+subject resolution, invocation data and domain authorization.
+
+#### Scenario: A caller changes on a reused session
+
+- **WHEN** a writer becomes a reader on the same session during another request
+- **THEN** the next list and direct operation use only the current request's authority
+- **AND** acquisition of a service invocation still requires an active handler
+
+#### Scenario: Admission precedes static discovery
+
+- **WHEN** an admitted client reads a static skill without requesting a subject
+- **THEN** HTTP policy has run but a deferred subject lookup may remain unused
+- **AND** invalid credentials cannot bypass a protected endpoint on that path

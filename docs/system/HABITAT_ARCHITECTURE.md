@@ -1743,7 +1743,7 @@ No generic projection-classification field declares projection identity.
 | --- | --- | --- |
 | `plugins/server/api/<capability>` | `defineServerApiPlugin(...)` | Public server API projection |
 | `plugins/server/internal/<capability>` | `defineServerInternalPlugin(...)` | Trusted first-party server internal API projection |
-| `plugins/server/mcp/<capability>` | `defineServerMcpPlugin.factory()` | Native Effect MCP catalogue |
+| `plugins/server/mcp/<capability>` | `defineServerMcpPlugin(...)` | Native Effect MCP catalogue |
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
@@ -1841,10 +1841,19 @@ verified caller identity to invocation inputs and registers native Effect
 tools or resources. It may compose several registration layers in one
 catalogue. No client automatically gains the rest of a service router.
 
+Authors pass a fixed catalogue directly to `defineServerMcpPlugin`. A
+package's `createPlugin` can be an ordinary function returning that
+declaration. Give it parameters only for choices that vary by occurrence.
+
 The app selects the plugin. A process with the `server` role selects its
 providers through a profile. Its entrypoint supplies the matching MCP
 harness. Local stdio and guarded Streamable HTTP can present the same
-catalogue. A tunnel connects to a running target at the deployment boundary.
+catalogue. Stdio relies on a trusted launcher. On HTTP, the application
+checks every protected request once. Habitat carries the selected identity
+through Effect to dependent registrations for that request. A session never
+confers authority. The service still decides whether to allow an operation.
+
+A tunnel connects to a running target at the deployment boundary.
 When audiences require different grants or different executable contents,
 the application must select and verify each boundary separately.
 

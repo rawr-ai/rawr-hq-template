@@ -3193,7 +3193,7 @@ server API, trusted server internal, MCP, async, CLI, web, agent, desktop and sh
 | --- | --- | --- |
 | `plugins/server/api/<capability>` | `defineServerApiPlugin(...)` | Public server API projection |
 | `plugins/server/internal/<capability>` | `defineServerInternalPlugin(...)` | Trusted first-party/internal server API projection |
-| `plugins/server/mcp/<capability>` | `defineServerMcpPlugin.factory()` | Native Effect MCP catalogue |
+| `plugins/server/mcp/<capability>` | `defineServerMcpPlugin(...)` | Native Effect MCP catalogue |
 | `plugins/async/workflows/<capability>` | Workflow projection builder | Durable workflow projection |
 | `plugins/async/schedules/<capability>` | Schedule projection builder | Durable scheduled projection |
 | `plugins/async/consumers/<capability>` | Consumer projection builder | Durable consumer projection |
@@ -3443,7 +3443,11 @@ The dispatcher remains durable async integration, not local Effect orchestration
 
 ### 12.6.1 Native MCP server
 
-`defineServerMcpPlugin.factory()` declares a cold `server/mcp` occurrence.
+Use `defineServerMcpPlugin(...)` from `@habitat-ai/sdk/plugins/server/mcp`
+to declare a cold `server/mcp` occurrence. A package can export a plain
+`createPlugin` function that returns the declaration. The SDK keeps the
+native runtime association private to the exact registration. An ordinary
+server API entry does not import the MCP declaration or its native code.
 The plugin names each service with `useService` and supplies a `register`
 callback that returns an Effect layer requiring `McpServer.McpServer`.
 The app includes the plugin. A process selects it through the `server`
@@ -3463,9 +3467,25 @@ The application owns tool selection, access policy and safe failure content.
 `createMcpHarness` mounts one transport. Stdio consumes a supplied Effect
 Stdio layer. The default logger uses stderr throughout the selected lifetime.
 The entrypoint responds to EOF by awaiting process stop. Streamable HTTP
-checks the exact path, authority and Origin policy, then requires application
-admission on every request, including discovery. The listener stops taking
-work before native drain. The process retains resources through registration
+checks the exact path, authority and Origin policy. The application can set
+Bun's `maxRequestBodySize` in bytes. The host calls `admit(request, signal)`
+once per eligible HTTP request, including discovery and session operations.
+A Web response ends dispatch. Plain `true` supplies no caller.
+
+For a protected endpoint, the app binds `mcpHttpCaller(Caller)` to its own
+Effect service key. The verifier returns `Caller.context(value)` or a
+response. Habitat requires a non-null value stored explicitly for that key.
+Only that binding crosses into the native Web handler for this request.
+Neither ambient services nor key defaults fill a missing binding. Compose
+the caller middleware with native visibility and declare the dependency on
+protected tools. Initialization skips tool middleware. Static registrations
+can skip subject resolution after admission. Global handler middleware
+tracks admitted work for shutdown and supplies no identity.
+
+The application passes the combined signal to pending verification. A client
+disconnect or process stop aborts it. Late approval cannot start a handler.
+The listener stops taking work before native drain. The process retains
+resources through registration
 cleanup and admitted service finalizers. A diagnostic deadline cannot release
 resources still in use.
 
@@ -8834,7 +8854,7 @@ Plugin projection identity is classified by topology plus lane-specific builder.
 
 A plugin under `plugins/server/api/*` must use `defineServerApiPlugin(...)`.
 A plugin under `plugins/server/internal/*` must use `defineServerInternalPlugin(...)`.
-A plugin under `plugins/server/mcp/*` must use `defineServerMcpPlugin.factory()`.
+A plugin under `plugins/server/mcp/*` must use `defineServerMcpPlugin(...)`.
 Equivalent topology and builder agreement is required for async, CLI, web,
 agent and desktop lanes.
 

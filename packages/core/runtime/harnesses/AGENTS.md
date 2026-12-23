@@ -25,8 +25,11 @@ Applies to this private package-less `runtime-harnesses` Nx owner.
   exact configuration/payload types; it loads no optional Elysia peer until
   mount. No live handle, Oclif loader or generic drain/controller is exported.
 - Native MCP mounts a single process-lowered catalogue through Effect's stdio
-  or HTTP layer. Require positive HTTP admission even for discovery. Keep
-  stdout for protocol frames. The process owns invocation and provider lifetimes.
+  or HTTP layer. Check each eligible HTTP request once, including discovery
+  and session operations. Forward only the selected caller for that request.
+  Stop and client abort cancel verification. Handler lifetime tracking grants
+  no identity. Keep stdout for protocol frames. The process owns invocation
+  and provider lifetimes.
   The entrypoint owns stop on EOF. Deployment owns any external connector.
 - Native Elysia serves process-lowered callbacks and one public-only native
   OpenAPI document. It does not reconstruct plugins, run Effect programs or

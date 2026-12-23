@@ -3,10 +3,8 @@ import type {
   ServerApiPluginDefinition,
   ServerInternalPluginDefinition,
 } from "../../definition/src/plugin";
-import {
-  readServerMcpRuntimeLoader,
-  type ServerMcpPluginDefinition,
-} from "../../definition/src/server-mcp-plugin";
+import type { ServerMcpPluginDefinition } from "../../definition/src/server-mcp-plugin";
+import { readServerMcpRuntime } from "../../definition/src/server-mcp-runtime";
 import type { NormalizedAuthoringGraph } from "./normalized-authoring-graph";
 
 export interface RuntimeServerMcpSource {
@@ -33,7 +31,7 @@ const mcpSelections = new WeakMap<
   {
     readonly graph: NormalizedAuthoringGraph;
     readonly id: string;
-    readonly loadRuntime: ReturnType<typeof readServerMcpRuntimeLoader>;
+    readonly runtime: ReturnType<typeof readServerMcpRuntime>;
   }
 >();
 
@@ -46,11 +44,11 @@ export function isSelectedServerMcpSource(
   return selection?.graph === graph && selection.id === id;
 }
 
-export function readSelectedServerMcpRuntimeLoader(source: RuntimeServerMcpSource) {
+export function readSelectedServerMcpRuntime(source: RuntimeServerMcpSource) {
   const selection = mcpSelections.get(source);
   if (selection === undefined)
     throw new TypeError("Server MCP runtime requires its selected source.");
-  return selection.loadRuntime;
+  return selection.runtime;
 }
 
 export function readServerSource(
@@ -66,8 +64,8 @@ export function readServerSource(
       kind: "server/mcp",
       register: register as ServerMcpPluginDefinition["register"],
     } as const);
-    const loadRuntime = readServerMcpRuntimeLoader(source.register);
-    mcpSelections.set(source, { graph, id, loadRuntime });
+    const runtime = readServerMcpRuntime(source.register);
+    mcpSelections.set(source, { graph, id, runtime });
     return source;
   }
   if (plugin.role !== "server") return undefined;

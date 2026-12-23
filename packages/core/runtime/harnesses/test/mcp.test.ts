@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { request } from "node:http";
-import { Cause, Effect, Exit, Layer, Stdio } from "effect";
-import { McpProtocol, McpServer } from "effect/ai";
+import { Cause, Context, Effect, Exit, Layer, Schema, Stdio } from "effect";
+import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 
+import { mcpHttpCaller } from "../../definition/src/server-mcp-caller";
 import type { ServerMcpRegistrations } from "../../definition/src/server-mcp-plugin";
 import type { McpMountPayload } from "../../process-runtime/src/mcp-payload";
 import type { MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
@@ -93,27 +94,32 @@ function nativePayload(
   };
 }
 
-function discover(url: URL, headers: Record<string, string> = {}) {
+function discover(
+  url: URL,
+  headers: Record<string, string> = {},
+  options: { padding?: number; signal?: AbortSignal } = {}
+) {
   const method = "tools/list";
   const version = protocol.protocolVersion;
-  const body = JSON.stringify({
-    jsonrpc: "2.0",
-    id: 1,
-    method,
-    params: {
-      _meta: {
-        "io.modelcontextprotocol/protocolVersion": version,
-        "io.modelcontextprotocol/clientCapabilities": {},
+  const body =
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method,
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
       },
-    },
-  });
+    }) + " ".repeat(options.padding ?? 0);
   return new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
     const client = request(
       url,
       {
         method: "POST",
         agent: false,
-        signal: AbortSignal.timeout(2500),
+        signal: options.signal ?? AbortSignal.timeout(2500),
         headers: {
           accept: "application/json, text/event-stream",
           "content-type": "application/json",
@@ -169,6 +175,9 @@ test("HTTP and stdio descriptors stay cold and validate explicit transport setti
       { path: "/mcp/../tools" },
       { allowedHosts: ["*"] },
       { allowedOrigins: ["*"] },
+      { maxRequestBodySize: 0 },
+      { maxRequestBodySize: 1.5 },
+      { maxRequestBodySize: Number.POSITIVE_INFINITY },
     ] as const)
       expect(() => createMcpHarness(config(transport))).toThrow(TypeError);
   } finally {
@@ -221,6 +230,7 @@ test("checks the exact path, Host and Origin before admission and protects disco
   const harness = createMcpHarness(
     config({
       allowedOrigins: [origin],
+      maxRequestBodySize: 512,
       onListening: listening.resolve,
       admit(request) {
         admissions++;
@@ -252,6 +262,7 @@ test("checks the exact path, Host and Origin before admission and protects disco
     expect((await discover(url, { ...admitted, origin: "https://wrong.example" })).status).toBe(
       403
     );
+    expect((await discover(url, admitted, { padding: 512 })).status).toBe(413);
     expect(admissions).toBe(0);
     expect(await discover(url, { origin })).toEqual({ status: 401, body: "Discovery denied" });
     expect(admissions).toBe(1);
@@ -263,6 +274,114 @@ test("checks the exact path, Host and Origin before admission and protects disco
     }
     expect(admissions).toBe(3);
     expect(discoveries).toBe(2);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("a protected route requires an explicit binding even when the key has a default", async () => {
+  const listening = Promise.withResolvers<URL>();
+  const Caller = Context.Reference<string | null>("test/mcp/caller", {
+    defaultValue: () => "privileged",
+  });
+  const Other = Context.Service<string>("test/mcp/unrelated");
+  const challenge =
+    'Bearer resource_metadata="https://example.org/.well-known/oauth-protected-resource/mcp"';
+  let discoveries = 0;
+  const host = await createMcpHarness(
+    config({
+      onListening: listening.resolve,
+      admit: mcpHttpCaller(Caller).admit((request) => {
+        switch (request.headers.get("authorization")) {
+          case "missing":
+            return Context.empty();
+          case "other":
+            return Other.context("unrelated");
+          case "null":
+            return Caller.context(null);
+          case "valid":
+            return Caller.context("reader");
+          case null:
+            return new Response(null, { status: 401, headers: { "WWW-Authenticate": challenge } });
+          default:
+            throw new Error(`rejected ${request.headers.get("authorization")}`);
+        }
+      }),
+    })
+  ).mount(
+    mountInput(
+      nativePayload(
+        McpServer.toolSource({
+          list: Effect.sync(() => {
+            discoveries++;
+            return [];
+          }),
+          call: () => Effect.die("Unexpected tool call"),
+        })
+      )
+    )
+  );
+  try {
+    const url = await listening.promise;
+    const refused = await fetch(url);
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("www-authenticate")).toBe(challenge);
+    for (const authorization of ["missing", "other", "null"]) {
+      expect(await discover(url, { authorization })).toEqual({ status: 403, body: "" });
+    }
+    expect(await discover(url, { authorization: "sensitive" })).toEqual({ status: 500, body: "" });
+    expect(discoveries).toBe(0);
+    expect((await discover(url, { authorization: "valid" })).status).toBe(200);
+    expect(discoveries).toBe(1);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("an unbound request cannot borrow a caller from registration or another key", async () => {
+  class Caller extends Context.Service<Caller, { actor: string }>()("test/registration/Caller") {}
+  class Other extends Context.Service<Other, { actor: string }>()("test/registration/Other") {}
+  const granted = { actor: "reader" };
+  const access = mcpHttpCaller(Caller);
+  const verify = access.admit(() => Caller.context(granted));
+  const unrelated = mcpHttpCaller(Other).admit(() =>
+    Other.context(granted).pipe(Context.add(Caller, granted))
+  );
+  const listening = Promise.withResolvers<URL>();
+  const tools = Toolkit.make(
+    Tool.make("protected", { dependencies: [Caller], success: Schema.String })
+  );
+  const visible = McpServer.visibility(() => Effect.map(Caller, ({ actor }) => actor === "reader"));
+  const registrations = McpServer.toolkit(tools).pipe(
+    Layer.provide(visible.combine(access.middleware).layer),
+    Layer.provide(tools.toLayer({ protected: () => Effect.succeed("ok") })),
+    Layer.provide(Layer.succeed(Caller, granted))
+  );
+  const host = await createMcpHarness(
+    config({
+      onListening: listening.resolve,
+      admit(request, signal) {
+        switch (request.headers.get("authorization")) {
+          case "reader":
+            return verify(request, signal);
+          case "other":
+            return unrelated(request, signal);
+          default:
+            return true;
+        }
+      },
+    })
+  ).mount(mountInput(nativePayload(registrations)));
+  try {
+    const url = await listening.promise;
+    const permitted = await discover(url, { authorization: "reader" });
+    expect(JSON.parse(permitted.body)).toMatchObject({
+      result: { tools: [{ name: "protected" }] },
+    });
+    for (const authorization of ["public", "other"]) {
+      const response = await discover(url, { authorization });
+      expect(JSON.parse(response.body)).toMatchObject({ error: { code: -32000 } });
+    }
   } finally {
     await host.stop();
   }
@@ -298,6 +417,62 @@ test("a throwing listener callback releases registration and the bound port befo
     fetch: () => new Response(),
   });
   await replacement.stop(true);
+});
+
+test("client cancellation and stop interrupt pending verification before dispatch", async () => {
+  const listening = Promise.withResolvers<URL>();
+  const pending = Promise.withResolvers<AbortSignal>();
+  const second = Promise.withResolvers<AbortSignal>();
+  const dispatched: string[] = [];
+  const host = await createMcpHarness(
+    config({
+      onListening: listening.resolve,
+      async admit(request, signal) {
+        const ready = request.headers.has("x-disconnect") ? pending : second;
+        ready.resolve(signal);
+        if (!signal.aborted)
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true })
+          );
+        // A late verifier cannot reopen admission.
+        return true as const;
+      },
+    })
+  ).mount(
+    mountInput(
+      nativePayload(
+        McpServer.toolSource({
+          list: Effect.sync(() => {
+            dispatched.push("list");
+            return [];
+          }),
+          call: () => Effect.die("Unexpected tool call"),
+        })
+      )
+    )
+  );
+  try {
+    const url = await listening.promise;
+    const client = new AbortController();
+    const disconnected = discover(url, { "x-disconnect": "yes" }, { signal: client.signal });
+    const signal = await pending.promise;
+    const aborted = Promise.withResolvers<void>();
+    signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+    client.abort();
+    await expect(disconnected).rejects.toThrow();
+    await aborted.promise;
+    expect(signal.aborted).toBe(true);
+    const late = discover(url);
+    const stoppingSignal = await second.promise;
+    expect(stoppingSignal.aborted).toBe(false);
+    const stop = host.stop();
+    expect((await late).status).toBe(503);
+    await stop;
+    expect(stoppingSignal.aborted).toBe(true);
+    expect(dispatched).toEqual([]);
+  } finally {
+    await host.stop();
+  }
 });
 
 test("stop shares one native drain and health follows the mounted listener", async () => {

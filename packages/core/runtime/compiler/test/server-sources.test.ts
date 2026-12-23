@@ -2,11 +2,8 @@ import { expect, test } from "bun:test";
 import { os } from "@orpc/server";
 import { Layer } from "effect";
 
-import {
-  defineServerApiPlugin,
-  defineServerInternalPlugin,
-  defineServerMcpPlugin,
-} from "../../definition/src/index";
+import { defineServerApiPlugin, defineServerInternalPlugin } from "../../definition/src/index";
+import { defineServerMcpPlugin } from "../../definition/src/server-mcp-plugin";
 import { readRuntimeDerivationHandoff } from "../../derivation/src/index";
 import { deriveServerFixture } from "../../derivation/test/helpers/server-source-fixture";
 import { compileRuntimePlan, readRuntimeCompilationServerSources } from "../src/index";
@@ -104,18 +101,19 @@ for (const corruption of [
 
 function mcpFixture() {
   let registrations = 0;
-  const factory = defineServerMcpPlugin.factory<{ instance: string }>()(({ instance }) => ({
-    capability: "native",
-    instance,
-    services: {},
-    register: () => {
-      registrations++;
-      return Layer.empty;
-    },
-  }));
+  const createPlugin = ({ instance }: { instance: string }) =>
+    defineServerMcpPlugin({
+      capability: "native",
+      instance,
+      services: {},
+      register: () => {
+        registrations++;
+        return Layer.empty;
+      },
+    });
   const derivation = deriveServerFixture([
-    factory({ instance: "one" }),
-    factory({ instance: "two" }),
+    createPlugin({ instance: "one" }),
+    createPlugin({ instance: "two" }),
   ]);
   return { derivation, registrations: () => registrations };
 }

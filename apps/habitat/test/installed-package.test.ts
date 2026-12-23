@@ -111,6 +111,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
     "@habitat-ai/sdk/service/schema",
     "@habitat-ai/sdk/plugins/server",
     "@habitat-ai/sdk/plugins/server/effect",
+    "@habitat-ai/sdk/plugins/server/mcp",
     "@habitat-ai/sdk/plugins/async",
     "@habitat-ai/sdk/plugins/async/effect",
     "@habitat-ai/sdk/plugins/web",
@@ -463,7 +464,7 @@ const gitLocalEnvironmentVariables = execFileSync("git", ["rev-parse", "--local-
 const sdkVersion = await readPackageVersion("packages/core/sdk");
 const cliVersion = await readPackageVersion("apps/habitat");
 // The selected pair is an acceptance input, not a value inferred from the artifacts under test.
-const CANDIDATE_VERSION = "0.19.0";
+const CANDIDATE_VERSION = "0.20.0";
 if (cliVersion !== CANDIDATE_VERSION || sdkVersion !== CANDIDATE_VERSION) {
   throw new Error(
     `Expected the selected pair at ${CANDIDATE_VERSION}; found CLI ${cliVersion} and SDK ${sdkVersion}.`
@@ -2915,6 +2916,8 @@ describe("installed Habitat products", () => {
         'if (Object.keys(elysia).join() !== "createElysiaHarness") throw new Error("Native companion export drift");',
         'const inngest = await import("@habitat-ai/sdk/runtime/harnesses/inngest");',
         'if (Object.keys(inngest).join() !== "createInngestHarness") throw new Error("Async companion export drift");',
+        'const mcpPlugins = await import("@habitat-ai/sdk/plugins/server/mcp");',
+        'if (Object.keys(mcpPlugins).sort().join() !== "defineServerMcpPlugin,mcpHttpCaller,useService") throw new Error("MCP declaration export drift");',
         'const mcp = await import("@habitat-ai/sdk/runtime/harnesses/mcp");',
         'if (Object.keys(mcp).join() !== "createMcpHarness") throw new Error("MCP companion export drift");',
         'const asyncClient = resources.defineRuntimeResource({ id: "cold.client", title: "Client", purpose: "Cold native client" });',
@@ -2983,7 +2986,6 @@ describe("installed Habitat products", () => {
       serverPlugins: [
         "defineServerApiPlugin",
         "defineServerInternalPlugin",
-        "defineServerMcpPlugin",
         "implementServerApiPlugin",
         "implementServerInternalPlugin",
         "useService",
@@ -5142,6 +5144,23 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
         "// @ts-expect-error This strict consumer has no optional Bun ambient typing peer.",
         "Bun.serve;",
         "void [webRegistration, webChannels, nativeWebChannels, webContext, webPayload, webLoaderIdentity, webEffectIdentity, webRouteUnion, moduleRoute, wrongWebRegistration];",
+        'import { defineServerMcpPlugin, mcpHttpCaller } from "@habitat-ai/sdk/plugins/server/mcp";',
+        'import { Layer } from "effect";',
+        'export class Caller extends Context.Service<Caller, { readonly actor: string }>()("test/Caller") {}',
+        'class Other extends Context.Service<Other, { readonly actor: string }>()("test/Other") {}',
+        "export const http = mcpHttpCaller(Caller);",
+        'type Admit = Extract<McpHarnessConfig["transport"], { kind: "http" }>["admit"];',
+        'export const admit = http.admit(async (request, signal) => signal.aborted || !request.headers.has("authorization") ? new Response(null, { status: 401 }) : Caller.context({ actor: "verified" }));',
+        "const protectedRoute: Admit = admit;",
+        "const publicRoute: Admit = () => true;",
+        "// @ts-expect-error A verifier must return the selected service key.",
+        'http.admit(() => Other.context({ actor: "unrelated" }));',
+        "// @ts-expect-error A bare success cannot supply the selected caller.",
+        "http.admit(() => true);",
+        'export const catalogue = defineServerMcpPlugin({ capability: "installed", instance: "reader", services: {}, register: () => Layer.empty });',
+        'const mcpId: "server.mcp.installed" = catalogue.id;',
+        'const mcpInstance: "reader" | undefined = catalogue.instance;',
+        "void [mcpId, mcpInstance, protectedRoute, publicRoute];",
         "export type McpCompanion = readonly [typeof createMcpHarness, McpHarnessConfig, McpMountPayload, McpMountRecord];",
         "void useWorkflowDispatcher;",
         "void [defineApp, startApp, defineService, defineRuntimeResource, deriveRuntimeArtifacts, registration, descriptor, catalog];",
@@ -5157,7 +5176,8 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
         skipLibCheck: false,
         types: ["node"],
         lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
-        noEmit: true,
+        declaration: true,
+        emitDeclarationOnly: true,
       },
     });
     const diagnostics = ts
@@ -5167,6 +5187,14 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
           `${diagnostic.file?.fileName ?? ""}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`
       );
     expect(diagnostics).toEqual([]);
+    let declarations = "";
+    const emitted = program.emit(undefined, (_name, contents) => {
+      declarations += contents;
+    });
+    expect(emitted.emitSkipped).toBe(false);
+    expect(emitted.diagnostics).toEqual([]);
+    expect(declarations).toContain("@habitat-ai/sdk/plugins/server/mcp");
+    expect(declarations).not.toMatch(/node_modules|@habitat-ai\/sdk\/dist/);
     expect(
       program
         .getSourceFiles()

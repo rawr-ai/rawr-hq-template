@@ -130,6 +130,7 @@ const expectedPluginExports = [
   "./plugins/desktop/effect",
   "./plugins/server",
   "./plugins/server/effect",
+  "./plugins/server/mcp",
   "./plugins/web",
   "./plugins/web/effect",
 ];
@@ -607,10 +608,14 @@ describe("runtime authoring public faces", () => {
     expect(Object.keys(serverEffect)).toEqual([]);
     expect(typeof (os as { readonly effect?: unknown }).effect).toBe("function");
 
+    expect(Object.keys(await import("../src/plugins/server/mcp")).sort()).toEqual([
+      "defineServerMcpPlugin",
+      "mcpHttpCaller",
+      "useService",
+    ]);
     expect(Object.keys(server).sort()).toEqual([
       "defineServerApiPlugin",
       "defineServerInternalPlugin",
-      "defineServerMcpPlugin",
       "implementServerApiPlugin",
       "implementServerInternalPlugin",
       "useService",
@@ -790,6 +795,11 @@ describe("runtime authoring public faces", () => {
       import: "./dist/plugins/server/effect/index.js",
       default: "./dist/plugins/server/effect/index.js",
     });
+    expect(packageJson.exports["./plugins/server/mcp"]).toEqual({
+      types: "./dist/plugins/server/mcp.d.ts",
+      import: "./dist/plugins/server/mcp.js",
+      default: "./dist/plugins/server/mcp.js",
+    });
     expect(packageJson.exports["./plugins/async"]).toEqual({
       types: "./dist/plugins/async/index.d.ts",
       import: "./dist/plugins/async/index.js",
@@ -805,7 +815,7 @@ describe("runtime authoring public faces", () => {
       import: "./dist/plugins/web/index.js",
       default: "./dist/plugins/web/index.js",
     });
-    expect(packageJson.exports).not.toHaveProperty("./plugins/server/mcp");
+    expect(packageJson.exports).not.toHaveProperty("./plugins/server/*");
     expect(packageJson.exports).not.toHaveProperty("./plugins/async/inngest");
     expect(packageJson.exports["./plugins/web/effect"]).toEqual({
       types: "./dist/plugins/web/effect/index.d.ts",

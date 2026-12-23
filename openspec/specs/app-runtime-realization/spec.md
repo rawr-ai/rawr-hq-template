@@ -998,6 +998,12 @@ MCP kind or role MUST NOT be introduced.
 - **THEN** acceptance fails before the server starts
 - **AND** no successful native receipt is issued
 
+#### Scenario: An installed consumer presents a protected catalogue
+
+- **WHEN** a public consumer mounts a selected catalogue behind the HTTP verifier
+- **THEN** acceptance MUST check current callers on overlapping calls and reused sessions, refusal before discovery, revocation and cancellation
+- **AND** an ordinary startup and API consumer MUST remain independent of the explicit native MCP import
+
 ### Requirement: Habitat distributes accepted interfaces with sealed private owners
 
 The public SDK MUST remain the terminal assembly facade over package-less private

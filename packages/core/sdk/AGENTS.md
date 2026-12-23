@@ -86,8 +86,9 @@
   `createElysiaHarness` factory and exact companion types. Only native mount
   dynamically imports the optional Elysia peer. The factory adds no host
   selector, registration singleton, or second integration representation.
-- `@habitat-ai/sdk/plugins/server` exposes the cold `defineServerMcpPlugin`
-  builder. `@habitat-ai/sdk/runtime/harnesses/mcp` exposes the matching
+- `@habitat-ai/sdk/plugins/server/mcp` exposes the cold `defineServerMcpPlugin`
+  declaration, `useService` and the key-bound `mcpHttpCaller` helper.
+  `@habitat-ai/sdk/runtime/harnesses/mcp` exposes the matching
   `createMcpHarness` factory and configuration. Select one catalogue through
   `server/mcp`. Keep the native transport, process bindings, application
   grants and deployment connector with their respective owners.

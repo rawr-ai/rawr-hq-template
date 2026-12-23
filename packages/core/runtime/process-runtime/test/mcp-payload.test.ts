@@ -16,7 +16,6 @@ import {
   type ServerMcpPluginDefinition,
 } from "../../definition/src/server-mcp-plugin";
 import { readRuntimeDerivationHandoff } from "../../derivation/src/index";
-import { readSelectedServerMcpRuntimeLoader } from "../../derivation/src/server-source";
 import { deriveServerFixture } from "../../derivation/test/helpers/server-source-fixture";
 import { ProvisionedResourceValues } from "../../substrate/effect/src/provider-lifecycle";
 import { provisionProcess } from "../../substrate/effect/src/provision-process";
@@ -35,14 +34,14 @@ function gate() {
 
 test("MCP lowering selects the exact compiled source and leaves registration cold", async () => {
   let registered = 0;
-  const plugin = defineServerMcpPlugin.factory()({
+  const plugin = defineServerMcpPlugin({
     capability: "admission",
     services: {},
     register() {
       registered++;
       return Layer.empty;
     },
-  })();
+  });
   const derivation = deriveServerFixture([plugin]);
   const compilation = compileRuntimePlan({ derivation });
   const provisioned = await provisionProcess({
@@ -114,7 +113,7 @@ test("MCP registration cleanup can read its selected resource until the mount se
       }),
   });
   let captured: RuntimeResourceMap | undefined;
-  const plugin = defineServerMcpPlugin.factory()({
+  const plugin = defineServerMcpPlugin({
     capability: "registration-cleanup",
     services: {},
     resourceRequirements: [requirement],
@@ -126,7 +125,7 @@ test("MCP registration cleanup can read its selected resource until the mount se
         )
       );
     },
-  })();
+  });
   const derivation = deriveServerFixture(
     [plugin],
     ["server"],
@@ -224,18 +223,18 @@ const noCapabilities = {
 };
 
 function selectMcpSource(register: ServerMcpPluginDefinition["register"] = () => Layer.empty) {
-  const plugin = defineServerMcpPlugin.factory()({
+  const plugin = defineServerMcpPlugin({
     capability: "admission",
     services: {},
     register,
-  })();
+  });
   const derivation = deriveServerFixture([plugin]);
   const source = readRuntimeDerivationHandoff(derivation).serverSources[0]?.[1];
   if (source?.kind !== "server/mcp") throw new Error("Expected a selected MCP source.");
   return source;
 }
 
-test("MCP serve leaves registration and host cold when interrupted during runtime loading", async () => {
+test("MCP serve leaves registration and host cold when stopped before registration", async () => {
   const admission = createInvocationTracker();
   const controller = new AbortController();
   const managedRuntime = managedRuntimeFixture();
@@ -253,15 +252,11 @@ test("MCP serve leaves registration and host cold when interrupted during runtim
     admission,
     managedRuntime: {
       ...managedRuntime,
-      runExit: (program, options) =>
-        runExit(program, {
-          ...options,
-          // The native runner starts the fiber and installs its signal listener before this hook.
-          onFiberStart() {
-            starts++;
-            controller.abort();
-          },
-        }),
+      runExit: (program, options) => {
+        starts++;
+        controller.abort();
+        return runExit(program, options);
+      },
     },
   });
   const host = () => {
@@ -272,7 +267,6 @@ test("MCP serve leaves registration and host cold when interrupted during runtim
   expect(starts).toBe(0);
   await payload.serve(host, controller.signal);
   await admission.closeAndDrain();
-  await readSelectedServerMcpRuntimeLoader(source)();
   expect({ starts, registrations, hostCalls }).toEqual({
     starts: 1,
     registrations: 0,

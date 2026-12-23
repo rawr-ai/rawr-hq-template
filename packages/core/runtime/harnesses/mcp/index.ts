@@ -1,6 +1,7 @@
-import { Effect, Layer, type Stdio } from "effect";
+import { type Context, Effect, Layer, type Stdio } from "effect";
 import { McpServer } from "effect/ai";
 import { HttpEffect, HttpRouter } from "effect/http";
+import { McpHttpBinding } from "../../definition/src/server-mcp-caller";
 import type { McpMountPayload } from "../../process-runtime/src/mcp-payload";
 import type { MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
 import type {
@@ -19,13 +20,17 @@ type StdioTransport = {
   readonly onClose: () => void;
 };
 
+type Admission = true | Response | McpHttpBinding;
+
 type HttpTransport = {
   readonly kind: "http";
   readonly hostname: string;
   readonly port: number;
   readonly path: `/${string}`;
-  /** Applies to every request, including discovery and session termination. */
-  readonly admit: (request: Request) => true | Response | Promise<true | Response>;
+  /** Check each request, including discovery and sessions. Pass the signal to pending I/O. */
+  readonly admit: (request: Request, signal: AbortSignal) => Admission | Promise<Admission>;
+  /** Native Bun body limit in bytes. Omit to keep the listener default. */
+  readonly maxRequestBodySize?: number;
   /** Exact Host values accepted behind an ingress. Defaults to the listener's authority. */
   readonly allowedHosts?: readonly string[];
   readonly allowedOrigins?: readonly string[];
@@ -63,6 +68,8 @@ function selectTransport(transport: McpHarnessConfig["transport"]) {
     !/^\/(?:[a-zA-Z0-9._~-]+(?:\/[a-zA-Z0-9._~-]+)*)?$/.test(transport.path) ||
     transport.path.split("/").some((segment) => segment === "." || segment === "..") ||
     typeof transport.admit !== "function" ||
+    (transport.maxRequestBodySize !== undefined &&
+      (!Number.isSafeInteger(transport.maxRequestBodySize) || transport.maxRequestBodySize < 1)) ||
     (transport.onListening !== undefined && typeof transport.onListening !== "function")
   )
     throw new TypeError("MCP HTTP requires a native listener, exact path and admission policy.");
@@ -84,13 +91,14 @@ function selectTransport(transport: McpHarnessConfig["transport"]) {
 
 function listen(
   transport: HttpTransport,
-  handle: (request: Request) => Promise<Response>,
+  handle: (request: Request, context: Context.Context<never>) => Promise<Response>,
   signal: AbortSignal
 ) {
   return Bun.serve({
     hostname: transport.hostname,
     port: transport.port,
     development: false,
+    maxRequestBodySize: transport.maxRequestBodySize,
     async fetch(request, server) {
       if (signal.aborted) return new Response(null, { status: 503 });
       if (new URL(request.url).pathname !== transport.path)
@@ -101,13 +109,15 @@ function listen(
       const origin = request.headers.get("origin");
       if (origin !== null && !transport.allowedOrigins?.includes(origin))
         return new Response(null, { status: 403 });
-      const allowed = await transport.admit(request);
+      const verification = AbortSignal.any([request.signal, signal]);
+      const allowed = await transport.admit(request, verification);
+      if (verification.aborted) return new Response(null, { status: 503 });
       if (allowed instanceof Response) return allowed;
-      if (allowed !== true) return new Response(null, { status: 403 });
-      if (signal.aborted || request.signal.aborted) return new Response(null, { status: 503 });
+      if (allowed !== true && !(allowed instanceof McpHttpBinding))
+        return new Response(null, { status: 403 });
       // An admitted tool call can outlive Bun's idle timeout. The client retains cancellation.
       server.timeout(request, 0);
-      return handle(request);
+      return handle(request, McpHttpBinding.context(allowed));
     },
     error: () => new Response(null, { status: 500 }),
   });

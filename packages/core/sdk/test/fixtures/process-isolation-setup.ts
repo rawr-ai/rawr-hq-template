@@ -213,7 +213,7 @@ export async function prepareProcessIsolation(): Promise<{
 async function verifyMcpBundleIsolation(buildRoot: string): Promise<void> {
   const nativeMcpModule = /(?:^|\/)effect\/dist\/ai\/(?:Mcp[^/]*|internal\/mcp.*)\.js$/;
   const probes = [
-    ["mcp-builder", "@habitat-ai/sdk/plugins/server", ["defineServerMcpPlugin"], true],
+    ["mcp-builder", "@habitat-ai/sdk/plugins/server/mcp", ["defineServerMcpPlugin"], true],
     ["mcp-harness", "@habitat-ai/sdk/runtime/harnesses/mcp", ["createMcpHarness"], true],
     ["native-mcp", "effect/ai", ["McpServer", "McpSchema"], true],
     ["app", "", [], false],
