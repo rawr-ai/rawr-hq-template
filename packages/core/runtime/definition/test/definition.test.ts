@@ -1471,6 +1471,43 @@ describe("runtime definition", () => {
     );
   });
 
+  test("captures only the internal handler's own error statuses before router construction", () => {
+    let routers = 0;
+    const create = defineServerInternalPlugin.factory<{ statuses: Record<string, number> }>()(
+      ({ statuses }) => ({
+        capability: "records",
+        routeBase: "/records",
+        services: {},
+        errorStatuses: statuses,
+        internal: () => {
+          routers++;
+          return {};
+        },
+      })
+    );
+    const statuses = { DOWNSTREAM: 502, constructor: 599 };
+    Object.setPrototypeOf(statuses, { CONFLICT: 403 });
+    Object.defineProperty(statuses, "hidden", { value: 1 });
+    Object.defineProperty(statuses, Symbol("metadata"), {
+      enumerable: true,
+      get() {
+        throw new Error("Symbols are not RPC error codes");
+      },
+    });
+    const first = create({ statuses });
+    statuses.DOWNSTREAM = 400;
+    const second = create({ statuses });
+    expect(first.errorStatuses).toEqual({ DOWNSTREAM: 502, constructor: 599 });
+    expect(Object.keys(first.errorStatuses!)).toEqual(["DOWNSTREAM", "constructor"]);
+    expect(second.errorStatuses?.DOWNSTREAM).toBe(400);
+    expect(Object.isFrozen(first.errorStatuses)).toBe(true);
+    expect(Object.isFrozen(statuses)).toBe(false);
+    for (const invalid of [399, 600, 500.5, NaN, Infinity]) {
+      expect(() => create({ statuses: { DOWNSTREAM: invalid } })).toThrow(/errorStatuses/);
+    }
+    expect(routers).toBe(0);
+  });
+
   test("keeps web route projections cold and snapshots only serializable route facts", () => {
     let routeModuleRuns = 0;
     const loadRouteModule = async () => {

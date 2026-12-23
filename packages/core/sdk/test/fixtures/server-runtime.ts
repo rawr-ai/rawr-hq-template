@@ -4,7 +4,7 @@ import { closeSync, fstatSync, openSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createORPCClient, ORPCError } from "@orpc/client";
+import { createORPCClient, ORPCError, ResponseError, safe } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import { openapi } from "@orpc/openapi";
 import { os, type RouterClient } from "@orpc/server";
@@ -185,7 +185,17 @@ async function run(enabled: boolean) {
       default: { nested: base.output(standard(Type.String())).handler(() => "lazy") },
     })),
   };
-  const internal = { read: base.handler(() => "internal") };
+  const internal = {
+    read: base.handler(() => "internal"),
+    failure: router.failure,
+    downstream: base
+      .errors({ DOWNSTREAM: { data: standard(Type.Object({ retryable: Type.Boolean() })) } })
+      .effect(function* ({ errors }) {
+        return yield* Effect.fail(
+          errors.DOWNSTREAM({ message: "Downstream unavailable", data: { retryable: true } })
+        );
+      }),
+  };
   const publicPlugin = defineServerApiPlugin.factory()({
     capability: "native",
     services,
@@ -193,14 +203,33 @@ async function run(enabled: boolean) {
     routeBase: "/api",
     api: () => router,
   })();
-  const internalPlugin = defineServerInternalPlugin.factory()({
-    capability: "native",
+  const createInternal = defineServerInternalPlugin.factory();
+  const internalConfig = {
     services,
     resourceRequirements: [telemetry],
-    routeBase: "/rpc",
     internal: () => internal,
+  };
+  const internalPlugin = createInternal({
+    ...internalConfig,
+    capability: "native",
+    routeBase: "/rpc",
   })();
-  const app = defineApp({ id: "native-server-proof", plugins: [publicPlugin, internalPlugin] });
+  const gatewayPlugin = createInternal({
+    ...internalConfig,
+    capability: "gateway",
+    routeBase: "/rpc-gateway",
+    errorStatuses: { DOWNSTREAM: 502 },
+  })();
+  const validationPlugin = createInternal({
+    ...internalConfig,
+    capability: "validation",
+    routeBase: "/rpc-validation",
+    errorStatuses: { DOWNSTREAM: 422, FORBIDDEN: 404 },
+  })();
+  const app = defineApp({
+    id: "native-server-proof",
+    plugins: [publicPlugin, internalPlugin, gatewayPlugin, validationPlugin],
+  });
   const profile = defineRuntimeProfile({
     id: "local",
     configSources: [{ kind: "test" }],
@@ -314,10 +343,32 @@ async function run(enabled: boolean) {
       await fetch(`${url}/api/lazy/nested`, { method: "POST" }).then((r) => r.json()),
       "lazy"
     );
-    const client = createORPCClient<RouterClient<typeof internal>>(
-      new RPCLink({ origin: url, url: "/rpc" })
+    const internalRoutes = [
+      [gatewayPlugin, 502, 403],
+      [validationPlugin, 422, 404],
+      [internalPlugin, 400, 403],
+    ] as const;
+    await Promise.all(
+      internalRoutes.map(async ([{ routeBase }, status, forbiddenStatus]) => {
+        const client = createORPCClient<RouterClient<typeof internal>>(
+          new RPCLink({ origin: url, url: routeBase })
+        );
+        assert.equal(await client.read(), "internal");
+        const { definedError: downstream } = await safe(client.downstream());
+        assert(downstream);
+        assert.equal(downstream.code, "DOWNSTREAM");
+        assert.equal(downstream.message, "Downstream unavailable");
+        assert.equal(downstream.data.retryable, true);
+        assert(downstream.cause instanceof ResponseError);
+        assert.equal(downstream.cause.response.status, status, routeBase);
+
+        const { definedError: forbidden } = await safe(client.failure());
+        assert(forbidden);
+        assert.equal(forbidden.code, "FORBIDDEN");
+        assert(forbidden.cause instanceof ResponseError);
+        assert.equal(forbidden.cause.response.status, forbiddenStatus, routeBase);
+      })
     );
-    assert.equal(await client.read(), "internal");
     const failure = await fetch(`${url}/api/failure`);
     assert.equal(failure.status, 403);
     const failureBody = (await failure.json()) as { code: string; data: unknown };

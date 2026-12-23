@@ -418,12 +418,35 @@ qualification obligations remain separately owned and unretired.
 
 #### Scenario: A declared error crosses the stock HTTP host
 
-- **WHEN** a procedure fails with a declared native `CONFLICT`, or with a
+- **WHEN** a procedure fails with a declared native `CONFLICT` without an override, or with a
   custom declared code without a native status mapping
 - **THEN** the stock host preserves native code, message and status: 409 for
   `CONFLICT` and 400 for the unmapped custom code in the selected cohort
 - **AND** it MUST NOT simulate the previous wire representation or expose a
   Habitat-specific status mapping
+
+#### Scenario: An internal RPC plugin configures a native error status
+
+- **WHEN** a `server/internal` declaration supplies `errorStatuses`
+- **THEN** the definition MUST capture an immutable copy of the map's own
+  enumerable string entries without constructing the router
+- **AND** the definition MUST reject status values outside the integer
+  range 400 through 599 before mounting
+- **AND** only the selected internal RPC handler MUST receive the authored
+  entries overlaid on oRPC's `COMMON_ERROR_STATUSES`
+- **AND** the handler MUST retain the native error representation, request
+  context, admission, cancellation and finalization behavior
+
+#### Scenario: Independent handlers see the same error code
+
+- **WHEN** two internal plugins on one listener map the same code to 502 and
+  422 and a third omits the map
+- **THEN** those handlers MUST return 502, 422 and the native fallback 400
+  respectively for that custom code
+- **AND** a common code MUST keep its native status unless explicitly
+  overridden on that handler
+- **AND** public OpenAPI and in-process invocations MUST remain independent
+  of those choices
 
 #### Scenario: An existing service adopts the new SDK
 

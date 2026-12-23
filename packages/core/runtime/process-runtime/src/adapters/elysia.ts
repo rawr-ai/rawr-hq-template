@@ -2,7 +2,7 @@ import { oc, type RouterContract } from "@orpc/contract";
 import { openapi, populateRouterContractOpenAPIPaths } from "@orpc/openapi";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { OpenAPIMatcher } from "@orpc/openapi/standard";
-import { unlazyRouter, walkProcedureContractsAsync } from "@orpc/server";
+import { COMMON_ERROR_STATUSES, unlazyRouter, walkProcedureContractsAsync } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { RPC_DEFAULT_ALLOW_METHODS, RPCMatcher } from "@orpc/server/standard";
 import { mergeHttpPath, pathToHttpPath } from "@orpc/shared";
@@ -52,9 +52,15 @@ function createElysiaAdapter(
       const router = source.createRouter();
       const options = { clientInterceptors: requests.clientInterceptors };
       const handler =
-        surface === "server/api"
+        source.kind === "server/api"
           ? new OpenAPIHandler<NativeServerRequestContext>(router, options)
-          : new RPCHandler<NativeServerRequestContext>(router, options);
+          : new RPCHandler<NativeServerRequestContext>(router, {
+              ...options,
+              errorStatuses:
+                source.errorStatuses === undefined
+                  ? undefined
+                  : { ...COMMON_ERROR_STATUSES, ...source.errorStatuses },
+            });
       const matcher =
         surface === "server/api" ? new OpenAPIMatcher(router) : new RPCMatcher(router);
       const base: ElysiaRouteBase = {

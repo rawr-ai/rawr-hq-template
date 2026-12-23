@@ -3342,10 +3342,17 @@ signal forwarding, Cause mapping, and Promise ownership; not an authoring import
 
 The process's observer wraps only the vendor's `handler` kind. Other kinds
 pass through unchanged: a middleware pass is not another Habitat operation.
-This is not a public contract for authored native Effect middleware. Native
-oRPC owns declared errors. A mapped code such as `CONFLICT` keeps status 409;
-a custom code without a native status defaults to 400 in this cohort. The
-stock host exposes no status map and does not restore a removed wire field.
+This is not a public contract for authored native Effect middleware. Native oRPC owns declared errors. With the stock configuration
+`CONFLICT` returns 409 and an unmapped custom code returns 400.
+A `server/internal` plugin MAY supply the native `errorStatuses` option.
+The cold definition copies and freezes the supplied entries and rejects
+values outside the integer range 400 through 599. The selected internal
+adapter overlays those entries on `COMMON_ERROR_STATUSES` for its own
+`RPCHandler`. No other handler inherits that choice. The handler matches
+by error code across the router, including failures thrown by middleware.
+The mapping changes only the HTTP status. The native wire payload,
+in-process client and public OpenAPI document retain their own contracts.
+See [the internal RPC example](../../packages/core/sdk/README.md#choose-http-statuses-for-internal-rpc-errors).
 Habitat's bounded diagnostic projection does not sanitize vendor spans.
 
 The native context supplies a Web `Request`. Apply
