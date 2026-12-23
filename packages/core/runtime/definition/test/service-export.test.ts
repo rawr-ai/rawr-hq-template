@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, expectTypeOf, test } from "bun:test";
 import type { RouterContractClient } from "@orpc/contract";
 import { createEffectClient, type EffectClient, type WithEffectContext } from "@orpc/effect";
 import { createRouterClient, implement } from "@orpc/server";
@@ -176,7 +176,12 @@ test("retains a complete typed native service after its producer scope leaves", 
   expect(await Effect.runPromise(second)).toBe("b:a:7:two:y");
   expect(constructions).toBe(1);
   expect(invocations).toBe(2);
+  type Read = ReturnType<typeof client.withInvocation>["read"];
+  expectTypeOf<Parameters<Read>[0]>().toEqualTypeOf<string>();
   if (false) {
+    // @ts-expect-error A numeric call cannot hide behind a string overload.
+    const refused = client.withInvocation({ invocation: { trace: "a" } }).read(1);
+    void refused;
     // @ts-expect-error A declaration alone is not a complete service dependency.
     serviceDep(service.definition);
     // @ts-expect-error A declaration and caller-paired contract cannot form a service use.
@@ -190,8 +195,6 @@ test("retains a complete typed native service after its producer scope leaves", 
     });
     // @ts-expect-error Invocation schema output remains exact.
     client.withInvocation({ invocation: { trace: 1 } });
-    // @ts-expect-error Native contract input remains exact.
-    client.withInvocation({ invocation: { trace: "a" } }).read(1);
     sealService(service.definition, {
       contract: service.contract,
       // @ts-expect-error A Promise is not a construction-bound managed client.

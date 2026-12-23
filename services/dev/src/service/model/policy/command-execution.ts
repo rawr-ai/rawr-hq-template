@@ -110,7 +110,7 @@ function collect<E>(
     const remaining = limit - length;
     if (chunk.byteLength > remaining) {
       if (remaining > 0) chunks.push(chunk.slice(0, remaining));
-      return Effect.fail(new Error(`Native command ${name} exceeds ${limit} bytes.`));
+      return Effect.fail(`Native command ${name} exceeds ${limit} bytes.`);
     }
     chunks.push(chunk);
     length += chunk.byteLength;

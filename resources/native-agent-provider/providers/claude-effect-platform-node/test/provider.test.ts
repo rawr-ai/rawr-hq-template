@@ -17,7 +17,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
-import { Cause, Effect, Exit, Fiber, FileSystem } from "effect";
+import type { NativeAgentProviderFailure } from "@habitat-ai/resource-native-agent-provider";
+import { Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
@@ -1072,7 +1073,7 @@ describe("claude-effect-platform-node", () => {
         );
         yield* TestClock.adjust("3 minutes");
         return yield* Fiber.await(fiber);
-      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(TestClock.layer()))
+      }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
     );
     expect(failure(timedOutExit)).toMatchObject({
       operation: "mcp-add",
@@ -2330,7 +2331,7 @@ describe("claude-effect-platform-node", () => {
       ).toEqual([]);
       expect({ startedRenames, completedRenames }).toEqual({
         startedRenames: expectedRenames.length,
-        completedRenames: expectedRenames,
+        completedRenames: [...expectedRenames],
       });
     }
   );
@@ -2568,7 +2569,9 @@ async function commandLines(home: string): Promise<readonly string[]> {
   return lines(path.join(home, "commands.log"));
 }
 
-function failure<A>(exit: Exit.Exit<A, unknown>): Readonly<Record<string, unknown>> | undefined {
+function failure<A>(
+  exit: Exit.Exit<A, NativeAgentProviderFailure>
+): NativeAgentProviderFailure | undefined {
   if (!Exit.isFailure(exit)) return undefined;
   const failed = exit.cause.reasons.find(Cause.isFailReason);
   const value = failed?.error;

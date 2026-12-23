@@ -6,7 +6,7 @@ import {
   MAX_SOURCE_INVENTORY_ENTRIES,
   type SourceInventoryResult,
 } from "@habitat-ai/resource-source-inventory";
-import { Effect, type FileSystem, type Path, type PlatformError } from "effect";
+import { Effect, type FileSystem, type Path, type PlatformError, Result } from "effect";
 import picomatch from "picomatch";
 import { parse as parseToml } from "smol-toml";
 import {
@@ -192,7 +192,7 @@ export const check = module.check.effect(function* ({ context, input }) {
     }
 
     const parseAttempt = yield* Effect.result(
-      Effect.try({ try: () => parseToml(structureAttempt.success), catch: (cause) => cause })
+      Effect.try(() => parseToml(structureAttempt.success))
     );
     if (parseAttempt._tag === "Failure") {
       preparations.push({
@@ -588,12 +588,12 @@ function prepareGritSubjects(
       }
     }
 
-    let coverageMatchers: readonly ((candidate: string) => boolean)[];
-    try {
-      coverageMatchers = application.coveragePatterns.map((pattern) =>
+    const coverageMatchers = Result.try(() =>
+      application.coveragePatterns.map((pattern) =>
         picomatch(pattern, COMPATIBILITY_COVERAGE_PICOMATCH_OPTIONS)
-      );
-    } catch {
+      )
+    );
+    if (coverageMatchers._tag === "Failure") {
       return {
         kind: "failed" as const,
         detail: "Compatibility exact-path acquisition contains an invalid glob.",
@@ -605,7 +605,7 @@ function prepareGritSubjects(
     for (const relativePath of inventory.paths) {
       if (
         isTrackedNonFileOrDescendant(relativePath, trackedNonFiles) ||
-        !coverageMatchers.some((matches) => matches(relativePath))
+        !coverageMatchers.success.some((matches) => matches(relativePath))
       ) {
         continue;
       }
@@ -734,12 +734,10 @@ function prepareRootPatternSubjects(
     }
 
     const patternEntries = application.runner.acquisition.entries.filter(isRootPatternEntry);
-    let matchers: readonly ((candidate: string) => boolean)[];
-    try {
-      matchers = patternEntries.map((entry) =>
-        picomatch(entry.path, ROOT_PATTERN_PICOMATCH_OPTIONS)
-      );
-    } catch {
+    const matchers = Result.try(() =>
+      patternEntries.map((entry) => picomatch(entry.path, ROOT_PATTERN_PICOMATCH_OPTIONS))
+    );
+    if (matchers._tag === "Failure") {
       return {
         kind: "failed" as const,
         detail: "Resolved root-pattern acquisition contains an invalid glob.",
@@ -761,7 +759,7 @@ function prepareRootPatternSubjects(
     for (const candidate of inventory.paths) {
       if (
         isTrackedNonFileOrDescendant(candidate, trackedNonFiles) ||
-        !matchers.some((matches) => matches(candidate))
+        !matchers.success.some((matches) => matches(candidate))
       ) {
         continue;
       }

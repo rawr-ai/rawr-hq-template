@@ -145,7 +145,7 @@ export const status = module.status.effect(function* ({ context, errors, input }
         Stream.runForEach(stream, (chunk) =>
           appendRemoteOutput(into, chunk)
             ? Effect.void
-            : Effect.fail(new Error(`SSH output exceeded ${into.limit} bytes.`))
+            : Effect.fail(`SSH output exceeded ${into.limit} bytes.`)
         );
       let started = false;
       let exitCode: number | undefined;

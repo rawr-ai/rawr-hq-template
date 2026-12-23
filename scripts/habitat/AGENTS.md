@@ -28,8 +28,10 @@
   cacheable focused rule targets plus one cacheable native owner-local
   `check:policy` command. The owner command performs one Habitat acquisition;
   it does not schedule every focused leaf.
-- The `habitat` project contributes the repository-wide Biome pass. Its public
-  `check` enters the same shared Nx graph as every other project.
+- The `habitat` project owns workspace lint and [Effect diagnostics](../../docs/process/NX_AGENT_WORKFLOW.md#run-effect-diagnostics-in-the-platform).
+  Each runs once in the shared Nx graph. The diagnostics target calls Effect's
+  compiler directly after the declaration builds and tests that a discarded
+  SDK Effect still fails.
 - Codex Stop delegates to `habitat hook agent-stop`; it is fast feedback over
   the registered hook rules, not a second admission graph.
 
@@ -62,5 +64,6 @@
 
 - `bun habitat --version`
 - `bunx nx show project habitat --json`
+- `bunx nx run habitat:diagnostics:effect`
 - `bunx nx run habitat:check:policy`
 - `bunx nx run habitat:check`

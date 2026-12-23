@@ -66,6 +66,10 @@
           "projects": ["habitat"],
           "target": "lint"
         },
+        {
+          "projects": ["habitat"],
+          "target": "diagnostics:effect"
+        },
         "typecheck",
         "verify",
         "check:policy",

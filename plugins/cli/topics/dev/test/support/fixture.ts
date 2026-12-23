@@ -71,14 +71,12 @@ export function program(
   input: { args: object; flags: object },
   recording: ReturnType<typeof recordingBoundary>
 ) {
-  // The heterogeneous test table erases the input that the exact native source just parsed.
-  const effect = command.effect({ ...recording.boundary, input } as never);
+  const effect = Effect.gen(function* () {
+    // The heterogeneous test table erases the input that the exact native source just parsed.
+    const invocation = command.effect({ ...recording.boundary, input } as never);
+    return yield* invocation;
+  });
   // Recording clients have no ambient requirements; the managed client type hides its environment.
   const context = Context.empty() as Context.Context<unknown>;
-  return Effect.provideContext(
-    Effect.gen(function* () {
-      return yield* effect;
-    }),
-    context
-  );
+  return Effect.provideContext(effect, context);
 }

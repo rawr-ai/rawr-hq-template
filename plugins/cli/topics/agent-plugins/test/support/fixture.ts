@@ -169,14 +169,12 @@ export function program(
   input: { args: object; flags: object },
   recording: ReturnType<typeof recordingBoundary>
 ) {
-  // Native source parsing supplies this command's input; the heterogeneous fixture table erases it.
-  const effect = command.effect({ ...recording.boundary, input } as never);
+  const effect = Effect.gen(function* () {
+    // Native source parsing supplies this command's input; the heterogeneous fixture table erases it.
+    const invocation = command.effect({ ...recording.boundary, input } as never);
+    return yield* invocation;
+  });
   // These recording client Effects have no ambient requirements; managed clients intentionally hide theirs.
   const context = Context.empty() as Context.Context<unknown>;
-  return Effect.provideContext(
-    Effect.gen(function* () {
-      return yield* effect;
-    }),
-    context
-  );
+  return Effect.provideContext(effect, context);
 }

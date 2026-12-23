@@ -13,6 +13,7 @@ import {
   defineProcessCatalog,
   defineRuntimeProfile,
   defineTool,
+  isHabitatEffect,
   type PluginDefinition,
   type ProcedureExecutionContext,
   readExecutionProjection,
@@ -135,7 +136,7 @@ test("derives cold tool/background occurrences with exact private projection ref
       expect(projection).toEqual({ kind: "desktop.background", cadence: background.cadence });
       expect(descriptor.policy).toBe(background.policy);
     }
-    descriptor.run(invocation(ref, { value: "cold" }));
+    expect(isHabitatEffect(descriptor.run(invocation(ref, { value: "cold" })))).toBe(true);
   }
   expect(bodies).toBe(0);
   expect(Object.keys(result)).toHaveLength(6);

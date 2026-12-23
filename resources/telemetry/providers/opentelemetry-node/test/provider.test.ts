@@ -296,13 +296,17 @@ function installExternalTracing() {
 describe("OpenTelemetry Node provider", () => {
   test("decodes precisely the nonempty selections with an interval only for metrics", () => {
     const { traces, logs, metrics, metricExportIntervalMilliseconds, ...common } = enabledConfig;
-    for (const selection of selections) {
-      const input = {
-        ...common,
-        ...(selection.includes("traces") && { traces }),
-        ...(selection.includes("logs") && { logs }),
-        ...(selection.includes("metrics") && { metrics, metricExportIntervalMilliseconds }),
-      };
+    const metricsSelection = { metrics, metricExportIntervalMilliseconds };
+    const validInputs = [
+      { ...common, traces },
+      { ...common, logs },
+      { ...common, ...metricsSelection },
+      { ...common, traces, logs },
+      { ...common, logs, ...metricsSelection },
+      { ...common, traces, ...metricsSelection },
+      { ...common, traces, logs, ...metricsSelection },
+    ] satisfies EnabledOpenTelemetryNodeConfig[];
+    for (const input of validInputs) {
       const serialized = JSON.parse(JSON.stringify(input), (_, value) =>
         typeof value === "number" ? String(value) : value
       );
@@ -461,7 +465,7 @@ describe("OpenTelemetry Node provider", () => {
       getMeter: mock(() => ({ ...createNoopMeter(), createCounter: () => counter })),
     };
     const records = mock(() => {});
-    const foreignLogger = { getLogger: mock(() => ({ emit: records })) };
+    const foreignLogger = { getLogger: mock(() => ({ emit: records, enabled: () => true })) };
     expect(metrics.setGlobalMeterProvider(foreignMeter)).toBe(true);
     expect(logs.setGlobalLoggerProvider(foreignLogger)).toBe(foreignLogger);
     try {
@@ -818,10 +822,10 @@ describe("OpenTelemetry Node provider", () => {
         expect(exact.concurrencyLimit).toBe(30);
         expect(exact.compression).toBe("none");
         const agent = await exact.agentFactory("https:");
-        expect(agent.options.keepAlive).toBe(true);
-        expect(agent.options).not.toHaveProperty("ca");
-        expect(agent.options).not.toHaveProperty("cert");
-        expect(agent.options).not.toHaveProperty("key");
+        expect(agent).toHaveProperty("options.keepAlive", true);
+        expect(agent).not.toHaveProperty("options.ca");
+        expect(agent).not.toHaveProperty("options.cert");
+        expect(agent).not.toHaveProperty("options.key");
         agent.destroy();
       }
 
@@ -1135,7 +1139,7 @@ describe("OpenTelemetry Node provider", () => {
       stack: "marker_stack",
     });
     try {
-      const tracer = trace.getTracer("marker_scope", "marker_version", {
+      const tracer = trace.getTracerProvider().getTracer("marker_scope", "marker_version", {
         schemaUrl: "marker_schema",
       });
       const logger = logs.getLogger("marker_logger", "marker_version");

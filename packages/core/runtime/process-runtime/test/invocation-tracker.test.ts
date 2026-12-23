@@ -195,11 +195,8 @@ test("native fiber continuation admits nested work during drain without admittin
           const child = yield* Effect.promise(() =>
             tracker.run(
               (child) =>
-                Effect.runPromise(
-                  Effect.provideContext(
-                    Effect.sync(() => tracker.captureContinuation()),
-                    invocationContinuationContext(child)
-                  )
+                Effect.runPromiseWith(invocationContinuationContext(child))(
+                  Effect.sync(() => tracker.captureContinuation())
                 ),
               parent
             )
@@ -282,7 +279,7 @@ test("native request settlement precedes iterator lifetime and admitted consumpt
   const events: string[] = [];
   const router = {
     values: os.effect(function* () {
-      yield* Effect.succeed(undefined);
+      yield* Effect.undefined;
       return (async function* () {
         events.push("body");
         try {

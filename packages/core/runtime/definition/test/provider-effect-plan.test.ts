@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, expectTypeOf, test } from "bun:test";
 import { Effect as NativeEffect } from "effect";
 
 import type {
@@ -53,7 +53,13 @@ function createProviderEffectTypeOracle() {
     void exactValue;
     return providerFx.succeed(undefined);
   };
-  const plan = providerFx.acquireRelease({ acquire, release });
+  const plan = providerFx.acquireRelease({
+    acquire,
+    release(value) {
+      expectTypeOf(value).toEqualTypeOf<TypeOracleValue>();
+      return release(value);
+    },
+  });
   const success = providerFx.succeed<TypeOracleValue>({ id: "provider-value" });
 
   return { acquire, plan, release, success };
@@ -119,6 +125,12 @@ declare const acquireWithRequirements: HabitatEffect<
 declare const fallibleRelease: ProviderFx<void, TypeOracleReleaseError>;
 
 if (false) {
+  type PlanInput = Parameters<
+    typeof providerFx.acquireRelease<TypeOracleValue, TypeOracleAcquireError>
+  >[0];
+  expectTypeOf<typeof acquireWithRequirements>().not.toExtend<PlanInput["acquire"]>();
+  expectTypeOf<() => typeof fallibleRelease>().not.toExtend<PlanInput["release"]>();
+
   const genuinePlan: ProviderEffectPlan<TypeOracleValue, TypeOracleAcquireError> =
     providerEffectTypeOracle.plan;
   const structuralLookalike = {
@@ -172,19 +184,9 @@ if (false) {
     release: providerEffectTypeOracle.release,
   });
   providerFx.acquireRelease({
-    // @ts-expect-error Provider acquisition cannot carry Effect requirements.
-    acquire: acquireWithRequirements,
-    release: providerEffectTypeOracle.release,
-  });
-  providerFx.acquireRelease({
     acquire: providerEffectTypeOracle.acquire,
     // @ts-expect-error Release must return ProviderFx<void, never>, never a Promise.
     release: async () => undefined,
-  });
-  providerFx.acquireRelease({
-    acquire: providerEffectTypeOracle.acquire,
-    // @ts-expect-error Release cannot retain a typed failure channel.
-    release: () => fallibleRelease,
   });
   providerFx.acquireRelease({
     acquire: providerEffectTypeOracle.acquire,

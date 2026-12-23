@@ -78,6 +78,36 @@
       "executor": "nx:noop",
       "cache": false,
       "outputs": []
+    },
+    "diagnostics:effect": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "typescriptRuntime",
+        {
+          "runtime": "bun --version"
+        },
+        "{workspaceRoot}/**/*.{ts,tsx,cts,mts}",
+        "{workspaceRoot}/**/package.json",
+        "{workspaceRoot}/**/tsconfig*.json",
+        {
+          "dependentTasksOutputFiles": "**/*.d.{ts,mts,cts}"
+        }
+      ],
+      "dependsOn": [
+        {
+          "projects": ["*"],
+          "target": "build"
+        }
+      ],
+      "outputs": [],
+      "options": {
+        "commands": [
+          "effect-tsgo tsc@7.1.2 --checkers 1 --noEmit --pretty false -p tsconfig.json",
+          "bun test scripts/habitat/effect-diagnostics.test.ts"
+        ],
+        "parallel": false
+      }
     }
   }
 }

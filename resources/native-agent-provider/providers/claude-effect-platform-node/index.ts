@@ -197,13 +197,13 @@ export function makeClaudeEffectPlatformNodeProvider(
                                 addOptions,
                                 policyOptions
                               )
-                            : Effect.fail(
+                            : Effect.fail<NativeAgentProviderFailure>(
                                 Object.freeze({
-                                  _tag: "NativeAgentProviderFailure" as const,
-                                  provider: "claude" as const,
-                                  operation: "marketplace-add" as const,
-                                  reason: "InvalidInput" as const,
-                                  commandPhase: "not-started" as const,
+                                  _tag: "NativeAgentProviderFailure",
+                                  provider: "claude",
+                                  operation: "marketplace-add",
+                                  reason: "InvalidInput",
+                                  commandPhase: "not-started",
                                   detail:
                                     "Claude marketplace-add guard options apply only to Git marketplace sources",
                                 })

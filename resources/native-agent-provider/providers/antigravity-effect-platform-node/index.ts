@@ -650,7 +650,7 @@ function readLivePluginNamesBestEffort(
       decodeProviderJson("antigravity", operation, AntigravityPluginListSchema, output.stdout)
     ),
     Effect.map((list): ReadonlySet<string> => new Set(list.map((entry) => entry.name))),
-    Effect.catch(() => Effect.succeed(null))
+    Effect.orElseSucceed(() => null)
   );
 }
 
@@ -1666,17 +1666,15 @@ function decodeJsonWithPhase<const Schema extends TSchema>(
         cause instanceof Error ? cause.message : String(cause)
       ),
   }).pipe(
-    Effect.flatMap((value) =>
-      Value.Check(schema, value)
-        ? Effect.succeed(value)
-        : Effect.fail(
-            providerFailure(
-              operation,
-              "ProtocolFailed",
-              phase,
-              "JSON document did not match the expected schema"
-            )
-          )
+    Effect.filterOrFail(
+      (value) => Value.Check(schema, value),
+      () =>
+        providerFailure(
+          operation,
+          "ProtocolFailed",
+          phase,
+          "JSON document did not match the expected schema"
+        )
     )
   );
 }

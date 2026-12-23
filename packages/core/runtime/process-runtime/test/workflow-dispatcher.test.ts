@@ -480,10 +480,7 @@ test("native send settlement outlives both interrupted and unawaited server call
       ...(mode === "interrupted"
         ? {
             effect: (context: RequestContext, workflow: Workflow) =>
-              Effect.tryPromise({
-                try: () => context.workflows.first!.send(workflow, payload),
-                catch: (error) => error,
-              }),
+              Effect.tryPromise(() => context.workflows.first!.send(workflow, payload)),
           }
         : {
             run(context: RequestContext, workflow: Workflow) {

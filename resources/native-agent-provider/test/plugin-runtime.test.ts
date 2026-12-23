@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
 import {
@@ -373,7 +374,7 @@ describe("observing native plugin registrations", () => {
 
       const settings = { timeout: 5, async: false, statusMessage: "Checking" };
       const left = declared("first", settings);
-      expect(left?.comparableAcrossPackages).toBe(true);
+      assert(left?.comparableAcrossPackages === true);
       expect(declared("second", { statusMessage: "Checking", async: false, timeout: 5 })).toEqual(
         left
       );
@@ -393,7 +394,7 @@ describe("observing native plugin registrations", () => {
       ]) {
         const right = declared("second", different);
         expect(right?.comparableAcrossPackages).toBe(true);
-        expect(right?.actionDigest).not.toBe(left?.actionDigest);
+        expect(right?.actionDigest).not.toBe(left.actionDigest);
       }
 
       for (const unsupported of [

@@ -85,19 +85,16 @@ export function removeEmptyDirectoryNonRecursive(
   candidate: string,
   commandPhase: NativeProviderCommandPhase = "not-started"
 ): Effect.Effect<void, NativeAgentProviderFailure> {
-  return Effect.tryPromise({
-    try: () => rmdir(candidate),
-    catch: (cause) => cause,
-  }).pipe(
+  return Effect.tryPromise(() => rmdir(candidate)).pipe(
     Effect.catchIf(
-      (cause) => {
+      ({ cause }) => {
         const code =
           typeof cause === "object" && cause !== null ? Reflect.get(cause, "code") : undefined;
         return code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST";
       },
       () => Effect.void
     ),
-    Effect.mapError((cause) =>
+    Effect.mapError(({ cause }) =>
       failure(provider, operation, "FilesystemFailed", commandPhase, candidate, errorMessage(cause))
     )
   );

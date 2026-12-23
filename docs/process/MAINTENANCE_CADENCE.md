@@ -24,16 +24,16 @@ Interpretation:
   `bun.lock`, never a workspace-source fallback.
 - The root check must schedule every admitted non-root project's plain public
   check once; no hand-maintained project inventory may narrow that population.
-- Shared defaults must preserve one workspace lint task, project-owned
-  typecheck, optional owner verification, Habitat policy, and dependency
-  checks. The root scheduler and single lint relationship belong to Habitat's
+- Keep one shared workspace lint task and one [Effect diagnostics task](NX_AGENT_WORKFLOW.md#run-effect-diagnostics-in-the-platform).
+  Preserve each project's typecheck, optional verification, Habitat policy
+  and dependency checks. The root scheduler and single lint relationship belong to Habitat's
   `nx-workspace` rule; CLI Oclif parity remains with the CLI owner. Registered
   repository topology and source laws belong to Habitat's inferred owner
   targets. Habitat, Rawr, and
   Marketplace remain independent repositories rather than a source-scanner
   relationship.
-- `habitat:check` must run workspace lint and the inferred owner-local policy
-  graph.
+- `habitat:check` must run workspace lint, Effect diagnostics and the inferred
+  owner-local policy graph.
 - Every registered rule is enforced with an empty baseline. Unfinished laws
   remain candidate packets under `.habitat/staged/**`, outside discovery.
 - Do not replace the installed Habitat Nx plugin with a packet-local script,

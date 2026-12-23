@@ -58,6 +58,10 @@ export {
   SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
   SSH_SYNC_STDIN_FLAG,
 } from "./service/modules/providers/model/dto/provider-lifecycle";
+export type {
+  CurrentMainRecordPolicyInput as CurrentMainRecordInput,
+  ReleaseInputRecordPolicyInput as ReleaseInputRecordInput,
+};
 
 type RouterInitialContext = InferRouterInitialContext<typeof router>;
 type CallerContext = Partial<Pick<RouterInitialContext, "effect/context">>;

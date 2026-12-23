@@ -18,7 +18,11 @@ const provider = defineRuntimeProvider({
           const data = await readFile(new URL("./schedule.txt", import.meta.url), "utf8");
           return { read: () => "provider-sol-163d " + render(data.trim()) };
         },
-        catch: (cause) => new Error("Cannot load calendar", { cause }),
+        catch: (cause) => ({
+          _tag: "CalendarLoadFailed" as const,
+          message: "Cannot load calendar",
+          cause,
+        }),
       }),
       release: () => providerFx.succeed(undefined),
     }),

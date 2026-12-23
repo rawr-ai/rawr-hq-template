@@ -71,7 +71,7 @@ function makeInertTelemetryResource(
   const telemetry: TelemetryResource = Object.freeze({
     processIdentity,
     availability,
-    emitTechnicalLog: () => Effect.sync(() => undefined),
+    emitTechnicalLog: () => Effect.void,
     readExportCallbackAccounting: () => Effect.sync(() => exportCallbackAccountingSnapshot(state)),
     readDiagnostics: () => Effect.sync(() => diagnosticsSnapshot(state)),
     flush: (_input: FlushTelemetryInput) =>

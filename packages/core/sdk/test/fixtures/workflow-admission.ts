@@ -298,15 +298,12 @@ try {
       .meta(openapi({ method: "POST", path: "/cancel" }))
       .output(resultSchema)
       .effect(function* ({ context }) {
-        return yield* Effect.tryPromise({
-          try: () => {
-            const result = context.workflows.east.send(first, payload("cancel"), {
-              id: "source-cancel",
-            });
-            sendResults.push(result);
-            return result;
-          },
-          catch: (error) => error,
+        return yield* Effect.tryPromise(() => {
+          const result = context.workflows.east.send(first, payload("cancel"), {
+            id: "source-cancel",
+          });
+          sendResults.push(result);
+          return result;
         }).pipe(
           Effect.onExit(() =>
             Effect.sync(() => {

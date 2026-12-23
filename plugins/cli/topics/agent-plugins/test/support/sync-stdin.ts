@@ -1,3 +1,4 @@
+import { handle } from "@oclif/core";
 import { Effect } from "effect";
 import { syncCommand } from "../../src/commands/sync.js";
 import { parse, program, recordingBoundary } from "./fixture.js";
@@ -18,6 +19,6 @@ try {
   if (recording.calls.length !== 0 || recording.invocations.length !== 0) {
     throw new Error("Invalid stdin reached the lifecycle service", { cause: error });
   }
-  process.stderr.write(String(error));
-  process.exitCode = 2;
+  if (!(error instanceof Error)) throw error;
+  await handle(error);
 }

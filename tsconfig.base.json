@@ -1,6 +1,5 @@
 {
   "compilerOptions": {
-    "baseUrl": ".",
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -9,8 +8,53 @@
     "skipLibCheck": true,
     "types": ["node"],
     "paths": {
-      "@habitat-internal/runtime-schema": ["packages/core/runtime/schema/src/index.ts"],
-      "@habitat-ai/sdk/service/schema": ["packages/core/runtime/schema/src/index.ts"]
-    }
+      "@habitat-internal/runtime-schema": ["./packages/core/runtime/schema/src/index.ts"],
+      "@habitat-ai/sdk/service/schema": ["./packages/core/runtime/schema/src/index.ts"]
+    },
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "allowedUnstableApis": [
+          "@effect/opentelemetry/OtelTracer",
+          "@effect/platform-node-shared/NodeChildProcessSpawner",
+          "@effect/platform-node/NodeFileSystem",
+          "@effect/platform-node/NodePath",
+          "@effect/platform-node/NodeServices",
+          "@effect/platform-node/NodeStdio",
+          "effect/ByteSize",
+          "effect/FileSystem",
+          "effect/Path",
+          "effect/PlatformError",
+          "effect/Stdio",
+          "effect/ai/McpProtocol",
+          "effect/ai/McpSchema",
+          "effect/ai/McpServer",
+          "effect/ai/Tool",
+          "effect/ai/Toolkit",
+          "effect/http/FetchHttpClient",
+          "effect/http/HttpClient",
+          "effect/http/HttpClientRequest",
+          "effect/http/HttpEffect",
+          "effect/http/HttpRouter",
+          "effect/process/ChildProcess",
+          "effect/process/ChildProcessSpawner"
+        ],
+        "overrides": [
+          {
+            "include": [
+              "packages/core/sdk/test/fixtures/mcp-runtime.ts",
+              "packages/core/sdk/test/fixtures/shared-local-runtime.ts"
+            ],
+            "options": {
+              "allowedExperimentalApis": [
+                "effect/ai/McpClient#Transport",
+                "effect/ai/McpClient#http",
+                "effect/ai/McpClient#make"
+              ]
+            }
+          }
+        ]
+      }
+    ]
   }
 }

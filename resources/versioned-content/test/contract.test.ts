@@ -47,10 +47,7 @@ export type VersionedContentEntryNamesAreOwnerQualified = Expect<
   Equal<RemoteContentTree["entries"], readonly VersionedContentTreeEntry[]>
 >;
 export type MaterializedVersionedContentEntryCarriesBytes = Expect<
-  Equal<
-    MaterializedVersionedContentTree["entries"],
-    readonly MaterializedVersionedContentTreeEntry[]
-  >
+  Equal<MaterializedRemoteContentTree["entries"], readonly MaterializedVersionedContentTreeEntry[]>
 >;
 
 const sha1 = "0123456789abcdef0123456789abcdef01234567";

@@ -685,17 +685,15 @@ function decodeLedgerJson<const Schema extends TSchema>(
         cause instanceof Error ? cause.message : String(cause)
       ),
   }).pipe(
-    Effect.flatMap((value) =>
-      Value.Check(schema, value)
-        ? Effect.succeed(value)
-        : Effect.fail(
-            ledgerFailure(
-              operation,
-              "ProtocolFailed",
-              phase,
-              "Antigravity plugin ledger did not match expected schema"
-            )
-          )
+    Effect.filterOrFail(
+      (value) => Value.Check(schema, value),
+      () =>
+        ledgerFailure(
+          operation,
+          "ProtocolFailed",
+          phase,
+          "Antigravity plugin ledger did not match expected schema"
+        )
     )
   );
 }

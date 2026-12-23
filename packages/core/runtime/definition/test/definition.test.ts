@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, expectTypeOf, test } from "bun:test";
 import type { RouterContract } from "@orpc/contract";
 import { call, implement } from "@orpc/server";
 import { Type } from "typebox";
@@ -1027,10 +1027,11 @@ describe("runtime definition", () => {
     expect(Object.isFrozen(descriptor)).toBe(true);
     expect(Object.isFrozen(descriptor.policy)).toBe(true);
 
-    if (false) {
-      // @ts-expect-error The descriptor preserves its exact context contract.
-      descriptor.run({ input: undefined, context: { requestedBy: 1 } });
+    expectTypeOf<
+      Parameters<typeof descriptor.run>[0]["context"]
+    >().toEqualTypeOf<ExecutionContext>();
 
+    if (false) {
       // @ts-expect-error The Effect requirement channel is not erased to unknown.
       const incompatible: EffectExecutionDescriptor<
         void,
@@ -1243,7 +1244,10 @@ describe("runtime definition", () => {
 
     if (false) {
       // @ts-expect-error catchTag accepts only a tag in the source error channel.
-      Effect.catchTag(source, "LoadFaliure", () => Effect.succeed("unreachable"));
+      const misspelled = Effect.catchTag(source, "LoadFaliure", () =>
+        Effect.succeed("unreachable")
+      );
+      void misspelled;
     }
   });
 
