@@ -12,7 +12,9 @@ import { describe, expect, it, vi } from "vitest";
 import createExample from "../../src/generators/example";
 import createService from "../../src/generators/service";
 import migrateProjectChecks from "../../src/migrations/0-25-0-project-checks";
-import migrateGeneratedPins from "../../src/migrations/0-26-0-generated-pins";
+import migrateGeneratedPins, {
+  migrateGeneratedHabitatPins,
+} from "../../src/migrations/0-26-0-generated-pins";
 import { migrateGeneratedEffectProjects } from "../../src/nx/effect-projects";
 import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
 import { habitatConsumerBinding } from "../../src/nx-generators";
@@ -383,5 +385,112 @@ describe("Generated dependency pin migration", () => {
     expect(migrateGeneratedPins(tree)).toEqual([expect.stringContaining("bun install")]);
     expect(readJson(tree, `${app}/package.json`).dependencies["@habitat-ai/cli"]).toBe("^0.25.0");
     for (const [path, original] of untouched) expect(tree.read(path, "utf8")).toBe(original);
+  });
+});
+
+describe("Generated Habitat 0.26 pin migration", () => {
+  const previous = "0.26.4";
+
+  it("advances generated package pins across 0.26 patches and retains custom checks and Effect pins", async () => {
+    const tree = await predecessorProjects(previous);
+    const [app, service, topic, resource] = exampleProjects;
+    updateJson(tree, `${service}/project.json`, (project) => ({
+      ...project,
+      targets: { ...project.targets, check: { command: "custom-check" } },
+    }));
+    updateJson(tree, `${app}/package.json`, (manifest) => ({
+      ...manifest,
+      dependencies: { ...manifest.dependencies, effect: priorEffect },
+      devDependencies: { ...manifest.devDependencies, effect: priorEffect },
+    }));
+    updateJson(tree, `${resource}/package.json`, (manifest) => ({
+      ...manifest,
+      dependencies: { ...manifest.dependencies, "@habitat-ai/sdk": "0.26.0" },
+    }));
+    updateJson(tree, `${topic}/package.json`, (manifest) => ({
+      ...manifest,
+      dependencies: { ...manifest.dependencies, effect: "^4.2.1" },
+    }));
+    const roots = [...exampleProjects, jobs.directory];
+    const unchanged = [
+      "package.json",
+      "nx.json",
+      ...roots.flatMap((root) =>
+        ["project.json", "tsconfig.json", "tsconfig.build.json", "habitat.toml"].map(
+          (file) => `${root}/${file}`
+        )
+      ),
+    ].map((path) => [path, tree.read(path, "utf8")] as const);
+    const manifests = roots.map((root) => readJson(tree, `${root}/package.json`));
+    const { cliVersion } = installedGeneratorVersions();
+
+    expect(migrateGeneratedPins(tree)).toBeUndefined();
+    expect(migrateGeneratedHabitatPins(tree)).toEqual([expect.stringContaining("bun install")]);
+    for (const [index, root] of roots.entries()) {
+      expect(readJson(tree, `${root}/package.json`)).toEqual({
+        ...manifests[index],
+        dependencies: {
+          ...manifests[index].dependencies,
+          "@habitat-ai/sdk": cliVersion,
+          ...(root === app && { "@habitat-ai/cli": cliVersion }),
+        },
+      });
+    }
+    for (const [path, original] of unchanged) expect(tree.read(path, "utf8")).toBe(original);
+    const write = vi.spyOn(tree, "write");
+    expect(migrateGeneratedHabitatPins(tree)).toBeUndefined();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(["^0.26.4", "0.26.4-beta.1", "0.26.4+build", "0.25.0", "0.28.0", undefined])(
+    "keeps SDK selector %s and its companion CLI pin",
+    async (selector) => {
+      const tree = await predecessorProjects(previous);
+      const pkg = "apps/greeting/package.json";
+      updateJson(tree, pkg, (manifest) => {
+        if (selector === undefined) delete manifest.dependencies["@habitat-ai/sdk"];
+        else manifest.dependencies["@habitat-ai/sdk"] = selector;
+        return manifest;
+      });
+      const before = tree.read(pkg, "utf8");
+
+      migrateGeneratedHabitatPins(tree);
+      expect(tree.read(pkg, "utf8")).toBe(before);
+    }
+  );
+
+  it.each(["^0.26.4", "0.26.3", undefined])(
+    "preserves unmatched greeting CLI selector %s",
+    async (selector) => {
+      const tree = await predecessorProjects(previous);
+      const pkg = "apps/greeting/package.json";
+      updateJson(tree, pkg, (manifest) => {
+        if (selector === undefined) delete manifest.dependencies["@habitat-ai/cli"];
+        else manifest.dependencies["@habitat-ai/cli"] = selector;
+        return manifest;
+      });
+
+      migrateGeneratedHabitatPins(tree);
+      const { dependencies } = readJson(tree, pkg);
+      expect(dependencies["@habitat-ai/sdk"]).toBe(installedGeneratorVersions().cliVersion);
+      expect(dependencies["@habitat-ai/cli"]).toBe(selector);
+    }
+  );
+
+  it("requires an adopted preset and a recognized package selection", async () => {
+    const tree = await predecessorProjects(previous);
+    const project = "scripts/habitat/project.json";
+    const adopted = tree.read(project, "utf8")!;
+    tree.delete(project);
+    const before = tree.listChanges();
+    expect(migrateGeneratedHabitatPins(tree)).toBeUndefined();
+    expect(tree.listChanges()).toEqual(before);
+    tree.write(project, adopted);
+
+    const pkg = "resources/words/package.json";
+    const original = tree.read(pkg, "utf8");
+    tree.delete("resources/words/habitat.toml");
+    expect(migrateGeneratedHabitatPins(tree)).toEqual([expect.stringContaining("bun install")]);
+    expect(tree.read(pkg, "utf8")).toBe(original);
   });
 });

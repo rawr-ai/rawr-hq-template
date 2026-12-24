@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.26.4 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.27.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -487,10 +487,10 @@ bunx nx migrate @habitat-ai/cli@latest
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
-against the manifests of every participating host, topic and service. For
-this release, set each generated service's `@habitat-ai/sdk` to the selected
-version, `@orpc/contract` and `@orpc/server` to `2.0.0-beta.54`, and `typebox`
-to `1.4.9`. Align existing direct oRPC pins on the same beta. Use `4.2.2` for
+against the manifests of every participating host, topic and service. Leave
+recognized generated Habitat pins in place for the migrations below. Align
+other SDK pins with the CLI. Keep `@orpc/contract`, `@orpc/server` and any
+other direct oRPC pins on `2.0.0-beta.54`, and `typebox` on `1.4.9`. Use `4.2.2` for
 `effect` and `@effect/platform-node`. Keep `@effect/opentelemetry` on `4.1.7`
 for OpenTelemetry SDK 2. Use `elysia@1.4.34` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
@@ -502,11 +502,21 @@ start the new process on a different port and verify an application response
 before switching traffic. A competing bind on the same address fails with
 `EADDRINUSE`.
 
+Existing HTTP apps need no socket settings. To enable
+[browser WebSocket calls](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#call-a-service-over-a-browser-websocket),
+ship the selected public plugin and matching Elysia harness together.
+Verify the actual public origin, cookie admission and an HTTP response
+before routing browser traffic. To roll back, withdraw the socket client,
+drain the listener and restore the old app, manifest pair and lockfile.
+
 In a Habitat preset workspace, the 0.25 and 0.26 migrations advance exact
 0.24.0 and 0.25.0 SDK pins on recognized generated services and greeting
 packages, plus the matching CLI pin on the greeting app. The 0.26 migration
 also advances an existing exact `effect@4.2.1` there to `4.2.2`. A service
 without a direct Effect import still needs no Effect dependency.
+The 0.27 migration updates exact stable 0.26.x SDK pins in those generated
+packages and the matching greeting app CLI pin. It leaves Effect versions
+and project checks intact.
 
 These dependency updates preserve your own Effect checks and the selected
 service blueprint (5, 6 or 7). Review custom ranges, catalogs, overrides and
@@ -529,11 +539,12 @@ package-owned changes.
 bunx nx migrate --run-migrations=migrations.json --agentic=false
 ```
 
-The migration adds supported plugin directories to an adopted preset. It
+The 0.25 step adds supported plugin directories to an adopted preset. It
 enrolls unchanged generated projects in the Effect check and reports
-customized configurations for review. When only child manifests or the
-workspace list change, Nx can skip installation. Follow its next step and
-run `bun install` before verifying with `bun install --frozen-lockfile`.
+customizations for review. Nx can skip installation when a step changes
+only child manifests or the workspace list. If prompted, run `bun install`
+and then `bun install --frozen-lockfile`. Verify every participating package
+resolves the selected CLI or SDK before building.
 
 For a package-only upgrade Nx may generate no migration file. Run
 `bun run check`, build the participating services and exercise an operation
@@ -542,7 +553,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.26.4.** Installed-package acceptance runs on
+**Windows is not supported in 0.27.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -595,7 +606,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.26.4.
+Habitat CLI and SDK at 0.27.0.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

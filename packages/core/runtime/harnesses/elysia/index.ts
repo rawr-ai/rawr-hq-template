@@ -8,7 +8,8 @@ import type {
   HarnessMountInput,
 } from "../src/index";
 import { assertRequiredResourcesReady, createOwnerStop } from "../src/native-contract";
-import { createPublicDocument } from "./public-document";
+import { prepareServerRoutes } from "./public-document";
+import { socketPolicy, type WebSocketPolicy, webSocketOwner } from "./websocket";
 
 export type { ElysiaRoutePayload } from "../../process-runtime/src/adapters/elysia";
 
@@ -16,6 +17,7 @@ export interface ElysiaHarnessConfig {
   readonly id: string;
   readonly hostname: string;
   readonly port: number;
+  readonly webSocket?: WebSocketPolicy;
   readonly publicDocument?: {
     readonly path: string;
     readonly info: OpenAPIV3_1.InfoObject;
@@ -43,6 +45,7 @@ export function createElysiaHarness(
   )
     throw new TypeError("Elysia requires explicit host and publication configuration.");
   const { id, hostname, port } = config;
+  const policy = config.webSocket === undefined ? undefined : socketPolicy(config.webSocket);
   const publication = structuredClone(config.publicDocument);
   return Object.freeze({
     id,
@@ -61,7 +64,9 @@ export function createElysiaHarness(
           throw new TypeError("Elysia requires selected server mount payloads.");
         return record;
       });
-      const document = await createPublicDocument(payloads, publication);
+      const { document, upgrades } = await prepareServerRoutes(payloads, publication);
+      if ((upgrades.size === 0) !== (policy === undefined))
+        throw new TypeError("WebSocket projection and host policy must be selected together.");
       const [{ Elysia }, { isProduction }] = await Promise.all([
         import("elysia"),
         import("elysia/error"),
@@ -86,8 +91,12 @@ export function createElysiaHarness(
         },
         { parse: "none" }
       );
+      const http = app.compile().fetch;
+      const sockets = policy === undefined ? undefined : webSocketOwner(upgrades, policy, http);
       let closing = false;
-      const nativeStop = createOwnerStop(() => server.stop(false));
+      const nativeStop = createOwnerStop(() =>
+        sockets === undefined ? server.stop(false) : sockets.stop(() => server.stop(false))
+      );
       const health = async (kind: HarnessHealthKind): Promise<HarnessHealthReport> => ({
         launchIdentity: input.launchIdentity,
         harnessId: id,
@@ -108,7 +117,9 @@ export function createElysiaHarness(
       const server = Bun.serve({
         hostname,
         port,
-        fetch: app.compile().fetch,
+        ...(sockets === undefined
+          ? { fetch: http }
+          : { websocket: sockets.websocket, fetch: sockets.fetch }),
         reusePort: false,
         id: null,
         idleTimeout: 30,

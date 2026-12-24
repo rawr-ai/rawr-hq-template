@@ -10,6 +10,7 @@ import { mergeHttpPath, pathToHttpPath } from "@orpc/shared";
 import type { CompiledSurfacePlan } from "../../../compiler/src/compiled-process-plan";
 import type { NativeServerRequestContext } from "../server-request";
 import type { SurfaceAdapter } from "../surface-adapter";
+import { lowerWebSocket, type WebSocketProjection } from "./websocket";
 
 export type NativeServerFetchResult =
   | { readonly matched: true; readonly response: Response }
@@ -24,6 +25,7 @@ interface ElysiaRouteBase {
 export type ElysiaRoutePayload =
   | (ElysiaRouteBase & {
       readonly kind: "server/api";
+      readonly webSocket?: WebSocketProjection;
       document(): Promise<RouterContract>;
     })
   | (ElysiaRouteBase & {
@@ -76,10 +78,13 @@ function createElysiaAdapter(
         },
       };
       const payload: ElysiaRoutePayload =
-        surface === "server/api"
+        source.kind === "server/api"
           ? Object.freeze({
               ...base,
               kind: "server/api",
+              ...(source.webSocket === undefined
+                ? {}
+                : { webSocket: lowerWebSocket(source.webSocket, requests) }),
               async document() {
                 // The contract-only projection preserves local default paths before host aggregation.
                 return oc

@@ -46,7 +46,9 @@ Install the same SDK release in the topic and the app that consumes it.
 
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
 trusted-internal server plugin builders, their native oRPC implementers
-and `useService(...)`. Import `defineServerMcpPlugin`, `useService` and
+and `useService(...)`. A public API can also
+[accept browser WebSocket calls](#call-a-service-over-a-browser-websocket).
+Import `defineServerMcpPlugin`, `useService` and
 `mcpHttpCaller` from `@habitat-ai/sdk/plugins/server/mcp`. Pair that
 entry with `@habitat-ai/sdk/runtime/harnesses/mcp` to
 [serve a service over MCP](#serve-a-service-over-mcp).
@@ -655,6 +657,153 @@ expose mistakes and change inference for mixed collections.
 - Omit the `resource` key to infer the descriptor. Explicit `null` and
   `undefined` throw, including with exact optional property checks disabled.
 
+## Call a service over a browser WebSocket
+
+Use this path when one request must stay open while the same browser issues
+another. A public API plugin chooses the socket procedures. The app enables
+upgrades on its existing Elysia listener. HTTP routes keep their publication
+and middleware. A socket does not inherit either.
+
+### Select the callable procedures
+
+Keep the CLI and SDK on 0.27.0 and the native oRPC packages on the same
+version. The server package uses `elysia@1.4.34`, `effect@4.2.2` and
+`@orpc/server`, `@orpc/openapi`, `@orpc/contract` and `@orpc/effect` at
+`2.0.0-beta.54`. The browser uses `@orpc/client@2.0.0-beta.54`.
+
+In `counters.ts`, import your sealed service and session verifier. Here
+`counter` accepts an invocation with an `actor` string and exposes
+`lookup()`. Its implementation loads the
+[Effect extension](#customize-a-generated-service). Your `verifySession`
+checks the browser's session cookie and returns the authenticated actor ID
+or `undefined`. Pass the signal through to any I/O.
+
+```ts
+import { defineServerApiPlugin, useService } from "@habitat-ai/sdk/plugins/server";
+import { os, type RouterClient } from "@orpc/server";
+import { openapi } from "@orpc/openapi";
+import { counter } from "./counter";
+import { verifySession } from "./session";
+
+export const counters = defineServerApiPlugin.factory()({
+  capability: "counter",
+  services: { counter: useService(counter) },
+  routeBase: "/api",
+  api: () => ({
+    name: os.meta(openapi({ method: "GET", path: "/name" })).handler(() => "counter"),
+  }),
+  webSocket: {
+    path: "/live",
+    async admit(request, signal) {
+      const actor = await verifySession(request, signal);
+      if (!actor) return new Response(null, { status: 401 });
+      return { caller: { actor } };
+    },
+    router: rpc => ({
+      lookup: rpc.effect(function* ({ context }) {
+        return yield* context.clients.counter
+          .withInvocation({ invocation: context.caller })
+          .lookup();
+      }),
+    }),
+  },
+})();
+
+export type CounterClient = RouterClient<ReturnType<typeof counters.webSocket.router>>;
+```
+
+The listener checks the public authority and Origin before calling
+`admit`. Return a refusal or a small plain record of verified claims.
+Habitat copies and freezes that record once per connection. Keep session
+objects, credentials and live permissions out of it. Enforce current access
+in the service on every call, including retries and resumed waits. A frame
+can supply procedure input. It cannot establish the caller.
+
+`lookup` receives fresh service clients and cancellation for its call.
+There is no HTTP `request` in this context. An HTTP-only procedure such as
+`name` stays off the socket. For configured factories with an inline socket
+router, type the outer options parameter so TypeScript can infer the
+declared services inside the router.
+
+### Enable the listener
+
+Select `counters` in the app and its providers in the profile. Include
+`harness.id` in the profile, select the server role and pass
+`integrations: [{ surface: "server/api", harness }]` to `startApp`.
+
+```ts
+import { createElysiaHarness } from "@habitat-ai/sdk/runtime/harnesses/elysia";
+
+const harness = createElysiaHarness({
+  id: "public",
+  hostname: "127.0.0.1",
+  port: 3000,
+  publicDocument: { path: "/openapi.json", info: { title: "Counter", version: "1" } },
+  webSocket: { origin: "https://counter.example", maxInFlight: 8 },
+});
+```
+
+Use the browser's exact origin without a trailing slash. Here a trusted TLS
+proxy forwards `/live` to the app on loopback with the original Host,
+Origin and upgrade headers. It can serve assets from another upstream.
+Keep each upgraded connection on the process that accepted it. Isolate
+internal RPC separately. For direct local development, use the actual
+local HTTP origin and port.
+
+`/live` is a literal path independent of `/api`. Keep query strings off
+the upgrade URL. A conflict with another socket, a matching HTTP route
+or the OpenAPI document prevents startup. Only `GET /api/name` appears
+in this example's document.
+
+### Connect from the page
+
+After the browser signs in, import only the client type from the server.
+This example closes a one-use connection. Keep the same socket and client
+for overlapping calls and give each cancellable call its own signal.
+
+```ts
+import { createORPCClient } from "@orpc/client";
+import { RPCLink } from "@orpc/client/websocket";
+import type { CounterClient } from "./counters";
+
+const socket = new WebSocket(new URL("/live", location.href));
+const client: CounterClient = createORPCClient(
+  new RPCLink({ connect: () => socket, reconnect: false })
+);
+const controller = new AbortController();
+try {
+  const receipt = await client.lookup(undefined, { signal: controller.signal });
+  console.log(receipt);
+} finally {
+  socket.close();
+}
+```
+
+Each peer defaults to 16 active calls, 1 MiB per message in either direction
+and a 1 MiB native output threshold. Configure `maxInFlight`,
+`maxPayloadLength` and `backpressureLimit` on the harness. Excess calls
+receive `TOO_MANY_REQUESTS` while cancellation continues. An interrupted
+call holds its slot through service cleanup. Use unary values. Event and
+byte streams are unsupported.
+
+[Bun can queue one more message beyond the threshold](https://bun.com/docs/runtime/http/websockets#backpressure).
+A dropped or oversized reply closes the affected peer. If a write loses its
+reply, establish a fresh connection and ask the service for the original
+receipt by ID before deciding whether to retry. Habitat never replays the
+write. The application owns idempotency, receipt storage and expiry.
+
+To roll back, withdraw the browser feature and stop new upgrades at ingress.
+Await `stop()` before reusing the port. A deadline reports a continuing
+drain, including any unfinished HTTP response or idle native connection.
+Restore the previous app selection, matched CLI and SDK manifests and
+lockfile, run `bun install --frozen-lockfile`, rebuild and check HTTP
+before switching traffic back.
+
+See the [runnable SDK fixture](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/server-websocket.ts)
+for a complete provider, a held call, cancellation, lost-reply recovery
+and restart. The [native client guide](https://orpc.dev/docs/adapters/websocket)
+covers connection options.
+
 ## Choose HTTP statuses for internal RPC errors
 
 The service owns the failure. The internal plugin chooses how clients
@@ -806,7 +955,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.26.4 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.27.0 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

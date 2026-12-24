@@ -1837,6 +1837,14 @@ It may own:
 - rate limiting and caller-facing error mapping;
 - selected public generated artifacts.
 
+A public plugin can also select a native oRPC router for browser-initiated
+unary WebSocket calls. This is a second projection of the same plugin.
+The plugin owns the literal upgrade path, verification and procedure
+selection. The app opts into upgrades and sets the public origin and limits
+on its existing Elysia harness. The service owns authorization, ordering
+and recovery after a lost reply. Selecting a public HTTP route or a trusted
+internal router grants no socket exposure.
+
 It does not own service invariants.
 
 ### 8.6 Trusted server internal projection
@@ -3045,7 +3053,7 @@ services/*
   -> bootgraph and provisioning kernel
   -> process runtime and surface adapters
   -> mounted server surfaces
-  -> Elysia HTTP runtime and oRPC handlers
+  -> Elysia listener with HTTP and optional public WebSocket handlers
 ```
 
 Elysia owns HTTP request routing. The Elysia harness owns the Bun listener and its lifecycle. Public API meaning, service construction, provider selection, app membership and runtime provisioning remain outside the harness.
