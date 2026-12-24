@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.26.3 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.26.4 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -492,8 +492,15 @@ this release, set each generated service's `@habitat-ai/sdk` to the selected
 version, `@orpc/contract` and `@orpc/server` to `2.0.0-beta.54`, and `typebox`
 to `1.4.9`. Align existing direct oRPC pins on the same beta. Use `4.2.2` for
 `effect` and `@effect/platform-node`. Keep `@effect/opentelemetry` on `4.1.7`
-for OpenTelemetry SDK 2. Use `elysia@1.4.32` or `inngest@4.28.0` where the
+for OpenTelemetry SDK 2. Use `elysia@1.4.34` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
+
+For an Elysia host, update the peer in the host package with the CLI and
+SDK. Keep the same `createElysiaHarness` configuration. Stop the old listener
+before reusing its port, including during hot reload. For a rolling change,
+start the new process on a different port and verify an application response
+before switching traffic. A competing bind on the same address fails with
+`EADDRINUSE`.
 
 In a Habitat preset workspace, the 0.25 and 0.26 migrations advance exact
 0.24.0 and 0.25.0 SDK pins on recognized generated services and greeting
@@ -502,7 +509,7 @@ also advances an existing exact `effect@4.2.1` there to `4.2.2`. A service
 without a direct Effect import still needs no Effect dependency.
 
 These dependency updates preserve your own Effect checks and the selected
-service blueprint (5 or 6). Review custom ranges, catalogs, overrides and
+service blueprint (5, 6 or 7). Review custom ranges, catalogs, overrides and
 other package pins yourself. When upgrading from 0.24.0, the preset can
 also enroll generated services in diagnostics if their SDK is already
 aligned. In custom code importing `AugmentedContractRouter`
@@ -535,7 +542,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.26.3.** Installed-package acceptance runs on
+**Windows is not supported in 0.26.4.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -588,7 +595,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.26.3.
+Habitat CLI and SDK at 0.26.4.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

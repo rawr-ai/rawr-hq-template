@@ -62,58 +62,59 @@ export function createElysiaHarness(
         return record;
       });
       const document = await createPublicDocument(payloads, publication);
-      const { Elysia } = await import("elysia");
+      const [{ Elysia }, { isProduction }] = await Promise.all([
+        import("elysia"),
+        import("elysia/error"),
+      ]);
       const app = new Elysia();
-      let closing = false;
-      try {
-        if (document !== undefined && publication !== undefined)
-          app.get(
-            publication.path,
-            () =>
-              new Response(document, {
-                headers: { "content-type": "application/json" },
-              })
-          );
-        app.all(
-          "*",
-          async ({ request }) => {
-            for (const { payload } of payloads) {
-              const result = await payload.handle(request);
-              if (result.matched) return result.response;
-            }
-            return new Response("Not found", { status: 404 });
-          },
-          { parse: "none" }
+      if (document !== undefined && publication !== undefined)
+        app.get(
+          publication.path,
+          () =>
+            new Response(document, {
+              headers: { "content-type": "application/json" },
+            })
         );
-        app.listen({ hostname, port });
-        const nativeStop = createOwnerStop(async () => {
-          // Bun drains admitted requests; Elysia's unawaited onStop hooks own no cleanup here.
-          await app.stop(false);
-        });
-        const stop = () => {
+      app.all(
+        "*",
+        async ({ request }) => {
+          for (const { payload } of payloads) {
+            const result = await payload.handle(request);
+            if (result.matched) return result.response;
+          }
+          return new Response("Not found", { status: 404 });
+        },
+        { parse: "none" }
+      );
+      let closing = false;
+      const nativeStop = createOwnerStop(() => server.stop(false));
+      const health = async (kind: HarnessHealthKind): Promise<HarnessHealthReport> => ({
+        launchIdentity: input.launchIdentity,
+        harnessId: id,
+        kind,
+        status: closing ? "failing" : "passing",
+        findings: [],
+      });
+      const mounted = Object.freeze({
+        stop() {
           closing = true;
           return nativeStop();
-        };
-        const health = async (kind: HarnessHealthKind): Promise<HarnessHealthReport> => ({
-          launchIdentity: input.launchIdentity,
-          harnessId: id,
-          kind,
-          status: !closing && app.server !== null ? "passing" : "failing",
-          findings: [],
-        });
-        return Object.freeze({
-          stop,
-          readiness: () => health("readiness"),
-          liveness: () => health("liveness"),
-        });
-      } catch (error) {
-        try {
-          if (app.server !== null) await app.stop(false);
-        } catch {
-          /* Listen or mount failure remains primary. */
-        }
-        throw error;
-      }
+        },
+        readiness: () => health("readiness"),
+        liveness: () => health("liveness"),
+      });
+
+      // Bind last so ownership passes directly to the process, even under hot reload.
+      const server = Bun.serve({
+        hostname,
+        port,
+        fetch: app.compile().fetch,
+        reusePort: false,
+        id: null,
+        idleTimeout: 30,
+        development: !isProduction,
+      });
+      return mounted;
     },
   });
 }

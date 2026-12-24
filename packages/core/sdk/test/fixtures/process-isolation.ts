@@ -46,6 +46,7 @@ const snapshotSchema = Type.Object({
   role: roleSchema,
   pid: Type.Integer(),
   incarnation: Type.String(),
+  beforeExitUnchanged: Type.Boolean(),
   identity: identitySchema,
   startedIdentity: Type.Union([identitySchema, Type.Null()]),
   nativeMountIdentity: Type.Union([identitySchema, Type.Null()]),
@@ -104,6 +105,7 @@ const failedSchema = Type.Object({
   role: roleSchema,
   pid: Type.Integer(),
   error: Type.String(),
+  errorCode: Type.Union([Type.String(), Type.Null()]),
   events: Type.Array(Type.String()),
 });
 const startupSchema = Type.Union([startedSchema, failedSchema]);
@@ -364,7 +366,7 @@ function assertResult(value: unknown, child: Snapshot, key: string) {
 async function http(child: Child, key: string, hold = false): Promise<unknown> {
   const response = await fetch(`http://127.0.0.1:${child.port}/api/probe`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", Connection: "close" },
     body: JSON.stringify({ key, hold }),
     signal: AbortSignal.timeout(45_000),
   });
@@ -401,6 +403,24 @@ async function assertDraining(child: Child) {
   assert.deepEqual(snapshot.catalog?.finalization.pendingNativeStop, [`isolation-${child.role}`]);
 }
 
+async function assertStartupRollback(child: Child, reason: string, expectedCode?: string) {
+  const failure = await bounded(reason, child.startup.promise);
+  assert(Check(failedSchema, failure), `${reason}: ${JSON.stringify(failure)}`);
+  assert.equal(failure.pid, child.process.pid);
+  assert.equal(failure.role, child.role);
+  if (expectedCode) assert.equal(failure.errorCode, expectedCode, failure.error);
+  const snapshot = await child.snapshot();
+  assert.equal(snapshot.startedIdentity, null);
+  assert.equal(snapshot.catalog, null);
+  assert.equal(snapshot.counters.leaseAcquire, 1);
+  assert.equal(snapshot.counters.leaseRelease, 1);
+  assert.deepEqual(snapshot.events, ["lease-acquired", "lease-released"]);
+  assert(snapshot.lease && !snapshot.lease.alive);
+  assert.equal(snapshot.lease.pid, failure.pid);
+  await assert.rejects(readFile(snapshot.lease.path), { code: "ENOENT" });
+  return snapshot;
+}
+
 async function assertStopped(child: Child) {
   await child.request("stop");
   const snapshot = await child.snapshot();
@@ -417,6 +437,8 @@ async function assertStopped(child: Child) {
   assert(snapshot.events.indexOf("native-stopped") < snapshot.events.indexOf("lease-released"));
   assert.equal(snapshot.catalog?.lifecycleStatus.finalization, "settled");
   await assert.rejects(readFile(snapshot.lease.path), { code: "ENOENT" });
+  if (child.role === "server")
+    assert(snapshot.beforeExitUnchanged, "stop changed beforeExit listeners");
 }
 
 let proofFailed = false;
@@ -436,6 +458,27 @@ try {
     "async-initial"
   );
 
+  const ownerBaseline = stable(await serverA.snapshot());
+  const contender = new Child("server", "occupied-port", serverA.port);
+  const failedBind = await assertStartupRollback(
+    contender,
+    "occupied server address",
+    "EADDRINUSE"
+  );
+  assert.deepEqual(failedBind.nativeMountIdentity, serverInitial.identity);
+  assert.equal(failedBind.counters.nativeStop, 0);
+  assert(failedBind.beforeExitUnchanged, "failed bind changed beforeExit listeners");
+  assert.deepEqual(stable(await serverA.snapshot()), ownerBaseline);
+  assert(serverInitial.lease);
+  assert.equal(await readFile(serverInitial.lease.path, "utf8"), serverInitial.lease.token);
+  assertResult(
+    await http(serverA, "server-after-bind-failure"),
+    serverInitial,
+    "server-after-bind-failure"
+  );
+
+  await contender.exit();
+
   const serverHeld = http(serverA, "server-a-held", true);
   void serverHeld.catch(() => {});
   const asyncHeld = await event("async-a-held", true);
@@ -447,15 +490,16 @@ try {
   await serverA.request("release", { key: "server-a-held" });
   assertResult(await serverHeld, serverInitial, "server-a-held");
   await assertStopped(serverA);
-  await serverA.exit();
   assert.deepEqual(stable(await asyncA.snapshot()), asyncBaseline);
 
-  const serverB = new Child("server", "b", await freePort());
+  const serverB = new Child("server", "b", serverA.port);
   const serverRestarted = await serverB.start();
   assert.notEqual(serverRestarted.pid, serverInitial.pid);
   assert.notEqual(serverRestarted.lease?.token, serverInitial.lease?.token);
   assert.deepEqual(serverRestarted.identity, serverInitial.identity);
   assertResult(await http(serverB, "server-restarted"), serverRestarted, "server-restarted");
+  await serverA.exit();
+  assert.deepEqual(stable(await asyncA.snapshot()), asyncBaseline);
   const serverBHeld = http(serverB, "server-b-held", true);
   void serverBHeld.catch(() => {});
   const serverBaseline = stable(await held(serverB, "server-b-held"));
@@ -503,23 +547,12 @@ try {
 
   await rm(requiredResource);
   const failed = new Child("async", "missing-resource", await freePort());
-  const failure = await bounded("real async acquisition failure", failed.startup.promise);
-  assert(Check(failedSchema, failure), JSON.stringify(failure));
-  assert.equal(failure.pid, failed.process.pid);
-  assert.equal(failure.role, "async");
-  const failedSnapshot = await failed.snapshot();
-  assert.equal(failedSnapshot.startedIdentity, null);
+  const failedSnapshot = await assertStartupRollback(failed, "real async acquisition failure");
   assert.equal(failedSnapshot.nativeMountIdentity, null);
-  assert.equal(failedSnapshot.catalog, null);
-  assert.equal(failedSnapshot.counters.leaseAcquire, 1);
-  assert.equal(failedSnapshot.counters.leaseRelease, 1);
   assert.equal(failedSnapshot.counters.clientBuild, 1);
   assert.equal(failedSnapshot.counters.clientAcquire, 0);
   assert.equal(failedSnapshot.counters.nativeMount, 0);
   assert.equal(failedSnapshot.counters.operationsStarted, 0);
-  assert.deepEqual(failedSnapshot.events, ["lease-acquired", "lease-released"]);
-  assert(failedSnapshot.lease && !failedSnapshot.lease.alive);
-  await assert.rejects(readFile(failedSnapshot.lease.path), { code: "ENOENT" });
   await failed.exit();
   assert.deepEqual(stable(await serverB.snapshot()), serverBaseline);
   await serverB.assertHealthy();
@@ -540,6 +573,9 @@ try {
     pids: children.map((child) => child.process.pid),
     independentlyRestarted: ["server", "async"],
     missingResource: "nonempty rollback, no mount, sibling still serving",
+    occupiedAddress: "EADDRINUSE, contender rolled back, owner still serving",
+    serverRestart: "same address after stop and before owner exit",
+    beforeExit: "original listener identities preserved after server stop and bind failure",
     health: "distinct readiness/liveness, late probes fail closed",
     nativeRunAfterStop: stoppedRun.status,
   };

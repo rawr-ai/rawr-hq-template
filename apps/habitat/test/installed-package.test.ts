@@ -5311,7 +5311,7 @@ function assertPackedManifestExcludesVendors(
     expect(manifest.peerDependencies).toMatchObject({ "@oclif/core": "^4.13.3 || ^5.1.18" });
     expect(manifest.peerDependenciesMeta).toMatchObject({ "@oclif/core": { optional: true } });
     expect(isRecord(manifest.peerDependencies) ? manifest.peerDependencies.elysia : undefined).toBe(
-      "1.4.32"
+      "1.4.34"
     );
     expect(
       isRecord(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta.elysia : undefined
@@ -5345,7 +5345,7 @@ function assertPackedManifestExcludesVendors(
         expect(isRecord(declarations) ? declarations[vendorPackage] : undefined).toEqual(
           field === "peerDependencies"
             ? vendorPackage === "elysia"
-              ? "1.4.32"
+              ? "1.4.34"
               : "4.28.0"
             : { optional: true }
         );

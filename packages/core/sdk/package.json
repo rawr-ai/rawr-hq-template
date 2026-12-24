@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/sdk",
-  "version": "0.26.3",
+  "version": "0.26.4",
   "private": false,
   "repository": {
     "type": "git",
@@ -260,7 +260,7 @@
   },
   "peerDependencies": {
     "@oclif/core": "^4.13.3 || ^5.1.18",
-    "elysia": "1.4.32",
+    "elysia": "1.4.34",
     "inngest": "4.28.0"
   },
   "peerDependenciesMeta": {

@@ -3048,7 +3048,7 @@ services/*
   -> Elysia HTTP runtime and oRPC handlers
 ```
 
-Elysia owns HTTP host lifecycle and request routing. It does not own public API meaning, service construction, provider selection, app membership, or runtime provisioning.
+Elysia owns HTTP request routing. The Elysia harness owns the Bun listener and its lifecycle. Public API meaning, service construction, provider selection, app membership and runtime provisioning remain outside the harness.
 
 **Integration contract.** The Elysia harness receives
 `HarnessMountInput<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>>`,
@@ -3058,7 +3058,7 @@ service and server plugin retain their semantic and executable-body authority;
 Habitat owns compiled surface plans and application/process-owned Effect
 Context, wrap, resource, telemetry, and shutdown composition; the exact
 official Effect-oRPC bridge owns execution of Effect-backed oRPC operations;
-and Elysia owns HTTP host lifecycle and request routing.
+and the Elysia harness owns the listener while Elysia routes requests.
 `ProcessExecutionRuntime` remains the executor only for non-oRPC descriptor
 lanes. The complete input/output contract is defined in the runtime realization
 specification, §21.1.

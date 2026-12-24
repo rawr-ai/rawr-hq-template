@@ -3315,7 +3315,7 @@ export const createPlugin = defineServerApiPlugin.factory()({
 });
 ```
 
-The plugin owns public API projection. The service owns work-item domain authority. Elysia owns HTTP host mechanics. oRPC owns procedure mechanics.
+The plugin owns public API projection. The service owns work-item domain authority. The Elysia harness owns HTTP intake and drain. oRPC owns procedure mechanics.
 
 ### 12.5 Server API plugin
 
@@ -7982,7 +7982,7 @@ Placement: `packages/core/runtime/harnesses/elysia`.
 The native companion face `@habitat-ai/sdk/runtime/harnesses/elysia` exposes
 `createElysiaHarness` and its exact configuration/payload types. The generic
 `runtime/harnesses` face remains type-only. Factory creation is cold: Elysia
-1.4.32 is an optional peer of the distributing SDK, conditionally imported
+1.4.34 is an optional peer of the distributing SDK, conditionally imported
 inside the selected native mount. The SDK delegates this factory and defines
 no host-selection enum, registry, native implementation or live-handle accessor.
 
@@ -8018,7 +8018,15 @@ for selected internal projections; `NativeHarnessHandle` plus truthful
 `HarnessHealthReport` values. Non-oRPC descriptor
 callbacks may delegate to `ProcessExecutionRuntime`.
 
-Boundary rule: Elysia owns HTTP host lifecycle and request routing. It does not own public API meaning, service construction, provider selection, app membership, or runtime provisioning.
+Elysia compiles the selected routes. The harness passes its Fetch handler
+to one Bun listener. Each mount owns its listener exclusively, including
+under hot reload. An occupied address fails the new mount and leaves the
+current handler serving. The harness keeps Elysia's 30-second idle timeout
+and development setting. It registers no process exit hooks.
+
+Graceful stop closes intake and awaits the same `server.stop(false)` operation
+for all callers. The process releases shared providers after the drain settles.
+A deployment can then reuse the address without waiting for process exit.
 
 ### 21.2 Inngest harness
 

@@ -1,4 +1,5 @@
 import { fstatSync, readSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import type { Entrypoint, RuntimeLaunchIdentity, StartedProcess } from "@habitat-ai/sdk/app";
 import type { HarnessDescriptor, HarnessMountInput } from "@habitat-ai/sdk/runtime/harnesses";
 import { Effect } from "effect";
@@ -20,6 +21,8 @@ const configSchema = Type.Object(
 const rawConfig: unknown = JSON.parse(process.env.HABITAT_ISOLATION_CONFIG ?? "null");
 if (!Check(configSchema, rawConfig)) throw new TypeError("Invalid process isolation config.");
 export const config = Object.freeze(rawConfig);
+
+const beforeExitBaseline = process.rawListeners("beforeExit");
 
 export const operationSchema = Type.Object(
   { key: Type.String({ minLength: 1 }), hold: Type.Boolean() },
@@ -151,6 +154,10 @@ export async function exposeChild(
       role: config.role,
       pid: process.pid,
       incarnation: config.incarnation,
+      beforeExitUnchanged: isDeepStrictEqual(
+        process.rawListeners("beforeExit"),
+        beforeExitBaseline
+      ),
       identity: entrypoint.identity,
       startedIdentity: started?.identity ?? null,
       nativeMountIdentity: state.nativeMountIdentity,
@@ -268,6 +275,10 @@ export async function exposeChild(
       role: config.role,
       pid: process.pid,
       error: String(error),
+      errorCode:
+        error instanceof Error && "code" in error && typeof error.code === "string"
+          ? error.code
+          : null,
       events: [...state.events],
     });
   }
