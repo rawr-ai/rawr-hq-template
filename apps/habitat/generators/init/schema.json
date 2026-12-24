@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "checksOnly": {
+      "type": "boolean",
+      "default": false,
+      "description": "Wire the verified check after reviewing policy. Preserve dependencies, tool configuration and hooks."
+    }
+  },
+  "additionalProperties": false
+}

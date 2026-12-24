@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.28.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.28.1 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -181,7 +181,13 @@ use the native executable installed by
 After the preset creates the workspace and Git is initialized, review the
 Grit install hook. Run `bunx nx generate @habitat-ai/cli:init --no-interactive`
 to add `@getgrit/cli` to `trustedDependencies` and install it. In an existing
-workspace, `nx add` runs this initializer. Keep existing trust entries.
+workspace, `nx add` runs this initializer.
+
+For [check-only adoption](#adopt-the-check-while-keeping-your-own-tools),
+skip full initialization. If a selected rule uses Grit, review the hook
+and inspect `bun pm untrusted`. If your policy permits the blocked hook,
+use [Bun's trust command](https://bun.com/docs/pm/cli/pm) to run
+`bun pm trust @getgrit/cli`. Keep existing trust entries.
 [An explicit trust list replaces Bun's defaults](https://github.com/oven-sh/bun/blob/bun-v1.5.0/docs/pm/lifecycle.mdx).
 When adding the first list, review which other packages need hooks and include
 only those you trust. Commit `package.json` and `bun.lock`.
@@ -380,6 +386,9 @@ Habitat does not implement a polling, resubmission or automatic cleanup loop.
 
 ## Adopt An Existing Bun Nx Repository
 
+Use [check-only adoption](#adopt-the-check-while-keeping-your-own-tools)
+if you already manage your toolchain and hooks. For the full preset, run
+
 ```sh
 bunx nx add @habitat-ai/cli --no-interactive
 ```
@@ -509,7 +518,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.28.0 @habitat-ai/sdk@0.28.0 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.28.1 @habitat-ai/sdk@0.28.1 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -572,7 +581,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.28.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.28.1.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -643,10 +652,10 @@ their own Nx targets without selecting Habitat rules.
 
 ### Review a manual change or adopt the check
 
-Install the [matching CLI and SDK](#upgrade-the-cli-and-sdk) first. An
-upgrade preserves your current scheduler. To adopt verified checks in an
-earlier preset, compare the initial proposal with the projects and local
-rules you intend to cover. Repeat this review after changing a selection,
+Install the matching CLI and SDK first. Follow the [upgrade guide](#upgrade-the-cli-and-sdk)
+or [install the pair directly](#adopt-the-check-while-keeping-your-own-tools).
+Compare the initial proposal with the projects and local rules you intend
+to cover. Repeat this review after changing a selection,
 overlay, baseline or selected rule file. If a tracked record disappears,
 restore it from Git before reviewing any change.
 
@@ -664,21 +673,72 @@ bunx --no-install nx generate @habitat-ai/cli:review-policy
 cat scripts/habitat/required-policy.json
 ```
 
-For the first adoption, also run `bunx --no-install nx generate @habitat-ai/cli:init`.
-If you used the earlier CI example, remove its `capture` entry under
-`targetDefaults["check:policy"]` in `nx.json` first. Replace the old helper
-and approval as described below. The initializer upgrades recognized
-preset scripts and leaves conflicting settings for you to reconcile.
-Chain `bun run check` into any custom pre-push hook and confirm a failing
-check stops the push. Run `bun run check` and confirm that the verified
-owner count matches your review. Commit the caller, record and changed
-configuration together.
+### Adopt the check while keeping your own tools
+
+For an existing Bun and Nx workspace, install the matching CLI and SDK
+directly with Bun. For example, a new consumer can install the CLI at
+the root and the SDK in the packages that import it.
+
+```sh
+bun add --dev --exact @habitat-ai/cli@0.28.1
+bun add --exact @habitat-ai/sdk@0.28.1
+```
+
+If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
+first. Both paths use the [selection review](#review-a-manual-change-or-adopt-the-check)
+above. Keep your reviewed record and protected approval separate from
+setup. Repeating setup never approves a changed selection.
+
+1. Declare your installed Bun version in `packageManager`. Keep Nx,
+   `@nx/eslint`, ESLint and Biome in the root dependencies. For the
+   supplied flat config, also install `@nx/eslint-plugin` and
+   `@typescript-eslint/parser`. Match the Nx versions.
+2. In `package.json`, list the root scripts Nx should expose in
+   `nx.includedScripts`. Leave out `check` so Nx cannot invoke its
+   own scheduler. Use `[]` if there are none. Move independent work
+   from a custom `check` script to its owner's `verify` target.
+3. Check every selected project and every project receiving native
+   work, even if it has no Habitat selection. Where `check` is missing,
+   add `"check": { "executor": "nx:noop" }` inside `targets`. Nx applies
+   defaults to existing targets. Retain your required `typecheck` and
+   `verify` targets. If a selection uses Grit, follow the [installation
+   instructions](#run-policy-checks-offline) under your own trust policy.
+4. Preview the wiring and resolve the reported conflicts. For example,
+   move a test exclusion out of `namedInputs.default` into an input
+   used only by native tasks that need the exclusion. Check references
+   to other named inputs too, including project overrides. If a wildcard
+   like `check:*` replaces policy inputs, give `check:policy` its own
+   default with `"inputs": ["..."]` in `nx.json` to keep the inferred inputs.
+   Keep any additional inputs required by your workspace.
+
+```sh
+bunx --no-install nx generate @habitat-ai/cli:init --checks-only --dry-run
+bunx --no-install nx generate @habitat-ai/cli:init --checks-only
+bun run check
+```
+
+The generator installs the caller and tooling project, wires the check
+in Nx and upgrades recognized preset scripts. It leaves package installs,
+trust settings, compiler configuration and Git hooks to you. If you used
+the earlier CI example, remove its `capture` entry under
+`targetDefaults["check:policy"]` in `nx.json` and replace the helper and
+approval as described below.
+
+Confirm the verified count matches your review. For Grit, check that a
+selected rule actually ran. Make a native check fail deliberately,
+confirm `bun run check` fails, then repair it. Repeat the preview and
+expect no file changes. Chain `bun run check` into your pre-push
+hook and confirm a failure stops the push. In custom CI, invoke
+`bun scripts/habitat/check.mjs --ci` for builds, checks and tests in
+one run. Keep the [protected comparison](#require-inherited-policy-coverage-in-ci)
+when CI must detect edits to the reviewed selection itself. Commit the
+caller, reviewed record and changed configuration together.
 
 | If the check reports | What to inspect |
 | --- | --- |
 | Missing owner or changed selection | Restore the named manifest or local rule, or review the intentional change. |
 | Missing task or edge | Inspect `bunx --no-install nx show project <owner> --json`. Keep `"..."` in project `check.dependsOn` when extending preset dependencies. |
-| Inactive boundary check | Keep `@nx/enforce-module-boundaries` at error severity on the reported file. In custom flat config, import `requireBoundaryGraph` from `@habitat-ai/cli/nx-check` and include `requireBoundaryGraph()` in the exported array. |
+| Inactive boundary check | Check that the owner runs `eslint .` from its root, including tests. Keep `@nx/enforce-module-boundaries` at error severity on the reported file. In custom flat config, import `requireBoundaryGraph` from `@habitat-ai/cli/nx-check` and include `requireBoundaryGraph()` in the exported array. |
 | No workspace verification | Restore `scripts/habitat/project.json` and the preset caller. Use native `nx run` for focused work. |
 
 If `eslint.config.mjs` imports local constraints, add their files to
@@ -699,7 +759,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.0/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.1/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. Run it on a clean revision with
 `APPROVED_POLICY` pointing to the protected file.
 

@@ -638,12 +638,15 @@ describe("installed Habitat products", () => {
     expect(JSON.parse(await readFile(path.join(cliRoot, "generators.json"), "utf8"))).toMatchObject(
       {
         generators: {
-          init: { factory: "./dist/generators/init.js" },
+          init: { factory: "./dist/generators/init.js", schema: "./generators/init/schema.json" },
           "review-policy": { factory: "./dist/generators/review-policy.js" },
           service: { factory: "./dist/generators/service.js" },
         },
       }
     );
+    expect(
+      JSON.parse(await readFile(path.join(cliRoot, "generators/init/schema.json"), "utf8"))
+    ).toMatchObject({ properties: { checksOnly: { type: "boolean", default: false } } });
     expect((await lstat(path.join(cliRoot, "dist/generators/init.js"))).isFile()).toBe(true);
     expect((await lstat(path.join(cliRoot, "dist/generators/service.js"))).isFile()).toBe(true);
     expect(JSON.parse(await readFile(path.join(consumerRoot, "nx.json"), "utf8"))).toMatchObject({
@@ -2088,7 +2091,29 @@ describe("installed Habitat products", () => {
     expect(await review("--dry-run")).toContain(name);
     expect(await readFile(record, "utf8")).toBe(before);
     await review();
-    const approved = JSON.parse(await readFile(record, "utf8"));
+    const accepted = await readFile(record, "utf8");
+    const rootPackage = path.join(root, "package.json");
+    const custom = JSON.parse(await readFile(rootPackage, "utf8"));
+    custom.scripts.ci = "bun --version && bun scripts/habitat/check.mjs --ci";
+    custom.scripts.check = "nx run-many -t check";
+    await writeFile(rootPackage, JSON.stringify(custom, null, 2) + "\n");
+    const adopted = await run(
+      "bunx",
+      [
+        "--no-install",
+        "nx",
+        "generate",
+        "@habitat-ai/cli:init",
+        "--checks-only",
+        "--no-interactive",
+      ],
+      options
+    );
+    expect(adopted, adopted.stderr + adopted.stdout).toMatchObject({ exitCode: 0 });
+    custom.scripts.check = "bun scripts/habitat/check.mjs";
+    expect(JSON.parse(await readFile(rootPackage, "utf8"))).toEqual(custom);
+    expect(await readFile(record, "utf8")).toBe(accepted);
+    const approved = JSON.parse(accepted);
     expect(approved.owners).toEqual([
       expect.objectContaining({
         owner: name,

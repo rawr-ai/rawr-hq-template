@@ -81,6 +81,39 @@ it("accepts the empty foundation and an inherited check with additive inputs and
   context.nxJsonConfiguration.plugins = [];
   expect(verifyGraph(context, new Map())).toHaveLength(2);
 });
+it("follows named inputs through project overrides, including object filesets", () => {
+  const { context } = fixture();
+  const names = structuredClone(standardNamedInputs);
+  names.default.push("common");
+  names.common = [{ input: "extraFiles" }];
+  names.extraFiles = ["{workspaceRoot}/extra/**/*"];
+  context.nxJsonConfiguration.namedInputs = names;
+  expect(verifyGraph(context, owners)).toEqual([]);
+  const project = context.projectGraph!.nodes.service.data;
+  project.namedInputs = { extraFiles: [{ fileset: "!{projectRoot}/test/**" }] };
+  expect(verifyGraph(context, owners)).toEqual([
+    expect.stringContaining("namedInputs.default for service:check:boundaries"),
+  ]);
+});
+
+it.each(["check:policy", "check:boundaries"])(
+  "rejects a nested or object exclusion added to %s",
+  (target) => {
+    const { context, targets } = fixture();
+    const inputs = targets[target].inputs!;
+    const expected = [expect.stringContaining("required inputs for service:" + target)];
+    inputs.push({ fileset: "!{projectRoot}/test/**" });
+    expect(verifyGraph(context, owners)).toEqual(expected);
+    inputs.pop();
+    context.nxJsonConfiguration.namedInputs = {
+      ...standardNamedInputs,
+      reduced: ["!{projectRoot}/test/**"],
+    };
+    inputs.push("reduced");
+    expect(verifyGraph(context, owners)).toEqual(expected);
+  }
+);
+
 it("rejects narrowed named inputs and disconnected declared checks", () => {
   const { context, targets, dependencies } = fixture();
   context.nxJsonConfiguration.namedInputs = {

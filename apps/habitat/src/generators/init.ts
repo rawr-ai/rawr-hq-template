@@ -9,13 +9,18 @@ import {
 } from "@nx/devkit";
 import { initializeHabitatConsumer } from "../nx/initialization.js";
 import {
+  adoptWorkspaceChecks,
   assertHabitatBunConsumer,
   initializeHabitatBunRepository,
 } from "../nx/repository-preset.js";
 import { habitatConsumerBinding } from "../nx-generators.js";
 
 /** Initializes the installed Habitat package inside one Nx consumer. */
-export default function initializeHabitat(tree: Tree): GeneratorCallback {
+export default function initializeHabitat(
+  tree: Tree,
+  options: { checksOnly?: boolean } = {}
+): GeneratorCallback | void {
+  if (options.checksOnly) return adoptWorkspaceChecks(tree, habitatConsumerBinding);
   assertHabitatBunConsumer(tree);
   const repository = initializeHabitatBunRepository(tree, habitatConsumerBinding, {
     packageManager: "bun",
