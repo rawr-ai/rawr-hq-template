@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { execFile } from "node:child_process";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { oc } from "@orpc/contract";
 import { getDynamicPathParams, openapi, populateRouterContractOpenAPIPaths } from "@orpc/openapi";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
@@ -7,65 +10,9 @@ import { os } from "@orpc/server";
 import { RPCHandler } from "@orpc/server/fetch";
 import { RPC_DEFAULT_ALLOW_METHODS, RPCMatcher } from "@orpc/server/standard";
 import { mergeHttpPath, pathToHttpPath } from "@orpc/shared";
-import type {
-  ElysiaRoutePayload,
-  MountReadySurfaceRuntimeRecord,
-} from "../../process-runtime/src/index";
+import type { ElysiaRoutePayload } from "../../process-runtime/src/index";
 import { createElysiaHarness } from "../elysia/index";
-import type { HarnessMountInput } from "../src/index";
-
-function input(
-  payload: ElysiaRoutePayload
-): HarnessMountInput<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>> {
-  return {
-    launchIdentity: {
-      app: "app",
-      process: "server",
-      entrypoint: "main",
-      deployment: "test",
-      source: "test",
-    },
-    roles: ["server"],
-    mountReadyPayloads: [
-      {
-        kind: "runtime.mount-ready-surface",
-        surfacePlanId: "surface",
-        pluginOwnerId: "plugin",
-        role: "server",
-        surface: payload.kind,
-        capability: "test",
-        harnessId: "http",
-        serviceBindings: [],
-        payload,
-        payloadSchemas: [],
-        findings: [],
-        observations: [],
-      },
-    ],
-    processAccess: {
-      appId: "app",
-      processId: "server",
-      entrypointId: "main",
-      profileId: "test",
-      roles: ["server"],
-      resource: () => {
-        throw Error("Host cannot acquire resources");
-      },
-      optionalResource: () => undefined,
-    },
-    requiredResources: { ready: true, resources: [] },
-    reports: { report() {} },
-  };
-}
-
-function config(port: number) {
-  return {
-    id: "http",
-    hostname: "127.0.0.1",
-    port,
-    publicDocument: { path: "/openapi.json", info: { title: "Test", version: "1" } },
-  };
-}
+import { config, freePort, input } from "./fixtures/elysia-mount";
 
 function publicPayload(
   path: `/${string}`,
@@ -289,12 +236,14 @@ test("only public surfaces require a publication endpoint", async () => {
   ).rejects.toBeInstanceOf(TypeError);
 });
 
-async function freePort(): Promise<number> {
-  const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = reservation.port!;
-  await reservation.stop(true);
-  return port;
-}
+test("a competing hot mount cannot replace a handler or retain process hooks", async () => {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ["--hot", "--no-install", "--no-env-file", join(import.meta.dir, "fixtures/elysia-hot.ts")],
+    { timeout: 10_000, killSignal: "SIGKILL" }
+  );
+  expect(stdout.trim()).toBe("released");
+}, 15_000);
 
 test("cold factory captures config and refuses malformed host options without listening", () => {
   const options = config(0);

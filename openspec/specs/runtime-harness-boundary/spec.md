@@ -254,7 +254,7 @@ trace root, or retain telemetry beyond process settlement.
 ### Requirement: Elysia harness owns HTTP intake and drain
 
 The cold `@habitat-ai/sdk/runtime/harnesses/elysia` companion MUST expose
-`createElysiaHarness` with explicit id, hostname and port. Elysia 1.4.32 MUST
+`createElysiaHarness` with explicit id, hostname and port. Elysia 1.4.34 MUST
 remain an optional peer, loaded by conditional import inside the native owner
 only during mount. The type-only generic companion face MUST remain inert.
 Explicit integrations MUST register the same descriptor representation as
@@ -283,7 +283,14 @@ native procedure, including a dynamic route. Internal classification alone
 MUST NOT be represented as authentication or network isolation.
 
 The Elysia harness MUST mount adapter-lowered route payloads and own the native
-server handle. Graceful stop MUST use the admitted Elysia/Bun stop operation to
+server handle. Each mount MUST own exactly one native Bun listener serving
+Elysia's compiled Fetch handler. Another mount at the same bound address and
+port MUST fail without replacing the incumbent handler or taking its requests,
+including during Bun hot reload. A failed mount MUST release any listener it
+acquired and preserve the original failure. Rollback and graceful stop MUST preserve
+unrelated process callbacks and leave no callbacks from the stopped mount.
+
+Graceful stop MUST use the admitted Elysia/Bun stop operation to
 reject new intake and await in-flight HTTP work plus WebSocket work when a
 WebSocket surface is selected; runtime mounting MUST invoke exactly one native
 `stop(false)` and order its settlement before
@@ -330,6 +337,25 @@ fixture after the SDK build, with no nested scheduler or second owner.
 - **THEN** the native matcher serves the list on its own surface and captures `a/b` for `/files/a/b/download`
 - **AND** `/files/a/b` does not match either surface
 - **AND** a competing literal owner for `/files/a/b/download` is refused before listening
+
+#### Scenario: Another process tries to claim an active HTTP endpoint
+
+- **WHEN** a second process starts the harness on the first process's address and port
+- **THEN** it fails to bind and releases its own resources
+- **AND** a request to the address still reaches the first process
+- **AND** a new process can bind after the first owner has stopped
+
+#### Scenario: Repeated mounts in a long-running process
+
+- **WHEN** a process starts and stops the same descriptor several times
+- **THEN** each start serves the selected routes and each stop releases the address
+- **AND** the set of process callbacks after each stop matches the original set
+
+#### Scenario: Hot reload attempts to replace a running listener
+
+- **WHEN** a second mount requests an occupied endpoint in a process using Bun hot reload
+- **THEN** it fails and requests still reach the original handler
+- **AND** only the first owner can close that listener
 
 ### Requirement: oRPC request abort uses the official native Effect bridge
 
