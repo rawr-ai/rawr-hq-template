@@ -90,7 +90,7 @@
     "@effect/tsgo": "0.79.0",
     "@getgrit/cli": "0.1.0-alpha.1743007075",
     "@habitat-ai/agent-plugin-lifecycle-service": "workspace:*",
-    "@habitat-ai/cli": "0.26.2",
+    "@habitat-ai/cli": "0.26.3",
     "@habitat-ai/dev-service": "workspace:*",
     "@habitat-ai/plugin-agent-plugins": "workspace:*",
     "@habitat-ai/plugin-authoring": "workspace:*",
