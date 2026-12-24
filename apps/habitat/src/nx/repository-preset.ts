@@ -6,16 +6,19 @@ import {
   logger,
   type NxJsonConfiguration,
   type PluginConfiguration,
+  type ProjectGraphProjectNode,
   readJson,
   readNxJson,
   type Tree,
   updateNxJson,
   writeJson,
 } from "@nx/devkit";
+import { resolveApplicableTargetDefaults } from "nx/src/project-graph/utils/project-configuration/target-defaults.js";
 import semver from "semver";
 import { type Static, Type } from "typebox";
 import { Validator } from "typebox/schema";
 
+import { assertExistingPaths } from "../generators/verified-writes.js";
 import { assertAddedWorkspaceNames } from "./bun-workspaces.js";
 import { type HabitatConsumerBinding, planHabitatNxRegistration } from "./initialization.js";
 
@@ -272,6 +275,44 @@ export const standardNamedInputs: NonNullable<NxJsonConfiguration["namedInputs"]
   ],
   typescriptRuntime: ["bunToolchain", "{workspaceRoot}/tsconfig.base.json"],
 };
+
+type NamedInputs = NonNullable<NxJsonConfiguration["namedInputs"]>;
+type CheckInput = NamedInputs[string][number];
+
+/** An added input can narrow the hash through a fileset or another named input. */
+export function preservesCheckInputs(
+  required: readonly CheckInput[],
+  actual: readonly CheckInput[],
+  named: NamedInputs = {}
+): boolean {
+  const seen = new Set<string>();
+  function additive(input: CheckInput): boolean {
+    if (typeof input !== "string") {
+      if ("fileset" in input) return !input.fileset.startsWith("!");
+      if (!("input" in input)) return true;
+      return additive(input.input);
+    }
+    const name = input.replace(/^\^/, "");
+    if (name.startsWith("!")) return false;
+    if (!Object.hasOwn(named, name) || seen.has(name)) return true;
+    seen.add(name);
+    return named[name].every(additive);
+  }
+  return (
+    required.every((item) => actual.some((entry) => isDeepStrictEqual(entry, item))) &&
+    actual.every(
+      (item) => required.some((entry) => isDeepStrictEqual(entry, item)) || additive(item)
+    )
+  );
+}
+
+export function coversCheckInput(key: "default" | "bunToolchain", named: NamedInputs): boolean {
+  // Preset exclusions are optional. Leaving them out only widens the hash.
+  const required = standardNamedInputs[key].filter(
+    (item) => typeof item !== "string" || !item.startsWith("!") || named[key]?.includes(item)
+  );
+  return preservesCheckInputs(required, named[key] ?? [], named);
+}
 
 const nativeNxPresetNamedInputs: Readonly<Record<string, unknown>> = {
   default: ["{projectRoot}/**/*", "sharedGlobals"],
@@ -728,7 +769,7 @@ export function initializeHabitatBunRepository(
   const nxRegistration = planHabitatNxRegistration(nxJson, binding);
   const nextNx = planNxJson(nxRegistration.value, enableEffect);
   const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig, enableEffect);
-  const files = plannedTextFiles(tree, biomeConfig);
+  const { files } = plannedTextFiles(tree, biomeConfig);
 
   if (!isDeepStrictEqual(packageJson, nextPackage)) writeJson(tree, PACKAGE_PATH, nextPackage);
   if (!isDeepStrictEqual(nxJson, nextNx)) updateNxJson(tree, nextNx);
@@ -738,6 +779,144 @@ export function initializeHabitatBunRepository(
   for (const file of files) tree.write(file.path, file.contents);
 
   return { packageChanged: !isDeepStrictEqual(packageJson, nextPackage) };
+}
+
+/** Adopt the preset check after review, without taking over installation or activation. */
+export function adoptWorkspaceChecks(tree: Tree, binding: HabitatConsumerBinding): void {
+  assertBunRepositoryArtifacts(tree);
+  for (const file of [
+    PACKAGE_PATH,
+    "nx.json",
+    policyFile,
+    callerPath,
+    HABITAT_PROJECT_PATH,
+    "eslint.config.mjs",
+  ]) {
+    assertExistingPaths(tree, file);
+  }
+  const pkg = readRootPackage(tree);
+  const nx = requireNxJson(tree);
+  const errors: string[] = [];
+  function inspect<T>(plan: () => T) {
+    try {
+      return plan();
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  if (
+    !pkg.packageManager?.startsWith("bun@") ||
+    !semver.valid(pkg.packageManager.slice(4)) ||
+    (nx.cli?.packageManager && nx.cli.packageManager !== "bun")
+  )
+    errors.push(
+      "Declare the installed bun@version in package.json and use bun as the Nx package manager."
+    );
+  const required = ["nx", "@nx/eslint", "eslint", "@biomejs/biome"];
+  for (const suffix of ["js", "cjs", "ts", "mts", "cts"]) {
+    const path = "eslint.config." + suffix;
+    if (tree.exists(path))
+      errors.push(
+        `Consolidate ${path} into eslint.config.mjs before adoption. Nx must track the active flat config.`
+      );
+  }
+  const eslint = tree.read("eslint.config.mjs", "utf8");
+  if (!eslint?.trim() || eslint === previousEslintConfig || eslint === eslintConfig)
+    required.push("@nx/eslint-plugin", "@typescript-eslint/parser");
+  const missing = required.filter(
+    (name) => !pkg.devDependencies?.[name] && !pkg.dependencies?.[name]
+  );
+  if (missing.length)
+    errors.push(
+      `Install with Bun before adoption: ${missing.join(", ")}. Match the installed Nx version for @nx packages.`
+    );
+
+  const scripts = pkg.scripts ?? {};
+  if (
+    scripts.check !== undefined &&
+    scripts.check !== previousCheck &&
+    scripts.check !== standardScripts.check
+  )
+    errors.push(
+      "Move independent work from package.json scripts.check to a nonrecursive Nx verify target, then remove the custom scheduler."
+    );
+  if (!pkg.nx?.includedScripts || pkg.nx.includedScripts.includes("check"))
+    errors.push(
+      "Set package.json nx.includedScripts to the root scripts Nx should run, excluding check. Use [] if there are none."
+    );
+  const projects = inspect(() => assertHabitatProjectAuthority(tree));
+  const plan = projects && inspect(() => plannedTextFiles(tree));
+  const registered = inspect(() => planHabitatNxRegistration(nx, binding));
+  const plugins = inspect(() => planNxEslintRegistration((registered?.value ?? nx).plugins));
+  const boundary = inspect(() => planBoundaryDefaults(nx));
+
+  const namedInputs = { ...nx.namedInputs };
+  for (const key of ["default", "bunToolchain"] as const) {
+    namedInputs[key] ??= standardNamedInputs[key];
+    if (!coversCheckInput(key, namedInputs))
+      errors.push(
+        `Restore coverage in nx.json namedInputs.${key} (${JSON.stringify(standardNamedInputs[key])}). Move extra exclusions to a named input used by your native targets.`
+      );
+  }
+  const owners = plan?.policy.owners ?? [];
+  if (!owners.length) inspect(() => assertPolicyRunner(nx));
+  for (const { owner } of owners) {
+    const data = projects?.get(owner);
+    inspect(() =>
+      assertPolicyRunner(
+        nx,
+        data && {
+          name: owner,
+          type: data.projectType === "application" ? "app" : "lib",
+          data,
+        }
+      )
+    );
+    if (!data?.namedInputs) continue;
+    const effective = { ...namedInputs, ...data.namedInputs };
+    if (coversCheckInput("default", namedInputs) && !coversCheckInput("default", effective))
+      errors.push(
+        `${owner}: restore namedInputs.default coverage in the project configuration, including referenced inputs. Keep exclusions on native targets.`
+      );
+    if (boundary && !preservesCheckInputs(["..."], boundary.inputs, effective))
+      errors.push(`${owner}: remove exclusions from project inputs used by check:boundaries.`);
+  }
+  const check = nx.targetDefaults?.check ?? standardTargetDefaults.check;
+  if (
+    Array.isArray(check) ||
+    !standardTargetDefaults.check.dependsOn.every((required) =>
+      check.dependsOn?.some((entry) => isDeepStrictEqual(entry, required))
+    )
+  )
+    errors.push(
+      `Preserve the preset dependencies in nx.json targetDefaults.check.dependsOn: ${JSON.stringify(standardTargetDefaults.check.dependsOn)}.`
+    );
+
+  if (errors.length || !plan || !plugins || !boundary)
+    throw new Error(
+      `Resolve the workspace check conflicts before adoption:\n- ${[...new Set(errors)].join("\n- ")}`
+    );
+
+  const nextNx: NxJsonConfiguration = {
+    ...nx,
+    plugins,
+    namedInputs,
+    targetDefaults: { ...nx.targetDefaults, check, "check:boundaries": boundary },
+  };
+  const nextScripts: Record<string, string> = { ...scripts, check: standardScripts.check };
+  if (scripts.ci === previousCI) nextScripts.ci = standardScripts.ci;
+  if (!isDeepStrictEqual(scripts, nextScripts))
+    writeJson(tree, PACKAGE_PATH, { ...pkg, scripts: nextScripts });
+  if (!isDeepStrictEqual(nx, nextNx)) updateNxJson(tree, nextNx);
+  for (const file of plan.files) tree.write(file.path, file.contents);
+  if (eslint?.trim() && eslint !== previousEslintConfig && eslint !== eslintConfig)
+    logger.info(
+      "Keep @nx/enforce-module-boundaries at error severity and include requireBoundaryGraph() from @habitat-ai/cli/nx-check in eslint.config.mjs. Declare imported config inputs or disable boundary caching."
+    );
+  logger.info(
+    "Run bun run check and confirm the reviewed owner count. Chain it into pre-push and use bun scripts/habitat/check.mjs --ci in custom CI. Hooks and approvals were left unchanged."
+  );
 }
 
 /** Identify workspaces that adopted the Habitat Bun preset. */
@@ -1007,7 +1186,7 @@ function assertBunTools(
   }
 }
 
-function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string) {
+function assertHabitatProjectAuthority(tree: Tree, biomeVersion?: string) {
   const emptyHabitatProject = isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
   const projects = getProjects(emptyHabitatProject ? withoutHabitatProject(tree) : tree);
   const project = projects.get("habitat");
@@ -1034,9 +1213,22 @@ function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string) {
     throw new Error(`${HABITAT_PROJECT_PATH} must not declare projectType.`);
   }
   for (const target of ["check", "format", "lint"] as const) {
+    if (target === "format" && biomeVersion === undefined) continue;
+    if (target === "lint" && biomeVersion === undefined) {
+      const inputs = project?.targets?.lint?.inputs;
+      if (
+        inputs &&
+        isDeepStrictEqual(input.targets.lint, { ...presetLintTarget, inputs }) &&
+        preservesCheckInputs(presetLintTarget.inputs, inputs, {
+          ...readNxJson(tree)?.namedInputs,
+          ...project.namedInputs,
+        })
+      )
+        continue;
+    }
     if (
       target === "lint" &&
-      biomeVersion === PREVIOUS_BIOME_VERSION &&
+      (biomeVersion === undefined || biomeVersion === PREVIOUS_BIOME_VERSION) &&
       isDeepStrictEqual(input.targets.lint, originalLintTarget)
     )
       continue;
@@ -1078,6 +1270,30 @@ function planRootPackage(
   };
 }
 
+function assertPolicyRunner(nx: NxJsonConfiguration, project?: ProjectGraphProjectNode) {
+  // Use the pinned Nx resolver. Executor, target name and globs can each win
+  // depending on which entries match the plugin and the reviewed project.
+  const match = resolveApplicableTargetDefaults(
+    "check:policy",
+    nx.targetDefaults,
+    "@habitat-ai/cli:check-policy",
+    { sourcePlugin: "@habitat-ai/cli/nx-plugin", projectName: project?.name, projectNode: project }
+  );
+  if (!match) return;
+  const { key, config } = match;
+  if (config.options?.command === "bun scripts/required-policy.mjs capture") {
+    throw new Error(
+      `Remove the old capture entry from targetDefaults['${key}'] in nx.json. Use the current required-policy.mjs CI example with the approved selection.`
+    );
+  }
+  const named = { ...nx.namedInputs, ...project?.data.namedInputs };
+  if (config.inputs && !preservesCheckInputs(["..."], config.inputs, named)) {
+    throw new Error(
+      `Preserve inferred check:policy inputs in nx.json targetDefaults['${key}'] with "..." and no extra exclusions.`
+    );
+  }
+}
+
 function planNxJson(nxJson: NxJsonConfiguration, enableEffect: boolean): NxJsonConfiguration {
   assertReservedNxValues(
     "named input",
@@ -1085,19 +1301,7 @@ function planNxJson(nxJson: NxJsonConfiguration, enableEffect: boolean): NxJsonC
     standardNamedInputs,
     nativeNxPresetNamedInputs
   );
-  const policy = nxJson.targetDefaults?.["check:policy"];
-  const defaults = Array.isArray(policy) ? policy : [policy];
-  if (
-    defaults.some(
-      (entry) =>
-        entry?.options?.command === "bun scripts/required-policy.mjs capture" &&
-        (!entry.filter?.plugin || entry.filter.plugin === "@habitat-ai/cli/nx-plugin")
-    )
-  ) {
-    throw new Error(
-      "Remove the old capture entry from targetDefaults['check:policy'] in nx.json. Use the current required-policy.mjs CI example with the approved selection."
-    );
-  }
+  assertPolicyRunner(nxJson);
   const targets = enableEffect ? effectTargetDefaults : standardTargetDefaults;
   assertReservedNxValues("target default", nxJson.targetDefaults, targets, standardTargetDefaults);
   const plugins = planNxEslintRegistration(nxJson.plugins);
@@ -1125,10 +1329,7 @@ function planBoundaryDefaults(nx: NxJsonConfiguration) {
     );
   }
   const inputs = [...(existing.inputs ?? ["..."])];
-  if (
-    !inputs.includes("...") ||
-    inputs.some((input) => typeof input === "string" && input.startsWith("!"))
-  ) {
+  if (!preservesCheckInputs(["..."], inputs, nx.namedInputs)) {
     throw new Error(
       'Preserve inferred check:boundaries inputs with "..." and no extra exclusions in nx.json.'
     );
@@ -1206,10 +1407,12 @@ function planTypeScriptConfig(
   };
 }
 
-function plannedTextFiles(tree: Tree, biomeConfig: string): readonly TextFilePlan[] {
+function plannedTextFiles(tree: Tree, biomeConfig?: string) {
+  let policy = emptyPolicy;
   const files: TextFilePlan[] = [];
   const fresh = !tree.exists(HABITAT_PROJECT_PATH) || isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
-  if (tree.exists(policyFile)) readPolicy(tree.read(policyFile, "utf8"));
+  if (biomeConfig === undefined || tree.exists(policyFile))
+    policy = readPolicy(tree.read(policyFile, "utf8"));
   else if (
     fresh &&
     !tree.exists(callerPath) &&
@@ -1223,10 +1426,13 @@ function plannedTextFiles(tree: Tree, biomeConfig: string): readonly TextFilePla
   }
   if (!fresh) {
     const project = readJson<Static<typeof HabitatProjectSchema>>(tree, HABITAT_PROJECT_PATH);
-    if (isDeepStrictEqual(project.targets.check, previousTarget)) {
-      project.targets.check = habitatProjectDocument.targets.check;
-      if (isDeepStrictEqual(project.targets.lint, originalLintTarget))
-        project.targets.lint = presetLintTarget;
+    const upgradeCheck = isDeepStrictEqual(project.targets.check, previousTarget);
+    const upgradeLint =
+      (upgradeCheck || biomeConfig === undefined) &&
+      isDeepStrictEqual(project.targets.lint, originalLintTarget);
+    if (upgradeCheck || upgradeLint) {
+      if (upgradeCheck) project.targets.check = habitatProjectDocument.targets.check;
+      if (upgradeLint) project.targets.lint = presetLintTarget;
       files.push({ path: HABITAT_PROJECT_PATH, contents: jsonDocument(project) });
     }
   }
@@ -1236,12 +1442,16 @@ function plannedTextFiles(tree: Tree, biomeConfig: string): readonly TextFilePla
     files.push({ path: "eslint.config.mjs", contents: eslintConfig });
   const missing = [
     { path: callerPath, contents: caller },
-    { path: "biome.json", contents: biomeConfig },
-    { path: "bunfig.toml", contents: bunfig },
+    ...(biomeConfig === undefined
+      ? []
+      : [
+          { path: "biome.json", contents: biomeConfig },
+          { path: "bunfig.toml", contents: bunfig },
+        ]),
     { path: "eslint.config.mjs", contents: eslintConfig },
     { path: HABITAT_PROJECT_PATH, contents: jsonDocument(habitatProjectDocument) },
   ].filter((file) => !tree.exists(file.path) || isEmptyTextFile(tree, file.path));
-  return [...files, ...missing];
+  return { files: [...files, ...missing], policy };
 }
 
 function isEmptyTextFile(tree: Tree, path: string): boolean {

@@ -8,7 +8,7 @@
     },
     "init": {
       "factory": "./dist/generators/init.js",
-      "schema": "./generators.schema.json",
+      "schema": "./generators/init/schema.json",
       "description": "Initialize the installed Habitat package in one Nx consumer."
     },
     "review-policy": {

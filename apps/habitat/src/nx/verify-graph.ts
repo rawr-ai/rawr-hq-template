@@ -3,10 +3,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { ExecutorContext, TargetConfiguration, Task } from "@nx/devkit";
 
 import {
+  coversCheckInput,
   effectTarget,
+  preservesCheckInputs,
   presetBoundaryInputs,
   presetLintTarget,
-  standardNamedInputs,
 } from "./repository-preset.js";
 
 export type ExpectedOwner = {
@@ -81,37 +82,18 @@ export function verifyGraph(
     }
     if (required.cache === false && (task.cache || declaration.cache))
       errors.push(`Disable caching for ${id}.`);
-    for (const key of ["default", "bunToolchain"]) {
-      if (!required.inputs?.includes(key)) continue;
-      const actual =
-        projectGraph?.nodes[project]?.data.namedInputs?.[key] ??
-        nxJsonConfiguration.namedInputs?.[key];
-      const needs = standardNamedInputs[key] ?? [];
-      if (
-        !actual ||
-        needs.some(
-          (input) => typeof input === "string" && !input.startsWith("!") && !actual.includes(input)
-        ) ||
-        actual.some(
-          (input) => typeof input === "string" && input.startsWith("!") && !needs.includes(input)
-        )
-      )
+    const named = {
+      ...nxJsonConfiguration.namedInputs,
+      ...projectGraph?.nodes[project]?.data.namedInputs,
+    };
+    for (const key of ["default", "bunToolchain"] as const) {
+      if (required.inputs?.includes(key) && !coversCheckInput(key, named))
         errors.push(
           `Restore namedInputs.${key} for ${id} in nx.json or its project configuration.`
         );
     }
-    const inputs = declaration.inputs ?? [];
-    if (
-      required.inputs?.some(
-        (input) => !inputs.some((actual) => isDeepStrictEqual(actual, input))
-      ) ||
-      inputs.some(
-        (input) =>
-          typeof input === "string" && input.startsWith("!") && !required.inputs?.includes(input)
-      )
-    ) {
+    if (!preservesCheckInputs(required.inputs ?? [], declaration.inputs ?? [], named))
       errors.push(`Restore the required inputs for ${id}.`);
-    }
     return task;
   }
 

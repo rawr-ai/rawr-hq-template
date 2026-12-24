@@ -6,6 +6,7 @@ import { logger, readJson, type Tree, updateJson, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { FsTree } from "nx/src/generators/tree";
 import { describe, expect, it, vi } from "vitest";
+import initializeHabitat from "../../src/generators/init";
 import migrateRepositoryFoundation from "../../src/migrations/0-5-7-repository-foundation";
 import migrateProjectChecks from "../../src/migrations/0-25-0-project-checks";
 import {
@@ -87,6 +88,264 @@ function bunRepository(input?: {
   if (input?.biome !== undefined) tree.write("biome.json", input.biome);
   return tree;
 }
+
+describe("check-only adoption", () => {
+  const policy = "scripts/habitat/required-policy.json";
+  const caller = "scripts/habitat/check.mjs";
+  const tooling = "scripts/habitat/project.json";
+  const reviewed = JSON.stringify({
+    schemaVersion: 1,
+    owners: [{ owner: "removed", root: "apps/removed", overlay: "a".repeat(64) }],
+  });
+  const adopt = (tree: Tree) => initializeHabitat(tree, { checksOnly: true });
+
+  function nativeWorkspace() {
+    const tree = bunRepository({
+      packageManager: "bun@1.4.4",
+      devDependencies: {
+        eslint: "10.17.0",
+        "@typescript-eslint/parser": "8.76.0",
+        "@biomejs/biome": "2.5.15",
+        ...Object.fromEntries(
+          ["nx", "@nx/workspace", "@nx/eslint", "@nx/eslint-plugin"].map((name) => [name, "24.0.2"])
+        ),
+      },
+      includedScripts: [],
+      dependencies: { "@habitat-ai/cli": "0.35.0", "@habitat-ai/sdk": "0.35.0" },
+      namedInputs: { native: ["{workspaceRoot}/native/**/*"] },
+      scripts: { build: "bun native.ts" },
+    });
+    tree.write(policy, reviewed);
+    return tree;
+  }
+
+  it("upgrades a customized preset once without reapproving a lost owner", () => {
+    const tree = bunRepository();
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    tree.delete(caller);
+    const local = {
+      [policy]: reviewed,
+      ".husky/pre-push": "bun local.ts\n",
+      "eslint.config.mjs": "export default [local];\n",
+      "biome.json": JSON.stringify({
+        files: { includes: ["**", "!generated/**"] },
+        formatter: { indentStyle: "tab" },
+      }),
+    };
+    for (const [path, contents] of Object.entries(local)) tree.write(path, contents);
+    const manifest = readJson(tree, "package.json");
+    manifest.scripts = {
+      ...manifest.scripts,
+      check: "nx run-many -t check",
+      ci: "bun local-ci.ts",
+      prepare: "bun hooks.ts",
+    };
+    manifest.trustedDependencies = ["local"];
+    writeJson(tree, "package.json", manifest);
+    updateJson(tree, tooling, (project) => {
+      project.targets.check = { executor: "nx:noop", cache: false, outputs: [] };
+      project.targets.lint.inputs.push("{workspaceRoot}/config/biome/**/*");
+      return project;
+    });
+    const inputs = ["...", "{workspaceRoot}/local.mjs"];
+    const test = { inputs: ["default", "{workspaceRoot}/test-data/**/*"] };
+    updateJson(tree, "nx.json", (nx) => {
+      nx.targetDefaults.test = test;
+      nx.targetDefaults["check:boundaries"] = { inputs };
+      return nx;
+    });
+    expect(adopt(tree)).toBeUndefined();
+    expect(readJson(tree, "package.json")).toEqual({
+      ...manifest,
+      scripts: { ...manifest.scripts, check: "bun scripts/habitat/check.mjs" },
+    });
+    expect(readJson(tree, tooling).targets.check).toMatchObject({
+      executor: "@habitat-ai/cli:verify-checks",
+      cache: false,
+    });
+    expect(readJson(tree, tooling).targets.lint.inputs).toContain(
+      "{workspaceRoot}/config/biome/**/*"
+    );
+    expect(readJson(tree, "nx.json").targetDefaults).toMatchObject({
+      test,
+      "check:boundaries": {
+        inputs: expect.arrayContaining([
+          ...inputs,
+          { env: "NX_CACHE_PROJECT_GRAPH" },
+          { env: "NX_WORKSPACE_DATA_DIRECTORY" },
+        ]),
+      },
+    });
+    for (const [path, contents] of Object.entries(local))
+      expect(tree.read(path, "utf8")).toBe(contents);
+    const before = tree.listChanges();
+    adopt(tree);
+    expect(tree.listChanges()).toEqual(before);
+  });
+
+  it("adds the tooling project to a native workspace after the author moves a custom check", () => {
+    const tree = nativeWorkspace();
+    updateJson(tree, "package.json", (manifest) => ({
+      ...manifest,
+      scripts: { ...manifest.scripts, "native-quality": "bun local.ts" },
+    }));
+    expect(adopt(tree)).toBeUndefined();
+    expect(tree.read(caller, "utf8")).toContain("await runWorkspaceCheck()");
+    expect(readJson(tree, tooling).targets.check.executor).toBe("@habitat-ai/cli:verify-checks");
+    expect(readJson(tree, "nx.json")).toMatchObject({
+      namedInputs: { native: ["{workspaceRoot}/native/**/*"] },
+      targetDefaults: {
+        check: { dependsOn: expect.arrayContaining(["check:boundaries", "check:policy"]) },
+      },
+    });
+    expect(readJson(tree, "package.json")).toMatchObject({
+      packageManager: "bun@1.4.4",
+      devDependencies: { nx: "24.0.2" },
+      nx: { includedScripts: [] },
+      scripts: { "native-quality": "bun local.ts", check: "bun scripts/habitat/check.mjs" },
+    });
+    expect(tree.read(policy, "utf8")).toBe(reviewed);
+    expect(tree.exists(".husky/pre-push")).toBe(false);
+    expect(tree.exists("biome.json")).toBe(false);
+  });
+
+  it("rejects indirect exclusions without changing an otherwise compatible workspace", () => {
+    const tree = nativeWorkspace();
+    updateJson(tree, "nx.json", (nx) => {
+      nx.namedInputs.default.push("sharedGlobals");
+      nx.namedInputs.sharedGlobals = ["!{projectRoot}/test/**"];
+      return nx;
+    });
+    const before = tree.listChanges();
+    expect(() => adopt(tree)).toThrow(/namedInputs.default/);
+    expect(tree.listChanges()).toEqual(before);
+  });
+
+  it.each(["check:policy", "@habitat-ai/cli:check-policy", "check:boundaries"])(
+    "preserves additions but refuses input replacement or exclusions in %s",
+    (target) => {
+      const tree = nativeWorkspace();
+      for (const inputs of [
+        ["{projectRoot}/package.json"],
+        ["...", { fileset: "!{projectRoot}/test/**" }],
+      ]) {
+        updateJson(tree, "nx.json", (nx) => ({ ...nx, targetDefaults: { [target]: { inputs } } }));
+        const before = tree.listChanges();
+        expect(() => adopt(tree)).toThrow(target);
+        expect(tree.listChanges()).toEqual(before);
+      }
+      const inputs = ["...", "native"];
+      updateJson(tree, "nx.json", (nx) => ({ ...nx, targetDefaults: { [target]: { inputs } } }));
+      expect(adopt(tree)).toBeUndefined();
+      expect(readJson(tree, "nx.json").targetDefaults[target].inputs).toEqual(
+        expect.arrayContaining(inputs)
+      );
+    }
+  );
+
+  it("checks the winning Nx policy default, including project filters and globs", () => {
+    const tree = nativeWorkspace();
+    writeJson(tree, "apps/removed/project.json", { name: "removed", tags: ["under-review"] });
+    const wildcard = { inputs: ["{projectRoot}/package.json"] };
+    const scoped = (tag: string) => ({
+      filter: { projects: ["tag:" + tag], plugin: habitatConsumerBinding.nxPlugin },
+      inputs: ["...", "native"],
+    });
+    updateJson(tree, "nx.json", (nx) => ({
+      ...nx,
+      targetDefaults: { "check:*": wildcard, "check:policy": [scoped("elsewhere")] },
+    }));
+    const before = tree.listChanges();
+    expect(() => adopt(tree)).toThrow("check:*");
+    expect(tree.listChanges()).toEqual(before);
+    updateJson(tree, "nx.json", (nx) => {
+      nx.targetDefaults["check:policy"].push(scoped("under-review"));
+      return nx;
+    });
+    expect(adopt(tree)).toBeUndefined();
+    expect(readJson(tree, "nx.json").targetDefaults["check:*"]).toEqual(wildcard);
+  });
+
+  it("checks a reviewed owner's effective aliases without changing other projects", () => {
+    const tree = nativeWorkspace();
+    const owner = "apps/removed/project.json";
+    const excluded = { extraFiles: [{ fileset: "!{projectRoot}/test/**" }] };
+    writeJson(tree, owner, { name: "removed", namedInputs: excluded });
+    writeJson(tree, "apps/other/project.json", { name: "other", namedInputs: excluded });
+    updateJson(tree, "nx.json", (nx) => {
+      nx.namedInputs.default.push("common");
+      nx.namedInputs.common = ["extraFiles"];
+      nx.namedInputs.extraFiles = ["{workspaceRoot}/shared.ts"];
+      return nx;
+    });
+    const before = tree.listChanges();
+    expect(() => adopt(tree)).toThrow(/removed.*namedInputs.default/);
+    expect(tree.listChanges()).toEqual(before);
+    writeJson(tree, owner, { name: "removed" });
+    expect(adopt(tree)).toBeUndefined();
+    expect(readJson(tree, "apps/other/project.json").namedInputs).toEqual(excluded);
+  });
+
+  it("never installs a second flat config that can shadow the author's rules", () => {
+    const tree = nativeWorkspace();
+    tree.write("eslint.config.js", "export default [local];\n");
+    const before = tree.listChanges();
+    expect(() => adopt(tree)).toThrow(/eslint.config.js.*eslint.config.mjs/);
+    expect(tree.listChanges()).toEqual(before);
+  });
+
+  it("reports scheduler, source coverage and policy capture conflicts together before writing", () => {
+    const tree = nativeWorkspace();
+    updateJson(tree, "package.json", (manifest) => ({
+      ...manifest,
+      scripts: { check: "bun local.ts" },
+    }));
+    updateJson(tree, "nx.json", (nx) => {
+      nx.namedInputs.default.push("!{projectRoot}/src/**");
+      nx.targetDefaults = {
+        "check:policy": [
+          {
+            filter: { plugin: habitatConsumerBinding.nxPlugin },
+            inputs: ["...", "{workspaceRoot}/scripts/required-policy.mjs"],
+            options: { command: "bun scripts/required-policy.mjs capture" },
+          },
+        ],
+      };
+      return nx;
+    });
+    const before = tree.listChanges();
+    const attempt = vi.fn(() => adopt(tree));
+    expect(attempt).toThrow(/scripts.check|script 'check'/i);
+    const failure = String(attempt.mock.results[0]?.value);
+    expect(failure).toContain("default");
+    expect(failure).toContain("check:policy");
+    expect(tree.listChanges()).toEqual(before);
+  });
+
+  it.each(["scheduler", "caller", "missing", "malformed"])(
+    "refuses %s conflicts before writing",
+    (kind) => {
+      const tree = nativeWorkspace();
+      if (kind === "scheduler")
+        updateJson(tree, "package.json", (manifest) => ({
+          ...manifest,
+          scripts: { check: "bun local.ts" },
+        }));
+      if (kind === "caller") tree.write(caller, "console.log('local')");
+      if (kind === "missing") tree.delete(policy);
+      if (kind === "malformed") tree.write(policy, '{"owners":{}}');
+      const before = tree.listChanges();
+      expect(() => adopt(tree)).toThrow(
+        kind === "scheduler"
+          ? /scripts.check|script 'check'/i
+          : kind === "caller"
+            ? /check.mjs/
+            : /required-policy.json/
+      );
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
+});
 
 describe("Habitat Bun repository preset", () => {
   it("upgrades the previous scheduler only after review and preserves local targets", () => {
