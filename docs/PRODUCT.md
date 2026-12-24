@@ -28,6 +28,8 @@ with abstractions and blueprint constraints that earn their authoring value.
 
 - Install the supported Habitat SDK/CLI through ordinary Nx/npm distribution.
 - Invoke Habitat platform operations through the released Habitat CLI.
+- [Add local checks](product/extend-policy.md) alongside SDK rules and verify
+  which rules evaluated.
 - Manage genuine external extensions through the `habitat plugins`
   channel.
 - Operate generic curated agent-plugin lifecycle through `habitat agent plugins

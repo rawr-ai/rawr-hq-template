@@ -13,6 +13,8 @@ mirrors, or merges Habitat implementation.
 
 [Build your first command](apps/habitat/README.md#build-your-first-command)
 from an empty directory with Bun and the published packages.
+[Add local checks](docs/product/extend-policy.md) to that project and verify
+that its SDK rules still run.
 [Trace a plugin call](docs/system/plugin-invocation.md) to see where to
 verify a caller, bind a service client and handle a retry.
 
