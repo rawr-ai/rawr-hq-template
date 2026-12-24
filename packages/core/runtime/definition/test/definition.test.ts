@@ -1475,6 +1475,48 @@ describe("runtime definition", () => {
     );
   });
 
+  test("captures only the public socket declaration without verifying or constructing a router", () => {
+    class Selection {
+      path: `/${string}` = "/counter/live";
+      unused = "private";
+      admit(): never {
+        throw new Error("early admission");
+      }
+      router(): never {
+        throw new Error("early router");
+      }
+    }
+    const webSocket = new Selection();
+    const common = { capability: "counter", services: {}, routeBase: "/counter" as const };
+    const create = defineServerApiPlugin.factory();
+    const select = create({ ...common, api: () => ({}), webSocket });
+    const first = select();
+    webSocket.path = "/counter/other";
+    expect(first.webSocket).toEqual({
+      path: "/counter/live",
+      admit: webSocket.admit,
+      router: webSocket.router,
+    });
+    expect(Object.isFrozen(first.webSocket)).toBe(true);
+    expect(select().webSocket.path).toBe("/counter/other");
+    for (const path of [
+      "/",
+      "/one/",
+      "/one//two",
+      "/one/:id",
+      "/one/../two",
+      "/one?token",
+      "/one#help",
+    ] as const) {
+      webSocket.path = path;
+      expect(select).toThrow(TypeError);
+    }
+    const internal = defineServerInternalPlugin.factory();
+    // @ts-expect-error JavaScript callers cannot enable public upgrades on the trusted lane.
+    const invalid = internal({ ...common, internal: () => ({}), webSocket });
+    expect(invalid).toThrow(/require server\/api/);
+  });
+
   test("captures only the internal handler's own error statuses before router construction", () => {
     let routers = 0;
     const create = defineServerInternalPlugin.factory<{ statuses: Record<string, number> }>()(

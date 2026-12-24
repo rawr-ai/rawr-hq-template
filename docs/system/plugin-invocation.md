@@ -37,6 +37,24 @@ oRPC maps the result or declared error to HTTP.
 See the [API fixture](../../packages/core/sdk/test/fixtures/server-runtime.ts)
 and the [matched middleware example](HABITAT_RUNTIME_REALIZATION.md#125-server-api-plugin).
 
+### Public WebSocket calls
+
+> Browser upgrade → check Host and Origin → verify session → immutable caller
+>
+> Each frame requesting a procedure → native oRPC invocation → **bind** → service → one reply
+
+The Elysia harness checks the literal upgrade path and handshake. The
+public plugin's `webSocket.admit` checks credentials. The app chooses the
+procedures in `webSocket.router`. A denied handshake and a capacity refusal
+skip handler middleware. HTTP middleware only guards HTTP routes.
+
+The service rechecks current grants on each operation. A connection shares
+its caller across calls. Each call has its own signal and clients. A
+disconnect interrupts pending calls. If a reply disappears after an
+accepted write, verify the new connection and look up the receipt before
+retrying. See the [socket fixture](../../packages/core/sdk/test/fixtures/server-websocket.ts)
+and [browser setup](../../packages/core/sdk/README.md#call-a-service-over-a-browser-websocket).
+
 ### Internal RPC
 
 > First-party request → verify peer → RPC handler → **bind** → service → RPC reply

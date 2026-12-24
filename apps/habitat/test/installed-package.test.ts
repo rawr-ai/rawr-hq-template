@@ -2277,6 +2277,7 @@ describe("installed Habitat products", () => {
     { previousVersion: "0.5.15", nxVersion: "23.1.1", bunVersion: "1.3.14", lockVersion: 1 },
     { previousVersion: "0.24.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
     { previousVersion: "0.25.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
+    { previousVersion: "0.26.4", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
   ] as const)(
     "migrates the $previousVersion foundation to the exact candidate pair idempotently",
     async ({ previousVersion, nxVersion, bunVersion, lockVersion }) => {
@@ -2284,7 +2285,9 @@ describe("installed Habitat products", () => {
       const packagePath = path.join(root, "package.json");
       const migrationPath = path.join(root, "migrations.json");
       const legacy = bunVersion === "1.3.14";
-      const alreadyEnrolled = previousVersion === "0.25.0";
+      const generatedExample = previousVersion === "0.26.4";
+      const runsProjectChecks = legacy || previousVersion === "0.24.0";
+      const alreadyEnrolled = !runsProjectChecks;
       const historicalBun = legacy ? await previousMigrationBun() : "bun";
       const historicalEnvironment: NodeJS.ProcessEnv = legacy
         ? historicalMigrationEnvironment(root, historicalBun)
@@ -2357,27 +2360,31 @@ describe("installed Habitat products", () => {
         "biome.json",
         "bunfig.toml",
       ];
-      const service = { name: "@fixture/upgrade-service", directory: "services/upgrade" };
+      const service = generatedExample
+        ? { name: "@example/greeting-service", directory: "services/greeting" }
+        : { name: "@fixture/upgrade-service", directory: "services/upgrade" };
+      const priorExampleManifests = new Map<string, { dependencies: Record<string, string> }>();
       if (!legacy) {
-        const generated = await run(
-          nx,
-          [
-            "generate",
-            "@habitat-ai/cli:service",
-            `--name=${service.name}`,
-            `--directory=${service.directory}`,
-            "--module=greeting",
-            "--operation=greet",
-            "--no-interactive",
-          ],
-          { cwd: root, env: historicalEnvironment, timeoutMs: 120_000 }
-        );
+        const generator = generatedExample
+          ? ["@habitat-ai/cli:example"]
+          : [
+              "@habitat-ai/cli:service",
+              `--name=${service.name}`,
+              `--directory=${service.directory}`,
+              "--module=greeting",
+              "--operation=greet",
+            ];
+        const generated = await run(nx, ["generate", ...generator, "--no-interactive"], {
+          cwd: root,
+          env: historicalEnvironment,
+          timeoutMs: 120_000,
+        });
         expect(generated, generated.stderr || generated.stdout).toMatchObject({ exitCode: 0 });
         const servicePath = path.join(root, service.directory, "package.json");
         const manifest = JSON.parse(await readFile(servicePath, "utf8"));
         expect(manifest.dependencies["@habitat-ai/sdk"]).toBe(previousVersion);
-        expect(manifest.dependencies.effect).toBeUndefined();
-        if (alreadyEnrolled) {
+        if (!generatedExample) expect(manifest.dependencies.effect).toBeUndefined();
+        if (previousVersion === "0.25.0") {
           // An author can add a direct Effect dependency to a generated service.
           manifest.dependencies.effect = "4.2.1";
           await writeFile(servicePath, JSON.stringify(manifest));
@@ -2388,11 +2395,33 @@ describe("installed Habitat products", () => {
         const selection = path.join(service.directory, "habitat.toml");
         const prior = await readFile(path.join(root, selection), "utf8");
         expect(prior).toContain("blueprintVersion = 5");
-        await writeFile(
-          path.join(root, selection),
-          prior.replace("blueprintVersion = 5", "blueprintVersion = 6")
-        );
-        untouchedFiles.push(selection);
+        if (generatedExample) {
+          for (const directory of [
+            "apps/greeting",
+            service.directory,
+            "plugins/cli/topics/greeting",
+            "resources/words",
+          ]) {
+            const file = path.join(directory, "package.json");
+            const example = JSON.parse(await readFile(path.join(root, file), "utf8"));
+            expect(example.dependencies["@habitat-ai/sdk"]).toBe(previousVersion);
+            if (directory === "apps/greeting") {
+              expect(example.dependencies["@habitat-ai/cli"]).toBe(previousVersion);
+            }
+            priorExampleManifests.set(file, example);
+            untouchedFiles.push(
+              ...["project.json", "tsconfig.json", "tsconfig.build.json", "habitat.toml"].map(
+                (name) => path.join(directory, name)
+              )
+            );
+          }
+        } else {
+          await writeFile(
+            path.join(root, selection),
+            prior.replace("blueprintVersion = 5", "blueprintVersion = 6")
+          );
+          untouchedFiles.push(selection);
+        }
         const serviceSource = path.join(service.directory, "src");
         untouchedFiles.push(
           ...(await listFiles(path.join(root, serviceSource))).map((file) =>
@@ -2408,7 +2437,7 @@ describe("installed Habitat products", () => {
       const guard = await prepublicationMigrationGuardEnvironment(root);
       const guardEnvironment = {
         ...guard,
-        // The generated service still requests the public predecessor until this migration runs.
+        // Generated packages still request the public predecessor until migration runs.
         ...(!legacy ? { BUN_INSTALL_CACHE_DIR: historicalEnvironment.BUN_INSTALL_CACHE_DIR } : {}),
       };
       const migrationEnvironment = {
@@ -2439,9 +2468,16 @@ describe("installed Habitat products", () => {
         package: "@habitat-ai/cli",
         version: "0.26.0",
       });
-      expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual(
-        alreadyEnrolled ? [generatedPins] : [projectChecks, generatedPins]
-      );
+      const generatedHabitatPins = expect.objectContaining({
+        name: "0-27-0-generated-pins",
+        package: "@habitat-ai/cli",
+        version: "0.27.0",
+      });
+      expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual([
+        ...(runsProjectChecks ? [projectChecks] : []),
+        ...(generatedExample ? [] : [generatedPins]),
+        generatedHabitatPins,
+      ]);
 
       const installed = await run("bun", ["install", "--ignore-scripts"], {
         cwd: root,
@@ -2456,8 +2492,9 @@ describe("installed Habitat products", () => {
         "tsconfig.base.json",
         "bun.lock",
         ...untouchedFiles,
+        ...priorExampleManifests.keys(),
       ];
-      if (!legacy) {
+      if (!legacy && !generatedExample) {
         stateFiles.push(
           ...["package.json", "project.json", "tsconfig.json", "tsconfig.build.json"].map((file) =>
             path.join(service.directory, file)
@@ -2570,6 +2607,18 @@ describe("installed Habitat products", () => {
         },
       });
       expect(await sha256FileSet(root, untouchedFiles)).toBe(untouched);
+      for (const [file, previous] of priorExampleManifests) {
+        expect(JSON.parse(await readFile(path.join(root, file), "utf8"))).toEqual({
+          ...previous,
+          dependencies: {
+            ...previous.dependencies,
+            "@habitat-ai/sdk": installVersion,
+            ...(file === path.join("apps/greeting", "package.json") && {
+              "@habitat-ai/cli": installVersion,
+            }),
+          },
+        });
+      }
 
       for (const { name } of products) {
         const installedRoot = await realpath(path.join(root, "node_modules", name));
@@ -2619,7 +2668,11 @@ describe("installed Habitat products", () => {
           await readFile(path.join(root, service.directory, "package.json"), "utf8")
         );
         expect(upgraded.dependencies["@habitat-ai/sdk"]).toBe(installVersion);
-        expect(upgraded.dependencies.effect).toBe(alreadyEnrolled ? "4.2.2" : undefined);
+        if (!generatedExample) {
+          expect(upgraded.dependencies.effect).toBe(
+            previousVersion === "0.25.0" ? "4.2.2" : undefined
+          );
+        }
         expect(
           JSON.parse(await readFile(path.join(root, service.directory, "tsconfig.json"), "utf8"))
         ).toMatchObject({ include: ["src", "test"] });
@@ -5587,6 +5640,7 @@ async function assertInstalledProjectionTypes(callerRoot: string): Promise<void>
         'import type { ElysiaHarnessConfig, ElysiaRoutePayload, ServerMountRecord } from "@habitat-ai/sdk/runtime/harnesses/elysia";',
         'const nativeConfig: ElysiaHarnessConfig = { id: "installed", hostname: "127.0.0.1", port: 0, publicDocument: { path: "/openapi.json", info: { title: "Installed", version: "1" } } };',
         "const nativeDescriptor: HarnessDescriptor<ServerMountRecord> = createElysiaHarness(nativeConfig);",
+        'createElysiaHarness({ ...nativeConfig, webSocket: { origin: "https://example.com", maxInFlight: 2 } });',
         'const nativePayload: Equal<ServerMountRecord["payload"], ElysiaRoutePayload> = true;',
         "void [nativeDescriptor, nativePayload];",
         'import type { RuntimeLaunchIdentity as AppIdentity } from "@habitat-ai/sdk/app";',
@@ -5701,6 +5755,31 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
         'import type { HarnessDescriptor } from "@habitat-ai/sdk/runtime/harnesses";',
         'import type { RuntimeCatalog } from "@habitat-ai/sdk/runtime/observation";',
         'export const makeApi = defineServerApiPlugin.factory()({ capability: "calendar", services: {}, routeBase: "/api", api: () => ({}) });',
+        "export const publicApi = defineServerApiPlugin.factory()({",
+        '  capability: "inbox", services: {}, routeBase: "/api", api: () => ({}),',
+        "  webSocket: {",
+        '    path: "/live",',
+        '    admit: request => request.headers.has("cookie") ? { caller: { id: "actor" } } : new Response(null, { status: 401 }),',
+        "    router: rpc => ({",
+        "      who: rpc.handler(({ context, signal }) => {",
+        "        const id: string = context.caller.id;",
+        "        const cancel: AbortSignal | undefined = signal;",
+        "        // @ts-expect-error An upgrade request must not leak into an invocation.",
+        "        void context.request;",
+        "        // @ts-expect-error Caller data comes from admission.",
+        '        context.caller.id = "other";',
+        "        void cancel;",
+        "        return id;",
+        "      }),",
+        "    }),",
+        "  },",
+        "})();",
+        'type SocketClient = import("@orpc/server").RouterClient<ReturnType<typeof publicApi.webSocket.router>>;',
+        "declare const socketClient: SocketClient;",
+        "const socketResult: Promise<string> = socketClient.who();",
+        "// @ts-expect-error Only the explicit socket router is callable.",
+        "socketClient.unknown();",
+        "void socketResult;",
         "export const makeInternal = defineServerInternalPlugin.factory<{ status: number }>()(({ status }) => ({",
         '  capability: "records", services: {}, routeBase: "/rpc", internal: () => ({}),',
         "  errorStatuses: { UPSTREAM_UNAVAILABLE: status },",

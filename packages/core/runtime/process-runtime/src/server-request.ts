@@ -1,13 +1,18 @@
 import { isSpanContextValid, context as otelContext, trace } from "@opentelemetry/api";
 import type { WithEffectContext } from "@orpc/effect";
-import { ORPCError } from "@orpc/server";
+import { ORPCError, ValidationError } from "@orpc/server";
 import type { StandardHandlerOptions } from "@orpc/server/standard";
+import { isAsyncIteratorObject } from "@orpc/shared";
 import { Cause, Context, Effect, Exit } from "effect";
 
 import type { CompiledSurfacePlan } from "../../compiler/src/compiled-process-plan";
 import type { RuntimeLaunchIdentity } from "../../definition/src/app";
 import type { RuntimeObservationPort } from "../../definition/src/observation";
-import type { ServerPluginContext } from "../../definition/src/plugin";
+import type {
+  ServerPluginContext,
+  ServerWebSocket,
+  ServerWebSocketContext,
+} from "../../definition/src/plugin";
 import type { RuntimeResourceMap } from "../../definition/src/provider";
 import type {
   WorkflowDispatchers,
@@ -23,7 +28,18 @@ import type { BoundServiceBindingMap } from "./surface-adapter";
 
 export type NativeServerRequestContext = ServerPluginContext;
 
+export type NativeSocketContext = ServerWebSocketContext;
+type ProcedureInterceptor<C extends object> = NonNullable<
+  StandardHandlerOptions<C>["clientInterceptors"]
+>[number];
+
 export interface NativeServerRequestAssembly {
+  admitSocket(
+    verify: ServerWebSocket["admit"],
+    request: Request,
+    signal: AbortSignal
+  ): Promise<Response | NativeSocketContext>;
+  readonly socketProcedure: ProcedureInterceptor<NativeSocketContext>;
   context(request: Request): NativeServerRequestContext;
   readonly clientInterceptors: NonNullable<
     StandardHandlerOptions<NativeServerRequestContext>["clientInterceptors"]
@@ -44,103 +60,173 @@ export function createNativeServerRequestAssembly(input: {
 }): NativeServerRequestAssembly {
   const base = input.capabilities();
   return Object.freeze<NativeServerRequestAssembly>({
-    context(request: Request): NativeServerRequestContext {
+    context(request) {
       input.admission.assertOpen();
       return { request, workflows: Object.freeze({}), ...base, "effect/context": Context.empty() };
     },
-    clientInterceptors: [
-      ({ next, ...options }) =>
-        input.admission.run(async (lease) => {
-          const nativeSpan = trace.getSpan(otelContext.active())?.spanContext();
-          let traceId =
-            nativeSpan !== undefined && isSpanContextValid(nativeSpan)
-              ? nativeSpan.traceId
-              : undefined;
-          let nativeEffect:
-            | {
-                readonly typedFailure: boolean;
-                readonly defect: boolean;
-                readonly interrupted: boolean;
-              }
-            | undefined;
-          const wrap: NonNullable<WithEffectContext<never>["effect/wrap"]> = (
-            program,
-            { kind }
-          ) => {
-            if (kind !== "handler") return program;
-            return withNativeEffectTracing(
-              Effect.gen(function* () {
-                const span = yield* Effect.orDie(Effect.currentSpan);
-                if (
-                  isSpanContextValid({
-                    traceId: span.traceId,
-                    spanId: span.spanId,
-                    traceFlags: span.sampled ? 1 : 0,
-                  })
-                )
-                  traceId = span.traceId;
-                return yield* program.pipe(
-                  Effect.onExit((exit) =>
-                    Effect.sync(() => {
-                      nativeEffect = Object.freeze({
-                        typedFailure: Exit.isFailure(exit) && Cause.hasFails(exit.cause),
-                        defect: Exit.isFailure(exit) && Cause.hasDies(exit.cause),
-                        interrupted: Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause),
-                      });
-                    })
-                  )
-                );
-              }),
-              "server.operation",
-              {
-                "habitat.app": input.identity.app,
-                "habitat.process": input.identity.process,
-                "habitat.surface": input.surface.surfacePlanId,
-                "rpc.method": options.path.join("."),
-              }
-            );
-          };
-          function publish(outcome: "returned" | "rejected", error?: unknown): void {
-            try {
-              const result: unknown = input.observation?.publish({
-                phase: "observation",
-                boundary: "runtime-process-runtime",
-                kind: "server.procedure.settled",
-                correlationId: input.identity.process,
-                payload: Object.freeze({
-                  identity: input.identity,
-                  surfacePlanId: input.surface.surfacePlanId,
-                  path: Object.freeze([...options.path]),
-                  outcome,
-                  ...(error instanceof ORPCError ? { errorCode: error.code } : {}),
-                  ...(nativeEffect === undefined ? {} : { nativeEffect }),
-                  ...(traceId === undefined ? {} : { traceId }),
-                }),
-              });
-              // Observers do not join the product invocation or replace its native outcome.
-              void Promise.resolve(result).catch(() => undefined);
-            } catch {
-              // Product output, error identity, and native cleanup remain authoritative.
-            }
-          }
+    clientInterceptors: [(options) => input.admission.run((lease) => invoke(options, lease))],
+    async admitSocket(verify, request, signal) {
+      // A refused upgrade still owns its HTTP body through reader cancellation.
+      const result = await input.admission.run(async () => verify(request, signal), undefined, {
+        responseBody: true,
+      });
+      if (result instanceof Response) return result;
+      if (signal.aborted || typeof result?.caller !== "object" || result.caller === null)
+        return new Response(null, { status: 403 });
+      input.admission.assertOpen();
+      return {
+        caller: snapshotCaller(result.caller),
+        workflows: Object.freeze({}),
+        ...base,
+        "effect/context": Context.empty(),
+      };
+    },
+    async socketProcedure(options) {
+      options.signal?.throwIfAborted();
+      const group = input.admission.group();
+      try {
+        return await group.run(async (lease) => {
+          let result: unknown;
           try {
-            const output = await next({
-              ...options,
-              context: {
-                ...options.context,
-                ...input.capabilities(lease),
-                "effect/context": invocationContinuationContext(lease),
-                "effect/wrap": wrap,
-              },
-            });
-            // This is procedure return, not a claim that a returned stream has drained.
-            publish("returned");
-            return output;
+            result = await invoke(options, lease, options.signal);
           } catch (error) {
-            publish("rejected", error);
+            // The native output validator can reject a stream before returning it.
+            if (
+              error instanceof ORPCError &&
+              error.code === "INTERNAL_SERVER_ERROR" &&
+              error.cause instanceof ValidationError
+            )
+              await discardStream(error.cause.invalidData);
             throw error;
           }
-        }),
-    ],
+          // Release a stream before the tracker can hand its lease to a reader.
+          if (await discardStream(result)) throw new ORPCError("INTERNAL_SERVER_ERROR");
+          return result;
+        });
+      } finally {
+        // A cancelled service call may still be running its own finalizer.
+        await group.closeAndDrain();
+      }
+    },
   });
+
+  async function invoke<C extends NativeServerRequestContext | NativeSocketContext>(
+    { next, ...options }: Parameters<ProcedureInterceptor<C>>[0],
+    lease: Continuation,
+    socketSignal?: AbortSignal
+  ) {
+    const nativeSpan = trace.getSpan(otelContext.active())?.spanContext();
+    let traceId =
+      nativeSpan !== undefined && isSpanContextValid(nativeSpan) ? nativeSpan.traceId : undefined;
+    let nativeEffect:
+      | {
+          readonly typedFailure: boolean;
+          readonly defect: boolean;
+          readonly interrupted: boolean;
+        }
+      | undefined;
+    const wrap: NonNullable<WithEffectContext<never>["effect/wrap"]> = (program, { kind }) => {
+      // Native input validation can outlive cancellation of a socket call.
+      if (socketSignal?.aborted) return Effect.interrupt;
+      if (kind !== "handler") return program;
+      return withNativeEffectTracing(
+        Effect.gen(function* () {
+          const span = yield* Effect.orDie(Effect.currentSpan);
+          if (
+            isSpanContextValid({
+              traceId: span.traceId,
+              spanId: span.spanId,
+              traceFlags: span.sampled ? 1 : 0,
+            })
+          )
+            traceId = span.traceId;
+          return yield* program.pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                nativeEffect = Object.freeze({
+                  typedFailure: Exit.isFailure(exit) && Cause.hasFails(exit.cause),
+                  defect: Exit.isFailure(exit) && Cause.hasDies(exit.cause),
+                  interrupted: Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause),
+                });
+              })
+            )
+          );
+        }),
+        "server.operation",
+        {
+          "habitat.app": input.identity.app,
+          "habitat.process": input.identity.process,
+          "habitat.surface": input.surface.surfacePlanId,
+          "rpc.method": options.path.join("."),
+        }
+      );
+    };
+    function publish(outcome: "returned" | "rejected", error?: unknown): void {
+      try {
+        const result: unknown = input.observation?.publish({
+          phase: "observation",
+          boundary: "runtime-process-runtime",
+          kind: "server.procedure.settled",
+          correlationId: input.identity.process,
+          payload: Object.freeze({
+            identity: input.identity,
+            surfacePlanId: input.surface.surfacePlanId,
+            path: Object.freeze([...options.path]),
+            outcome,
+            ...(error instanceof ORPCError ? { errorCode: error.code } : {}),
+            ...(nativeEffect === undefined ? {} : { nativeEffect }),
+            ...(traceId === undefined ? {} : { traceId }),
+          }),
+        });
+        // Observers do not join the product invocation or replace its native outcome.
+        void Promise.resolve(result).catch(() => undefined);
+      } catch {
+        // Product output, error identity, and native cleanup remain authoritative.
+      }
+    }
+    try {
+      const output = await next({
+        ...options,
+        context: {
+          ...options.context,
+          ...input.capabilities(lease),
+          "effect/context": invocationContinuationContext(lease),
+          "effect/wrap": wrap,
+        },
+      });
+      // This is procedure return, not a claim that a returned stream has drained.
+      publish("returned");
+      return output;
+    } catch (error) {
+      publish("rejected", error);
+      throw error;
+    }
+  }
+}
+
+// Copy once at admission. A verifier can reuse its own session object across connections.
+function snapshotCaller(caller: object) {
+  const snapshot = structuredClone(caller);
+  function freeze(value: unknown): void {
+    if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+    if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype)
+      throw new TypeError("WebSocket caller claims must be plain data.");
+    Object.freeze(value);
+    for (const field of Object.values(value)) freeze(field);
+  }
+  freeze(snapshot);
+  return snapshot;
+}
+
+/** Native oRPC streams own their own cleanup, including upstream cancellation. */
+export async function discardStream(value: unknown): Promise<boolean> {
+  if (value instanceof ReadableStream) {
+    await value.cancel();
+    return true;
+  }
+  if (isAsyncIteratorObject(value)) {
+    await value.return?.();
+    return true;
+  }
+  return false;
 }

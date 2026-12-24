@@ -7996,6 +7996,33 @@ their native paths. Before listening, refuse conflicting actual method/path
 ownership, including the document endpoint; equal routeBase alone is not a
 collision. Internal classification is not authentication or network isolation.
 
+The optional `webSocket` declaration on a public API adds a separate native
+oRPC factory. Mount requires both a selected socket and a host policy, or
+neither. Each literal upgrade path is exclusive across sockets, the document
+and matching public and internal routes. Socket operations do not enter
+OpenAPI. An HTTP request for a different protocol on an unrelated route
+continues through Elysia.
+
+The same Bun listener checks the upgrade path, authority, Origin and
+handshake before invoking the verifier with a signal for disconnect or
+shutdown. A refusal stays an HTTP response. Its body retains the process
+invocation until consumption or cancellation finishes. Admission captures
+immutable caller data for that peer. A new connection verifies again.
+
+One stable peer receives native oRPC messages in wire order. Before lazy
+route matching, a routing interceptor claims a slot or returns
+`TOO_MANY_REQUESTS`. Cancellation messages bypass this budget. The client
+interceptor binds fresh capabilities, the native signal and Effect context
+to the call. It supplies the admitted caller in place of an HTTP request.
+The slot stays occupied through descendant finalizers. Unary operations
+reject stream bodies and close visible stream handles. The process
+retains each dispatch until it settles.
+
+Native message and buffer limits apply per peer. A queued reply is never
+sent again on drain. A dropped or oversized reply closes that peer. These
+limits bound neither the number of peers nor memory used in application
+code. A lost response leaves the service's decision intact.
+
 Exact selected `api`/`internal` factory references and their route bases travel
 through the existing private derivation/compiler handoff, keyed by selected
 surface identity. Derivation and compilation do not invoke these factories.
@@ -8025,7 +8052,10 @@ current handler serving. The harness keeps Elysia's 30-second idle timeout
 and development setting. It registers no process exit hooks.
 
 Graceful stop closes intake and awaits the same `server.stop(false)` operation
-for all callers. The process releases shared providers after the drain settles.
+for all callers. It also interrupts pending verification, closes peers and
+joins dispatch and peer cleanup, including after a native failure. Idle TCP
+connections can delay native stop even with no active calls. A deadline
+records ongoing work. The process releases shared providers after the drain settles.
 A deployment can then reuse the address without waiting for process exit.
 
 ### 21.2 Inngest harness

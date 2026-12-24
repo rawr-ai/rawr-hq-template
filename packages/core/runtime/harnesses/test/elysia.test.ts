@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -14,12 +14,15 @@ import type { ElysiaRoutePayload } from "../../process-runtime/src/index";
 import { createElysiaHarness } from "../elysia/index";
 import { config, freePort, input } from "./fixtures/elysia-mount";
 
+type PublicPayload = Extract<ElysiaRoutePayload, { kind: "server/api" }>;
+type SocketProjection = NonNullable<PublicPayload["webSocket"]>;
+
 function publicPayload(
   path: `/${string}`,
   method: "GET" | "POST" = "GET",
   respond: (input: unknown) => unknown = () => "public",
   routeBase: `/${string}` = "/api"
-): ElysiaRoutePayload {
+): PublicPayload {
   const required = (getDynamicPathParams(path) ?? []).map(({ parameterName }) => parameterName);
   const schema = () => ({
     type: "object",
@@ -50,6 +53,30 @@ function publicPayload(
     matches: async (method, path) => (await matcher.match(method, path, routeBase)) !== undefined,
     handle: (request) => handler.handle(request, { prefix: routeBase, context: {} }),
   };
+}
+
+function socketPayload(
+  path: SocketProjection["path"],
+  admit: SocketProjection["admit"] = async () => {
+    throw Error("Mount validation reached socket verification");
+  },
+  httpPath: `/${string}` = "/page"
+): PublicPayload {
+  return { ...publicPayload(httpPath), webSocket: { path, admit } };
+}
+
+function socketConfig(port: number) {
+  return {
+    ...config(port),
+    webSocket: { origin: `http://127.0.0.1:${port}`, maxInFlight: 3 },
+  };
+}
+
+function socketOpened(socket: WebSocket) {
+  return new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener("error", reject, { once: true });
+  });
 }
 
 function internalPayload(name: string): ElysiaRoutePayload {
@@ -235,6 +262,211 @@ test("only public surfaces require a publication endpoint", async () => {
     createElysiaHarness({ ...options, port: 0 }).mount(input(publicPayload("/read")))
   ).rejects.toBeInstanceOf(TypeError);
 });
+
+test("socket intake requires a canonical origin and finite positive budgets", () => {
+  const options = socketConfig(0);
+  const origin = "https://public.example";
+  for (const invalid of [
+    { origin: "https://*.example" },
+    { origin: origin + "/" },
+    { origin: "null" },
+    { origin: "ws://public.example" },
+    { origin, maxInFlight: 0 },
+    { origin, maxPayloadLength: 1.1 },
+    { origin, backpressureLimit: Infinity },
+  ])
+    expect(() => createElysiaHarness({ ...options, webSocket: invalid })).toThrow(TypeError);
+});
+
+test("socket selection and host opt-in must be enabled together before binding", async () => {
+  const occupied = Bun.serve({ ...config(0), fetch: () => new Response() });
+  try {
+    await expect(
+      createElysiaHarness(config(occupied.port!)).mount(input(socketPayload("/live")))
+    ).rejects.toThrow("WebSocket projection and host policy must be selected together.");
+    await expect(
+      createElysiaHarness(socketConfig(occupied.port!)).mount(input(publicPayload("/page")))
+    ).rejects.toThrow("WebSocket projection and host policy must be selected together.");
+  } finally {
+    await occupied.stop(true);
+  }
+});
+
+test("socket paths cannot shadow another socket, publication, or native HTTP route", async () => {
+  const occupied = Bun.serve({ ...config(0), fetch: () => new Response() });
+  const distinct = /distinct from each other and publication/;
+  const claimed = /claimed by a native handler/;
+  try {
+    for (const [payloads, message] of [
+      [[socketPayload("/live"), socketPayload("/live", undefined, "/other")], distinct],
+      [[socketPayload("/openapi.json")], distinct],
+      [[socketPayload("/api/files/a/b"), publicPayload("/files/{+path}")], claimed],
+      [[socketPayload("/api/read"), internalPayload("read")], claimed],
+    ] as const) {
+      await expect(
+        createElysiaHarness(socketConfig(occupied.port!)).mount(cohost(payloads))
+      ).rejects.toThrow(message);
+    }
+  } finally {
+    await occupied.stop(true);
+  }
+});
+
+test("only the exact browser upgrade reaches verification, and each connection verifies again", async () => {
+  const options = socketConfig(await freePort());
+  const { origin, maxInFlight } = options.webSocket;
+  const admissions: (string | null)[] = [];
+  let opened = 0;
+  const host = await createElysiaHarness(options).mount(
+    cohost([
+      socketPayload("/live", async (request, _signal, limit) => {
+        const cookie = request.headers.get("cookie");
+        admissions.push(cookie);
+        expect(limit).toBe(maxInFlight);
+        if (cookie === "session=error") throw Error("Verifier failed");
+        if (cookie !== "session=browser")
+          return new Response("sign in", { status: 401, headers: { "WWW-Authenticate": "Test" } });
+        return () => {
+          opened++;
+          return {
+            message: async () => ({ matched: true }),
+            async close() {},
+          };
+        };
+      }),
+      internalPayload("read"),
+    ])
+  );
+  const handshake = {
+    Upgrade: "websocket",
+    Connection: "Upgrade",
+    "Sec-WebSocket-Version": "13",
+    "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+  };
+  const upgrade = (path: string, headers?: Record<string, string>) =>
+    fetch(origin + path, { headers: { ...handshake, ...headers } });
+  try {
+    expect(await fetch(origin + "/api/page").then((response) => response.json())).toBe("public");
+    const alternative = await fetch(origin + "/api/page", {
+      headers: { Connection: "Upgrade", Upgrade: "h2c" },
+    });
+    expect(alternative.status).toBe(200);
+    expect(await alternative.json()).toBe("public");
+    expect(await fetch(origin + "/live").then((response) => response.status)).toBe(404);
+    for (const path of ["/live/", "/live?key=value", "/api/page", "/api/read"]) {
+      expect((await upgrade(path, { Origin: origin })).status).toBe(404);
+    }
+    const untrustedHeaders: (Record<string, string> | undefined)[] = [
+      undefined,
+      { Origin: "https://other.example" },
+      { Origin: origin, Host: "other.example", "X-Forwarded-Host": new URL(origin).host },
+    ];
+    for (const headers of untrustedHeaders) {
+      expect((await upgrade("/live", headers)).status).toBe(403);
+    }
+    const malformed: Record<string, string>[] = [
+      { Upgrade: "h2c" },
+      { "Sec-WebSocket-Version": "12" },
+      { "Sec-WebSocket-Key": "______________________==" },
+    ];
+    for (const wrong of malformed) {
+      expect((await upgrade("/live", { Origin: origin, ...wrong })).status).toBe(400);
+    }
+    expect(admissions).toEqual([]);
+
+    const refusal = await upgrade("/live", { Origin: origin });
+    expect(refusal.status).toBe(401);
+    expect(refusal.headers.get("WWW-Authenticate")).toBe("Test");
+    expect(await refusal.text()).toBe("sign in");
+    expect((await upgrade("/live", { Origin: origin, Cookie: "session=error" })).status).toBe(500);
+    expect(opened).toBe(0);
+
+    for (let connection = 0; connection < 2; connection++) {
+      const socket = new WebSocket(`ws://127.0.0.1:${options.port}/live`, {
+        headers: { Origin: origin, Cookie: "session=browser" },
+      });
+      try {
+        await socketOpened(socket);
+        expect(opened).toBe(connection + 1);
+      } finally {
+        socket.close();
+      }
+    }
+    expect(admissions).toEqual([null, "session=error", "session=browser", "session=browser"]);
+  } finally {
+    await host.stop();
+  }
+});
+
+test.each(["native stop", "peer close"] as const)(
+  "injected %s failure still joins peer cleanup and shares the stop result",
+  async (fault) => {
+    const options = socketConfig(await freePort());
+    const failure = Error(fault);
+    const closeEntered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const nativeStopped = Promise.withResolvers<void>();
+    const nativeStops: (boolean | undefined)[] = [];
+    let peerCloses = 0;
+    const serve = Bun.serve;
+    let restoreStop: (() => void) | undefined;
+    const bind = spyOn(Bun, "serve").mockImplementation((options) => {
+      const server = serve(options);
+      const stop = server.stop.bind(server);
+      const stopSpy = spyOn(server, "stop").mockImplementation(async (force) => {
+        nativeStops.push(force);
+        await stop(force);
+        nativeStopped.resolve();
+        if (fault === "native stop") throw failure;
+      });
+      restoreStop = () => stopSpy.mockRestore();
+      return server;
+    });
+    const host = await createElysiaHarness(options)
+      .mount(
+        input(
+          socketPayload("/live", async () => () => ({
+            message: async () => ({ matched: true }),
+            async close() {
+              peerCloses++;
+              closeEntered.resolve();
+              await release.promise;
+              if (fault === "peer close") throw failure;
+            },
+          }))
+        )
+      )
+      .finally(() => bind.mockRestore());
+    const socket = new WebSocket(`ws://127.0.0.1:${options.port}/live`, {
+      headers: { Origin: options.webSocket.origin },
+    });
+    try {
+      await socketOpened(socket);
+      const stopped = host.stop();
+      expect(host.stop()).toBe(stopped);
+      let settled = false;
+      const observed = stopped
+        .catch((error) => error)
+        .finally(() => {
+          settled = true;
+        });
+      await closeEntered.promise;
+      await nativeStopped.promise;
+      await Bun.sleep(0);
+      expect(settled).toBe(false);
+      release.resolve();
+      expect(await observed).toBe(failure);
+      expect(host.stop()).toBe(stopped);
+      expect(nativeStops).toEqual([false]);
+      expect(peerCloses).toBe(1);
+    } finally {
+      release.resolve();
+      socket.close();
+      await host.stop().catch(() => undefined);
+      restoreStop?.();
+    }
+  }
+);
 
 test("a competing hot mount cannot replace a handler or retain process hooks", async () => {
   const { stdout } = await promisify(execFile)(

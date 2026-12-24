@@ -1,5 +1,5 @@
 import type { WithEffectContext } from "@orpc/effect";
-import type { AnyRouter, Router } from "@orpc/server";
+import type { AnyRouter, os, Router } from "@orpc/server";
 
 import type { AppRole } from "./app";
 import type { RuntimeResourceMap } from "./provider";
@@ -137,12 +137,63 @@ export function frozenProjection(facts: Readonly<Record<string, unknown>>): Plug
   });
 }
 
-export type ServerApiPluginInput<
-  TCapability extends string = string,
-  TServices extends PluginServiceUses = PluginServiceUses,
-  TApi extends AnyRouter = AnyRouter,
-  TResources extends readonly ResourceRequirement[] = readonly [],
+type CallerSnapshot<T> = { readonly [K in keyof T]: CallerSnapshot<T[K]> };
+
+/** Each call gets fresh capabilities and the peer's immutable claims from admission. */
+export type ServerWebSocketContext<
+  TServices extends ServiceUses = ServiceUses,
+  TCaller extends object = object,
   TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
+> = Omit<ServerPluginContext<TServices, TWorkflows>, "request"> & {
+  readonly caller: CallerSnapshot<TCaller>;
+};
+
+type Admission<TCaller> = Response | { readonly caller: TCaller };
+
+/** A public, browser-initiated unary projection. Only these procedures can be called on the socket. */
+export interface ServerWebSocket<
+  TServices extends ServiceUses = ServiceUses,
+  TCaller extends object = object,
+  TSocket extends AnyRouter = AnyRouter,
+  TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
+> {
+  readonly path: `/${string}`;
+  /** Return a refusal or a small plain data record. Keep live sessions and grants in the service. */
+  readonly admit: (
+    request: Request,
+    signal: AbortSignal
+  ) => Admission<TCaller> | Promise<Admission<TCaller>>;
+  readonly router: (
+    rpc: ReturnType<typeof os.$context<ServerWebSocketContext<TServices, TCaller, TWorkflows>>>
+  ) => TSocket;
+}
+
+function snapshotWebSocket<TAdmit, TRouter>(socket: {
+  readonly path: `/${string}`;
+  readonly admit: TAdmit;
+  readonly router: TRouter;
+}) {
+  const { path, admit, router } = socket;
+  if (
+    typeof path !== "string" ||
+    !path.startsWith("/") ||
+    !path
+      .slice(1)
+      .split("/")
+      .every((part) => /^[\w.~-]+$/.test(part) && part !== "." && part !== "..") ||
+    typeof admit !== "function" ||
+    typeof router !== "function"
+  )
+    throw new TypeError("A public WebSocket requires a literal path, verifier and router.");
+  return Object.freeze({ path, admit, router });
+}
+
+type ServerApiBase<
+  TCapability extends string,
+  TServices extends PluginServiceUses,
+  TApi extends AnyRouter,
+  TResources extends readonly ResourceRequirement[],
+  TWorkflows extends WorkflowDispatcherUses,
 > = LanePluginInput<TCapability, TServices, TResources> & {
   readonly internal?: never;
   readonly errorStatuses?: never;
@@ -151,6 +202,15 @@ export type ServerApiPluginInput<
   readonly api: () => TApi & Router<ServerPluginContext<NoInfer<TServices>, NoInfer<TWorkflows>>>;
 };
 
+export type ServerApiPluginInput<
+  TCapability extends string = string,
+  TServices extends PluginServiceUses = PluginServiceUses,
+  TApi extends AnyRouter = AnyRouter,
+  TResources extends readonly ResourceRequirement[] = readonly [],
+  TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
+> = ServerApiBase<TCapability, TServices, TApi, TResources, TWorkflows> & {
+  readonly webSocket?: never;
+};
 type ServerPluginResourceRequirements<
   TResources extends readonly ResourceRequirement[],
   TWorkflows extends WorkflowDispatcherUses,
@@ -183,6 +243,7 @@ export type ServerInternalPluginInput<
   readonly routeBase: `/${string}`;
   readonly workflows?: TWorkflows;
   readonly errorStatuses?: Readonly<Record<string, number>>;
+  readonly webSocket?: never;
   readonly internal: () => TRouter &
     Router<ServerPluginContext<NoInfer<TServices>, NoInfer<TWorkflows>>>;
 };
@@ -226,7 +287,9 @@ function buildServerApiPlugin<
   const TResources extends readonly ResourceRequirement[],
   const TWorkflows extends WorkflowDispatcherUses,
 >(
-  input: ServerApiPluginInput<TCapability, TServices, TApi, TResources, TWorkflows>
+  input: ServerApiBase<TCapability, TServices, TApi, TResources, TWorkflows> & {
+    readonly webSocket?: ServerWebSocket;
+  }
 ): ServerApiPluginDefinition<TCapability, TServices, TApi, TResources, TWorkflows> {
   assertNoPluginClassificationFields(input);
   const workflows = Object.freeze({ ...input.workflows }) as TWorkflows;
@@ -255,6 +318,7 @@ function buildServerApiPlugin<
     resourceRequirements: resources,
     workflows,
     api: input.api,
+    ...(input.webSocket === undefined ? {} : { webSocket: snapshotWebSocket(input.webSocket) }),
   });
 }
 
@@ -282,6 +346,7 @@ function buildServerInternalPlugin<
 >(
   input: ServerInternalPluginInput<TCapability, TServices, TRouter, TResources, TWorkflows>
 ): ServerInternalPluginDefinition<TCapability, TServices, TRouter, TResources, TWorkflows> {
+  if (input.webSocket !== undefined) throw new TypeError("WebSocket calls require server/api.");
   assertNoPluginClassificationFields(input);
   const workflows = Object.freeze({ ...input.workflows }) as TWorkflows;
   const resources = includeWorkflowClientRequirements(input.resourceRequirements, workflows);
@@ -311,33 +376,59 @@ function buildServerInternalPlugin<
   });
 }
 
-export interface ServerApiPluginBuilder {
-  factory(): <
+// Explicit options select a resolver even if the resulting factory takes no arguments.
+type ServerApiOptions<TOptions, Configured extends boolean, TInput> = Configured extends true
+  ? (options: TOptions) => TInput
+  : TInput;
+interface ServerApiSelection<TOptions, Configured extends boolean> {
+  <
     const TCapability extends string,
     const TServices extends PluginServiceUses,
     TApi extends AnyRouter,
+    TCaller extends object,
+    TSocket extends AnyRouter,
     const TResources extends readonly ResourceRequirement[] = readonly [],
     const TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
   >(
-    input: ServerApiPluginInput<TCapability, TServices, TApi, TResources, TWorkflows>
-  ) => PluginFactory<
-    void,
-    ServerApiPluginDefinition<TCapability, TServices, TApi, TResources, TWorkflows>
+    input: ServerApiOptions<
+      TOptions,
+      Configured,
+      ServerApiBase<TCapability, TServices, TApi, TResources, TWorkflows> & {
+        readonly webSocket: ServerWebSocket<
+          TServices,
+          TCaller,
+          TSocket &
+            Router<ServerWebSocketContext<NoInfer<TServices>, TCaller, NoInfer<TWorkflows>>>,
+          TWorkflows
+        >;
+      }
+    >
+  ): PluginFactory<
+    TOptions,
+    ServerApiPluginDefinition<TCapability, TServices, TApi, TResources, TWorkflows> & {
+      readonly webSocket: ServerWebSocket<TServices, TCaller, TSocket, TWorkflows>;
+    }
   >;
-  factory<TOptions>(): <
+  <
     const TCapability extends string,
     const TServices extends PluginServiceUses,
     TApi extends AnyRouter,
     const TResources extends readonly ResourceRequirement[] = readonly [],
     const TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
   >(
-    input: (
-      options: TOptions
-    ) => ServerApiPluginInput<TCapability, TServices, TApi, TResources, TWorkflows>
-  ) => PluginFactory<
+    input: ServerApiOptions<
+      TOptions,
+      Configured,
+      ServerApiPluginInput<TCapability, TServices, TApi, TResources, TWorkflows>
+    >
+  ): PluginFactory<
     TOptions,
     ServerApiPluginDefinition<TCapability, TServices, TApi, TResources, TWorkflows>
   >;
+}
+export interface ServerApiPluginBuilder {
+  factory(): ServerApiSelection<void, false>;
+  factory<TOptions>(): ServerApiSelection<TOptions, true>;
 }
 
 export interface ServerInternalPluginBuilder {

@@ -110,8 +110,7 @@ export function migrateGeneratedEffectProjects(tree: Tree, enroll: boolean): boo
 
   for (const { root, name, shape, manifestPath, manifest } of generatedPackages(
     tree,
-    previousVersion,
-    version
+    (sdk) => sdk === previousVersion || sdk === version
   )) {
     if (enroll) {
       const includeProviders = shape.blueprint === "resource";
@@ -147,8 +146,7 @@ export function migrateGeneratedDependencyPins(tree: Tree): boolean {
 
   for (const { shape, manifestPath, manifest } of generatedPackages(
     tree,
-    previousVersion,
-    cliVersion
+    (sdk) => sdk === previousVersion || sdk === cliVersion
   )) {
     const dependencies = { ...manifest.dependencies };
     dependencies["@habitat-ai/sdk"] = cliVersion;
@@ -167,7 +165,28 @@ export function migrateGeneratedDependencyPins(tree: Tree): boolean {
   return changed;
 }
 
-function* generatedPackages(tree: Tree, previousVersion: string, currentVersion: string) {
+/** Advance exact Habitat 0.26 pins without revisiting Effect or project checks. */
+export function migrateGeneratedHabitat26Pins(tree: Tree): boolean {
+  const { cliVersion } = installedGeneratorVersions();
+  let changed = false;
+
+  for (const { shape, manifestPath, manifest, sdk } of generatedPackages(
+    tree,
+    (sdk) => /^0\.26\.(?:0|[1-9]\d*)$/u.test(sdk) && sdk !== cliVersion
+  )) {
+    const dependencies = { ...manifest.dependencies };
+    dependencies["@habitat-ai/sdk"] = cliVersion;
+    if (shape.blueprint === "app" && manifest.dependencies?.["@habitat-ai/cli"] === sdk) {
+      dependencies["@habitat-ai/cli"] = cliVersion;
+    }
+    writeJson(tree, manifestPath, { ...manifest, dependencies });
+    changed = true;
+  }
+
+  return changed;
+}
+
+function* generatedPackages(tree: Tree, matchesSdk: (version: string) => boolean) {
   for (const [name, { root, tags }] of getProjects(tree)) {
     const example = examples.get(root);
     const shape =
@@ -182,9 +201,9 @@ function* generatedPackages(tree: Tree, previousVersion: string, currentVersion:
     if (!tree.isFile(manifestPath)) continue;
     const manifest = readJson<GeneratedManifest>(tree, manifestPath);
     const sdk = manifest.dependencies?.["@habitat-ai/sdk"];
-    if (sdk !== previousVersion && sdk !== currentVersion) continue;
+    if (typeof sdk !== "string" || !matchesSdk(sdk)) continue;
     if (!isGeneratedPackage(tree, root, shape, manifest)) continue;
-    yield { root, name, shape, manifestPath, manifest };
+    yield { root, name, shape, manifestPath, manifest, sdk };
   }
 }
 

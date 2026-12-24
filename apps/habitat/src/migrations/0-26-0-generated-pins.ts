@@ -1,12 +1,23 @@
 import type { Tree } from "@nx/devkit";
 
-import { migrateGeneratedDependencyPins } from "../nx/effect-projects.js";
+import {
+  migrateGeneratedDependencyPins,
+  migrateGeneratedHabitat26Pins,
+} from "../nx/effect-projects.js";
 import { readAdoptedPresetPackage } from "../nx/repository-preset.js";
 import { habitatConsumerBinding } from "../nx-generators.js";
 
 export default function migrateGeneratedPins(tree: Tree): string[] | undefined {
+  return migrateAdoptedPins(tree, migrateGeneratedDependencyPins);
+}
+
+export function migrateGeneratedHabitatPins(tree: Tree): string[] | undefined {
+  return migrateAdoptedPins(tree, migrateGeneratedHabitat26Pins);
+}
+
+function migrateAdoptedPins(tree: Tree, migrate: (tree: Tree) => boolean): string[] | undefined {
   if (!readAdoptedPresetPackage(tree, habitatConsumerBinding)) return;
-  if (migrateGeneratedDependencyPins(tree)) {
+  if (migrate(tree)) {
     return ["Run bun install to refresh bun.lock after workspace or package changes."];
   }
 }

@@ -13,6 +13,8 @@ export type {
   ServerInternalPluginDefinition,
   ServerInternalPluginInput,
   ServerPluginContext,
+  ServerWebSocket,
+  ServerWebSocketContext,
 } from "../../../../runtime/definition/src/plugin";
 export {
   defineServerApiPlugin,

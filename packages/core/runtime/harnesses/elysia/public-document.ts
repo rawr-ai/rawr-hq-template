@@ -3,15 +3,17 @@ import { DEFAULT_OPENAPI_METHOD, getOpenAPIMeta, OpenAPIGenerator } from "@orpc/
 import { walkProcedureContractsAsync } from "@orpc/server";
 import { mergeHttpPath, pathToHttpPath } from "@orpc/shared";
 import type { ElysiaRoutePayload } from "../../process-runtime/src/adapters/elysia";
+import type { WebSocketProjection } from "../../process-runtime/src/adapters/websocket";
 import type { MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
 import type { ElysiaHarnessConfig } from "./index";
 import { assertRouteOwnership, type SurfaceRoute } from "./route-overlap";
 
-/** Generate once from native document-only contracts, never merge generated documents. */
-export async function createPublicDocument(
+/** Reserve all paths before binding. Generate one document from native public contracts. */
+export async function prepareServerRoutes(
   records: readonly MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>[],
   publication: ElysiaHarnessConfig["publicDocument"]
-): Promise<string | undefined> {
+) {
+  const upgrades = new Map<`/${string}`, WebSocketProjection>();
   const contracts: Record<string, RouterContract> = Object.create(null);
   const routes: SurfaceRoute[] = [];
   const publicPaths = new Set<string>();
@@ -29,6 +31,14 @@ export async function createPublicDocument(
       for (const route of await record.payload.routes()) routes.push({ record, ...route });
       continue;
     }
+    const socket = record.payload.webSocket;
+    if (socket) {
+      if (upgrades.has(socket.path) || publication?.path.replace(/\/$/, "") === socket.path)
+        throw new TypeError(
+          "WebSocket upgrade paths must be distinct from each other and publication."
+        );
+      upgrades.set(socket.path, socket);
+    }
     if (Object.hasOwn(contracts, record.surfacePlanId))
       throw new TypeError("A public server surface is duplicated.");
     const contract = await record.payload.document();
@@ -45,11 +55,23 @@ export async function createPublicDocument(
     });
   }
   await assertRouteOwnership(routes);
-  if (!hasPublic || publication === undefined) return undefined;
+  if (upgrades.size) {
+    // Native matchers already know how to resolve dynamic and internal routes.
+    const methods = new Set(routes.map(({ method }) => method));
+    for (const path of upgrades.keys()) {
+      for (const { payload } of records) {
+        for (const method of methods) {
+          if (await payload.matches(method, path))
+            throw new TypeError("A WebSocket upgrade path is claimed by a native handler.");
+        }
+      }
+    }
+  }
+  if (!hasPublic || publication === undefined) return { upgrades, document: undefined };
   // Preserve the previously published document version across the native default change.
   const document = await new OpenAPIGenerator().generate(contracts, {
     version: "3.1.2",
     base: { info: publication.info },
   });
-  return JSON.stringify(document);
+  return { upgrades, document: JSON.stringify(document) };
 }

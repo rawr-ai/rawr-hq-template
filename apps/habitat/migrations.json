@@ -18,6 +18,12 @@
       "description": "Advance generated Habitat and Effect dependency pins to the installed versions.",
       "cli": "nx",
       "implementation": "./dist/migrations/0-26-0-generated-pins"
+    },
+    "0-27-0-generated-pins": {
+      "version": "0.27.0",
+      "description": "Advance generated Habitat 0.26 dependency pins to the installed versions.",
+      "cli": "nx",
+      "implementation": "./dist/migrations/0-26-0-generated-pins#migrateGeneratedHabitatPins"
     }
   }
 }
