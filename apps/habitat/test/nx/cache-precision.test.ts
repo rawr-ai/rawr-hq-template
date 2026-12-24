@@ -38,6 +38,7 @@ const HABITAT_CLI_VERSION_RANGE = "^0.5.0";
 const fixtureRoots: string[] = [];
 const focusedTargets = ["habitat:rule:rule-a", "habitat:rule:rule-b"] as const;
 const allTargets = [...focusedTargets, "check:policy"] as const;
+const gritProbe = "node_modules/@habitat-ai/cli/dist/grit-input.js";
 
 afterEach(async () => {
   for (const root of fixtureRoots.splice(0)) await removeFixture(root);
@@ -87,6 +88,21 @@ describe("Habitat native Nx cache precision", () => {
       fixture.root
     );
     expectCalls(await runNx(fixture, [...allTargets, "test:outside"]), [], fixture.root);
+
+    // A truncated script exits successfully when launched as a file. Even a
+    // successful command while the probe is broken must never be reused.
+    await writeFixtureFile(fixture.root, gritProbe, "");
+    for (let run = 0; run < 2; run++) {
+      expectCalls(
+        await runNx(fixture, [...allTargets, "test:outside"]),
+        allInvocations(),
+        fixture.root
+      );
+    }
+    await unlink(path.join(fixture.root, gritProbe));
+    expectCalls(await runNx(fixture, allTargets), allInvocations(), fixture.root);
+    await writeGritProbe(fixture.root);
+    expectCalls(await runNx(fixture, allTargets), [], fixture.root);
 
     await writeFixtureFile(fixture.root, "unrelated/notes.txt", "outside the policy union\n");
     expectCalls(await runNx(fixture, [...allTargets, "test:outside"]), ["sentinel"], fixture.root);
@@ -206,6 +222,7 @@ async function createFixture(): Promise<NxFixture> {
   await writeFixtureFile(root, "subject/b/covered.ts", "export const b = 1;\n");
   await mkdir(path.join(root, "node_modules"), { recursive: true });
   await symlink(path.join(repositoryRoot, "node_modules/nx"), path.join(root, "node_modules/nx"));
+  await writeGritProbe(root);
 
   const shim = path.join(root, "bin/habitat");
   await writeFixtureFile(
@@ -222,6 +239,10 @@ appendFileSync(
   await chmod(shim, 0o755);
 
   return { invocationLog, root };
+}
+
+async function writeGritProbe(root: string): Promise<void> {
+  await writeFixtureFile(root, gritProbe, 'exports.gritInput = async () => "fixture-grit";\n');
 }
 
 async function writeRule(

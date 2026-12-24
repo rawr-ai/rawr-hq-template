@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  chmod,
   cp,
   lstat,
   mkdir,
@@ -769,6 +770,48 @@ describe("installed Habitat products", () => {
       "",
     ].join("\n");
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const nx = path.join(consumerRoot, "node_modules/.bin/nx");
+    const gritOwner = "@fixture/grit-acceptance";
+    const gritTargets = [
+      "habitat:application:grit-acceptance:grit_acceptance_no_forbidden",
+      "check:policy",
+    ];
+    const checkGritTargets = () =>
+      run(
+        nx,
+        [
+          "run-many",
+          `--projects=${gritOwner}`,
+          `--targets=${gritTargets.join(",")}`,
+          "--outputStyle=static",
+          "--nxBail=false",
+        ],
+        {
+          cwd: consumerRoot,
+          env: {
+            NX_CACHE_DIRECTORY: path.join(backupRoot, "nx-cache"),
+            NX_SKIP_NX_CACHE: "false",
+            NX_SKIP_REMOTE_CACHE: "true",
+          },
+        }
+      );
+    const assertNxCacheReuse = async () => {
+      const checked = await checkGritTargets();
+      expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
+      expect(checked.stdout).toContain(
+        "Nx read the output from the cache instead of running the command for 2 out of 2 tasks."
+      );
+    };
+    const assertNxSetupFailure = async (reason: string) => {
+      const checked = await checkGritTargets();
+      const output = `${checked.stdout}\n${checked.stderr}`;
+      expect(checked.exitCode, output).toBe(1);
+      for (const target of gritTargets) {
+        expect(output).toContain(`- ${gritOwner}:${target}`);
+      }
+      expect(output.match(/"reason": "SetupFailed"/gu)).toHaveLength(2);
+      expect(output.split(reason)).toHaveLength(3);
+    };
     const assertSetupFailure = async (reason: string) => {
       const checked = await run(habitat, ["check", "--instance", "grit-acceptance"], {
         cwd: consumerRoot,
@@ -836,19 +879,34 @@ describe("installed Habitat products", () => {
       await assertGritEvaluation(consumerRoot);
       await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 
+      const populated = await checkGritTargets();
+      expect(populated, populated.stderr || populated.stdout).toMatchObject({ exitCode: 0 });
+      expect(populated.stdout.match(/"status": "pass"/gu)).toHaveLength(2);
+      await assertNxCacheReuse();
+
       await rename(native, savedNative);
       try {
         await assertSetupFailure("Grit executable unavailable");
         await assertStructure();
+        await assertNxSetupFailure("Grit executable unavailable");
         await writeFile(native, executionTrap, { flag: "wx", mode: 0o755 });
         await assertSetupFailure("Grit executable size mismatch");
         // Grow only the fixture file. This must pass the size check and fail the digest.
         await truncate(native, (await lstat(savedNative)).size);
         await assertSetupFailure("Grit executable SHA-256 mismatch");
+        await assertNxSetupFailure("Grit executable SHA-256 mismatch");
+        if (process.platform !== "win32") {
+          await rm(native);
+          await cp(savedNative, native, { force: false, errorOnExist: true });
+          await chmod(native, 0o600);
+          await assertNxSetupFailure("Grit requires an executable file");
+        }
       } finally {
         await rm(native, { force: true });
         await rename(savedNative, native);
       }
+      await assertNxCacheReuse();
+      await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await rm(wrapper, { force: true });
       await rename(savedWrapper, wrapper);
@@ -5270,7 +5328,7 @@ describe("installed Habitat products", () => {
       "{workspaceRoot}/package.json",
       { env: "HABITAT_COMMAND_TIMEOUT_MS" },
       { env: "NX_WORKSPACE_ROOT_PATH" },
-      { runtime: "node -p process.platform" },
+      { runtime: expect.stringContaining("@habitat-ai/cli/dist/grit-input.js") },
       "{workspaceRoot}/**/habitat.toml",
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",

@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.27.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.27.1 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -233,6 +233,11 @@ mismatched binary returns `SetupFailed`. Habitat checks the installed file size
 and SHA-256 before launching it. It does not invoke the downloader or search
 `PATH`. Restore the pinned installation while connected and retry. Structure
 checks and Nx project discovery do not require the Grit executable.
+
+Before reusing a Grit result, Nx checks the installed executable for the
+current platform and architecture. A missing, changed or non-executable file
+forces a fresh check, even with a warm cache. Restore the pinned executable
+and rerun the same command. Clearing the Nx cache is unnecessary.
 
 For staged checks, run from a clean export of the exact staged bytes with
 `GIT_WORK_TREE` pointing to that export, `GIT_DIR` pointing to the repository's
@@ -487,13 +492,23 @@ bunx nx migrate @habitat-ai/cli@latest
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
-against the manifests of every participating host, topic and service. Leave
-recognized generated Habitat pins in place for the migrations below. Align
-other SDK pins with the CLI. Keep `@orpc/contract`, `@orpc/server` and any
+against the manifests of every participating host, topic and service. When
+the plan includes a generated pin migration, leave those pins in place for
+that step. Align other SDK pins with the CLI. Keep `@orpc/contract`, `@orpc/server` and any
 other direct oRPC pins on `2.0.0-beta.54`, and `typebox` on `1.4.9`. Use `4.2.2` for
 `effect` and `@effect/platform-node`. Keep `@effect/opentelemetry` on `4.1.7`
 for OpenTelemetry SDK 2. Use `elysia@1.4.34` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
+
+A patch upgrade can update the root CLI without scheduling a migration for
+the generated packages. If all workspaces use exact Habitat registry pins
+and should move together, run [Bun's recursive update](https://bun.com/docs/pm/cli/update)
+from the workspace root with the version Nx selected. Review the manifest
+and lockfile changes before the install below.
+
+```sh
+bun update --recursive --exact @habitat-ai/cli@0.27.1 @habitat-ai/sdk@0.27.1 --lockfile-only
+```
 
 For an Elysia host, update the peer in the host package with the CLI and
 SDK. Keep the same `createElysiaHarness` configuration. Stop the old listener
@@ -553,7 +568,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.27.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.27.1.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -576,9 +591,10 @@ Windows also limits the length of a native command line. A large explicit
 file list may not fit; that check returns an error, not a partial result.
 Run the full selection on macOS or Linux rather than dropping files.
 
-Habitat's inferred Nx policy targets distinguish host platforms when they
-run Grit, even for explicit files. Custom cacheable targets that wrap `habitat check`
-must do the same or run uncached; a cached POSIX pass is not a Windows result.
+Habitat's inferred Nx policy targets track the host platform, architecture
+and installed Grit executable, even for explicit files. Prefer those targets.
+If a custom target wraps `habitat check`, run it uncached unless its inputs
+also cover all three. A platform name alone stays the same when Grit disappears.
 
 **Older service policies**
 
@@ -606,7 +622,7 @@ bootstrap. To require coverage, give CI an independent expectation and run
 the job even when no policy target exists.
 
 Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.27.0.
+Habitat CLI and SDK at 0.27.1.
 
 1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
    to `scripts/required-policy.mjs`. On GitHub, use the file history to open

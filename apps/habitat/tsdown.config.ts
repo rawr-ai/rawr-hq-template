@@ -10,6 +10,7 @@ export default defineConfig({
     cli: "cli.ts",
     "habitat.app": "habitat.app.ts",
     "nx-plugin": "src/nx-plugin.ts",
+    "grit-input": "src/nx/grit-input.ts",
     "nx-generators": "src/nx-generators.ts",
     "generators/init": "src/generators/init.ts",
     "generators/preset": "src/generators/preset.ts",
