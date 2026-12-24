@@ -1,4 +1,4 @@
-import { readJson, type Tree, writeJson } from "@nx/devkit";
+import { logger, readJson, type Tree, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { describe, expect, it, vi } from "vitest";
 import initializeHabitat from "../../src/generators/init";
@@ -226,13 +226,24 @@ describe("Habitat Nx consumer initialization", () => {
     });
   });
 
-  it("preserves a consumer-owned Git hook", () => {
-    const consumerHook = "bun run consumer-pre-push\n";
-    const tree = consumerTree({ gitHook: consumerHook });
+  it("keeps the installed Git hook quiet and advises authors about custom hooks", () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const owned = consumerTree({ gitHook: binding.gitHook.contents });
+      initializeHabitatConsumer(owned, binding);
+      expect(warn).not.toHaveBeenCalled();
+      const consumerHook = "bun run consumer-pre-push\n";
+      const tree = consumerTree({ gitHook: consumerHook });
 
-    initializeHabitatConsumer(tree, binding);
+      initializeHabitatConsumer(tree, binding);
 
-    expect(tree.read(binding.gitHook.path, "utf8")).toBe(consumerHook);
+      expect(tree.read(binding.gitHook.path, "utf8")).toBe(consumerHook);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(".husky/pre-push"));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("bun run check"));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("failing check blocks the push"));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("replaces the exact root bootstrap predecessor in place and repeats byte-stably", () => {

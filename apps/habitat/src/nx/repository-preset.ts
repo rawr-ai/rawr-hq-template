@@ -19,6 +19,15 @@ import { Validator } from "typebox/schema";
 import { assertAddedWorkspaceNames } from "./bun-workspaces.js";
 import { type HabitatConsumerBinding, planHabitatNxRegistration } from "./initialization.js";
 
+import { emptyPolicy, policyFile, readPolicy, reviewCommand } from "./required-policy.js";
+
+const callerPath = "scripts/habitat/check.mjs";
+const caller = `import { runWorkspaceCheck } from "@habitat-ai/cli/nx-check";
+
+process.exitCode = await runWorkspaceCheck();
+`;
+const previousCheck = "nx run-many -t check";
+const previousCI = "nx run-many -t build,check,test";
 const PACKAGE_PATH = "package.json";
 const HABITAT_PROJECT_PATH = "scripts/habitat/project.json";
 const TYPESCRIPT_CONFIG_PATH = "tsconfig.base.json";
@@ -201,8 +210,8 @@ const standardWorkspaces = [
 
 const standardScripts = {
   build: "nx run-many -t build",
-  check: "nx run-many -t check",
-  ci: "nx run-many -t build,check,test",
+  check: "bun scripts/habitat/check.mjs",
+  ci: "bun scripts/habitat/check.mjs --ci",
   "ci:affected": "nx affected -t build,check,test",
   format: "nx run habitat:format",
   lint: "nx run habitat:lint",
@@ -248,7 +257,7 @@ function selectedToolVersion(packageJson: RootPackage, name: string): unknown {
   );
 }
 
-const standardNamedInputs: NonNullable<NxJsonConfiguration["namedInputs"]> = {
+export const standardNamedInputs: NonNullable<NxJsonConfiguration["namedInputs"]> = {
   default: ["{projectRoot}/**/*", "!{projectRoot}/dist/**", "!{projectRoot}/coverage/**"],
   production: [
     "default",
@@ -273,6 +282,21 @@ const nxEslintPlugin = {
   plugin: "@nx/eslint/plugin",
   options: { targetName: "check:boundaries" },
 } as const satisfies PluginConfiguration;
+
+const boundaryInputs = [
+  "{workspaceRoot}/bun.lock",
+  { env: "NX_CACHE_PROJECT_GRAPH" },
+  { env: "NX_WORKSPACE_DATA_DIRECTORY" },
+];
+/** Minimum inputs expected after Nx merges the native ESLint target and these defaults. */
+export const presetBoundaryInputs = [
+  "default",
+  "^default",
+  "{workspaceRoot}/eslint.config.mjs",
+  "{workspaceRoot}/tools/eslint-rules/**/*",
+  { externalDependencies: ["eslint"] },
+  ...boundaryInputs,
+];
 
 const standardTargetDefaults = {
   build: {
@@ -314,7 +338,7 @@ const standardTargetDefaults = {
 
 // A project opts in with a target of its own. Each editor and check then see
 // the same TypeScript project, including its own JSX, ambient types and tests.
-const effectTarget = {
+export const effectTarget = {
   executor: "nx:run-commands",
   cache: true,
   dependsOn: ["^build"],
@@ -381,7 +405,7 @@ linker = "isolated"
 linkWorkspacePackages = false
 `;
 
-const eslintConfig = `import nxPlugin from "@nx/eslint-plugin";
+const previousEslintConfig = `import nxPlugin from "@nx/eslint-plugin";
 import tsParser from "@typescript-eslint/parser";
 
 export default [
@@ -420,6 +444,9 @@ export default [
   },
 ];
 `;
+
+const eslintConfig = `import { requireBoundaryGraph } from "@habitat-ai/cli/nx-check";
+${previousEslintConfig.replace("export default [", "export default [\n  requireBoundaryGraph(),")}`;
 
 const standardTypeScriptCompilerOptions = {
   target: "ES2022",
@@ -608,14 +635,16 @@ const habitatProjectDocument = {
       },
     },
     check: {
-      executor: "nx:noop",
+      executor: "@habitat-ai/cli:verify-checks",
       cache: false,
       outputs: [],
     },
   },
 } as const;
 
-const habitatProject = jsonDocument(habitatProjectDocument);
+/** Canonical workspace lint configuration checked against the resolved Nx target. */
+export const presetLintTarget = habitatProjectDocument.targets.lint;
+const previousTarget = { executor: "nx:noop", cache: false, outputs: [] };
 
 // A previously generated 2.5.3 workspace may still have the original exact lint target.
 // Accept it on re-entry without changing consumer files. New targets always cover mixed case.
@@ -737,7 +766,8 @@ export function upgradePresetChecks(tree: Tree, binding: HabitatConsumerBinding)
   const enroll =
     current ||
     (!owner &&
-      manifest.scripts?.check === standardScripts.check &&
+      (manifest.scripts?.check === standardScripts.check ||
+        manifest.scripts?.check === previousCheck) &&
       isDeepStrictEqual(nx.targetDefaults?.check, standardTargetDefaults.check) &&
       nx.namedInputs?.typescriptRuntime !== undefined);
   const nextPackage = { ...manifest, workspaces };
@@ -929,6 +959,11 @@ function assertBunPackage(
   }
   for (const [name, command] of Object.entries(standardScripts)) {
     const existing = packageJson.scripts?.[name];
+    if (
+      (name === "check" && existing === previousCheck) ||
+      (name === "ci" && existing === previousCI)
+    )
+      continue;
     if (existing !== undefined && existing !== command) {
       throw new Error(
         `Habitat repository preset found incompatible root scheduler script '${name}'.`
@@ -1005,6 +1040,7 @@ function assertHabitatProjectAuthority(tree: Tree, biomeVersion: string) {
       isDeepStrictEqual(input.targets.lint, originalLintTarget)
     )
       continue;
+    if (target === "check" && isDeepStrictEqual(input.targets.check, previousTarget)) continue;
     if (!isDeepStrictEqual(input.targets[target], habitatProjectDocument.targets[target])) {
       throw new Error(`${HABITAT_PROJECT_PATH} has incompatible Habitat target '${target}'.`);
     }
@@ -1031,7 +1067,12 @@ function planRootPackage(
     type: "module",
     packageManager,
     workspaces,
-    scripts: { ...standardScripts, ...packageJson.scripts },
+    scripts: {
+      ...standardScripts,
+      ...packageJson.scripts,
+      check: standardScripts.check,
+      ci: standardScripts.ci,
+    },
     nx: { ...packageJson.nx, includedScripts: [...(packageJson.nx?.includedScripts ?? [])] },
     devDependencies: { ...packageJson.devDependencies, ...toolDependencies },
   };
@@ -1044,6 +1085,19 @@ function planNxJson(nxJson: NxJsonConfiguration, enableEffect: boolean): NxJsonC
     standardNamedInputs,
     nativeNxPresetNamedInputs
   );
+  const policy = nxJson.targetDefaults?.["check:policy"];
+  const defaults = Array.isArray(policy) ? policy : [policy];
+  if (
+    defaults.some(
+      (entry) =>
+        entry?.options?.command === "bun scripts/required-policy.mjs capture" &&
+        (!entry.filter?.plugin || entry.filter.plugin === "@habitat-ai/cli/nx-plugin")
+    )
+  ) {
+    throw new Error(
+      "Remove the old capture entry from targetDefaults['check:policy'] in nx.json. Use the current required-policy.mjs CI example with the approved selection."
+    );
+  }
   const targets = enableEffect ? effectTargetDefaults : standardTargetDefaults;
   assertReservedNxValues("target default", nxJson.targetDefaults, targets, standardTargetDefaults);
   const plugins = planNxEslintRegistration(nxJson.plugins);
@@ -1051,8 +1105,38 @@ function planNxJson(nxJson: NxJsonConfiguration, enableEffect: boolean): NxJsonC
     ...nxJson,
     plugins,
     namedInputs: { ...nxJson.namedInputs, ...standardNamedInputs },
-    targetDefaults: { ...nxJson.targetDefaults, ...targets },
+    targetDefaults: {
+      ...nxJson.targetDefaults,
+      ...targets,
+      "check:boundaries": planBoundaryDefaults(nxJson),
+    },
   };
+}
+
+/** Preserve extra inputs for local ESLint configuration without replacing Nx inference. */
+function planBoundaryDefaults(nx: NxJsonConfiguration) {
+  const existing = nx.targetDefaults?.["check:boundaries"] ?? {};
+  if (
+    Array.isArray(existing) ||
+    Object.keys(existing).some((name) => name !== "inputs" && name !== "cache")
+  ) {
+    throw new Error(
+      "Keep only inputs and cache in the check:boundaries target default in nx.json."
+    );
+  }
+  const inputs = [...(existing.inputs ?? ["..."])];
+  if (
+    !inputs.includes("...") ||
+    inputs.some((input) => typeof input === "string" && input.startsWith("!"))
+  ) {
+    throw new Error(
+      'Preserve inferred check:boundaries inputs with "..." and no extra exclusions in nx.json.'
+    );
+  }
+  for (const required of boundaryInputs) {
+    if (!inputs.some((input) => isDeepStrictEqual(input, required))) inputs.push(required);
+  }
+  return { ...existing, inputs };
 }
 
 function planNxEslintRegistration(
@@ -1123,12 +1207,41 @@ function planTypeScriptConfig(
 }
 
 function plannedTextFiles(tree: Tree, biomeConfig: string): readonly TextFilePlan[] {
-  return [
+  const files: TextFilePlan[] = [];
+  const fresh = !tree.exists(HABITAT_PROJECT_PATH) || isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
+  if (tree.exists(policyFile)) readPolicy(tree.read(policyFile, "utf8"));
+  else if (
+    fresh &&
+    !tree.exists(callerPath) &&
+    readRootPackage(tree).scripts?.check !== standardScripts.check
+  ) {
+    files.push({ path: policyFile, contents: jsonDocument(emptyPolicy) });
+  } else {
+    throw new Error(
+      `Restore ${policyFile} from version control. For initial adoption, install the new Habitat pair, run ${reviewCommand}, review the owners, rerun without --dry-run and repeat initialization.`
+    );
+  }
+  if (!fresh) {
+    const project = readJson<Static<typeof HabitatProjectSchema>>(tree, HABITAT_PROJECT_PATH);
+    if (isDeepStrictEqual(project.targets.check, previousTarget)) {
+      project.targets.check = habitatProjectDocument.targets.check;
+      if (isDeepStrictEqual(project.targets.lint, originalLintTarget))
+        project.targets.lint = presetLintTarget;
+      files.push({ path: HABITAT_PROJECT_PATH, contents: jsonDocument(project) });
+    }
+  }
+  if (tree.exists(callerPath) && tree.read(callerPath, "utf8") !== caller)
+    throw new Error(`Resolve the incompatible check caller at ${callerPath}.`);
+  if (tree.read("eslint.config.mjs", "utf8") === previousEslintConfig)
+    files.push({ path: "eslint.config.mjs", contents: eslintConfig });
+  const missing = [
+    { path: callerPath, contents: caller },
     { path: "biome.json", contents: biomeConfig },
     { path: "bunfig.toml", contents: bunfig },
     { path: "eslint.config.mjs", contents: eslintConfig },
-    { path: HABITAT_PROJECT_PATH, contents: habitatProject },
+    { path: HABITAT_PROJECT_PATH, contents: jsonDocument(habitatProjectDocument) },
   ].filter((file) => !tree.exists(file.path) || isEmptyTextFile(tree, file.path));
+  return [...files, ...missing];
 }
 
 function isEmptyTextFile(tree: Tree, path: string): boolean {

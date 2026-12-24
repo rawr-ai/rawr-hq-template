@@ -1,6 +1,9 @@
-import { posix } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import type { Client } from "@habitat-ai/catalog-service/client";
 import type { CreateNodes, CreateNodesResultArray, TargetConfiguration } from "@nx/devkit";
+import { ownerOptions } from "./owner-check.js";
+import { policyFile, type RequiredPolicy, readPolicy } from "./required-policy.js";
 
 const HABITAT_CATALOG_PATHS = [
   ".habitat/blueprints/*/blueprint.toml",
@@ -9,7 +12,8 @@ const HABITAT_CATALOG_PATHS = [
   ".habitat/**/rule.json",
   "**/habitat.toml",
 ] as const;
-const HABITAT_AUTHORITY_GLOB = `{${HABITAT_CATALOG_PATHS.join(",")}}`;
+
+const HABITAT_AUTHORITY_GLOB = `{${[...HABITAT_CATALOG_PATHS, policyFile].join(",")}}`;
 const DEFAULT_CHECK_TARGET = "check:policy";
 const HABITAT_EXECUTABLE = "habitat";
 const PORTABLE_OWNER_PROJECT = /^[A-Za-z0-9@][A-Za-z0-9@._/+:-]*$/u;
@@ -20,7 +24,7 @@ const GRIT_INPUT = {
 } as const;
 
 type ResolveCatalogResult = Awaited<ReturnType<Client["catalog"]["resolve"]>>;
-type ResolvedCatalog = Extract<ResolveCatalogResult, { _tag: "Resolved" }>["catalog"];
+export type ResolvedCatalog = Extract<ResolveCatalogResult, { _tag: "Resolved" }>["catalog"];
 type ResolvedApplication = ResolvedCatalog["applications"][number];
 type ResolvedInstance = ResolvedCatalog["instances"][number];
 type CompatibilityRule = ResolvedCatalog["compatibility"]["rules"][number];
@@ -69,24 +73,51 @@ export function createHabitatNxPlugin(
     HABITAT_AUTHORITY_GLOB,
     async (configFiles, _options, context) => {
       const matchedFiles = [...new Set(configFiles.map(normalizeWorkspacePath))].sort();
-      const result = await binding.resolveForWorkspace(context.workspaceRoot);
-      if (result._tag === "Rejected") throw rejectedCatalogError(result);
-
-      return projectCatalogTargets(matchedFiles, result.catalog, binding.runtimeInputs);
+      const catalog = requireCatalog(await binding.resolveForWorkspace(context.workspaceRoot));
+      const required = matchedFiles.includes(policyFile)
+        ? readPolicy(readFileSync(join(context.workspaceRoot, policyFile), "utf8"))
+        : undefined;
+      const projects = projectCatalogOwners(
+        catalog,
+        binding.runtimeInputs,
+        required,
+        new Set(matchedFiles)
+      );
+      return [...projects.entries()]
+        .sort(([left], [right]) => compareText(left, right))
+        .map(
+          ([root, project]) =>
+            [
+              projectionSource(project),
+              {
+                projects: {
+                  [root]: {
+                    targets: Object.fromEntries(
+                      Object.entries(project.targets).sort(([left], [right]) =>
+                        compareText(left, right)
+                      )
+                    ),
+                  },
+                },
+              },
+            ] as const
+        ) satisfies CreateNodesResultArray;
     },
   ];
-
   return Object.freeze({ createNodes });
 }
 
-function projectCatalogTargets(
-  matchedFiles: readonly string[],
-  catalog: ResolvedCatalog,
-  runtimeInputs: HabitatNxBinding["runtimeInputs"]
-): CreateNodesResultArray {
-  if (catalog.applications.length === 0 && catalog.compatibility.rules.length === 0) return [];
+export function requireCatalog(result: ResolveCatalogResult): ResolvedCatalog {
+  if (result._tag === "Rejected") throw rejectedCatalogError(result);
+  return result.catalog;
+}
 
-  const authorityFiles = new Set(matchedFiles);
+export function projectCatalogOwners(
+  catalog: ResolvedCatalog,
+  runtimeInputs: HabitatNxBinding["runtimeInputs"],
+  required?: RequiredPolicy,
+  authorityFiles?: ReadonlySet<string>
+): ReadonlyMap<string, ProjectProjection> {
   const instances = indexInstances(catalog.instances);
   const rootsByOwner = new Map<string, string>();
   const ownersByRoot = new Map<string, string>();
@@ -135,27 +166,23 @@ function projectCatalogTargets(
     addLeafTarget(project, compatibilityTargetName(rule), compatibilityTarget(rule, runtimeInputs));
   }
 
-  return [...projects.entries()]
-    .sort(([left], [right]) => compareText(left, right))
-    .map(([root, project]) => {
-      project.targets[DEFAULT_CHECK_TARGET] = ownerTarget(
-        project.ownerProject,
-        ownerInputs(project.targets, runtimeInputs),
-        project.compatibilityManifests.size > 0
-      );
-      return [
-        projectionSource(project),
-        {
-          projects: {
-            [root]: {
-              targets: Object.fromEntries(
-                Object.entries(project.targets).sort(([left], [right]) => compareText(left, right))
-              ),
-            },
-          },
-        },
-      ] as const;
-    });
+  for (const project of projects.values()) {
+    const owner = project.ownerProject;
+    const options = required
+      ? ownerOptions(
+          catalog,
+          owner,
+          required.owners.find((row) => row.owner === owner)?.allowNoMatch ?? []
+        )
+      : undefined;
+    project.targets[DEFAULT_CHECK_TARGET] = ownerTarget(
+      owner,
+      ownerInputs(project.targets, runtimeInputs),
+      project.compatibilityManifests.size > 0,
+      options
+    );
+  }
+  return projects;
 }
 
 function recordOwnerRoot(
@@ -209,11 +236,11 @@ function projectFor(
 
 function requireMatchedManifest(
   path: string,
-  authorityFiles: ReadonlySet<string>,
+  authorityFiles: ReadonlySet<string> | undefined,
   subject: string
 ): string {
   const manifestPath = normalizeWorkspacePath(path);
-  if (!authorityFiles.has(manifestPath)) {
+  if (authorityFiles && !authorityFiles.has(manifestPath)) {
     throw new Error(
       `Habitat Nx projection rejected ${subject}: manifest '${manifestPath}' is outside the matched authority files.`
     );
@@ -337,7 +364,8 @@ function compatibilityTarget(
 function ownerTarget(
   ownerProject: string,
   inputs: TargetConfiguration["inputs"],
-  hasCompatibility: boolean
+  hasCompatibility: boolean,
+  options?: ReturnType<typeof ownerOptions>
 ): TargetConfiguration {
   if (!PORTABLE_OWNER_PROJECT.test(ownerProject)) {
     throw new Error(
@@ -345,12 +373,16 @@ function ownerTarget(
     );
   }
   return {
-    command: `${HABITAT_EXECUTABLE} check --owner ${ownerProject}`,
+    ...(options
+      ? { executor: "@habitat-ai/cli:check-policy", options }
+      : {
+          command: `${HABITAT_EXECUTABLE} check --owner ${ownerProject}`,
+          options: { cwd: "{workspaceRoot}" },
+        }),
     cache: true,
     parallelism: false,
     inputs,
     outputs: [],
-    options: { cwd: "{workspaceRoot}" },
     metadata: {
       description: hasCompatibility
         ? `Check resolved Habitat policy owned by ${ownerProject}`

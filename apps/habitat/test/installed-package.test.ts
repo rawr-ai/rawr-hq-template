@@ -102,6 +102,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
   "@habitat-ai/cli": [
     "@habitat-ai/cli/command",
     "@habitat-ai/cli/host",
+    "@habitat-ai/cli/nx-check",
     "@habitat-ai/cli/nx-plugin",
   ],
   "@habitat-ai/sdk": [
@@ -638,6 +639,7 @@ describe("installed Habitat products", () => {
       {
         generators: {
           init: { factory: "./dist/generators/init.js" },
+          "review-policy": { factory: "./dist/generators/review-policy.js" },
           service: { factory: "./dist/generators/service.js" },
         },
       }
@@ -655,7 +657,7 @@ describe("installed Habitat products", () => {
     ).toMatchObject({
       packageManager: "bun@1.5.0",
       scripts: {
-        check: "nx run-many -t check",
+        check: "bun scripts/habitat/check.mjs",
         lint: "nx run habitat:lint",
         prepare: "husky",
       },
@@ -1803,7 +1805,7 @@ describe("installed Habitat products", () => {
       nx: { includedScripts: [] },
       scripts: {
         build: "nx run-many -t build",
-        check: "nx run-many -t check",
+        check: "bun scripts/habitat/check.mjs",
         lint: "nx run habitat:lint",
       },
       devDependencies: {
@@ -2028,24 +2030,40 @@ describe("installed Habitat products", () => {
   }
 
   async function assertRequiredCoverage(root: string, fixturePath: string, owner: string) {
-    // Exercise the consumer example with the installed CLI through the existing preset.
-    const nxPath = path.join(root, "nx.json");
     const script = "scripts/required-policy.mjs";
+    const record = path.join(root, "scripts/habitat/required-policy.json");
+    const inventory = path.join(acceptanceRoot, "approved.json");
+    const project = path.join(root, owner, "project.json");
+    const name = "@fixture/grit-acceptance";
+    const manifest = JSON.parse(await readFile(project, "utf8"));
+    manifest.targets = { ...manifest.targets, check: { executor: "nx:noop" } };
+    await writeFile(project, JSON.stringify(manifest, null, 2) + "\n");
     await cp(
       path.join(workspaceRoot, "apps/habitat/test/fixtures/required-policy.mjs"),
       path.join(root, script)
     );
-    const nxConfig = JSON.parse(await readFile(nxPath, "utf8"));
-    nxConfig.targetDefaults["check:policy"] = [
-      {
-        filter: { plugin: "@habitat-ai/cli/nx-plugin" },
-        inputs: ["...", "{workspaceRoot}/scripts/required-policy.mjs"],
-        options: { command: "bun scripts/required-policy.mjs capture" },
-      },
-    ];
-    await writeFile(nxPath, JSON.stringify(nxConfig, null, 2) + "\n");
-    const runExample = (args: string[]) =>
-      run("bun", [script, ...args], { cwd: root, env: { PATH: fixturePath }, timeoutMs: 60_000 });
+    const options = {
+      cwd: root,
+      env: { PATH: fixturePath, NX_DEFAULT_OUTPUT_STYLE: "static-failures-only" },
+      timeoutMs: 60_000,
+    };
+    const check = () => run("bun", [script, inventory], options);
+    const review = async (...flags: string[]) => {
+      const result = await run(
+        "bunx",
+        [
+          "--no-install",
+          "nx",
+          "generate",
+          "@habitat-ai/cli:review-policy",
+          "--no-interactive",
+          ...flags,
+        ],
+        options
+      );
+      expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+      return result.stdout;
+    };
     const commit = async (message: string) => {
       const added = await run("git", ["add", "--all"], { cwd: root });
       expect(added, added.stderr).toMatchObject({ exitCode: 0 });
@@ -2066,49 +2084,45 @@ describe("installed Habitat products", () => {
       );
       expect(saved, saved.stderr).toMatchObject({ exitCode: 0 });
     };
-    await commit("Adopt protected policy job");
-    const proposal = await runExample(["propose"]);
-    expect(proposal, proposal.stderr).toMatchObject({ exitCode: 0 });
-    expect(JSON.parse(proposal.stdout)).toEqual({
-      pack: ["@habitat-ai/sdk", installVersion, 1],
-      instances: [
-        {
+    const before = await readFile(record, "utf8");
+    expect(await review("--dry-run")).toContain(name);
+    expect(await readFile(record, "utf8")).toBe(before);
+    await review();
+    const approved = JSON.parse(await readFile(record, "utf8"));
+    expect(approved.owners).toEqual([
+      expect.objectContaining({
+        owner: name,
+        root: owner,
+        instance: expect.objectContaining({
           id: "grit-acceptance",
-          ownerProject: "@fixture/grit-acceptance",
           blueprint: "grit-acceptance",
-          blueprintVersion: 1,
-          manifestPath: owner + "/habitat.toml",
-          roots: [{ id: "project", required: true, kind: "directory", path: owner }],
-          selections: [
-            {
-              id: "subjects",
-              root: "project",
-              members: [{ id: "example", kind: "file", path: owner + "/src/example.ts" }],
-            },
-          ],
-        },
-      ],
-      ownerRoots: {},
-      bindingSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
-      allowNoMatch: [],
-    });
-    const inventory = path.join(acceptanceRoot, "approved.json");
-    await writeFile(inventory, proposal.stdout, { flag: "wx" });
-    const check = () => runExample(["require", inventory]);
+          version: 1,
+          source: "local",
+          sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        }),
+      }),
+    ]);
+    await commit("Adopt protected policy job");
+    await cp(record, inventory);
     const covered = await check();
     expect(covered, covered.stderr + covered.stdout).toMatchObject({ exitCode: 0 });
-    expect(covered.stdout).toContain("Verified Habitat policy for 1 owner");
-
+    expect(covered.stdout).toContain("Verified Habitat policy at ");
+    expect(covered.stdout).toContain("grit_acceptance_no_forbidden");
+    const hook = () => run("git", ["hook", "run", "pre-push", "--", "origin"], options);
+    const passed = await hook();
+    expect(passed.exitCode, passed.stderr + passed.stdout).toBe(0);
+    expect(passed.stdout + passed.stderr).toContain(
+      "Habitat verified the check graph for 1 reviewed owner"
+    );
     const pattern = path.join(root, ".habitat/blueprints/grit-acceptance/no-forbidden.md");
     const rule = await readFile(pattern, "utf8");
     await writeFile(pattern, rule.replace("forbidden()", "differentCall()"));
     await commit("Substitute the rule body at the same path");
     const changed = await check();
     expect(changed.exitCode).toBe(1);
-    expect(changed.stderr).toContain("bindingSha256");
+    expect(changed.stdout + changed.stderr).toContain("changed selection or rule assets");
     await writeFile(pattern, rule);
 
-    const project = path.join(root, owner, "project.json");
     const original = await readFile(project, "utf8");
     const config = JSON.parse(original);
     config.targets = { ...config.targets, "check:policy": { executor: "nx:noop" } };
@@ -2116,22 +2130,25 @@ describe("installed Habitat products", () => {
     await commit("Substitute a zero-exit policy task");
     const skipped = await check();
     expect(skipped.exitCode, skipped.stdout + skipped.stderr).toBe(1);
-    expect(skipped.stderr).toContain("Missing current report for @fixture/grit-acceptance");
+    expect(skipped.stdout + skipped.stderr).toContain(name + ":check:policy");
     await writeFile(project, original);
     await rm(path.join(root, owner, "habitat.toml"));
     await commit("Lose the final manifest");
     const missing = await check();
     expect(missing.exitCode).toBe(1);
-    expect(missing.stderr).toContain("grit-acceptance");
-
-    // The same candidate is valid after the consumer reviews an empty inventory.
-    const empty = await runExample(["propose"]);
-    expect(empty, empty.stderr).toMatchObject({ exitCode: 0 });
-    expect(JSON.parse(empty.stdout)).toMatchObject({ instances: [], ownerRoots: {} });
-    await writeFile(inventory, empty.stdout);
+    expect(missing.stdout + missing.stderr).toContain(name + ": missing owner");
+    const refused = await hook();
+    expect(refused.exitCode, refused.stdout + refused.stderr).not.toBe(0);
+    expect(refused.stdout + refused.stderr).toContain(name + ": missing owner");
+    await review();
+    await commit("Propose an empty bootstrap");
+    const stale = await check();
+    expect(stale.exitCode).not.toBe(0);
+    expect(stale.stderr).toContain("differs from the approved selection");
+    await cp(record, inventory);
     const bootstrap = await check();
-    expect(bootstrap, bootstrap.stderr + bootstrap.stdout).toMatchObject({ exitCode: 0 });
-    expect(bootstrap.stdout).toContain("Verified Habitat policy for 0 owners");
+    expect(bootstrap.exitCode, bootstrap.stderr + bootstrap.stdout).toBe(0);
+    expect(bootstrap.stdout).toContain("Habitat verified the check graph for 0 reviewed owners");
   }
 
   it.each([
@@ -2336,6 +2353,7 @@ describe("installed Habitat products", () => {
     { previousVersion: "0.24.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
     { previousVersion: "0.25.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
     { previousVersion: "0.26.4", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
+    { previousVersion: "0.27.1", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
   ] as const)(
     "migrates the $previousVersion foundation to the exact candidate pair idempotently",
     async ({ previousVersion, nxVersion, bunVersion, lockVersion }) => {
@@ -2343,7 +2361,7 @@ describe("installed Habitat products", () => {
       const packagePath = path.join(root, "package.json");
       const migrationPath = path.join(root, "migrations.json");
       const legacy = bunVersion === "1.3.14";
-      const generatedExample = previousVersion === "0.26.4";
+      const generatedExample = previousVersion === "0.26.4" || previousVersion === "0.27.1";
       const runsProjectChecks = legacy || previousVersion === "0.24.0";
       const alreadyEnrolled = !runsProjectChecks;
       const historicalBun = legacy ? await previousMigrationBun() : "bun";
@@ -2534,7 +2552,12 @@ describe("installed Habitat products", () => {
       expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual([
         ...(runsProjectChecks ? [projectChecks] : []),
         ...(generatedExample ? [] : [generatedPins]),
-        generatedHabitatPins,
+        ...(previousVersion === "0.27.1" ? [] : [generatedHabitatPins]),
+        expect.objectContaining({
+          name: "0-28-0-generated-pins",
+          package: "@habitat-ai/cli",
+          version: "0.28.0",
+        }),
       ]);
 
       const installed = await run("bun", ["install", "--ignore-scripts"], {
@@ -5225,7 +5248,7 @@ describe("installed Habitat products", () => {
       ],
     });
     expect(JSON.parse(firstPackage)).toMatchObject({
-      scripts: { check: "nx run-many -t check", prepare: "husky" },
+      scripts: { check: "bun scripts/habitat/check.mjs", prepare: "husky" },
       devDependencies: { "@habitat-ai/cli": CANDIDATE_VERSION, husky: "9.1.7" },
       trustedDependencies: ["@getgrit/cli"],
     });
@@ -5270,7 +5293,11 @@ describe("installed Habitat products", () => {
       env: { GIT_DIR: path.join(consumerRoot, ".git") },
       timeoutMs: 60_000,
     });
-    expect(prePush, prePush.stderr || prePush.stdout).toMatchObject({ exitCode: 0 });
+    // The fixture came with manual selections. Setup cannot approve them for the author.
+    expect(prePush.exitCode, prePush.stdout + prePush.stderr).not.toBe(0);
+    expect(prePush.stdout + prePush.stderr).toContain(
+      "@fixture/grit-acceptance: unreviewed selection"
+    );
     const outerIdentity = await run("git", ["config", "--local", "--get", "user.name"], {
       cwd: consumerRoot,
     });

@@ -1,8 +1,8 @@
 import type { Tree } from "@nx/devkit";
 
 import {
+  migrateGeneratedHabitatPins as advancePins,
   migrateGeneratedDependencyPins,
-  migrateGeneratedHabitat26Pins,
 } from "../nx/effect-projects.js";
 import { readAdoptedPresetPackage } from "../nx/repository-preset.js";
 import { habitatConsumerBinding } from "../nx-generators.js";
@@ -12,7 +12,11 @@ export default function migrateGeneratedPins(tree: Tree): string[] | undefined {
 }
 
 export function migrateGeneratedHabitatPins(tree: Tree): string[] | undefined {
-  return migrateAdoptedPins(tree, migrateGeneratedHabitat26Pins);
+  return migrateAdoptedPins(tree, (tree) => advancePins(tree, "0.26"));
+}
+
+export function migrateGeneratedHabitat27Pins(tree: Tree): string[] | undefined {
+  return migrateAdoptedPins(tree, (tree) => advancePins(tree, "0.27"));
 }
 
 function migrateAdoptedPins(tree: Tree, migrate: (tree: Tree) => boolean): string[] | undefined {

@@ -1,0 +1,14 @@
+{
+  "executors": {
+    "check-policy": {
+      "implementation": "./check-policy.js",
+      "schema": "./check-policy.schema.json",
+      "description": "Check every rule selected for this Habitat owner."
+    },
+    "verify-checks": {
+      "implementation": "./verify-checks.js",
+      "schema": "../../generators.schema.json",
+      "description": "Verify the reviewed Habitat selection and the checks scheduled in this workspace."
+    }
+  }
+}

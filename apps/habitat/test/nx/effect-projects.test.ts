@@ -1,3 +1,4 @@
+import "./generated-catalog";
 import {
   addProjectConfiguration,
   logger,
@@ -13,6 +14,7 @@ import createExample from "../../src/generators/example";
 import createService from "../../src/generators/service";
 import migrateProjectChecks from "../../src/migrations/0-25-0-project-checks";
 import migrateGeneratedPins, {
+  migrateGeneratedHabitat27Pins,
   migrateGeneratedHabitatPins,
 } from "../../src/migrations/0-26-0-generated-pins";
 import { migrateGeneratedEffectProjects } from "../../src/nx/effect-projects";
@@ -386,6 +388,34 @@ describe("Generated dependency pin migration", () => {
     expect(readJson(tree, `${app}/package.json`).dependencies["@habitat-ai/cli"]).toBe("^0.25.0");
     for (const [path, original] of untouched) expect(tree.read(path, "utf8")).toBe(original);
   });
+});
+
+it("upgrades exact 0.27 pins without enrolling the workspace or touching custom SDK selectors", async () => {
+  const tree = await predecessorProjects("0.27.1");
+  const [app, service] = exampleProjects;
+  const sdk = "@habitat-ai/sdk";
+  const cli = "@habitat-ai/cli";
+  const version = installedGeneratorVersions().cliVersion;
+  const custom = service + "/package.json";
+  updateJson(tree, custom, (manifest) => {
+    manifest.dependencies[sdk] = "^0.27.1";
+    return manifest;
+  });
+  const retained = [
+    "nx.json",
+    "scripts/habitat/project.json",
+    "scripts/habitat/required-policy.json",
+    custom,
+  ];
+  const before = retained.map((file) => tree.read(file, "utf8"));
+  expect(migrateGeneratedHabitatPins(tree)).toBeUndefined();
+  expect(migrateGeneratedHabitat27Pins(tree)).toEqual([expect.stringContaining("bun install")]);
+  expect(readJson(tree, app + "/package.json").dependencies).toMatchObject({
+    [cli]: version,
+    [sdk]: version,
+  });
+  expect(retained.map((file) => tree.read(file, "utf8"))).toEqual(before);
+  expect(migrateGeneratedHabitat27Pins(tree)).toBeUndefined();
 });
 
 describe("Generated Habitat 0.26 pin migration", () => {

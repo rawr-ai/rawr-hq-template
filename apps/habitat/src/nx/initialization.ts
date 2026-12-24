@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  logger,
   type NxJsonConfiguration,
   type PluginConfiguration,
   readJson,
@@ -374,6 +375,11 @@ function planGitHookInitialization(
   const contents = tree.read(hook.path, "utf8");
   if (contents === null || contents.trim().length === 0) {
     throw new Error(`${hook.path} is empty.`);
+  }
+  if (contents !== hook.contents) {
+    logger.warn(
+      `Kept your custom ${hook.path}. Chain bun run check into the hook if needed. Verify that a failing check blocks the push.`
+    );
   }
   return { changed: false, value: contents };
 }
