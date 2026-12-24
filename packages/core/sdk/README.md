@@ -799,9 +799,28 @@ Restore the previous app selection, matched CLI and SDK manifests and
 lockfile, run `bun install --frozen-lockfile`, rebuild and check HTTP
 before switching traffic back.
 
-See the [runnable SDK fixture](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/server-websocket.ts)
-for a complete provider, a held call, cancellation, lost-reply recovery
-and restart. The [native client guide](https://orpc.dev/docs/adapters/websocket)
+### Run the socket example in Bun
+
+The [standalone fixture](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/server-websocket.ts)
+starts its own listener and tests overlapping calls, cancellation,
+lost-reply recovery and restart. Save it as `server-websocket.ts` in a
+standalone directory. Install the SDK, Elysia, Effect and oRPC packages
+above with Bun. The example also uses `typebox@1.4.9`, `typescript@5.9.3`,
+`bun-types@1.5.0` and `@types/node@24.19.5`.
+
+The fixture uses [Bun's WebSocket headers](https://bun.com/reference/globals/bun/WebSocketOptionsHeaders)
+to simulate different callers. Typecheck this file with Bun globals.
+Including the DOM library selects the browser constructor, which rejects
+the `headers` option. Keep DOM types in the browser project.
+
+```bash
+bunx --no-install tsc --noEmit --strict --exactOptionalPropertyTypes --skipLibCheck \
+  --lib ES2022 --types bun-types,node --target ES2022 --module ESNext \
+  --moduleResolution Bundler server-websocket.ts
+bun --no-install server-websocket.ts
+```
+
+The [native client guide](https://orpc.dev/docs/adapters/websocket)
 covers connection options.
 
 ## Choose HTTP statuses for internal RPC errors
