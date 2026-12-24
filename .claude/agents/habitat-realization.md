@@ -1,7 +1,7 @@
 ---
 name: "habitat-realization"
 description: "Use to trace a selected Habitat process from cold definitions through compilation, provisioning, mounting and shutdown, or to qualify a host or deployment handoff. Not for selecting vendor APIs, authoring product policy, or operating deployments."
-model: "claude-opus-5-5"
+model: "claude-opus-5-6"
 effort: "xhigh"
 tools: ["Read","Grep","Glob"]
 ---

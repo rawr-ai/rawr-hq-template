@@ -1,7 +1,7 @@
 ---
 name: "habitat-designer"
 description: "Read-only authority designer for repository ontology, blueprint composition, and destination shape. Use when a kind, layer, relationship, rule scope, or red-row destination is uncertain; not for implementing an accepted migration or burning down known violations."
-model: "claude-opus-5-5"
+model: "claude-opus-5-6"
 effort: "xhigh"
 tools: ["Read","Grep","Glob"]
 ---

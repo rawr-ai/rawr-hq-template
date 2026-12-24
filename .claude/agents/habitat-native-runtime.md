@@ -1,7 +1,7 @@
 ---
 name: "habitat-native-runtime"
 description: "Use to qualify one Habitat integration with Effect, Inngest, Elysia, or oRPC when exact native behavior affects a decision. Not for SDK ergonomics, new architecture authority, or runtime operations."
-model: "claude-sonnet-5-5"
+model: "claude-sonnet-5-6"
 effort: "high"
 tools: ["Read","Grep","Glob","WebFetch"]
 ---

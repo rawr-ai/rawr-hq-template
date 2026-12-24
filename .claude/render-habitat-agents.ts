@@ -5,18 +5,18 @@ import { join, relative, resolve, sep } from "node:path";
 const ROUTES = {
   "habitat-steward-design": { model: "claude-fable-5-2", effort: "xhigh" },
   "habitat-platform-judgment": { model: "claude-fable-5-2", effort: "xhigh" },
-  "habitat-designer": { model: "claude-opus-5-5", effort: "xhigh" },
+  "habitat-designer": { model: "claude-opus-5-6", effort: "xhigh" },
   "habitat-test-design": {
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-6",
     effort: "xhigh",
     skills: ["cognition:testing-design"],
   },
-  "habitat-resource-contract": { model: "claude-opus-5-5", effort: "xhigh" },
-  "habitat-realization": { model: "claude-opus-5-5", effort: "xhigh" },
-  "habitat-evidence": { model: "claude-opus-5-5", effort: "max" },
-  "habitat-engineer": { model: "claude-sonnet-5-5", effort: "high" },
-  "habitat-author-experience": { model: "claude-opus-5-5", effort: "high" },
-  "habitat-native-runtime": { model: "claude-sonnet-5-5", effort: "high" },
+  "habitat-resource-contract": { model: "claude-opus-5-6", effort: "xhigh" },
+  "habitat-realization": { model: "claude-opus-5-6", effort: "xhigh" },
+  "habitat-evidence": { model: "claude-opus-5-6", effort: "max" },
+  "habitat-engineer": { model: "claude-sonnet-5-6", effort: "high" },
+  "habitat-author-experience": { model: "claude-opus-5-6", effort: "high" },
+  "habitat-native-runtime": { model: "claude-sonnet-5-6", effort: "high" },
 } as const;
 
 type HabitatRole = keyof typeof ROUTES;

@@ -1,7 +1,7 @@
 ---
 name: "habitat-test-design"
 description: "Use to design falsifying checks or independently assess whether a frozen Habitat candidate's tests prove an observable claim. Not for test implementation, policy approval, or workstream closure."
-model: "claude-opus-5-5"
+model: "claude-opus-5-6"
 effort: "xhigh"
 tools: ["Read","Grep","Glob"]
 skills: ["cognition:testing-design"]

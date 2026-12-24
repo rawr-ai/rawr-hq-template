@@ -1,7 +1,7 @@
 ---
 name: "habitat-engineer"
 description: "Execution steward for implementing and proving an accepted Habitat/Nx blueprint slice, root-topology migration, or structural red-corpus burn-down. Use after authority makes the destination deterministic; not for inventing kinds or redesigning product behavior."
-model: "claude-sonnet-5-5"
+model: "claude-sonnet-5-6"
 effort: "high"
 tools: ["Read","Grep","Glob","Edit","Write","Bash"]
 ---
