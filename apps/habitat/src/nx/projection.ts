@@ -13,8 +13,11 @@ const HABITAT_AUTHORITY_GLOB = `{${HABITAT_CATALOG_PATHS.join(",")}}`;
 const DEFAULT_CHECK_TARGET = "check:policy";
 const HABITAT_EXECUTABLE = "habitat";
 const PORTABLE_OWNER_PROJECT = /^[A-Za-z0-9@][A-Za-z0-9@._/+:-]*$/u;
-// Grit's path semantics and argument limits differ by host, including for exact files.
-const GRIT_PLATFORM_INPUT = { runtime: "node -p process.platform" } as const;
+// Nx hashes output even on failure. Return a fresh key for either an inconclusive
+// observation or a failed launch, including a missing or truncated probe.
+const GRIT_INPUT = {
+  runtime: `bun --no-install --no-env-file -p "await require('./node_modules/@habitat-ai/cli/dist/grit-input.js').gritInput() || crypto.randomUUID()" || node -p "crypto.randomUUID()"`,
+} as const;
 
 type ResolveCatalogResult = Awaited<ReturnType<Client["catalog"]["resolve"]>>;
 type ResolvedCatalog = Extract<ResolveCatalogResult, { _tag: "Resolved" }>["catalog"];
@@ -379,7 +382,7 @@ function applicationInputs(
   const inputs: TargetInput[] = [...runtimeInputs];
 
   if (application.runner.name === "grit") {
-    inputs.push(GRIT_PLATFORM_INPUT);
+    inputs.push(GRIT_INPUT);
     addLocalAssetInput(files, application.runner.pattern);
     for (const entry of application.runner.acquisition.entries) {
       if (entry.source.kind === "root-pattern") {
@@ -409,7 +412,7 @@ function compatibilityInputs(
   addLocalAssetInput(files, rule.baseline);
   for (const pattern of rule.coveragePatterns) files.add(workspaceInput(pattern));
   if (rule.runner.name === "grit") {
-    inputs.push(GRIT_PLATFORM_INPUT);
+    inputs.push(GRIT_INPUT);
     addLocalAssetInput(files, rule.runner.pattern);
     for (const entry of rule.runner.acquisition.entries) {
       if (entry.kind === "directory" && entry.path === ".") continue;

@@ -25,7 +25,7 @@ export function runtimeSources(appRoot: string, workspaceRoot: string): StartApp
       },
       "habitat.source-inventory": {},
       "habitat.telemetry": telemetryConfiguration(),
-      "habitat.rule-evaluation": gritConfiguration(appRoot, timeoutMs),
+      "habitat.rule-evaluation": { ...gritInstallation(appRoot), args: [], timeoutMs },
     },
   };
 }
@@ -61,7 +61,8 @@ const gritBinaries: Readonly<Record<string, { bytes: number; sha256: string }>> 
   "win32-x64": windowsGrit,
 };
 
-function gritConfiguration(appRoot: string, timeoutMs: number) {
+/** Resolves the same native executable and release pins for provider setup and Nx hashing. */
+export function gritInstallation(appRoot: string) {
   const host = `${process.platform}-${process.arch}`;
   const supported = gritBinaries[host];
   const packageRoot = installedGritRoot();
@@ -71,8 +72,6 @@ function gritConfiguration(appRoot: string, timeoutMs: number) {
       "node_modules/.bin_real",
       process.platform === "win32" ? "grit.exe" : "grit"
     ),
-    args: [],
-    timeoutMs,
     binary: {
       expected: packageRoot && supported ? supported : null,
       repair: supported

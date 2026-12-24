@@ -347,7 +347,7 @@ const runtimeInputs: HabitatNxBinding["runtimeInputs"] = [
   { env: "HABITAT_COMMAND_TIMEOUT_MS" },
   { env: "NX_WORKSPACE_ROOT_PATH" },
 ];
-const platformInput = { runtime: "node -p process.platform" };
+const gritInput = { runtime: expect.stringContaining("@habitat-ai/cli/dist/grit-input.js") };
 
 function createHandler(
   clientForWorkspace: FixtureClientForWorkspace
@@ -417,7 +417,7 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/package.json",
       { env: "HABITAT_COMMAND_TIMEOUT_MS" },
       { env: "NX_WORKSPACE_ROOT_PATH" },
-      platformInput,
+      gritInput,
       "{workspaceRoot}/**/habitat.toml",
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
@@ -479,7 +479,7 @@ describe("Habitat Nx projection", () => {
 
     expect(inputs).toEqual([
       ...runtimeInputs,
-      platformInput,
+      gritInput,
       "{workspaceRoot}/**/habitat.toml",
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
@@ -560,7 +560,7 @@ describe("Habitat Nx projection", () => {
     });
     expect(leaf?.inputs).toEqual([
       ...runtimeInputs,
-      platformInput,
+      gritInput,
       "{workspaceRoot}/**/habitat.toml",
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
@@ -595,7 +595,7 @@ describe("Habitat Nx projection", () => {
         ...gritApplication.runner.acquisition.entries,
       ],
     ],
-  ] as const)("keys Grit on %s by OS for both the leaf and owner", async (_case, entries) => {
+  ] as const)("keys the rule and owner on Grit for %s", async (_case, entries) => {
     const application: ResolvedGritApplication = {
       ...gritApplication,
       runner: {
@@ -614,7 +614,7 @@ describe("Habitat Nx projection", () => {
     for (const name of ["habitat:application:service-a:source-law", "check:policy"]) {
       expect(
         targets?.[name]?.inputs?.filter((input) => typeof input === "object" && "runtime" in input)
-      ).toEqual([platformInput]);
+      ).toEqual([gritInput]);
     }
   });
 
@@ -659,7 +659,7 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/package.json",
       { env: "HABITAT_COMMAND_TIMEOUT_MS" },
       { env: "NX_WORKSPACE_ROOT_PATH" },
-      platformInput,
+      gritInput,
       "{workspaceRoot}/**/habitat.toml",
       "{workspaceRoot}/.habitat/**",
       "{workspaceRoot}/.habitat/**/rule.json",
@@ -760,7 +760,7 @@ describe("Habitat Nx projection", () => {
     expect(owner?.dependsOn).toBeUndefined();
     expect(owner?.inputs).toEqual([
       ...runtimeInputs,
-      platformInput,
+      gritInput,
       "{workspaceRoot}/**/habitat.toml",
       "{workspaceRoot}/.habitat/**",
       "{workspaceRoot}/.habitat/**/rule.json",
