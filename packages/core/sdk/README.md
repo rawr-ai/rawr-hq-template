@@ -366,9 +366,30 @@ to satisfy the contract.
 
 Check `blueprintVersion` in `services/greeting/habitat.toml`. The generator
 selects `service@5`, which requires the native `base` export. With `service@6`
-you can omit that export and the `os` import if you have no root middleware.
-Both versions require the five fields in the exported type literal, in the
-order shown. You can omit `readonly` on all five.
+or `service@7` you can omit that export and the `os` import if you have no root
+middleware. All three require the five fields in the exported type literal, in
+the order shown. You can omit `readonly` on all five.
+
+For a store without SQL migrations, set `blueprintVersion = 7` in the service's
+`habitat.toml`. Add a named store such as `src/service/db/stores/ledger.ts`.
+The following paths are relative to `src/service/`.
+
+1. In `base.ts`, keep the generated `base`. Declare `ledger` as optional in
+   `Context.provided`. The caller supplies the initial context.
+2. In `middleware/stores.ts`, export `const middleware = base.middleware(…)`.
+   Pass `{ ...context.provided, ledger }` as `provided` to the next step.
+3. In `impl.ts`, import `middleware` as `stores` and change the service export
+   to `export const service = impl.use(stores);`.
+4. In the module's existing `.use(…)` callback, project
+   `ledger: context.provided.ledger`. Handlers can now use `context.ledger`.
+
+For persistent storage, declare the required capability with `resourceDep` and
+select its provider in the app profile. The provider manages the connection.
+The service authorizes the operation, includes changing preconditions in the
+native write and checks its outcome before retrying.
+
+Add `db/schema/` for a storage mapping when needed. Only SQL files belong in
+`db/migrations/`. Keep v5 or v6 to require a migration whenever `db/` exists.
 
 ```sh
 bunx nx run @fixture/greeting-service:typecheck
@@ -376,9 +397,11 @@ bunx nx run @fixture/greeting-service:typecheck
 bunx nx run @fixture/greeting-service:build
 ```
 
-Confirm that `service_v5_context_funnel` or `service_v6_context_funnel` ran
-and passed. TypeScript checks the field types. The rule checks how you
-write `Context`. Both versions reject a direct `ServiceBoundaryContext<…>`
+For v7, confirm that `service_v7_structure` ran and passed. For every version,
+confirm that the selected context rule ran and passed
+(`service_v5_context_funnel`, `service_v6_context_funnel` or
+`service_v7_context_funnel`). TypeScript checks the field types. The rule
+checks how you write `Context`. All three reject a direct `ServiceBoundaryContext<…>`
 application here, even when its field types agree.
 
 Build after editing the service. A caller that declares
@@ -783,7 +806,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.26.2 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.26.3 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -1342,9 +1365,11 @@ put `import "@habitat-ai/sdk/plugins/server/effect";` once in
 `src/service/impl.ts` and author the operation with the patched native
 `.effect(...)`. Do not import the underlying vendor extension or its runner
 from the service. Use `habitat check --owner <project> --json` and confirm the
-selected `service_v5_effect_bridge` or `service_v6_effect_bridge` rule was
-evaluated. The package includes the [service@5 rule](dist/blueprints/service/versions/5/components/funnel/effect-bridge.md)
-and the [service@6 rule](dist/blueprints/service/versions/6/components/funnel/effect-bridge.md).
+selected `service_v5_effect_bridge`, `service_v6_effect_bridge` or
+`service_v7_effect_bridge` rule was evaluated. The package includes the
+[service@5 rule](dist/blueprints/service/versions/5/components/funnel/effect-bridge.md),
+[service@6 rule](dist/blueprints/service/versions/6/components/funnel/effect-bridge.md)
+and [service@7 rule](dist/blueprints/service/versions/7/components/funnel/effect-bridge.md).
 
 ### Other blueprint guarantees
 

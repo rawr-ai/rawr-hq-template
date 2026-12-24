@@ -950,6 +950,100 @@ describe("installed Habitat products", () => {
     }
   }, 120_000);
 
+  it("qualifies the packed service@7 stores-only database structure", async () => {
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const instanceId = "@fixture/greeting-service";
+    const instancePath = path.join(consumerRoot, "services/greeting/habitat.toml");
+    const originalInstance = await readFile(instancePath, "utf8");
+    const instance = parseToml(originalInstance);
+    expect(instance.blueprintVersion).toBe(5);
+    const db = "services/greeting/src/service/db";
+    const dbPath = path.join(consumerRoot, db);
+    const check = async (
+      version: 5 | 6 | 7,
+      findings: readonly { readonly code: string; readonly path: string }[] = []
+    ) => {
+      const ok = findings.length === 0;
+      const ruleId = `service_v${version}_structure`;
+      const result = await run(habitat, ["check", "--instance", instanceId, "--rule", ruleId], {
+        cwd: consumerRoot,
+      });
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: ok ? 0 : 1,
+        stderr: "",
+      });
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        _tag: "Completed",
+        ok,
+        applications: [
+          {
+            instanceId,
+            ownerProject: instanceId,
+            ruleId,
+            runner: "habitat",
+            disposition: { kind: "evaluated" },
+            status: ok ? "pass" : "fail",
+          },
+        ],
+      });
+      expect(report.applications[0].findings).toHaveLength(findings.length);
+      for (const finding of findings) {
+        expect(report.applications[0].findings).toContainEqual(
+          expect.objectContaining({ ...finding, severity: "error", baselined: false })
+        );
+      }
+    };
+
+    await mkdir(dbPath);
+    try {
+      await mkdir(path.join(dbPath, "stores"));
+      await writeFile(
+        path.join(dbPath, "stores/mailbox.ts"),
+        [
+          "export function createMailboxStore() {",
+          "  const messages = new Map<string, string>();",
+          "  return {",
+          "    get: (id: string) => messages.get(id),",
+          "    put: (id: string, body: string) => { messages.set(id, body); },",
+          "  };",
+          "}",
+          "",
+        ].join("\n")
+      );
+
+      await check(5, [{ code: "missing-required-child", path: db }]);
+      await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion: 6 }));
+      await check(6, [{ code: "missing-required-child", path: db }]);
+      await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion: 7 }));
+      await check(7);
+
+      await mkdir(path.join(dbPath, "migrations"));
+      await writeFile(
+        path.join(dbPath, "migrations/001-mailbox.sql"),
+        "CREATE TABLE mailbox (id TEXT PRIMARY KEY, body TEXT NOT NULL);\n"
+      );
+      await check(7);
+
+      await rm(path.join(dbPath, "stores"), { recursive: true });
+      await rm(path.join(dbPath, "migrations/001-mailbox.sql"));
+      await mkdir(path.join(dbPath, "shema"));
+      await writeFile(path.join(dbPath, "shema/mailbox.ts"), "export type MailboxId = string;\n");
+      await writeFile(path.join(dbPath, "migrations/002-mailbox.jsonld"), "{}\n");
+      await check(7, [
+        { code: "missing-required-child", path: db },
+        { code: "missing-required-child", path: `${db}/migrations` },
+        { code: "unexpected-child", path: `${db}/migrations/002-mailbox.jsonld` },
+        { code: "unexpected-child", path: `${db}/shema` },
+      ]);
+    } finally {
+      await Promise.all([
+        rm(dbPath, { recursive: true }),
+        writeFile(instancePath, originalInstance),
+      ]);
+    }
+  }, 120_000);
+
   it("checks the documented generated service context with TypeScript and packed policies", async () => {
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
     const instanceId = "@fixture/greeting-service";
@@ -1002,9 +1096,9 @@ describe("installed Habitat products", () => {
       .replace('import { os } from "@orpc/server";', "")
       .replace("export const base = os.$context<Context>();", "");
     const variants = [
-      { name: "readonly literal", source: literal, versions: [5, 6] },
-      { name: "plain literal", source: plain, versions: [5, 6] },
-      { name: "literal without base", source: withoutBase, versions: [6] },
+      { name: "readonly literal", source: literal, versions: [5, 6, 7] },
+      { name: "plain literal", source: plain, versions: [5, 6, 7] },
+      { name: "literal without base", source: withoutBase, versions: [6, 7] },
       { name: "SDK alias", source: alias, versions: [] },
     ];
     const proofPath = path.join(consumerRoot, serviceRoot, "src", "context-shape.ts");
@@ -1034,11 +1128,12 @@ describe("installed Habitat products", () => {
         }
         if (source === literal) await checkDocumentedClient();
 
-        for (const blueprintVersion of [5, 6]) {
+        for (const blueprintVersion of [5, 6, 7]) {
           await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion }));
           const ruleId = `service_v${blueprintVersion}_context_funnel`;
           const valid = versions.includes(blueprintVersion);
-          const args = valid
+          const checkAll = valid && (blueprintVersion < 7 || source === withoutBase);
+          const args = checkAll
             ? ["check", "--owner", instanceId, "--json"]
             : ["check", "--instance", instanceId, "--rule", ruleId];
           const result = await run(habitat, args, {
@@ -3510,6 +3605,7 @@ describe("installed Habitat products", () => {
       "service@4",
       "service@5",
       "service@6",
+      "service@7",
     ]);
 
     const canonicalBlueprintRoot = path.join(workspaceRoot, ".habitat/blueprints");
@@ -3560,6 +3656,7 @@ describe("installed Habitat products", () => {
       "service/versions/4/structure.toml",
       "service/versions/5/structure.toml",
       "service/versions/6/structure.toml",
+      "service/versions/7/structure.toml",
     ]);
     const nestedBlueprintResidue = blueprintInventory.filter((relativePath) => {
       const filename = relativePath.split("/").at(-1);
@@ -4270,6 +4367,11 @@ describe("installed Habitat products", () => {
         path: "dist/blueprints/service/versions/6/blueprint.toml",
         version: 6,
       },
+      {
+        id: "service",
+        path: "dist/blueprints/service/versions/7/blueprint.toml",
+        version: 7,
+      },
     ]);
     expect(resolvedCatalog.catalog.blueprints).toEqual(
       expect.arrayContaining([
@@ -4337,6 +4439,19 @@ describe("installed Habitat products", () => {
         expect.objectContaining({
           definition: expect.objectContaining({ id: "service", version: 2 }),
           provenance: expect.objectContaining({ kind: "policy-pack" }),
+        }),
+        expect.objectContaining({
+          definition: expect.objectContaining({
+            id: "service",
+            version: 7,
+            rules: expect.arrayContaining([
+              expect.objectContaining({ id: "service_v7_structure" }),
+            ]),
+          }),
+          provenance: expect.objectContaining({
+            kind: "policy-pack",
+            packageRelativePath: "dist/blueprints/service/versions/7/blueprint.toml",
+          }),
         }),
       ])
     );
@@ -4553,9 +4668,9 @@ describe("installed Habitat products", () => {
           `import { handlerGen } from "${bridge}";`,
         ]),
       ];
-      for (const version of [5, 6]) {
+      for (const version of [5, 6, 7]) {
+        if (version !== 5) await selectBridge(version);
         if (version === 6) {
-          await selectBridge(version);
           await writeFile(path.join(consumerRoot, serviceRoutePath), originalRoute);
           await checkBridge(version);
         }
