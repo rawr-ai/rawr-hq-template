@@ -30,45 +30,43 @@ on:
 
 jobs:
   acceptance:
-    name: Installed package (${{ matrix.os }})
+    name: Installed package (ubuntu-latest)
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.timeoutMinutes }}
+    runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.handoff.outputs.artifact_name }}
       manifest_sha512: ${{ steps.handoff.outputs.manifest_sha512 }}
-    # Windows is parked: not tested in CI and not supported. Restore its matrix entry to resume.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            timeoutMinutes: 15
     permissions:
       contents: read
+    # Each step gets its own deadline so a slow install check cannot starve the upload.
     steps:
       - name: Check out exact candidate
+        timeout-minutes: 5
         uses: actions/checkout@v7
 
       - name: Set up Node
+        timeout-minutes: 5
         uses: actions/setup-node@v7
         with:
           node-version: 24.18.1
           package-manager-cache: false
 
       - name: Set up Bun from the checked-out packageManager pin
+        timeout-minutes: 5
         uses: oven-sh/setup-bun@v2
 
       - name: Verify the selected Bun version
+        timeout-minutes: 5
         shell: bash
         run: test "bun@$(bun --version)" = "$(bun -p 'require("./package.json").packageManager')"
 
       - name: Install locked dependencies
+        timeout-minutes: 5
         run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Prepare release handoff directory
         id: handoff-dir
-        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
@@ -76,6 +74,7 @@ jobs:
           printf 'dir=%s\n' "${dir}" >> "${GITHUB_OUTPUT}"
 
       - name: Verify the installed SDK and CLI boundary
+        timeout-minutes: 20
         shell: bash
         env:
           CI: "1"
@@ -133,7 +132,7 @@ jobs:
 
       - name: Verify accepted release handoff
         id: handoff
-        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
@@ -141,7 +140,7 @@ jobs:
           printf 'artifact_name=habitat-release-%s-attempt-%s\n' "${GITHUB_SHA}" "${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
 
       - name: Verify release publisher rehearsal
-        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
@@ -149,11 +148,14 @@ jobs:
           bunx vitest run --project habitat-cli apps/habitat/test/publish-habitat-release.test.ts
 
       - name: Upload accepted release handoff
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v') && matrix.os == 'ubuntu-latest'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v')
+        timeout-minutes: 5
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.handoff.outputs.artifact_name }}
           path: ${{ steps.handoff-dir.outputs.dir }}
+          # The SDK and CLI are already gzipped.
+          compression-level: 0
           if-no-files-found: error
           include-hidden-files: false
 
@@ -234,29 +236,32 @@ jobs:
         || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v') && needs.publish.result == 'success')
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Check out the release commit
+        timeout-minutes: 5
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('habitat-cli-v{0}', inputs.version) || github.sha }}
 
       - name: Assert exact tagged commit on push
         if: github.event_name == 'push'
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
 
       - name: Set up Node
+        timeout-minutes: 5
         uses: actions/setup-node@v7
         with:
           node-version: 24.18.1
           package-manager-cache: false
 
       - name: Assert pinned Node and bundled npm versions
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
@@ -264,18 +269,22 @@ jobs:
           test "$(npm --version)" = "11.16.0"
 
       - name: Set up Bun from the checked-out packageManager pin
+        timeout-minutes: 5
         uses: oven-sh/setup-bun@v2
 
       - name: Verify the selected Bun version
+        timeout-minutes: 5
         shell: bash
         run: test "bun@$(bun --version)" = "$(bun -p 'require("./package.json").packageManager')"
 
       - name: Install locked dependencies
+        timeout-minutes: 5
         run: bun install --frozen-lockfile --ignore-scripts
 
       # Existing published acceptance uses read-only `npm view` (Nx migration lookup) and remote
       # `npm pack` archive retrieval against npm; Bun installs and produces all Habitat archives.
       - name: Verify the published SDK and CLI from npm
+        timeout-minutes: 20
         shell: bash
         env:
           CI: "1"
