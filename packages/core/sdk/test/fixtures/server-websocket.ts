@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 // Run unchanged in a consumer with the built SDK, native oRPC, Effect, TypeBox and Elysia.
+// Use --lib ES2022 --types bun-types,node here. The DOM WebSocket constructor rejects Bun's headers.
 import assert from "node:assert/strict";
 import "@habitat-ai/sdk/plugins/server/effect";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@habitat-ai/sdk/app";
