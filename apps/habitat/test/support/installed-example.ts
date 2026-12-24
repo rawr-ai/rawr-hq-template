@@ -161,10 +161,21 @@ async function generateExample(
 
   const generated = await nx(generate);
   expect(generated.exitCode, output(generated)).toBe(0);
-  const { "bun.lock": originalLock, ...priorFiles } = before;
+  const policyPath = "scripts/habitat/required-policy.json";
+  const { "bun.lock": originalLock, [policyPath]: originalPolicy, ...priorFiles } = before;
   const after = await snapshot(root);
   expect(after).toMatchObject(priorFiles);
   expect(after["bun.lock"]).not.toBe(originalLock);
+  expect(originalPolicy).toBeDefined();
+  expect(after[policyPath]).not.toBe(originalPolicy);
+  const selection = JSON.parse(await readFile(path.join(root, policyPath), "utf8"));
+  expect(selection.owners.map(({ owner }: { owner: string }) => owner)).toEqual([
+    "@example/greeting-app",
+    "@example/greeting-service",
+    "@example/greeting-topic",
+    "@example/words",
+    "provider-words-dictionary",
+  ]);
   const providerProject = path.join(root, words, "providers/dictionary/project.json");
   expect(JSON.parse(await readFile(providerProject, "utf8"))).toMatchObject({
     name: "provider-words-dictionary",
@@ -265,6 +276,28 @@ async function checkConsumerGates(
   const warm = await ci();
   expect(warm.exitCode, output(warm)).toBe(0);
   expect(warm.stdout).toContain("existing outputs match the cache");
+
+  const fullCheck = () =>
+    run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], {
+      cwd: root,
+      env,
+      timeoutMs: 120_000,
+    });
+  const verified = await fullCheck();
+  expect(verified.exitCode, output(verified)).toBe(0);
+  expect(verified.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
+  const tooling = path.join(root, "scripts/habitat/project.json");
+  const original = await readFile(tooling, "utf8");
+  try {
+    const config = JSON.parse(original);
+    config.targets.check.executor = "nx:noop";
+    await writeFile(tooling, JSON.stringify(config));
+    const lost = await fullCheck();
+    expect(lost.exitCode, output(lost)).not.toBe(0);
+    expect(output(lost)).toContain("Habitat did not receive workspace verification.");
+  } finally {
+    await writeFile(tooling, original);
+  }
 
   // A test outside src must invalidate a warm check even when tsc accepts it.
   const tests = path.join(root, topic, "test");

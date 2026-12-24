@@ -11,6 +11,11 @@
       "schema": "./generators.schema.json",
       "description": "Initialize the installed Habitat package in one Nx consumer."
     },
+    "review-policy": {
+      "factory": "./dist/generators/review-policy.js",
+      "schema": "./generators.schema.json",
+      "description": "Review and record the workspace's selected Habitat rules. Use --dry-run to preview changes."
+    },
     "remove-hook": {
       "factory": "./dist/generators/remove-hook.js",
       "schema": "./generators.schema.json",

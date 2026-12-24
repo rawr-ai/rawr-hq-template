@@ -18,6 +18,8 @@ import { enableGeneratedEffectProject } from "../nx/effect-projects.js";
 import { assertHabitatBunConsumer } from "../nx/repository-preset.js";
 import { cliPackageRoot, installedGeneratorVersions } from "../product-version.js";
 
+import { appendGeneratedPolicy } from "./review-policy.js";
+
 const PACKAGE_NAME_PATTERN = "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$";
 const KEBAB_NAME_PATTERN = "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$";
 const STRICT_IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -99,6 +101,13 @@ export default async function createService(
   tree: Tree,
   options: ServiceGeneratorOptions
 ): Promise<GeneratorCallback> {
+  const install = stageService(tree, options);
+  await appendGeneratedPolicy(tree, [options.directory]);
+  return install;
+}
+
+/** The example binds all of its staged manifests together after customization. */
+export function stageService(tree: Tree, options: ServiceGeneratorOptions): GeneratorCallback {
   assertOptions(options);
   assertPortableDirectory(options.directory);
   const packageManager = assertHabitatBunConsumer(tree);

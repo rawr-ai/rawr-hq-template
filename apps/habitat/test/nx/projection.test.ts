@@ -358,7 +358,7 @@ function createHandler(
   });
   expect("name" in plugin).toBe(false);
   expect(plugin.createNodes[0]).toBe(
-    "{.habitat/blueprints/*/blueprint.toml,.habitat/blueprints/*/versions/*/blueprint.toml,.habitat/index.json,.habitat/**/rule.json,**/habitat.toml}"
+    "{.habitat/blueprints/*/blueprint.toml,.habitat/blueprints/*/versions/*/blueprint.toml,.habitat/index.json,.habitat/**/rule.json,**/habitat.toml,scripts/habitat/required-policy.json}"
   );
   return plugin.createNodes[1];
 }

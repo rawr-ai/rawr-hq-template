@@ -25,13 +25,7 @@ export function executeHabitat(input: ExecuteHabitatOptions): Promise<unknown> {
 export async function resolveCatalogForWorkspace(
   input: Omit<ExecuteHabitatOptions, "args">
 ): Promise<Awaited<ReturnType<Client["catalog"]["resolve"]>>> {
-  const value = await runHabitatProcess({
-    ...input,
-    args: ["resolve"],
-    sources: () => runtimeSources(input.appRoot, input.workspaceRoot),
-    sourceBundle,
-    terminal: false,
-  });
+  const value = await invoke(input, ["resolve"]);
   const schemas = contract.catalog.resolve["~orpc"].outputSchemas;
   if (schemas?.length !== 1 || schemas[0] === undefined)
     throw new TypeError("Catalog resolve must declare its output schema.");
@@ -39,4 +33,29 @@ export async function resolveCatalogForWorkspace(
   if (result.issues !== undefined)
     throw new TypeError("Native catalog invocation returned an invalid result.");
   return result.value;
+}
+
+/** The same catalog command as a focused check, without routing terminal output back into Nx. */
+export async function checkOwnerForWorkspace(
+  input: Omit<ExecuteHabitatOptions, "args">,
+  owner: string
+): Promise<Awaited<ReturnType<Client["catalog"]["check"]>>> {
+  const value = await invoke(input, ["check", "--owner", owner]);
+  const schemas = contract.catalog.check["~orpc"].outputSchemas;
+  if (schemas?.length !== 1 || schemas[0] === undefined)
+    throw new TypeError("Catalog check must declare its output schema.");
+  const result = await schemas[0]["~standard"].validate(value);
+  if (result.issues !== undefined)
+    throw new TypeError("Native catalog check returned an invalid result.");
+  return result.value;
+}
+
+function invoke(input: Omit<ExecuteHabitatOptions, "args">, args: readonly string[]) {
+  return runHabitatProcess({
+    ...input,
+    args,
+    sources: () => runtimeSources(input.appRoot, input.workspaceRoot),
+    sourceBundle,
+    terminal: false,
+  });
 }

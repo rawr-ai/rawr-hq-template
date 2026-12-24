@@ -165,14 +165,17 @@ export function migrateGeneratedDependencyPins(tree: Tree): boolean {
   return changed;
 }
 
-/** Advance exact Habitat 0.26 pins without revisiting Effect or project checks. */
-export function migrateGeneratedHabitat26Pins(tree: Tree): boolean {
+/** Advance the selected release line without revisiting Effect or project checks. */
+export function migrateGeneratedHabitatPins(tree: Tree, previous: "0.26" | "0.27"): boolean {
   const { cliVersion } = installedGeneratorVersions();
   let changed = false;
 
   for (const { shape, manifestPath, manifest, sdk } of generatedPackages(
     tree,
-    (sdk) => /^0\.26\.(?:0|[1-9]\d*)$/u.test(sdk) && sdk !== cliVersion
+    (sdk) =>
+      sdk.startsWith(previous + ".") &&
+      /^(?:0|[1-9]\d*)$/u.test(sdk.slice(previous.length + 1)) &&
+      sdk !== cliVersion
   )) {
     const dependencies = { ...manifest.dependencies };
     dependencies["@habitat-ai/sdk"] = cliVersion;

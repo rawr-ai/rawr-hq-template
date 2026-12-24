@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/cli",
-  "version": "0.27.1",
+  "version": "0.28.0",
   "private": false,
   "repository": {
     "type": "git",
@@ -31,6 +31,7 @@
     "habitat": "./bin/run.js"
   },
   "generators": "./generators.json",
+  "executors": "./dist/executors/executors.json",
   "nx-migrations": {
     "migrations": "./migrations.json",
     "packageGroup": [
@@ -47,6 +48,11 @@
       "types": "./dist/host.d.ts",
       "import": "./dist/host.js",
       "default": "./dist/host.js"
+    },
+    "./nx-check": {
+      "types": "./dist/nx-check.d.ts",
+      "import": "./dist/nx-check.js",
+      "default": "./dist/nx-check.js"
     },
     "./nx-plugin": {
       "types": "./dist/nx-plugin.d.ts",
@@ -72,7 +78,7 @@
   "dependencies": {
     "@effect/platform-node": "4.2.2",
     "@getgrit/cli": "0.1.0-alpha.1743007075",
-    "@habitat-ai/sdk": "0.27.1",
+    "@habitat-ai/sdk": "0.28.0",
     "@nx/devkit": "24.1.1",
     "@oclif/core": "5.1.18",
     "@oclif/plugin-help": "7.0.13",

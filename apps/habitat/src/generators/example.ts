@@ -12,7 +12,8 @@ import { enableGeneratedEffectProject } from "../nx/effect-projects.js";
 import { assertExampleFoundation } from "../nx/repository-preset.js";
 import { habitatConsumerBinding } from "../nx-generators.js";
 import { cliPackageRoot, installedGeneratorVersions } from "../product-version.js";
-import createService, { assertWorkspaceDestination } from "./service.js";
+import { appendGeneratedPolicy } from "./review-policy.js";
+import { assertWorkspaceDestination, stageService } from "./service.js";
 import { assertExistingPaths } from "./verified-writes.js";
 
 const service = {
@@ -89,7 +90,7 @@ export default async function createExample(tree: Tree): Promise<GeneratorCallba
     effect: effectVersion,
   });
 
-  const install = await createService(tree, service);
+  const install = stageService(tree, service);
   const templates = join(cliPackageRoot(), "generators/example");
   generateFiles(
     tree,
@@ -133,5 +134,9 @@ export default async function createExample(tree: Tree): Promise<GeneratorCallba
   for (const { directory } of packages.slice(1)) {
     enableGeneratedEffectProject(tree, directory, directory === "resources/words");
   }
+  await appendGeneratedPolicy(
+    tree,
+    [...packages, provider].map(({ directory }) => directory)
+  );
   return install;
 }

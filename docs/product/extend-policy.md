@@ -228,18 +228,30 @@ language js(typescript)
 
 ## Confirm the selection and run it
 
-From the workspace root, use the installed CLI to inspect the catalog. Then
-check all selected rules and run the ordinary workspace check.
+Inspect the catalog and preview the change to the reviewed selections.
 
 ```sh
 bunx --no-install habitat resolve --json
-bunx --no-install habitat check --json
-bun run check
+bunx --no-install nx generate @habitat-ai/cli:review-policy --dry-run
 ```
 
 In the catalog, find the SDK applications under `catalog.applications` with
 `provenance.kind` set to `policy-pack`. The copy rule has local provenance.
-Find `no_debug` under `catalog.compatibility.rules`.
+Find `no_debug` under `catalog.compatibility.rules`. Expect the proposal
+to add `greeting-copy` and update the service with its overlay. If any
+other owner changed, investigate before proceeding.
+
+```sh
+bunx --no-install nx generate @habitat-ai/cli:review-policy
+cat scripts/habitat/required-policy.json
+bunx --no-install habitat check --json
+bun run check
+```
+
+Commit the record with your local policy files. The direct check shows
+the evaluations. The workspace check also verifies the task graph and
+compares discovery with the reviewed selections. Expect six reviewed
+owners. The overlay adds a rule to the existing service.
 
 In the check result, confirm that `applications` includes both
 `copy_no_exclaim` and `no_debug`. If either is missing, check the tool's
@@ -248,7 +260,7 @@ For each required rule, look for `status` equal to `pass` and
 `disposition.kind` equal to `evaluated`. A `not-applicable` row means
 the rule did not evaluate any file.
 
-With CLI and SDK 0.27.1, the full example evaluates 16 SDK rules and two
+With CLI and SDK 0.28.0, the full example evaluates 16 SDK rules and two
 local rules. To narrow the check, use the project name with `--owner`.
 The service owner has ten results. The service instance has nine because
 the overlay belongs to the owner.
@@ -270,44 +282,23 @@ and undo each change before the next one.
 
 ## Keep coverage through an upgrade
 
-For CI, follow [Require inherited policy coverage](../../apps/habitat/README.md#require-inherited-policy-coverage-in-ci).
-Review the proposal on a clean revision. Keep the approved file outside the
-candidate's control. In the job, supply its path as `APPROVED_POLICY`.
-
-```sh
-bun install --frozen-lockfile
-bun scripts/required-policy.mjs require "$APPROVED_POLICY"
-```
-
-On 0.27.1, removing `.habitat/index.json` drops `no_debug`. The ordinary
-check and pre-push can still pass. The CI example rejects the difference
-in `ownerRoots` against the approved inventory.
-
-Check the service's ESLint dependency separately. If the service omits
-`check:boundaries` from its check dependencies, all three commands can pass
-with six owner policies and only five boundary checks. Inspect the scheduled
-tasks with `bunx --no-install nx run-many -t check --graph=stdout`. Each of the
-six governed projects should reach its own `check:boundaries` and
-`check:policy` tasks. In the generated service, keep `"..."` in
-`targets.check.dependsOn` so Nx retains the preset dependencies.
-
-If ESLint reports that it skipped the boundary rule because the project graph
-was unavailable, unset `NX_CACHE_PROJECT_GRAPH` and rerun
-`bun run check --skip-nx-cache`. This bypasses earlier results for that run.
+Try removing `.habitat/index.json` temporarily. The direct command can
+still pass the remaining 17 rules. The workspace check should name the
+service's missing overlay. Restore the index. In `services/greeting/project.json`,
+temporarily replace `"..."` in `targets.check.dependsOn` with the entries
+from `nx.json` under `targetDefaults.check.dependsOn` except `check:boundaries`.
+Keep `diagnostics:effect` in the service list. Run `bun run check`. Even
+if another project schedules the task, expect a missing service edge.
+Restore `"..."` to inherit the preset dependencies before continuing.
 
 [Upgrade the CLI and SDK together](../../apps/habitat/README.md#upgrade-the-cli-and-sdk).
-For example, moving from 0.27.0 to 0.27.1 changes the root CLI pin in
-the Nx plan and generates no migration for the other packages. For this
-example's exact registry pins, apply the selected version across the workspace.
+For an earlier preset, [review the initial selection and run the initializer](../../apps/habitat/README.md#review-a-manual-change-or-adopt-the-check).
+A package upgrade preserves local selections. If the selected definitions
+or rule files change, inspect the differences before approving them.
+Run `bun run check --skip-nx-cache` and repeat the three failure cases
+above. Restore each edit. Run `bun run check` again to exercise the cache.
 
-```sh
-bun update --recursive --exact @habitat-ai/cli@0.27.1 @habitat-ai/sdk@0.27.1 --lockfile-only
-bun install --frozen-lockfile
-```
-
-Review the manifests and lockfile separately from the blueprint selections.
-All 18 rules should still evaluate. Recheck each intended failure. Compare
-the new proposal with the approved inventory. The CI example binds the
-package version, so even a patch requires a matching approval. For rollback,
-restore the previous manifests, lockfile, selected definitions and matching
-approval. Reinstall with the frozen lockfile and run the same checks.
+For independent approval, follow [Require inherited policy coverage in CI](../../apps/habitat/README.md#require-inherited-policy-coverage-in-ci).
+To roll back, restore the previous manifests, lockfile, selected definitions,
+check configuration and matching approval. Run `bun install --frozen-lockfile`
+and check the restored workspace.

@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.27.1 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.28.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -75,12 +75,13 @@ const provider = dictionary(`words.${language}`, greetings[language]);
 ```sh
 bunx nx run @example/greeting-app:build
 GREETING_LANGUAGE=fr bun apps/greeting/dist/src/index.js hello
-bunx nx run @example/greeting-service:check:policy --skip-nx-cache
+bun run check
 ```
 
-Expect `Bonjour` and a passing policy check. To test the guard, try the
-same `hello` command with `GREETING_LANGUAGE=zz`. It must exit with an invalid
-language error before it prints a greeting.
+Expect `Bonjour`, a successful exit and, in a fresh workspace,
+`Habitat verified the check graph for 5 reviewed owners.` To test the
+language guard, try the same `hello` command with `GREETING_LANGUAGE=zz`.
+It must exit with an invalid language error before it prints a greeting.
 
 ### If a step fails
 
@@ -384,8 +385,9 @@ bunx nx add @habitat-ai/cli --no-interactive
 ```
 
 `nx add` invokes `init`. Existing nonempty hooks and unrelated Nx/Codex
-configuration remain consumer-owned. A Bun repository may additionally invoke the
-`preset` generator to adopt the portable repository spine.
+configuration remain consumer-owned. Run `bun run check` after initialization.
+For an earlier Habitat preset or existing selections, follow
+[Review a manual change or adopt the check](#review-a-manual-change-or-adopt-the-check).
 
 Keep `node_modules/`, `dist/`, `.nx/` and `.habitat/cache/` out of Git.
 Habitat checks the files Git can see. Unignored installation directories can
@@ -507,7 +509,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.27.1 @habitat-ai/sdk@0.27.1 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.28.0 @habitat-ai/sdk@0.28.0 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -531,7 +533,9 @@ also advances an existing exact `effect@4.2.1` there to `4.2.2`. A service
 without a direct Effect import still needs no Effect dependency.
 The 0.27 migration updates exact stable 0.26.x SDK pins in those generated
 packages and the matching greeting app CLI pin. It leaves Effect versions
-and project checks intact.
+and project checks intact. The 0.28 migration does the same for exact
+stable 0.27.x pins. [Adopt verified workspace checks](#review-a-manual-change-or-adopt-the-check)
+separately after updating the packages.
 
 These dependency updates preserve your own Effect checks and the selected
 service blueprint (5, 6 or 7). Review custom ranges, catalogs, overrides and
@@ -568,7 +572,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.27.1.** Installed-package acceptance runs on
+**Windows is not supported in 0.28.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -614,90 +618,99 @@ direct native dependencies with the selected SDK; a single physical oRPC
 and Effect installation is required. Plain handlers need no bootstrap;
 Effect services use only the SDK facade in `src/service/impl.ts`.
 
+## Verify the workspace checks
+
+Check the root `package.json` first. Earlier presets that still run
+`nx run-many -t check` directly can pass after losing a required check.
+[Adopt the verifier](#review-a-manual-change-or-adopt-the-check) to use
+`bun scripts/habitat/check.mjs` instead.
+
+Run `bun run check` from the workspace root. Look for both a successful
+exit and `Habitat verified the check graph for N reviewed owners.` The
+caller prints the count after Nx finishes successfully, even when Nx hides
+successful task logs. Use `bun run check --output-style=static` to see the
+individual rule results.
+
+The generated pre-push hook runs the same command. `bun run ci` adds
+builds and tests to that Nx run. Nx can reuse valid results.
+Use `bun run check --skip-nx-cache` for a fresh evaluation.
+
+The preset starts with an empty `scripts/habitat/required-policy.json`.
+The service and greeting generators add the owners they create. Commit the
+file with the manifests. It lets the check recognize a lost owner even if
+discovery now returns nothing. Native tools can still participate through
+their own Nx targets without selecting Habitat rules.
+
+### Review a manual change or adopt the check
+
+Install the [matching CLI and SDK](#upgrade-the-cli-and-sdk) first. An
+upgrade preserves your current scheduler. To adopt verified checks in an
+earlier preset, compare the initial proposal with the projects and local
+rules you intend to cover. Repeat this review after changing a selection,
+overlay, baseline or selected rule file. If a tracked record disappears,
+restore it from Git before reviewing any change.
+
+```sh
+bunx --no-install habitat resolve --json
+bunx --no-install nx generate @habitat-ai/cli:review-policy --dry-run
+```
+
+Inspect every addition, removal and changed digest. Compare each owner,
+root, selected blueprint, version and rule source with the intended change.
+If the selection is right, record it and inspect the diff.
+
+```sh
+bunx --no-install nx generate @habitat-ai/cli:review-policy
+cat scripts/habitat/required-policy.json
+```
+
+For the first adoption, also run `bunx --no-install nx generate @habitat-ai/cli:init`.
+If you used the earlier CI example, remove its `capture` entry under
+`targetDefaults["check:policy"]` in `nx.json` first. Replace the old helper
+and approval as described below. The initializer upgrades recognized
+preset scripts and leaves conflicting settings for you to reconcile.
+Chain `bun run check` into any custom pre-push hook and confirm a failing
+check stops the push. Run `bun run check` and confirm that the verified
+owner count matches your review. Commit the caller, record and changed
+configuration together.
+
+| If the check reports | What to inspect |
+| --- | --- |
+| Missing owner or changed selection | Restore the named manifest or local rule, or review the intentional change. |
+| Missing task or edge | Inspect `bunx --no-install nx show project <owner> --json`. Keep `"..."` in project `check.dependsOn` when extending preset dependencies. |
+| Inactive boundary check | Keep `@nx/enforce-module-boundaries` at error severity on the reported file. In custom flat config, import `requireBoundaryGraph` from `@habitat-ai/cli/nx-check` and include `requireBoundaryGraph()` in the exported array. |
+| No workspace verification | Restore `scripts/habitat/project.json` and the preset caller. Use native `nx run` for focused work. |
+
+If `eslint.config.mjs` imports local constraints, add their files to
+`targetDefaults["check:boundaries"].inputs` in `nx.json`. For example,
+append `"{workspaceRoot}/config/exceptions.mjs"` to the existing array.
+Keep the [Nx spread token](https://nx.dev/docs/reference/nx-json#spread-token)
+`"..."` and the preset inputs. An undeclared helper can change while Nx
+reuses an earlier result. Set `cache: false` on that target default if
+the configuration depends on inputs you cannot enumerate. Change a
+constraint alone and verify the ordinary check catches the violation.
+
+A compatibility Grit rule with deliberately optional subjects can use
+`"allowNoMatch": ["no_debug"]` on its specific owner in the reviewed file.
+This permits only `no-matched-acquisition-roots`. The rule and its report
+remain required. Advisory findings are allowed on advisory rules.
+
 ## Require inherited policy coverage in CI
 
-A deleted service manifest can leave CI green. Discovery may find only the
-remaining owners or no applications at all. An empty catalog is valid during
-bootstrap. To require coverage, give CI an independent expectation and run
-the job even when no policy target exists.
+For independent approval, protect the workflow, caller, dependency pins
+and approved copy of `required-policy.json` outside the candidate's control.
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.0/apps/habitat/test/fixtures/required-policy.mjs)
+as `scripts/required-policy.mjs`. Run it on a clean revision with
+`APPROVED_POLICY` pointing to the protected file.
 
-Use the portable preset with Bun 1.5.0, Nx 24.1.1 and the matching
-Habitat CLI and SDK at 0.27.1.
+```sh
+bun install --frozen-lockfile
+bun scripts/required-policy.mjs "$APPROVED_POLICY"
+```
 
-1. Copy the [Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/main/apps/habitat/test/fixtures/required-policy.mjs)
-   to `scripts/required-policy.mjs`. On GitHub, use the file history to open
-   a reviewed commit and copy the raw file at that revision. Keep its permalink.
-   Merge this key into `targetDefaults` in `nx.json`. Leave the preset scripts
-   and the `check` dependencies in place.
-
-   ```json
-   {
-     "check:policy": [
-       {
-         "filter": { "plugin": "@habitat-ai/cli/nx-plugin" },
-         "inputs": ["...", "{workspaceRoot}/scripts/required-policy.mjs"],
-         "options": { "command": "bun scripts/required-policy.mjs capture" }
-       }
-     ]
-   }
-   ```
-
-   Check `bunx nx show project <owner> --json`. The [scoped default](https://nx.dev/docs/reference/nx-json#target-defaults)
-   must preserve the inferred inputs and append the script. Project settings
-   can override the command. Commit these changes.
-
-2. Start from a clean, known-good checkout with a reviewed lockfile and
-   installed tools. Write the proposed inventory **outside the checkout**.
-
-   ```sh
-   bun scripts/required-policy.mjs propose > ../proposed.json
-   ```
-
-   Compare the proposal with the services you intend to govern. Check each
-   owner, instance, version, manifest, root and selection against the source
-   of that requirement. Inspect `./node_modules/.bin/habitat resolve --json`
-   for the selected definitions, their origin, runner inputs and overlays.
-   `bindingSha256` covers the resolved declarations and referenced rule files
-   across install locations. If it changes, compare the resolved catalogs and
-   rule files against the reviewed revision. The digest cannot tell you whether
-   a policy was already missing when you made the proposal.
-
-   Protect the approved file, job, helper, Nx configuration and package pins
-   under consumer review. Require a reviewed inventory change to add, replace
-   or remove coverage. An explicit empty inventory permits an empty bootstrap.
-   Record the approved revision and lockfile alongside the inventory so you
-   can reproduce the comparison. When upgrading the CLI and SDK, review a
-   new proposal even if the selections stay the same. It pins the package
-   version and starts with no exceptions. Reapply any reviewed exceptions
-   that still belong. Keep proposal generation out of CI.
-
-3. Require this job for every candidate, including changes that only delete
-   files. Check out the exact revision under review. Supply the approved
-   inventory from the protected source as `APPROVED_POLICY`.
-
-   ```sh
-   bun install --frozen-lockfile
-   bun scripts/required-policy.mjs require "$APPROVED_POLICY"
-   ```
-
-   This job replaces the preset CI invocation. It runs one uncached Nx graph
-   for build, check, test and policy. Each owner forwards the installed check's
-   output and exit status. The job compares fresh reports before accepting
-   success. Run it at the workspace root with a private system temporary
-   directory outside the workspace. A missing report usually means the
-   owner task was overridden, skipped or restored from cache. Inspect the
-   effective command before changing the inventory.
-
-All selected applications must be evaluated. Advisory findings are allowed
-on advisory rules. A compatibility Grit rule can have an existing acquisition
-root such as `services/alpha` and no files matching
-`services/alpha/test/support/service/*.ts`.
-To allow that case, add its `["owner", "rule-id"]` pair to `allowNoMatch`.
-This permits only `no-matched-acquisition-roots` for that rule. Its registration,
-declared roots and report are still required. Unselected definitions create no
-obligations.
-
-A passing report establishes application-level evaluation. It cannot show
-every file the rule examined. Use a trusted runner and a fixed checkout.
-A job that can rewrite its own requirements or fabricate its reports
-cannot attest to itself.
+The example compares the two records, runs the same CI check without
+cached results and confirms the revision stayed clean. Review package
+pins separately. An unchanged selection can survive a package upgrade.
+A focused command, a graph preview or a successful direct `habitat check`
+covers less than the full workspace check. None can prove that undeclared
+code has the right owner or defend against a compromised runner.

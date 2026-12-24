@@ -1,9 +1,11 @@
+import "./generated-catalog";
 import { readFileSync } from "node:fs";
 import { addProjectConfiguration, readJson, type Tree, updateJson, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { describe, expect, it } from "vitest";
 import createExample from "../../src/generators/example";
 import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
+import { policyFile, readPolicy } from "../../src/nx/required-policy";
 import { habitatConsumerBinding } from "../../src/nx-generators";
 
 const cli = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
@@ -37,9 +39,21 @@ describe("Habitat greeting example", () => {
   it("composes the existing service with one app, topic and provider without changing the foundation", async () => {
     const tree = initializedTree();
     tree.write("services/other/src/user.ts", "export const prior = true;");
-    const before = tree.listChanges();
+    const before = tree.listChanges().filter((change) => change.path !== policyFile);
     expect(await createExample(tree)).toEqual(expect.any(Function));
-    expect(tree.listChanges().slice(0, before.length)).toEqual(before);
+    expect(
+      tree
+        .listChanges()
+        .filter((change) => change.path !== policyFile)
+        .slice(0, before.length)
+    ).toEqual(before);
+    expect(readPolicy(tree.read(policyFile, "utf8")).owners.map((row) => row.owner)).toEqual([
+      "@example/greeting-app",
+      "@example/greeting-service",
+      "@example/greeting-topic",
+      "@example/words",
+      "provider-words-dictionary",
+    ]);
     const pins = cli.dependencies;
     expect(readJson(tree, "services/greeting/package.json").dependencies).toEqual({
       "@example/words": "workspace:*",
