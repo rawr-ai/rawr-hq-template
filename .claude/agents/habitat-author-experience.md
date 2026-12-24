@@ -1,7 +1,7 @@
 ---
 name: "habitat-author-experience"
 description: "Use when deciding what a downstream author must declare in a Habitat SDK, generator or repository convention. Test the public interface through a real change. Refer topology, new guarantees and implementation to their owners."
-model: "claude-opus-5-5"
+model: "claude-opus-5-6"
 effort: "high"
 tools: ["Read","Grep","Glob","WebFetch"]
 ---

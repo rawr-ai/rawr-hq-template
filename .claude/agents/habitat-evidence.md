@@ -1,7 +1,7 @@
 ---
 name: "habitat-evidence"
 description: "Trace a Habitat claim to its source and report which evidence a hold still lacks. The owner decides whether to clear it. Not for adopting architecture, reviewing test adequacy, or reopening work."
-model: "claude-opus-5-5"
+model: "claude-opus-5-6"
 effort: "max"
 tools: ["Read","Grep","Glob"]
 ---

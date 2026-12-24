@@ -17,14 +17,14 @@ import { renderHabitatAgents } from "./render-habitat-agents.ts";
 const routes: Record<string, [string, string]> = {
   "habitat-steward-design": ["claude-fable-5-2", "xhigh"],
   "habitat-platform-judgment": ["claude-fable-5-2", "xhigh"],
-  "habitat-designer": ["claude-opus-5-5", "xhigh"],
-  "habitat-test-design": ["claude-opus-5-5", "xhigh"],
-  "habitat-resource-contract": ["claude-opus-5-5", "xhigh"],
-  "habitat-realization": ["claude-opus-5-5", "xhigh"],
-  "habitat-evidence": ["claude-opus-5-5", "max"],
-  "habitat-engineer": ["claude-sonnet-5-5", "high"],
-  "habitat-author-experience": ["claude-opus-5-5", "high"],
-  "habitat-native-runtime": ["claude-sonnet-5-5", "high"],
+  "habitat-designer": ["claude-opus-5-6", "xhigh"],
+  "habitat-test-design": ["claude-opus-5-6", "xhigh"],
+  "habitat-resource-contract": ["claude-opus-5-6", "xhigh"],
+  "habitat-realization": ["claude-opus-5-6", "xhigh"],
+  "habitat-evidence": ["claude-opus-5-6", "max"],
+  "habitat-engineer": ["claude-sonnet-5-6", "high"],
+  "habitat-author-experience": ["claude-opus-5-6", "high"],
+  "habitat-native-runtime": ["claude-sonnet-5-6", "high"],
 };
 const roots: string[] = [];
 const description = 'Line one: "quoted" \\ path\n---\nLine two';

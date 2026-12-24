@@ -72,10 +72,10 @@ parent. Verify the available model on each host before assigning a review.
 | Claude role | Model | Requested effort |
 | --- | --- | --- |
 | `platform-judgment`, `steward-design` | `claude-fable-5-2` | `xhigh` |
-| `designer`, `resource-contract`, `realization`, `test-design` | `claude-opus-5-5` | `xhigh` |
-| `evidence` | `claude-opus-5-5` | `max` |
-| `author-experience` | `claude-opus-5-5` | `high` |
-| `engineer`, `native-runtime` | `claude-sonnet-5-5` | `high` |
+| `designer`, `resource-contract`, `realization`, `test-design` | `claude-opus-5-6` | `xhigh` |
+| `evidence` | `claude-opus-5-6` | `max` |
+| `author-experience` | `claude-opus-5-6` | `high` |
+| `engineer`, `native-runtime` | `claude-sonnet-5-6` | `high` |
 
 Each Claude role declares `Read`, `Grep`, and `Glob`. The engineer also
 declares `Edit`, `Write`, and `Bash` for the accepted slice. Native runtime
@@ -86,6 +86,22 @@ matter. When a role lacks shell or skill access, the commissioner supplies the
 relevant precollected Nx project and target output, native runtime receipts, and
 locators for governing skill sources. Include the revision, versions, commands,
 and results needed to evaluate the claim.
+
+### Select a Gemini collaborator
+
+For an Antigravity commission, run `agy models` on the intended host and pass
+the exact ID with `agy --model <id>`. Choose by the work the agent will do.
+
+| Assignment | Model |
+| --- | --- |
+| Bounded work with a direct check | `gemini-helium-high` |
+| Demanding implementation, performance work or synthesis | `gemini-4-neon-high` |
+| Sustained investigation or review | `gemini-4-carbon-high` |
+
+Keep the role, scope and handoff intact when a model changes. Finish active
+work before switching a standing session. If a required model is missing,
+report the host and requested ID. The model list establishes availability.
+Check the turn record separately to confirm which model answered.
 
 ### Render and activate
 

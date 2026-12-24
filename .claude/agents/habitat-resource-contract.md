@@ -1,7 +1,7 @@
 ---
 name: "habitat-resource-contract"
 description: "Use when a proposed capability needs a precise consumer port, named binding or provider-neutral promise, or might belong to a service or native host instead. Not for vendor implementation, runtime orchestration, or deployment."
-model: "claude-opus-5-5"
+model: "claude-opus-5-6"
 effort: "xhigh"
 tools: ["Read","Grep","Glob"]
 ---
