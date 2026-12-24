@@ -25,7 +25,7 @@
         "@effect/tsgo": "0.79.0",
         "@getgrit/cli": "0.1.0-alpha.1743007075",
         "@habitat-ai/agent-plugin-lifecycle-service": "workspace:*",
-        "@habitat-ai/cli": "0.26.4",
+        "@habitat-ai/cli": "0.27.0",
         "@habitat-ai/dev-service": "workspace:*",
         "@habitat-ai/plugin-agent-plugins": "workspace:*",
         "@habitat-ai/plugin-authoring": "workspace:*",
@@ -692,7 +692,7 @@
 
     "@habitat-ai/catalog-service": ["@habitat-ai/catalog-service@workspace:services/catalog"],
 
-    "@habitat-ai/cli": ["@habitat-ai/cli@0.26.4", "", { "dependencies": { "@effect/platform-node": "4.2.2", "@getgrit/cli": "0.1.0-alpha.1743007075", "@habitat-ai/sdk": "0.26.4", "@nx/devkit": "24.1.1", "@oclif/core": "5.1.18", "@oclif/plugin-help": "7.0.13", "@opentelemetry/api": "1.9.1", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "effect": "4.2.2", "nx": "24.1.1", "picomatch": "4.0.7", "semver": "7.8.6", "smol-toml": "1.9.1", "typebox": "1.4.9", "typescript": "5.9.3" }, "bin": { "habitat": "bin/run.js" } }, "sha512-SUCP3/RxNg7HfETFpnTU9xpqvUmanU/lbXRJKqDA9rl03iSaWPeX9LeDQ9Kg/DWTTIIoMK/7Kx+62itSPfTAlA=="],
+    "@habitat-ai/cli": ["@habitat-ai/cli@0.27.0", "", { "dependencies": { "@effect/platform-node": "4.2.2", "@getgrit/cli": "0.1.0-alpha.1743007075", "@habitat-ai/sdk": "0.27.0", "@nx/devkit": "24.1.1", "@oclif/core": "5.1.18", "@oclif/plugin-help": "7.0.13", "@opentelemetry/api": "1.9.1", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "effect": "4.2.2", "nx": "24.1.1", "picomatch": "4.0.7", "semver": "7.8.6", "smol-toml": "1.9.1", "typebox": "1.4.9", "typescript": "5.9.3" }, "bin": { "habitat": "bin/run.js" } }, "sha512-TDlP0HrL737itTHAgBVs+3kYGP2vl18YSPmRTWIZVKtT3s7Iwj3gEXOPq25pcrWWo6CYK4k4IdZr4W9SADnaFg=="],
 
     "@habitat-ai/dev-service": ["@habitat-ai/dev-service@workspace:services/dev"],
 
@@ -2368,7 +2368,7 @@
 
     "@babel/preset-env/semver": ["semver@6.3.1", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA=="],
 
-    "@habitat-ai/cli/@habitat-ai/sdk": ["@habitat-ai/sdk@0.26.4", "", { "dependencies": { "@effect/opentelemetry": "4.1.7", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.3", "@opentelemetry/context-async-hooks": "2.12.2", "@opentelemetry/core": "2.12.2", "@opentelemetry/exporter-metrics-otlp-http": "0.223.3", "@opentelemetry/instrumentation": "0.223.3", "@opentelemetry/otlp-exporter-base": "0.223.3", "@opentelemetry/otlp-transformer": "0.223.3", "@opentelemetry/resources": "2.12.2", "@opentelemetry/sdk-logs": "0.223.3", "@opentelemetry/sdk-metrics": "2.12.2", "@opentelemetry/sdk-trace-base": "2.12.2", "@opentelemetry/sdk-trace-node": "2.12.2", "@opentelemetry/semantic-conventions": "1.45.0", "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/openapi": "2.0.0-beta.54", "@orpc/opentelemetry": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-schema/spec": "1.1.0", "dotenv": "18.0.10", "effect": "4.2.2", "typebox": "1.4.9" }, "peerDependencies": { "@oclif/core": "^4.13.3 || ^5.1.18", "elysia": "1.4.34", "inngest": "4.28.0" }, "optionalPeers": ["@oclif/core", "elysia", "inngest"] }, "sha512-OXzGCTQ1rdwBuL/sklr3XgB85K9lhzkmGc4WKQfiXTjVMnZ0jw40TBtFf/qRsRnTJZOmGu7SLy0N5x/Br+5fxA=="],
+    "@habitat-ai/cli/@habitat-ai/sdk": ["@habitat-ai/sdk@0.27.0", "", { "dependencies": { "@effect/opentelemetry": "4.1.7", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.3", "@opentelemetry/context-async-hooks": "2.12.2", "@opentelemetry/core": "2.12.2", "@opentelemetry/exporter-metrics-otlp-http": "0.223.3", "@opentelemetry/instrumentation": "0.223.3", "@opentelemetry/otlp-exporter-base": "0.223.3", "@opentelemetry/otlp-transformer": "0.223.3", "@opentelemetry/resources": "2.12.2", "@opentelemetry/sdk-logs": "0.223.3", "@opentelemetry/sdk-metrics": "2.12.2", "@opentelemetry/sdk-trace-base": "2.12.2", "@opentelemetry/sdk-trace-node": "2.12.2", "@opentelemetry/semantic-conventions": "1.45.0", "@orpc/client": "2.0.0-beta.54", "@orpc/contract": "2.0.0-beta.54", "@orpc/effect": "2.0.0-beta.54", "@orpc/openapi": "2.0.0-beta.54", "@orpc/opentelemetry": "2.0.0-beta.54", "@orpc/server": "2.0.0-beta.54", "@orpc/shared": "2.0.0-beta.54", "@standard-schema/spec": "1.1.0", "dotenv": "18.0.10", "effect": "4.2.2", "typebox": "1.4.9" }, "peerDependencies": { "@oclif/core": "^4.13.3 || ^5.1.18", "elysia": "1.4.34", "inngest": "4.28.0" }, "optionalPeers": ["@oclif/core", "elysia", "inngest"] }, "sha512-7Uf9uAEUQg208ArBUpSATM01ouJIkhn45C1hCq/tU00JeRaL+jc7/UIljzT1Incy/7F1rLKXIboPB7azhy8o8Q=="],
 
     "@inngest/ai/@types/node": ["@types/node@22.20.1", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q=="],
 
