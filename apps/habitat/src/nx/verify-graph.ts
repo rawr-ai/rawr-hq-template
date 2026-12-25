@@ -26,9 +26,12 @@ function selectedOptions(declaration: TargetConfiguration, task: Task) {
   };
 }
 
-/** Nx deliberately succeeds without spawning a process for an empty command list. */
+/** Nx accepts empty command lists and Bun accepts whitespace-only scripts. */
 function executable(declaration: TargetConfiguration, task: Task): boolean {
   if (!declaration.executor || declaration.executor === "nx:noop") return false;
+  const script = declaration.metadata?.scriptContent;
+  if (declaration.executor === "nx:run-script" && typeof script === "string")
+    return script.trim().length > 0;
   if (declaration.executor !== "nx:run-commands") return true;
   const { command, commands } = { ...selectedOptions(declaration, task), ...task.overrides };
   const nonempty = (value: unknown) => typeof value === "string" && value.trim().length > 0;

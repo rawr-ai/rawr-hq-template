@@ -208,6 +208,10 @@ it("requires one finite executable even when Nx preserves the name of a deleted 
   expect(verify()).toEqual([expect.stringContaining(local.id)]);
   targets["check:effect"] = { executor: "nx:run-script", options: { script: "check:effect" } };
   expect(verify()).toEqual([]);
+  targets["check:effect"].metadata = { scriptContent: "  " };
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+  targets["check:effect"].metadata = { scriptContent: "bun run diagnostics" };
+  expect(verify()).toEqual([]);
   local.continuous = true;
   expect(verify()).toEqual([expect.stringContaining(local.id)]);
   local.continuous = false;
