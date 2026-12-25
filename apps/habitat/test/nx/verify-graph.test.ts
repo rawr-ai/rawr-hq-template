@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExecutorContext, TargetConfiguration, Task } from "@nx/devkit";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import {
   effectTarget,
   presetBoundaryInputs,
@@ -57,6 +60,7 @@ function fixture() {
     ],
   };
   const context = {
+    root: "/virtual",
     nxJsonConfiguration: {
       namedInputs: structuredClone(standardNamedInputs),
       plugins: [
@@ -206,11 +210,7 @@ it("requires one finite executable even when Nx preserves the name of a deleted 
   const verify = () => verifyGraph(context, owners, required);
   targets["check:effect"] = { executor: "nx:noop", dependsOn: ["^build"] };
   expect(verify()).toEqual([expect.stringContaining(local.id)]);
-  targets["check:effect"] = { executor: "nx:run-script", options: { script: "check:effect" } };
-  expect(verify()).toEqual([]);
-  targets["check:effect"].metadata = { scriptContent: "  " };
-  expect(verify()).toEqual([expect.stringContaining(local.id)]);
-  targets["check:effect"].metadata = { scriptContent: "bun run diagnostics" };
+  targets["check:effect"] = { executor: "nx:run-commands", options: { command: "bun test" } };
   expect(verify()).toEqual([]);
   local.continuous = true;
   expect(verify()).toEqual([expect.stringContaining(local.id)]);
@@ -218,6 +218,36 @@ it("requires one finite executable even when Nx preserves the name of a deleted 
   const id = local.id + ":ci";
   graph.tasks[id] = { ...local, id, target: { ...local.target, configuration: "ci" } };
   expect(verify()).toEqual([expect.stringContaining(local.id)]);
+});
+
+it("checks the package script Nx selects even when inference describes a different one", () => {
+  const { context, required, targets, local } = nativeProject();
+  context.root = mkdtempSync(join(tmpdir(), "habitat-task-"));
+  onTestFinished(() => rmSync(context.root, { recursive: true, force: true }));
+  context.projectGraph!.nodes["manager-tools"].data.root = ".";
+  const verify = () => verifyGraph(context, new Map(), required);
+  const missing = [expect.stringContaining(local.id)];
+  const manifest = join(context.root, "package.json");
+  const script = "bun run diagnostics";
+  targets["check:effect"] = {
+    executor: "nx:run-script",
+    options: { script: "verify" },
+    configurations: { ci: { script: "alternate" } },
+    metadata: { scriptContent: script },
+  };
+  expect(verify()).toEqual(missing);
+  writeFileSync(manifest, JSON.stringify({ scripts: { verify: script, alternate: "  " } }));
+  expect(verify()).toEqual([]);
+  local.target.configuration = "ci";
+  expect(verify()).toEqual(missing);
+  targets["check:effect"].metadata = { scriptContent: "  " };
+  writeFileSync(manifest, JSON.stringify({ scripts: { verify: "  ", alternate: script } }));
+  expect(verify()).toEqual([]);
+  local.overrides = { script: "verify" };
+  expect(verify()).toEqual(missing);
+  delete targets["check:effect"].metadata;
+  local.overrides = { script: "absent" };
+  expect(verify()).toEqual(missing);
 });
 
 it("checks what nx:run-commands will run after configuration selection", () => {

@@ -1,6 +1,12 @@
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import type { ExecutorContext, TargetConfiguration, Task } from "@nx/devkit";
+import {
+  type ExecutorContext,
+  readJsonFile,
+  type TargetConfiguration,
+  type Task,
+} from "@nx/devkit";
 
 import {
   coversCheckInput,
@@ -27,14 +33,23 @@ function selectedOptions(declaration: TargetConfiguration, task: Task) {
 }
 
 /** Nx accepts empty command lists and Bun accepts whitespace-only scripts. */
-function executable(declaration: TargetConfiguration, task: Task): boolean {
+function executable(declaration: TargetConfiguration, task: Task, directory: string): boolean {
   if (!declaration.executor || declaration.executor === "nx:noop") return false;
-  const script = declaration.metadata?.scriptContent;
-  if (declaration.executor === "nx:run-script" && typeof script === "string")
-    return script.trim().length > 0;
-  if (declaration.executor !== "nx:run-commands") return true;
-  const { command, commands } = { ...selectedOptions(declaration, task), ...task.overrides };
+  const { command, commands, script } = {
+    ...selectedOptions(declaration, task),
+    ...task.overrides,
+  };
   const nonempty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+  if (declaration.executor === "nx:run-script") {
+    // Inferred metadata describes the base script even when Nx selects another.
+    try {
+      const { scripts } = readJsonFile(join(directory, "package.json"));
+      return typeof script === "string" && nonempty(scripts?.[script]);
+    } catch {
+      return false;
+    }
+  }
+  if (declaration.executor !== "nx:run-commands") return true;
   if (command) return Array.isArray(command) ? command.some(nonempty) : nonempty(command);
   return Array.isArray(commands) && commands.some((item) => nonempty(item?.command ?? item));
 }
@@ -213,7 +228,7 @@ export function verifyGraph(
       );
       const declaration = project?.targets?.[target];
       if (!task || !declaration) continue;
-      if (entry && !preset && !executable(declaration, task)) {
+      if (entry && !preset && !executable(declaration, task, join(context.root, project.root))) {
         errors.push(
           `Restore an executable script or executor for ${name}:${target}. A no-op can only group checks.`
         );
