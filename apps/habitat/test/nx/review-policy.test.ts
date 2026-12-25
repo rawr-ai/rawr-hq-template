@@ -9,6 +9,10 @@ import { resolveForWorkspace } from "../../src/nx/workspace";
 const root = "services/jobs";
 const declaration =
   'id = "jobs"\nownerProject = "jobs"\nblueprint = "service"\nblueprintVersion = 5';
+const requiredTargets = [
+  { project: "tools", target: "check:effect" },
+  { project: "removed", preset: "diagnostics:effect" },
+];
 const drift = { owner: "prior", root: "services/prior", overlay: "a".repeat(64) };
 
 it("skips a standalone Tree and preserves earlier drift when adopted", async () => {
@@ -17,9 +21,13 @@ it("skips a standalone Tree and preserves earlier drift when adopted", async () 
   await appendGeneratedPolicy(tree, [root]);
   expect(resolveForWorkspace).not.toHaveBeenCalled();
   expect(tree.exists(policyFile)).toBe(false);
-  writeJson(tree, policyFile, { ...emptyPolicy, owners: [drift] });
+  writeJson(tree, policyFile, { ...emptyPolicy, owners: [drift], requiredTargets });
   await appendGeneratedPolicy(tree, [root]);
   const staged = tree.read(policyFile, "utf8");
+  expect(readPolicy(staged).requiredTargets).toEqual([
+    ...requiredTargets,
+    { project: "jobs", target: "typecheck" },
+  ]);
   expect(readPolicy(staged).owners).toEqual([
     expect.objectContaining({ owner: "jobs", root }),
     drift,
@@ -36,9 +44,10 @@ it("warns on initial adoption, displays removals and converges on the staged Tre
     await reviewPolicy(tree);
     expect(warning).toHaveBeenCalledWith(expect.stringContaining("version control"));
     expect(readPolicy(tree.read(policyFile, "utf8"))).toEqual(emptyPolicy);
-    writeJson(tree, policyFile, { ...emptyPolicy, owners: [drift] });
+    writeJson(tree, policyFile, { ...emptyPolicy, owners: [drift], requiredTargets });
     await reviewPolicy(tree);
     expect(info).toHaveBeenCalledWith(expect.stringContaining("- prior services/prior"));
+    expect(readPolicy(tree.read(policyFile, "utf8"))).toEqual({ ...emptyPolicy, requiredTargets });
     const before = tree.listChanges();
     await reviewPolicy(tree);
     expect(tree.listChanges()).toEqual(before);

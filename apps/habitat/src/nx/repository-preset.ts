@@ -306,7 +306,10 @@ export function preservesCheckInputs(
   );
 }
 
-export function coversCheckInput(key: "default" | "bunToolchain", named: NamedInputs): boolean {
+export function coversCheckInput(
+  key: "default" | "bunToolchain" | "typescriptRuntime",
+  named: NamedInputs
+): boolean {
   // Preset exclusions are optional. Leaving them out only widens the hash.
   const required = standardNamedInputs[key].filter(
     (item) => typeof item !== "string" || !item.startsWith("!") || named[key]?.includes(item)

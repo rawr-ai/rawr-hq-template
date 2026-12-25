@@ -32,15 +32,30 @@ const requirement = Type.Object(
   },
   { additionalProperties: false }
 );
+const taskName = Type.String({ pattern: "^\\S(?:.*\\S)?$" });
+const requiredTarget = Type.Union([
+  Type.Object({ project: taskName, target: taskName }, { additionalProperties: false }),
+  Type.Object(
+    { project: taskName, preset: Type.Literal("diagnostics:effect") },
+    { additionalProperties: false }
+  ),
+]);
 const requirements = Type.Object(
   {
     schemaVersion: Type.Literal(1),
     owners: Type.Array(requirement),
+    requiredTargets: Type.Optional(Type.Array(requiredTarget)),
   },
   { additionalProperties: false }
 );
 const validator = new Validator({}, requirements);
 export type RequiredOwner = Static<typeof requirement>;
+export type RequiredTarget = Static<typeof requiredTarget>;
+
+export function requiredTargetName(row: RequiredTarget): string {
+  return "target" in row ? row.target : row.preset;
+}
+
 export type RequiredPolicy = Static<typeof requirements>;
 export const emptyPolicy: RequiredPolicy = { schemaVersion: 1, owners: [] };
 
@@ -66,12 +81,26 @@ export function readPolicy(contents: string | null): RequiredPolicy {
     if (row.allowNoMatch?.length === 0) delete row.allowNoMatch;
     names.add(row.owner);
   }
+  const tasks = new Set<string>();
+  for (const row of value.requiredTargets ?? []) {
+    const name = requiredTargetName(row);
+    const key = JSON.stringify([row.project, name]);
+    if (name === "check")
+      throw new Error(`${row.project}: check cannot require itself in ${policyFile}.`);
+    if (tasks.has(key))
+      throw new Error(`${row.project}: keep only one requirement for ${name} in ${policyFile}.`);
+    tasks.add(key);
+  }
   return value;
 }
 
-export function orderedPolicy(owners: RequiredOwner[]): RequiredPolicy {
+export function orderedPolicy(
+  owners: RequiredOwner[],
+  requiredTargets?: RequiredTarget[]
+): RequiredPolicy {
   return {
     schemaVersion: 1,
+    ...(requiredTargets && { requiredTargets }),
     owners: [...owners].sort((a, b) => (a.owner < b.owner ? -1 : a.owner > b.owner ? 1 : 0)),
   };
 }
@@ -185,7 +214,7 @@ export function resolvedPolicy(
     }
     row.allowNoMatch = prior.allowNoMatch;
   }
-  return orderedPolicy([...owners.values()]);
+  return orderedPolicy([...owners.values()], previous.requiredTargets);
 }
 
 export function comparePolicy(expected: RequiredPolicy, actual: RequiredPolicy): string[] {

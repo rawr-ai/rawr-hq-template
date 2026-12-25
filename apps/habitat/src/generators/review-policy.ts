@@ -1,13 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
 import { logger, type Tree, writeJson } from "@nx/devkit";
 import { parse } from "smol-toml";
+import { effectDiagnosticsEnabled } from "../nx/repository-preset.js";
 import {
   bindInstance,
   emptyPolicy,
   orderedPolicy,
   policyFile,
   type RequiredOwner,
+  type RequiredTarget,
   readPolicy,
+  requiredTargetName,
   resolvedPolicy,
   reviewCommand,
 } from "../nx/required-policy.js";
@@ -15,13 +18,19 @@ import { resolveForWorkspace } from "../nx/workspace.js";
 import { assertExistingPaths } from "./verified-writes.js";
 
 /** Bind only manifests staged by this generator. Earlier selections may have drifted. */
-export async function appendGeneratedPolicy(tree: Tree, directories: string[]): Promise<void> {
+export async function appendGeneratedPolicy(
+  tree: Tree,
+  packageDirectories: string[],
+  otherDirectories: string[] = []
+): Promise<void> {
   if (!tree.exists(policyFile)) return;
   assertExistingPaths(tree, policyFile);
   const previous = readPolicy(tree.read(policyFile, "utf8"));
   const catalog = await resolveForWorkspace(tree.root);
   const owners = [...previous.owners];
-  for (const directory of directories) {
+  const requiredTargets = [...(previous.requiredTargets ?? [])];
+  const diagnostics = effectDiagnosticsEnabled(tree);
+  for (const directory of [...packageDirectories, ...otherDirectories]) {
     const manifestPath = directory + "/habitat.toml";
     const declaration = tree.read(manifestPath, "utf8");
     if (!declaration) throw new Error(`Missing generated declaration at ${manifestPath}.`);
@@ -51,8 +60,23 @@ export async function appendGeneratedPolicy(tree: Tree, directories: string[]): 
     if (row.instance?.source !== "@habitat-ai/sdk")
       throw new Error(`Expected the installed SDK definition for ${ownerProject}.`);
     owners.push(row);
+    if (!packageDirectories.includes(directory)) continue;
+
+    const generated: RequiredTarget[] = [{ project: ownerProject, target: "typecheck" }];
+    if (diagnostics) generated.push({ project: ownerProject, preset: "diagnostics:effect" });
+    for (const task of generated) {
+      const name = requiredTargetName(task);
+      const prior = requiredTargets.find(
+        (entry) => entry.project === ownerProject && requiredTargetName(entry) === name
+      );
+      if (!prior) requiredTargets.push(task);
+      else if ("preset" in task && "target" in prior)
+        throw new Error(
+          `${ownerProject}: review the authored ${name} requirement in ${policyFile} before generating preset diagnostics.`
+        );
+    }
   }
-  writeJson(tree, policyFile, orderedPolicy(owners));
+  writeJson(tree, policyFile, orderedPolicy(owners, requiredTargets));
 }
 
 function describe(row: RequiredOwner) {

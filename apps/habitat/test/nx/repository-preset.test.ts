@@ -95,6 +95,7 @@ describe("check-only adoption", () => {
   const tooling = "scripts/habitat/project.json";
   const reviewed = JSON.stringify({
     schemaVersion: 1,
+    requiredTargets: [{ project: "tools", target: "check:effect" }],
     owners: [{ owner: "removed", root: "apps/removed", overlay: "a".repeat(64) }],
   });
   const adopt = (tree: Tree) => initializeHabitat(tree, { checksOnly: true });

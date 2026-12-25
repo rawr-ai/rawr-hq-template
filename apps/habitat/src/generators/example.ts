@@ -136,7 +136,8 @@ export default async function createExample(tree: Tree): Promise<GeneratorCallba
   }
   await appendGeneratedPolicy(
     tree,
-    [...packages, provider].map(({ directory }) => directory)
+    packages.map(({ directory }) => directory),
+    [provider.directory]
   );
   return install;
 }

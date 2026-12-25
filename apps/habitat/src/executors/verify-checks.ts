@@ -34,18 +34,19 @@ export default async function verifyChecks(_options: unknown, context: ExecutorC
     );
     errors.push(...boundaries.errors);
     const expected = new Map<string, ExpectedOwner>();
-    for (const { owner, root: projectRoot } of required.owners) {
+    for (const { owner, root: projectRoot, instance } of required.owners) {
       const policy = projects.get(projectRoot)?.targets["check:policy"];
       if (!policy)
         errors.push(`${owner}: no policy projected. Restore the selected rules at ${projectRoot}.`);
       else
         expected.set(owner, {
           root: projectRoot,
+          blueprint: instance?.blueprint,
           policy,
           boundaries: boundaries.required.has(owner),
         });
     }
-    errors.push(...verifyGraph(context, expected));
+    errors.push(...verifyGraph(context, expected, required.requiredTargets));
   }
   for (const error of errors) console.error(error);
   if (errors.length) return { success: false };
