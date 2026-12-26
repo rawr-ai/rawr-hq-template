@@ -54,6 +54,13 @@ Use disposable homes and an exact content fixture to verify:
 3. no Rawr or Marketplace executable mirror or cross-repository workspace link exists;
 4. repeated convergence performs no writes.
 
+Before 1.0, maintain one current Habitat release and toolchain. Coordinate
+upgrades with every active consumer. Use the native Nx migration for Nx and
+its matching plugins first, then apply the Habitat CLI and SDK plan. Keep
+the preceding release as input to an upgrade test. Retire superseded
+version branches and test the resulting workspace with its ordinary checks.
+See the [workspace upgrade guide](../../apps/habitat/README.md#align-the-workspace-toolchain).
+
 When advancing Habitat, publish a reviewed Habitat-owned Nx release group
 through [[../../.github/workflows/publish-habitat.yml|the trusted Habitat
 workflow]]. Wait for the published package check to pass. Run the released

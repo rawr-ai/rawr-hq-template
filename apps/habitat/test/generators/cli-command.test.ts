@@ -63,7 +63,7 @@ describe("official CLI command generator", () => {
     writeJson(tree, `${root}/package.json`, {
       name: "@habitat-ai/plugin-foundation",
       scripts: { test: "vitest run --project foundation" },
-      devDependencies: { vitest: "^4.1.10", effect: "^4.0.0-beta.101", "bun-types": "^1.3.14" },
+      devDependencies: { vitest: "^4.1.10", effect: "^4.0.0-beta.101", "bun-types": "^1.5.0" },
     });
     createCliCommand(tree, { topic: "foundation", name: "echo" });
     expect(readJson(tree, `${root}/package.json`)).toMatchObject({
@@ -71,18 +71,18 @@ describe("official CLI command generator", () => {
         test: "vitest run --project foundation",
         "test:cli-commands": "vitest run test/commands",
       },
-      devDependencies: { effect: "^4.0.0-beta.101", "bun-types": "^1.3.14" },
+      devDependencies: { effect: "^4.0.0-beta.101", "bun-types": "^1.5.0" },
     });
     expect(tree.read(`${root}/test/commands/echo.test.ts`, "utf8")).toContain('from "vitest"');
   });
-  it.each(["1.3.14", "^1.3.14"])(
+  it.each(["1.5.0", "~1.5.0"])(
     "uses the root's existing Bun types %s when the topic has no pin",
     (pin) => {
       const tree = fixture();
       writeJson(tree, "package.json", {
         name: "habitat-workspace",
         private: true,
-        packageManager: "bun@1.3.14",
+        packageManager: "bun@1.5.0",
         devDependencies: { "bun-types": pin },
       });
       createCliCommand(tree, { topic: "foundation", name: "echo" });
@@ -92,33 +92,30 @@ describe("official CLI command generator", () => {
     }
   );
 
-  it.each(["1.3.14", "1.4.5", "1.5.0"])(
-    "uses the root's admitted Bun %s when neither package has a type pin",
-    (version) => {
-      const tree = fixture();
-      writeJson(tree, "package.json", {
-        name: "habitat-workspace",
-        private: true,
-        packageManager: `bun@${version}`,
-      });
-      createCliCommand(tree, { topic: "foundation", name: "echo" });
-      expect(readJson(tree, `${root}/package.json`)).toMatchObject({
-        devDependencies: { "bun-types": version },
-      });
-      const before = snapshot(tree);
-      createCliCommand(tree, { topic: "foundation", name: "echo" });
-      expect(snapshot(tree)).toEqual(before);
-    }
-  );
+  it("uses the root's admitted Bun 1.5.0 when neither package has a type pin", () => {
+    const tree = fixture();
+    writeJson(tree, "package.json", {
+      name: "habitat-workspace",
+      private: true,
+      packageManager: "bun@1.5.0",
+    });
+    createCliCommand(tree, { topic: "foundation", name: "echo" });
+    expect(readJson(tree, `${root}/package.json`)).toMatchObject({
+      devDependencies: { "bun-types": "1.5.0" },
+    });
+    const before = snapshot(tree);
+    createCliCommand(tree, { topic: "foundation", name: "echo" });
+    expect(snapshot(tree)).toEqual(before);
+  });
 
-  it.each([null, 123, { version: "1.3.14" }, "", "  "])(
+  it.each([null, 123, { version: "1.5.0" }, "", "  "])(
     "refuses to inherit a malformed root Bun type pin %j without writes",
     (pin) => {
       const tree = fixture();
       writeJson(tree, "package.json", {
         name: "habitat-workspace",
         private: true,
-        packageManager: "bun@1.3.14",
+        packageManager: "bun@1.5.0",
         devDependencies: { "bun-types": pin },
       });
       const before = snapshot(tree);

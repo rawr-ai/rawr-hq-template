@@ -85,6 +85,30 @@ it("accepts the empty foundation and an inherited check with additive inputs and
   context.nxJsonConfiguration.plugins = [];
   expect(verifyGraph(context, new Map())).toHaveLength(2);
 });
+it("accepts Nx 24.2's always-hashed ESLint file only at the required scope", () => {
+  const { context, targets } = fixture();
+  const fileset = "{workspaceRoot}/eslint.config.mjs";
+  const inputs = targets["check:boundaries"].inputs!;
+  const index = inputs.findIndex(
+    (input) => typeof input !== "string" && "fileset" in input && input.fileset === fileset
+  );
+  expect(index).toBeGreaterThanOrEqual(0);
+  expect(inputs[index]).toEqual({ fileset, always: true });
+  expect(verifyGraph(context, owners)).toEqual([]);
+
+  const missing = ["Restore the required inputs for service:check:boundaries."];
+  inputs[index] = fileset;
+  expect(verifyGraph(context, owners)).toEqual(missing);
+  inputs[index] = { fileset, always: false };
+  expect(verifyGraph(context, owners)).toEqual(missing);
+  inputs[index] = { fileset: "{projectRoot}/eslint.config.mjs", always: true };
+  expect(verifyGraph(context, owners)).toEqual(missing);
+  inputs[index] = { fileset, always: true, dependencies: true };
+  expect(verifyGraph(context, owners)).toEqual(missing);
+  inputs.splice(index, 1);
+  expect(verifyGraph(context, owners)).toEqual(missing);
+});
+
 it("follows named inputs through project overrides, including object filesets", () => {
   const { context } = fixture();
   const names = structuredClone(standardNamedInputs);

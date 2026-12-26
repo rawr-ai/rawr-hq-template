@@ -82,7 +82,7 @@ function consumerTree(input?: {
   writeJson(tree, "package.json", {
     name: "consumer",
     private: true,
-    packageManager: input?.packageManager ?? "bun@1.3.14",
+    packageManager: input?.packageManager ?? "bun@1.5.0",
     ...(input?.dependencies === undefined ? {} : { dependencies: input.dependencies }),
     ...(input?.prepare === undefined && input?.check === undefined
       ? {}
@@ -125,7 +125,7 @@ describe("Habitat Nx consumer initialization", () => {
     {
       label: "a versioned Bun resolution that replaces the compiler",
       tree: () => {
-        const tree = consumerTree({ packageManager: "bun@1.5.0" });
+        const tree = consumerTree();
         writeJson(tree, "package.json", {
           ...readJson(tree, "package.json"),
           resolutions: { "typescript@^5": "6.0.3" },
@@ -135,10 +135,14 @@ describe("Habitat Nx consumer initialization", () => {
       message: "incompatible resolutions selection for tool 'typescript'",
     },
     {
+      label: "an older Bun release",
+      tree: () => consumerTree({ packageManager: "bun@1.4.5" }),
+      message: "requires packageManager 'bun@1.5.0'; received 'bun@1.4.5'",
+    },
+    {
       label: "a non-Bun package-manager declaration",
       tree: () => consumerTree({ packageManager: "npm@11.7.0" }),
-      message:
-        "requires packageManager 'bun@1.3.14', 'bun@1.4.5', 'bun@1.5.0'; received 'npm@11.7.0'",
+      message: "requires packageManager 'bun@1.5.0'; received 'npm@11.7.0'",
     },
     {
       label: "an alternate package-manager artifact",
@@ -162,23 +166,20 @@ describe("Habitat Nx consumer initialization", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it.each(["1.3.14", "1.4.5", "1.5.0"])(
-    "initializes a consumer pinned to Bun %s without changing the pin",
-    (version) => {
-      const tree = consumerTree({
-        packageManager: `bun@${version}`,
-        devDependencies: { "bun-types": version },
-      });
-      expect(initializeHabitat(tree)).toEqual(expect.any(Function));
-      expect(readJson(tree, "package.json")).toMatchObject({
-        packageManager: `bun@${version}`,
-        devDependencies: { "bun-types": version },
-      });
-      const before = tree.listChanges();
-      initializeHabitat(tree);
-      expect(tree.listChanges()).toEqual(before);
-    }
-  );
+  it("initializes a consumer pinned to Bun 1.5.0 without changing the pin", () => {
+    const tree = consumerTree({
+      packageManager: "bun@1.5.0",
+      devDependencies: { "bun-types": "1.5.0" },
+    });
+    expect(initializeHabitat(tree)).toEqual(expect.any(Function));
+    expect(readJson(tree, "package.json")).toMatchObject({
+      packageManager: "bun@1.5.0",
+      devDependencies: { "bun-types": "1.5.0" },
+    });
+    const before = tree.listChanges();
+    initializeHabitat(tree);
+    expect(tree.listChanges()).toEqual(before);
+  });
 
   it("adds exact package-owned contributions while preserving consumer configuration", () => {
     const tree = consumerTree();

@@ -28,8 +28,8 @@ canonical command owners. Existing command flags, arguments, and the native
 
 All CLI-owned package-manager operations for external CLI extensions MUST execute
 through the exact Bun runtime of the command or hook (`process.execPath` after
-verifying the process is running Bun). The CLI's declared Bun engine floor MUST
-remain `>=1.3.14`.
+verifying the process is running Bun). The CLI's minimum Bun engine version MUST
+match the Bun version selected by the current Habitat preset.
 Neither real `npm` via `PATH`, nor bundled `npm-cli.js`, nor `@oclif/plugin-plugins`,
 nor `yarn` may be reachable from CLI-owned external lifecycle. Mutating lifecycle
 operations—including `plugins:install`, `plugins:update`, the native `update`
