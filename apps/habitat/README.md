@@ -16,8 +16,8 @@ Use this command if you trust the pinned Habitat preset to run in the new
 directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
-bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.28.2 --packageManager=bun \
+bunx --bun create-nx-workspace@24.2.1 my-workspace \
+  --preset=@habitat-ai/cli@0.29.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -110,7 +110,7 @@ The CLI supports macOS and Linux. Windows is not supported.
 
 The `habitat` executable is `bin/run.js`, which starts with
 `#!/usr/bin/env bun`, so `bun` must resolve on `PATH` wherever `habitat` runs.
-The package declares Bun `>=1.3.14` and Node `^24.18.1` in `engines`. Bun runs
+The package declares Bun `>=1.5.0` and Node `^24.18.1` in `engines`. Bun runs
 the CLI. Node belongs to the package's Nx toolchain: `node` must be on `PATH`
 when you install or update, because Bun runs the postinstall script of the
 `nx` dependency with Node.
@@ -386,6 +386,7 @@ Habitat does not implement a polling, resubmission or automatic cleanup loop.
 
 ## Adopt An Existing Bun Nx Repository
 
+Start with [the current workspace toolchain](#align-the-workspace-toolchain).
 Use [check-only adoption](#adopt-the-check-while-keeping-your-own-tools)
 if you already manage your toolchain and hooks. For the full preset, run
 
@@ -395,6 +396,8 @@ bunx nx add @habitat-ai/cli --no-interactive
 
 `nx add` invokes `init`. Existing nonempty hooks and unrelated Nx/Codex
 configuration remain consumer-owned. Run `bun run check` after initialization.
+Repeating setup keeps the current Nx group aligned. If a tool conflicts,
+the generator reports which package to update before writing files.
 For an earlier Habitat preset or existing selections, follow
 [Review a manual change or adopt the check](#review-a-manual-change-or-adopt-the-check).
 
@@ -490,16 +493,42 @@ package's `habitat.toml`. For a generic plugin with its own `package.json`,
 select `blueprint = "plugin"` and `blueprintVersion = 2` explicitly.
 Keep a specialized selection such as `plugin-cli-topic` when it applies.
 
+### Align the workspace toolchain
+
+Habitat supports one toolchain before 1.0. For Habitat 0.29.0 use Bun
+1.5.0 and Nx 24.2.1. Select `"packageManager": "bun@1.5.0"` at the root.
+If you declare `bun-types`, use `1.5.0` too. Run `bunx nx report` to
+check the installed versions. If Nx needs an upgrade, finish its
+[native migration](https://nx.dev/docs/features/automate-updating-dependencies)
+before asking Habitat to generate a second plan.
+
+```sh
+bunx nx migrate nx@24.2.1
+bun install
+```
+
+Review the manifest changes. If Nx wrote `migrations.json`, review it
+and run the following command.
+
+```sh
+bunx nx migrate --run-migrations=migrations.json --agentic=false
+```
+
+Check `bunx nx report` again. Nx and its matching first-party plugins
+should all resolve to 24.2.1. If plugins started on different versions,
+follow [Nx's version alignment guide](https://nx.dev/docs/kb/keep-nx-versions-in-sync).
+Save or remove the completed plan before generating another one.
+
 ### Upgrade the CLI and SDK
 
-Before 1.0, Habitat supports the current CLI and SDK as a matched pair.
-Use Nx to select the latest release and update all participating packages
-together. Test each process's tool list, command help and allowed operations
+After [aligning the toolchain](#align-the-workspace-toolchain), use Nx to
+upgrade the CLI and SDK as one package group across the workspace.
+Test each process's tool list, command help and allowed operations
 before rollout. If a process has a restricted inventory, also verify that a
 direct call to an excluded operation fails.
 
 ```sh
-bunx nx migrate @habitat-ai/cli@latest
+bunx nx migrate @habitat-ai/cli@0.29.0
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -518,7 +547,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.28.2 @habitat-ai/sdk@0.28.2 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.29.0 @habitat-ai/sdk@0.29.0 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -535,25 +564,12 @@ Verify the actual public origin, cookie admission and an HTTP response
 before routing browser traffic. To roll back, withdraw the socket client,
 drain the listener and restore the old app, manifest pair and lockfile.
 
-In a Habitat preset workspace, the 0.25 and 0.26 migrations advance exact
-0.24.0 and 0.25.0 SDK pins on recognized generated services and greeting
-packages, plus the matching CLI pin on the greeting app. The 0.26 migration
-also advances an existing exact `effect@4.2.1` there to `4.2.2`. A service
-without a direct Effect import still needs no Effect dependency.
-The 0.27 migration updates exact stable 0.26.x SDK pins in those generated
-packages and the matching greeting app CLI pin. It leaves Effect versions
-and project checks intact. The 0.28 migration does the same for exact
-stable 0.27.x pins. [Adopt verified workspace checks](#review-a-manual-change-or-adopt-the-check)
+The 0.29.0 migration advances exact 0.28.2 SDK pins in recognized
+generated services and greeting packages, including the matching CLI in
+the greeting app. It leaves your service blueprint, Effect checks and
+project files in place. Review other package selections, custom ranges,
+catalogs and overrides yourself. [Adopt verified workspace checks](#review-a-manual-change-or-adopt-the-check)
 separately after updating the packages.
-
-These dependency updates preserve your own Effect checks and the selected
-service blueprint (5, 6 or 7). Review custom ranges, catalogs, overrides and
-other package pins yourself. When upgrading from 0.24.0, the preset can
-also enroll generated services in diagnostics if their SDK is already
-aligned. In custom code importing `AugmentedContractRouter`
-from `@orpc/contract`, use its new name, `AugmentedRouterContract`. If an Effect
-service and its host load different copies of the server, the implementation
-can lose its `.effect()` method.
 
 ```sh
 bun install
@@ -567,12 +583,9 @@ package-owned changes.
 bunx nx migrate --run-migrations=migrations.json --agentic=false
 ```
 
-The 0.25 step adds supported plugin directories to an adopted preset. It
-enrolls unchanged generated projects in the Effect check and reports
-customizations for review. Nx can skip installation when a step changes
-only child manifests or the workspace list. If prompted, run `bun install`
-and then `bun install --frozen-lockfile`. Verify every participating package
-resolves the selected CLI or SDK before building.
+When the migration changes only child manifests, refresh the workspace
+lock with `bun install` and verify it with `bun install --frozen-lockfile`.
+Verify every participating package resolves the selected CLI or SDK before building.
 
 For a package-only upgrade Nx may generate no migration file. Run
 `bun run check`, build the participating services and exercise an operation
@@ -581,7 +594,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.28.2.** Installed-package acceptance runs on
+**Windows is not supported in 0.29.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -815,7 +828,20 @@ package's tests. Point the pattern at `"./src/*"` if that whole subtree
 is public, or list the individual modules. A `null` entry contributes no
 file, but blocking one spelling can still leave the same file reachable
 through an encoded name. Habitat checks all source files matched by the
-declared target. Verify compiled output separately.
+declared target.
+
+For a package built directly with `tsc`, an export can expose a private
+source through its compiled path. For example, with `rootDir: "."` and
+`outDir: "dist"`, a browser condition that names `./dist/test/proof.js`
+can publish `test/proof.ts`. Remove the browser entry or point it to a
+production module. You can keep compiling the test.
+
+Habitat uses the explicit local compiler layout to identify the source
+address, including a separate `declarationDir`. If several files could emit
+the same entry and none is eligible, the message lists the candidates.
+An empty or stale `dist/` makes no difference. Run the native build and
+check the installed package to verify the actual source, output and any
+bundler renames.
 
 ### Fix a production import
 
@@ -851,9 +877,10 @@ value import may still load a later implementation. Keep both in production.
 Restore linked or ignored configurations as ordinary Git-visible files.
 
 Keep Nx dependency checks and typechecking enabled. Placement uses the
-workspace's local configurations with Habitat's bundler settings. It does
-not load configuration packages or check custom loaders, alternate build
-configurations, external packages, computed paths or generated output.
+workspace's local configurations with Habitat's bundler settings. Import
+resolution does not load configuration packages or check custom loaders,
+alternate build configurations, external packages, computed paths or
+generated output.
 
 ### Require a local task
 
@@ -932,8 +959,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.28.2
-bun add --exact @habitat-ai/sdk@0.28.2
+bun add --dev --exact @habitat-ai/cli@0.29.0
+bun add --exact @habitat-ai/sdk@0.29.0
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -941,7 +968,7 @@ first. Both paths use the [selection review](#review-a-manual-change-or-adopt-th
 above. Keep your reviewed record and protected approval separate from
 setup. Repeating setup never approves a changed selection.
 
-1. Declare your installed Bun version in `packageManager`. Keep Nx,
+1. [Align the workspace toolchain](#align-the-workspace-toolchain). Keep Nx,
    `@nx/eslint`, ESLint and Biome in the root dependencies. For the
    supplied flat config, also install `@nx/eslint-plugin` and
    `@typescript-eslint/parser`. Match the Nx versions.
@@ -994,6 +1021,12 @@ caller, reviewed record and changed configuration together.
 | Inactive boundary check | Check that the owner runs `eslint .` from its root, including tests. Keep `@nx/enforce-module-boundaries` at error severity on the reported file. In custom flat config, import `requireBoundaryGraph` from `@habitat-ai/cli/nx-check` and include `requireBoundaryGraph()` in the exported array. |
 | No workspace verification | Restore `scripts/habitat/project.json` and the preset caller. Use native `nx run` for focused work. |
 
+For a custom `check:boundaries` target, inspect the resolved inputs with
+`bunx nx show project <owner> --json`. Prefer the native ESLint plugin's
+inferred inputs. If you supply them explicitly, include
+`{ "fileset": "{workspaceRoot}/eslint.config.mjs", "always": true }`.
+The flag keeps the config in the cache key when Nx traces file reads.
+
 If `eslint.config.mjs` imports local constraints, add their files to
 `targetDefaults["check:boundaries"].inputs` in `nx.json`. For example,
 append `"{workspaceRoot}/config/exceptions.mjs"` to the existing array.
@@ -1012,7 +1045,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.2/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.29.0/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the

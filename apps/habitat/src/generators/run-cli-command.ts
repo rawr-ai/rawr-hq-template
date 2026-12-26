@@ -11,9 +11,11 @@ export async function runCliCommandGenerator(
 ): Promise<GeneratorPublicationResult> {
   const root = process.cwd();
   const { FsTree } = await import("nx/src/generators/tree.js");
+  const { readOfficialCommandRoot } = await import("./cli-command-root.js");
+  const tree = new FsTree(root, false);
+  readOfficialCommandRoot(tree);
   const { default: createCliCommand } = await import("./cli-command.js");
   const { publishGeneratorTree } = await import("./publish-generator-tree.js");
-  const tree = new FsTree(root, false);
   createCliCommand(tree, options);
   return publishGeneratorTree(tree, publication);
 }

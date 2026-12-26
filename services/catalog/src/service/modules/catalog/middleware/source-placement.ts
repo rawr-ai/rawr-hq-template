@@ -1,7 +1,12 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import { Effect, type FileSystem, type Path } from "effect";
 import type { CatalogIssue, HabitatCatalog } from "../model/dto/catalog.js";
-import { commandIssue, packageEntries } from "../model/policy/package-entries.js";
+import {
+  commandIssue,
+  compiledEntryIssues,
+  type PackageBuild,
+  packageEntries,
+} from "../model/policy/package-entries.js";
 import { projectPlacement, sourceOwnerFailure } from "../model/policy/placement.js";
 import { isSourceModule, workspaceCheckPath } from "../model/policy/repository-paths.js";
 
@@ -79,6 +84,7 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
     const contents = yield* read(name);
     if (contents !== undefined) metadata.set(name, contents);
   }
+  const builds: PackageBuild[] = [];
   for (const registration of projects.manifests) {
     const manifest = registration.path;
     const contents = metadata.get(manifest);
@@ -93,6 +99,13 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
     }
     const parsed = packageEntries(registration, contents, files, path);
     issues.push(...parsed.issues);
+    if (parsed.project && parsed.outputs.length) {
+      const project = path.join(path.dirname(manifest), parsed.project).split(path.sep).join("/");
+      const config = files.has(project)
+        ? project
+        : path.join(project, "tsconfig.json").split(path.sep).join("/");
+      if (files.has(config)) builds.push({ manifest, config, outputs: parsed.outputs });
+    }
     for (const entry of parsed.entries) {
       const { name, target } = entry;
       if (entry.kind === "module" && !files.has(target)) {
@@ -149,29 +162,40 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
     }
     origins.set(relative, contents.success);
   }
-  if (origins.size) {
+  if (origins.size || builds.length) {
     const directory = root.split(path.sep).join("/") + "/";
-    const { localConfig, sourceConfigs } = yield* Effect.promise(
+    const { localConfig, sourceConfigs, outputSources } = yield* Effect.promise(
       () => import("../model/policy/compiler-paths.js")
     );
     const configBySource = sourceConfigs(directory, files, origins.keys());
     const configTexts = new Map<string, string>();
-    const pending = new Set(configBySource.values());
-    for (const config of pending) {
-      const relative = config.slice(directory.length);
-      const text = origins.get(relative) ?? metadata.get(relative) ?? (yield* read(relative));
-      const input = text === undefined ? undefined : localConfig(directory, files, config, text);
-      if (!input) {
-        issues.push({
-          code: "authority-source-reference",
-          path: relative,
-          message:
-            "Cannot check local compiler paths. Restore a readable, canonical Git-visible configuration and use arrays of strings for paths.",
-        });
-        continue;
+    // Observe required lookup bases first. Unsupported builds cannot add lookup failures.
+    const observed = new Set<string>();
+    const buildConfigs = new Set(builds.map(({ config }) => directory + config));
+    for (const pending of [new Set(configBySource.values()), buildConfigs]) {
+      for (const config of pending) {
+        if (observed.has(config)) continue;
+        observed.add(config);
+        const relative = config.slice(directory.length);
+        const text = origins.get(relative) ?? metadata.get(relative) ?? (yield* read(relative));
+        const input = text === undefined ? undefined : localConfig(directory, files, config, text);
+        if (!input) {
+          if (pending === buildConfigs) continue;
+          issues.push({
+            code: "authority-source-reference",
+            path: relative,
+            message:
+              "Cannot check local compiler paths. Restore a readable, canonical Git-visible configuration and use arrays of strings for paths.",
+          });
+          continue;
+        }
+        configTexts.set(config, input.text);
+        for (const base of input.bases) pending.add(base);
       }
-      configTexts.set(config, input.text);
-      for (const base of input.bases) pending.add(base);
+    }
+    for (const build of builds) {
+      const addresses = outputSources(directory, configTexts, directory + build.config, files);
+      if (addresses) issues.push(...compiledEntryIssues(build, addresses, projects, origins));
     }
     const { sourceReferenceIssues } = yield* Effect.promise(
       () => import("../model/policy/source-references.js")

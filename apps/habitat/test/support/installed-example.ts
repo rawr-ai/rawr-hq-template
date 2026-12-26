@@ -107,7 +107,7 @@ async function adoptWorkspace({ root, run, version }: InstalledExampleInput, nx:
       type: "module",
       packageManager: "bun@1.5.0",
       workspaces: ["packages/*"],
-      devDependencies: { nx: "24.1.1" },
+      devDependencies: { nx: "24.2.1" },
     })
   );
   const git = await run("git", ["init", "--quiet"], { cwd: root });
@@ -412,18 +412,28 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
   const beforeApp = await readFile(appManifest, "utf8");
   const appConfig = path.join(root, app, "tsconfig.json");
   const beforeConfig = await readFile(appConfig, "utf8");
+  const appBuild = path.join(root, app, "tsconfig.build.json");
+  const beforeBuild = await readFile(appBuild, "utf8");
   const caller = `${app}/src/uses-fixture.ts`;
   const fixture = `${app}/test/example.mjs`;
   const fixtureDirectory = path.join(root, app, "test");
   await mkdir(fixtureDirectory);
   try {
-    // The internal import crosses no Nx project boundary and has no package entry.
+    // The public build entry and internal imports expose the same private module.
     await writeFile(path.join(root, fixture), "export {};\n");
+    const build = JSON.parse(beforeBuild);
+    build.compilerOptions.allowJs = true;
+    build.files = ["test/example.mjs"];
+    await writeFile(appBuild, JSON.stringify(build));
     const pkg = JSON.parse(beforeApp);
     await writeFile(
       appManifest,
       JSON.stringify({
         ...pkg,
+        exports: {
+          ...pkg.exports,
+          "./example": { browser: "./dist/test/example.mjs", default: "./dist/cli.js" },
+        },
         imports: {
           ...pkg.imports,
           "#example": { types: "./src/index.ts", default: "./test/example.mjs" },
@@ -441,6 +451,11 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
       'import "#example";\nimport "../test/example.mjs";\nimport "../test/example.mjs?worker";\nimport "@fixture/example";\n'
     );
     await expectPlacementFailures(input, env, [
+      {
+        code: "authority-package-entry",
+        path: `${app}/package.json`,
+        message: expect.stringContaining(fixture),
+      },
       {
         code: "authority-source-reference",
         path: caller,
@@ -467,13 +482,26 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
     await rm(fixtureDirectory, { recursive: true });
     await writeFile(appManifest, beforeApp);
     await writeFile(appConfig, beforeConfig);
+    await writeFile(appBuild, beforeBuild);
+  }
+  // Other owners still schedule habitat:lint. Only the verifier loses its edge.
+  const tooling = path.join(root, "scripts/habitat/project.json");
+  const original = await readFile(tooling, "utf8");
+  try {
+    const config = JSON.parse(original);
+    config.targets.check.dependsOn = ["check:boundaries"];
+    await writeFile(tooling, JSON.stringify(config));
+    const disconnected = await fullCheck();
+    expect(disconnected.exitCode, output(disconnected)).not.toBe(0);
+    expect(output(disconnected)).toContain("Restore habitat:lint. Add");
+    expect(output(disconnected)).toContain("to dependsOn for habitat:check.");
+  } finally {
+    await writeFile(tooling, original);
   }
   const verified = await ci();
   expect(verified.exitCode, output(verified)).toBe(0);
   expect(verified.stdout).toContain("existing outputs match the cache");
   expect(verified.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
-  const tooling = path.join(root, "scripts/habitat/project.json");
-  const original = await readFile(tooling, "utf8");
   try {
     const config = JSON.parse(original);
     config.targets.check.executor = "nx:noop";

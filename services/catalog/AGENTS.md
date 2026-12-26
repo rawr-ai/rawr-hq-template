@@ -30,8 +30,11 @@
   evaluate the pack's location constraints against selections and current
   source. Package entries, relative references, used private imports and
   local TypeScript mappings share the closest production owner decision.
-  Read each caller's nearest configuration and its local relative bases
-  once. Keep configuration file lists and plugins out of source discovery.
+  Read each caller's nearest configuration, direct TypeScript build
+  configurations and their local relative bases once. Use explicit output
+  layouts to identify source addresses behind package entries. Leave actual
+  emission to the package build. Keep configuration file lists and plugins
+  out of source discovery.
   Give the TypeScript compiler only live paths and canonical production
   text from this workspace. Keep the Git observation request-local.
   Share native structure admission between

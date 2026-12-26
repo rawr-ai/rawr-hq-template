@@ -1,35 +1,11 @@
 {
   "$schema": "https://json-schema.org/schema",
   "generators": {
-    "0-5-7-repository-foundation": {
-      "version": "0.5.7",
-      "description": "Converge an existing Habitat consumer on the released repository foundation.",
+    "0-29-0-generated-pins": {
+      "version": "0.29.0",
+      "description": "Advance exact generated Habitat 0.28.2 pins to the installed versions.",
       "cli": "nx",
-      "implementation": "./dist/migrations/0-5-7-repository-foundation"
-    },
-    "0-25-0-project-checks": {
-      "version": "0.25.0",
-      "description": "Register supported plugin workspaces and check generated TypeScript projects with Effect.",
-      "cli": "nx",
-      "implementation": "./dist/migrations/0-25-0-project-checks"
-    },
-    "0-26-0-generated-pins": {
-      "version": "0.26.0",
-      "description": "Advance generated Habitat and Effect dependency pins to the installed versions.",
-      "cli": "nx",
-      "implementation": "./dist/migrations/0-26-0-generated-pins"
-    },
-    "0-27-0-generated-pins": {
-      "version": "0.27.0",
-      "description": "Advance generated Habitat 0.26 dependency pins to the installed versions.",
-      "cli": "nx",
-      "implementation": "./dist/migrations/0-26-0-generated-pins#migrateGeneratedHabitatPins"
-    },
-    "0-28-0-generated-pins": {
-      "version": "0.28.0",
-      "description": "Advance exact generated 0.27 pins. Review policy selections before running init to adopt verified workspace checks.",
-      "cli": "nx",
-      "implementation": "./dist/migrations/0-26-0-generated-pins#migrateGeneratedHabitat27Pins"
+      "implementation": "./dist/migrations/0-29-0-generated-pins"
     }
   }
 }

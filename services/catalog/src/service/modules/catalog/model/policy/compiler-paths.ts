@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import ts from "typescript";
+import { isSourceModule } from "./repository-paths.js";
 
 const lookup = Type.Object({
   extends: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
@@ -56,14 +57,8 @@ export function localConfig(
   };
 }
 
-/** Let TypeScript retain the declaring directory when merging inherited paths. */
-export function compilerPaths(
-  root: string,
-  configs: ReadonlyMap<string, string>,
-  texts: ReadonlyMap<string, string>,
-  settings: ts.CompilerOptions
-) {
-  const host: ts.ParseConfigFileHost = {
+function compilerHost(root: string, texts: ReadonlyMap<string, string>): ts.ParseConfigFileHost {
+  return {
     getCurrentDirectory: () => root,
     useCaseSensitiveFileNames: true,
     fileExists: (name) => texts.has(name),
@@ -72,6 +67,58 @@ export function compilerPaths(
     // localConfig has already reported unreadable files and invalid lookup tables.
     onUnRecoverableConfigFileDiagnostic: () => undefined,
   };
+}
+
+/** Project addresses only. A source may enter through an import regardless of include/exclude. */
+export function outputSources(
+  root: string,
+  texts: ReadonlyMap<string, string>,
+  config: string,
+  sources: ReadonlySet<string>
+) {
+  const project = ts.getParsedCommandLineOfConfigFile(config, undefined, compilerHost(root, texts));
+  // The closed host deliberately returns an empty directory listing (TS18003).
+  if (!project || project.errors.some((error) => error.code !== 18003)) return;
+  const { rootDir, outDir, declarationDir, noEmit, outFile, allowJs } = project.options;
+  if (!rootDir || !outDir || noEmit || outFile) return;
+
+  const directory = (path: string) => (path.endsWith("/") ? path : path + "/");
+  const prefix = directory(rootDir);
+  if (!prefix.startsWith(root)) return;
+  // A nested output tree can contain live build products even when committed.
+  const generated = [outDir, declarationDir]
+    .filter((path): path is string => !!path)
+    .map(directory)
+    .filter((path) => path !== prefix && path.startsWith(prefix));
+  const outputs = new Map<string, string[]>();
+  for (const source of sources) {
+    const input = root + source;
+    if (!input.startsWith(prefix) || !isSourceModule(source) || declaration.test(source)) continue;
+    if (generated.some((path) => input.startsWith(path))) continue;
+    if (!allowJs && /\.[cm]?jsx?$/iu.test(source)) continue;
+    // getOutputFileNames requires the candidate in fileNames. Explicit rootDir
+    // makes its output independent of every other candidate.
+    if (ts.resolveTripleslashReference(input, config) !== input) continue;
+    const candidate = { ...project, fileNames: [input] };
+    for (const output of ts.getOutputFileNames(candidate, input, false)) {
+      if (!output.startsWith(root) || !isSourceModule(output)) continue;
+      const target = output.slice(root.length);
+      const inputs = outputs.get(target);
+      if (inputs) inputs.push(source);
+      else outputs.set(target, [source]);
+    }
+  }
+  return outputs;
+}
+
+/** Let TypeScript retain the declaring directory when merging inherited paths. */
+export function compilerPaths(
+  root: string,
+  configs: ReadonlyMap<string, string>,
+  texts: ReadonlyMap<string, string>,
+  settings: ts.CompilerOptions
+) {
+  const host = compilerHost(root, texts);
   const options = new Map<string, ts.CompilerOptions>();
   const cache = new Map<string, ts.ExtendedConfigCacheEntry>();
   for (const config of new Set(configs.values())) {

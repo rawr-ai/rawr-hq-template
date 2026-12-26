@@ -1,7 +1,7 @@
 import type { Path } from "effect";
 import type { CatalogIssue } from "../dto/catalog.js";
 import { bunSource, decodeModulePath, exportPattern } from "./module-address.js";
-import type { Placement } from "./placement.js";
+import { type Placement, sourceOwnerFailure } from "./placement.js";
 import { excludedTarget, isSourceModule } from "./repository-paths.js";
 
 type Entry = {
@@ -21,6 +21,52 @@ function packagePath(base: string, raw: unknown): string | undefined {
   return base + parts.join("/");
 }
 
+export type PackageBuild = {
+  readonly manifest: string;
+  readonly config: string;
+  readonly outputs: readonly { name: string; matches: (output: string) => boolean }[];
+};
+
+export function compiledEntryIssues(
+  { manifest, config, outputs }: PackageBuild,
+  addresses: ReadonlyMap<string, readonly string[]>,
+  projects: Placement,
+  origins: ReadonlyMap<string, string>
+) {
+  const issues: CatalogIssue[] = [];
+  for (const [output, sources] of addresses) {
+    const declarations = outputs.filter(({ matches }) => matches(output));
+    if (!declarations.length) continue;
+    // A collision can obscure the producer while leaving ownership conclusive.
+    const denied: string[] = [];
+    for (const source of sources) {
+      const reason =
+        sourceOwnerFailure(source, projects) ??
+        (origins.has(source) ? undefined : "the source is ignored, unreadable or aliased");
+      if (reason) denied.push(`${source} (${reason})`);
+    }
+    if (denied.length !== sources.length) continue;
+    for (const { name } of declarations) {
+      issues.push({
+        code: "authority-package-entry",
+        path: manifest,
+        message: `${name} targets ${output}. Under ${config}, this entry can only come from ${denied.join(" or ")}. Point it to a public module of a selected production project or remove the entry.`,
+      });
+    }
+  }
+  return issues;
+}
+
+function buildProject(pkg: object) {
+  if (!("scripts" in pkg) || !pkg.scripts || typeof pkg.scripts !== "object") return;
+  if (!("build" in pkg.scripts) || typeof pkg.scripts.build !== "string") return;
+  const script = pkg.scripts.build.trim();
+  // The generator runs a cleanup child before tsc. Never interpret arbitrary shell prefixes.
+  const command = script.replace(/^bun[ \t]+--eval[ \t]+'[^'\r\n]*'[ \t]*&&[ \t]*/u, "");
+  const match = /^tsc(?:\s+(?:-p\s+|--project(?:\s+|=))([\w./-]+))?$/u.exec(command);
+  if (match && !match[1]?.startsWith("/")) return match[1] ?? "tsconfig.json";
+}
+
 /** One package read supplies installed commands and declared import destinations. */
 export function packageEntries(
   { path: manifest, checkEntries }: Placement["manifests"][number],
@@ -30,17 +76,18 @@ export function packageEntries(
 ) {
   const entries: Entry[] = [];
   const issues: CatalogIssue[] = [];
+  const outputs: { name: string; matches: (output: string) => boolean }[] = [];
   const report = (message: string) => issues.push(commandIssue(manifest, message));
   let pkg: unknown;
   try {
     pkg = JSON.parse(contents);
   } catch {
     report("Cannot read package entries. Restore a valid JSON package manifest.");
-    return { entries, issues };
+    return { entries, issues, outputs, project: undefined };
   }
   if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
     report("Cannot read package entries. Restore a package manifest object.");
-    return { entries, issues };
+    return { entries, issues, outputs, project: undefined };
   }
 
   const base = manifest.slice(0, -"package.json".length);
@@ -85,11 +132,13 @@ export function packageEntries(
   } else if (bin != null) {
     report("Use a relative app launcher or a command-to-file map for bin.");
   }
+  const project = checkEntries ? buildProject(pkg) : undefined;
   if (checkEntries) {
     for (const [name, source] of declaredModules(pkg)) {
       if (typeof source !== "string") {
         const [first, ...rest] = source.parts;
         const matches = exportPattern([base + first.slice(2), ...rest], files, source.key);
+        if (project) outputs.push({ name, matches });
         for (const target of files) {
           if (isSourceModule(target) && matches(target) && !excludedTarget(target)) {
             entries.push({ kind: "module", name, target });
@@ -107,6 +156,7 @@ export function packageEntries(
         });
         continue;
       }
+      if (project) outputs.push({ name, matches: (output) => output === target });
       // Warm build directories cannot supply evidence of their own source.
       if (excludedTarget(target)) continue;
       entries.push({ kind: "module", name, target });
@@ -114,7 +164,7 @@ export function packageEntries(
       if (implementation) entries.push({ kind: "module", name, target: implementation });
     }
   }
-  return { entries, issues };
+  return { entries, issues, outputs, project };
 }
 
 /** Inspect declarations, including alternatives the current host would never choose. */

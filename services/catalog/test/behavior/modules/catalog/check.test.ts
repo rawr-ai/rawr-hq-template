@@ -1510,6 +1510,196 @@ required = ["render.mjs", "format.mjs"]
     expect((await checkFixture(fixture, {})).result).toMatchObject({ _tag: "Completed", ok: true });
   });
 
+  test("only exposing the compiled test makes it a public entry", async () => {
+    const manifest = "resources/mail/package.json";
+    const files = {
+      "resources/mail/tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          rootDir: ".",
+          outDir: "dist",
+          declaration: true,
+          declarationDir: "types",
+        },
+      }),
+      "resources/mail/tsconfig.build.json": JSON.stringify({
+        extends: "./tsconfig.json",
+        include: ["contract.ts", "providers/**/*.ts", "test/**/*.ts"],
+      }),
+      "resources/mail/contract.ts": "export type Address = string;",
+      "resources/mail/test/private.ts": "export const mock = true;",
+    };
+    const contract = { types: "./types/contract.d.ts", default: "./dist/contract.js" };
+    const check = async (entry: Record<string, string>) => {
+      const fixture = commandFixture({
+        ...files,
+        [manifest]: JSON.stringify({
+          scripts: { build: "tsc -p tsconfig.build.json" },
+          exports: { "./contract": entry, "./providers/*": "./dist/providers/*/index.js" },
+        }),
+      });
+      const { result, inventoryCalls } = await checkFixture(fixture, {});
+      expect(inventoryCalls).toHaveLength(1);
+      return result;
+    };
+    expect(await check(contract)).toMatchObject({ _tag: "Completed", ok: true });
+    const result = await check({ browser: "./dist/test/private.js", ...contract });
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toEqual([
+      {
+        code: "authority-package-entry",
+        path: manifest,
+        message: expect.stringMatching(
+          /browser.*dist\/test\/private\.js.*resources\/mail\/test\/private\.ts/u
+        ),
+      },
+    ]);
+    expect(await check(contract)).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("patterns and separate declarations identify the private source behind each output", async () => {
+    const fixture = commandFixture({
+      "resources/mail/package.json": JSON.stringify({
+        scripts: { build: "tsc -p tsconfig.json" },
+        exports: {
+          "./items/*": "./dist/test/*.mjs",
+          "./types": { types: "./types/test/item.d.mts" },
+        },
+      }),
+      "resources/mail/tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          rootDir: ".",
+          outDir: "dist",
+          declaration: true,
+          declarationDir: "types",
+        },
+      }),
+      "resources/mail/test/item.mts": "export const item = true;",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toHaveLength(2);
+    for (const entry of [/items.*\.mjs/u, /types.*\.d\.mts/u]) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-package-entry",
+        path: "resources/mail/package.json",
+        message: expect.stringMatching(entry),
+      });
+    }
+  });
+
+  test("disabled JavaScript emission and other builders leave stale output unclaimed", async () => {
+    for (const [build, options] of [
+      ["tsc", { noEmit: true }],
+      ["tsc", { declaration: true, emitDeclarationOnly: true }],
+      ["tsdown", {}],
+    ] as const) {
+      const fixture = commandFixture({
+        "resources/mail/package.json": JSON.stringify({
+          scripts: { build },
+          exports: "./dist/test/private.js",
+        }),
+        "resources/mail/tsconfig.json": JSON.stringify({
+          compilerOptions: { rootDir: ".", outDir: "dist", ...options },
+        }),
+        "resources/mail/test/private.ts": "",
+        "resources/mail/dist/test/private.js": "",
+      });
+      const { result } = await checkFixture(fixture, {});
+      expect(result).toMatchObject({ _tag: "Completed", ok: true });
+    }
+  });
+
+  test("one exported output is denied when both possible sources are private", async () => {
+    const fixture = commandFixture({
+      "resources/mail/package.json": JSON.stringify({
+        scripts: { build: "tsc" },
+        exports: "./dist/test/private.js",
+      }),
+      "resources/mail/tsconfig.json": JSON.stringify({
+        compilerOptions: { rootDir: ".", outDir: "dist", jsx: "react-jsx" },
+      }),
+      "resources/mail/test/private.ts": "",
+      "resources/mail/test/private.tsx": "",
+      "resources/mail/dist/test/private.js": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toEqual([
+      {
+        code: "authority-package-entry",
+        path: "resources/mail/package.json",
+        message: expect.stringContaining("dist/test/private.js"),
+      },
+    ]);
+    const message = result.placementIssues?.[0]?.message;
+    expect(message).toMatch(/resources\/mail\/test\/private\.ts\b/u);
+    expect(message).toContain("resources/mail/test/private.tsx");
+  });
+
+  test("a workspace build cannot expose a repository tool as a production module", async () => {
+    const tool = "tools/review/render.ts";
+    const fixture = commandFixture({
+      ...reviewTool(tool),
+      [tool]: "export {};",
+      "package.json": JSON.stringify({
+        scripts: { build: "tsc" },
+        exports: "./dist/tools/review/render.js",
+      }),
+      "tsconfig.json": JSON.stringify({ compilerOptions: { rootDir: ".", outDir: "dist" } }),
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toContainEqual({
+      code: "authority-package-entry",
+      path: "package.json",
+      message: expect.stringContaining(tool),
+    });
+  });
+
+  test("a generated JavaScript output cannot become another input under allowJs", async () => {
+    const fixture = commandFixture({
+      "resources/mail/package.json": JSON.stringify({
+        scripts: { build: "tsc" },
+        exports: "./test/test/contract.js",
+      }),
+      "resources/mail/tsconfig.json": JSON.stringify({
+        compilerOptions: { rootDir: ".", outDir: "test", allowJs: true },
+      }),
+      "resources/mail/contract.ts": "",
+      "resources/mail/test/contract.js": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("an ignored private input still cannot back a declared output", async () => {
+    const fixture = commandFixture({
+      "resources/mail/package.json": JSON.stringify({
+        scripts: { build: "tsc" },
+        exports: "./dist/test/proof.js",
+      }),
+      "resources/mail/tsconfig.json": JSON.stringify({
+        compilerOptions: { rootDir: ".", outDir: "dist" },
+      }),
+    });
+    const ignored = "resources/mail/test/proof.ts";
+    const workspace = { ...fixture, files: { ...fixture.files, [ignored]: "" } };
+    const { result } = await checkFixture(workspace, {}, undefined, () =>
+      Effect.succeed(defaultInventory(fixture))
+    );
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toContainEqual({
+      code: "authority-package-entry",
+      path: "resources/mail/package.json",
+      message: expect.stringContaining(ignored),
+    });
+  });
+
   test("every declared source needs an owner, including alternate conditions, types and fallbacks", async () => {
     const manifest = "apps/demo/package.json";
     const fixture = commandFixture({
