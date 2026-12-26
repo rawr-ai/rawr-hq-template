@@ -789,7 +789,7 @@ remove the installed command and keep the package script or Nx target.
 
 This checks the launcher's first file. A warm `dist/` directory cannot
 establish the source of a compiled command. The full check also examines
-relative source references as described below.
+source references as described below.
 
 ### Check a package entry
 
@@ -843,9 +843,17 @@ Habitat checks local alternatives of the matching `imports` key, including
 conditions the current host skips. An explicit `import type` only needs the
 compiler's type destination. Unused aliases do not create dependencies.
 
-Keep Nx dependency checks and typechecking enabled. Placement alone cannot
-verify external package names, TypeScript path mappings, computed paths or
-generated output.
+For a name such as `@example/words`, start at the caller's nearest
+`tsconfig.json`. Check `paths` and `baseUrl`, including the relative
+configurations it extends. Without a `baseUrl`, a path is relative to the
+configuration that declares it. If the first match is a declaration, a
+value import may still load a later implementation. Keep both in production.
+Restore linked or ignored configurations as ordinary Git-visible files.
+
+Keep Nx dependency checks and typechecking enabled. Placement uses the
+workspace's local configurations with Habitat's bundler settings. It does
+not load configuration packages or check custom loaders, alternate build
+configurations, external packages, computed paths or generated output.
 
 ### Require a local task
 

@@ -141,6 +141,295 @@ describe("Habitat catalog check", () => {
     });
   });
 
+  test("compiler paths resolve a used type at the declaring base and respect a nearer override", async () => {
+    const origin = "apps/demo/src/public.ts";
+    const fixture = commandFixture({
+      "settings/base.json": JSON.stringify({
+        compilerOptions: { paths: { "@mail/*": ["../missing/*", "../resources/mail/test/*"] } },
+      }),
+      "tsconfig.json": JSON.stringify({ extends: ["./settings/base"] }),
+      "apps/demo/tsconfig.json": '{ "extends": "../../tsconfig.json", /* project */ }',
+      [origin]: 'export type { Flag } from "@mail/extra";',
+      "apps/demo/src/nested/tsconfig.json": JSON.stringify({
+        extends: "../../tsconfig.json",
+        compilerOptions: { paths: { "@mail/extra": ["../../../../resources/mail/contract.ts"] } },
+      }),
+      "apps/demo/src/nested/index.ts": 'import type { Flag } from "@mail/extra";',
+      "resources/mail/contract.ts": "export type Flag = true;",
+      "resources/mail/test/extra.d.ts": "export type Flag = true;",
+    });
+    const { result, inventoryCalls } = await checkFixture(fixture, {});
+    expect(inventoryCalls).toHaveLength(1);
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-source-reference",
+          path: origin,
+          message: expect.stringMatching(
+            /@mail\/extra.*resources\/mail\/test\/extra\.d\.ts.*production/u
+          ),
+        },
+      ],
+    });
+  });
+
+  test("compiler paths prefer the exact alias and use baseUrl for unprefixed names", async () => {
+    const origin = "apps/demo/src/start.ts";
+    const { result } = await checkFixture(
+      commandFixture({
+        "apps/demo/tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            baseUrl: "./src",
+            paths: {
+              "@demo/*": ["../test/*"],
+              "@demo/main": ["./main"],
+              "never-used": ["../test/main.ts"],
+            },
+          },
+        }),
+        [origin]: 'import "src-env"; import "@demo/main"; import "@demo/mock"; import "external";',
+        "apps/demo/src/src-env.ts": "",
+        "apps/demo/src/main.ts": "",
+        "apps/demo/test/main.ts": "",
+        "apps/demo/test/mock.ts": "",
+        "resources/mail/tsconfig.json": JSON.stringify({ compilerOptions: { baseUrl: "." } }),
+        "resources/mail/client.ts": 'import "test/cover";',
+        "resources/mail/test/cover.ts": "",
+      }),
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          path: origin,
+          message: expect.stringContaining("@demo/mock resolves to apps/demo/test/mock.ts"),
+        },
+        {
+          path: "resources/mail/client.ts",
+          message: expect.stringContaining("test/cover resolves to resources/mail/test/cover.ts"),
+        },
+      ],
+    });
+  });
+
+  test("compiler paths follow executable fallbacks only for value references", async () => {
+    const origin = "apps/demo/src/load.ts";
+    const { result } = await checkFixture(
+      commandFixture({
+        "apps/demo/tsconfig.json": JSON.stringify({
+          compilerOptions: { paths: { "@local/*": ["./src/*.d.ts", "./test/*.ts"] } },
+        }),
+        [origin]: 'export { read } from "@local/feature";',
+        "apps/demo/src/types.ts": 'export type { Entry } from "@local/feature";',
+        "apps/demo/src/feature.d.ts":
+          "export declare function read(): void; export type Entry = string;",
+        "apps/demo/src/feature.ts": "export function read() {}",
+        "apps/demo/test/feature.ts": "export function read() {}",
+      }),
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          path: origin,
+          message: expect.stringContaining("@local/feature resolves to apps/demo/test/feature.ts"),
+        },
+      ],
+    });
+  });
+
+  test("compiler paths read each participating config once on full placement and never for discovery or repair", async () => {
+    const reads: string[] = [];
+    const fixture = commandFixture({
+      "config/shared.json":
+        '{ "compilerOptions": { "paths": { "mail": ["../resources/mail/contract"] } } }',
+      "apps/demo/tsconfig.json": '{ "extends": "../../config/shared" }',
+      "resources/mail/tsconfig.json": '{ "extends": "../../config/shared" }',
+      "tools/review/tsconfig.json": "not a config",
+      "apps/demo/test/tsconfig.json": "not a config",
+      "resources/mail/contract.ts": "",
+      "apps/demo/src/public.ts": 'import "mail";',
+      "apps/demo/src/second.ts": 'import "mail";',
+    });
+    await withFixture(
+      {
+        ...fixture,
+        clientFileSystem: (fs) =>
+          FileSystem.makeNoop({
+            ...fs,
+            readFileString: (file, options) => {
+              if (file.endsWith("/tsconfig.json") || file.endsWith("/shared.json"))
+                reads.push(file);
+              return fs.readFileString(file, options);
+            },
+          }),
+      },
+      async (client) => {
+        await client.catalog.resolve({});
+        await client.catalog.check({ selectors: { rule: "review_rule" } });
+        expect(reads).toEqual([]);
+        expect(await client.catalog.check({})).toMatchObject({ _tag: "Completed", ok: true });
+        expect(reads.sort(textOrder)).toEqual([
+          expect.stringContaining("apps/demo/tsconfig.json"),
+          expect.stringContaining("config/shared.json"),
+          expect.stringContaining("resources/mail/tsconfig.json"),
+        ]);
+      }
+    );
+  });
+
+  test("compiler paths load the exact relative base and ignore unrelated file lists", async () => {
+    const origin = "apps/demo/src/start.ts";
+    const { result } = await checkFixture(
+      commandFixture({
+        "apps/demo/tsconfig.json": JSON.stringify({ extends: ".\\settings.jsonc" }),
+        "apps/demo/settings.jsonc": JSON.stringify({ extends: "./base" }),
+        "apps/demo/base": JSON.stringify({
+          include: [42],
+          compilerOptions: { paths: { mapped: ["./test/proof"] } },
+        }),
+        "apps/demo/base.json": JSON.stringify({
+          compilerOptions: { paths: { mapped: ["./src/start"] } },
+        }),
+        [origin]: 'import "mapped";',
+        "apps/demo/test/proof.ts": "",
+      }),
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          path: origin,
+          message: expect.stringContaining("mapped resolves to apps/demo/test/proof.ts"),
+        },
+      ],
+    });
+  });
+
+  test("compiler paths keep a chosen JSON file and an erased private name ahead of unused fallbacks", async () => {
+    const { result } = await checkFixture(
+      commandFixture({
+        "apps/demo/tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            resolveJsonModule: true,
+            paths: { "#local": ["./src/public.ts"], data: ["./src/data.json", "./test/other.ts"] },
+          },
+        }),
+        "apps/demo/package.json": JSON.stringify({ imports: { "#local": "./test/hidden.d.ts" } }),
+        "apps/demo/src/reader.ts": 'import "data"; export type { Flag } from "#local";',
+        "apps/demo/src/data.json": "{}",
+        "apps/demo/src/public.ts": "export type Flag = true;",
+        "apps/demo/test/other.ts": "",
+        "apps/demo/test/hidden.d.ts": "export type Flag = false;",
+      }),
+      {}
+    );
+    expect(result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("compiler paths respect an explicit reset and terminate on local inheritance cycles", async () => {
+    const origin = "apps/demo/src/reader.ts";
+    const { result } = await checkFixture(
+      commandFixture({
+        "apps/demo/tsconfig.json": JSON.stringify({ extends: "./shared" }),
+        "apps/demo/shared.json": JSON.stringify({
+          extends: "./tsconfig",
+          compilerOptions: { baseUrl: ".", paths: { mapped: ["./test/proof.ts"] } },
+        }),
+        [origin]: 'import "mapped";',
+        "apps/demo/src/sub/tsconfig.json": JSON.stringify({
+          extends: "../../tsconfig",
+          compilerOptions: { baseUrl: null, paths: null },
+        }),
+        "apps/demo/src/sub/reset.ts": 'import "mapped";',
+        "apps/demo/test/proof.ts": "",
+      }),
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          path: origin,
+          message: expect.stringContaining("mapped resolves to apps/demo/test/proof.ts"),
+        },
+      ],
+    });
+  });
+
+  test("compiler paths reject linked and ignored bases without reading through them", async () => {
+    const names = ["apps/demo/ignored.json", "apps/demo/linked.json"];
+    const fixture = commandFixture({
+      "apps/demo/tsconfig.json": JSON.stringify({ extends: ["./ignored", "./linked"] }),
+      "apps/demo/src/reader.ts": 'import "mapped";',
+      [names[0]]: "{}",
+    });
+    const reads: string[] = [];
+    const { result } = await checkFixture(
+      {
+        ...fixture,
+        symlinks: [{ path: names[1], target: "file", contents: "{}" }],
+        clientFileSystem: (fs) =>
+          FileSystem.makeNoop({
+            ...fs,
+            readFileString: (file, options) => {
+              if (names.some((name) => file.endsWith(name))) reads.push(file);
+              return fs.readFileString(file, options);
+            },
+          }),
+      },
+      {},
+      undefined,
+      () =>
+        Effect.succeed({
+          paths: [...defaultInventory(fixture).paths.filter((name) => name !== names[0]), names[1]],
+          trackedNonFilePaths: [],
+        })
+    );
+    expect(reads).toEqual([]);
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: names.map((path) => ({
+        code: "authority-source-reference",
+        path,
+        message: expect.stringMatching(/restore.*canonical/iu),
+      })),
+    });
+  });
+
+  test("compiler paths report an unusable alias table at the config without a defect", async () => {
+    const config = "apps/demo/tsconfig.json";
+    const { result } = await checkFixture(
+      commandFixture({
+        [config]: JSON.stringify({ compilerOptions: { paths: { "demo/*": [null] } } }),
+        "apps/demo/src/a.ts": 'import "demo/a";',
+        "apps/demo/src/b.ts": 'import "demo/b";',
+      }),
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-source-reference",
+          path: config,
+          message: expect.stringMatching(/paths.*(?:repair|fix|restore)/iu),
+        },
+      ],
+    });
+  });
+
   test("used private imports follow local implementations even with approved types", async () => {
     const origin = "apps/demo/src/start.ts";
     const imports = {

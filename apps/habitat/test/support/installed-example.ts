@@ -410,6 +410,8 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
   }
   const appManifest = path.join(root, app, "package.json");
   const beforeApp = await readFile(appManifest, "utf8");
+  const appConfig = path.join(root, app, "tsconfig.json");
+  const beforeConfig = await readFile(appConfig, "utf8");
   const caller = `${app}/src/uses-fixture.ts`;
   const fixture = `${app}/test/example.mjs`;
   const fixtureDirectory = path.join(root, app, "test");
@@ -428,9 +430,15 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
         },
       })
     );
+    const config = JSON.parse(beforeConfig);
+    config.compilerOptions.paths = {
+      ...config.compilerOptions.paths,
+      "@fixture/example": ["./test/example.mjs"],
+    };
+    await writeFile(appConfig, JSON.stringify(config));
     await writeFile(
       path.join(root, caller),
-      'import "#example";\nimport "../test/example.mjs";\nimport "../test/example.mjs?worker";\n'
+      'import "#example";\nimport "../test/example.mjs";\nimport "../test/example.mjs?worker";\nimport "@fixture/example";\n'
     );
     await expectPlacementFailures(input, env, [
       {
@@ -448,11 +456,17 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
         path: caller,
         message: expect.stringContaining(`../test/example.mjs?worker resolves to ${fixture}`),
       },
+      {
+        code: "authority-source-reference",
+        path: caller,
+        message: expect.stringContaining(`@fixture/example resolves to ${fixture}`),
+      },
     ]);
   } finally {
     await rm(path.join(root, caller), { force: true });
     await rm(fixtureDirectory, { recursive: true });
     await writeFile(appManifest, beforeApp);
+    await writeFile(appConfig, beforeConfig);
   }
   const verified = await ci();
   expect(verified.exitCode, output(verified)).toBe(0);
