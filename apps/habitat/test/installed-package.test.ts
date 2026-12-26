@@ -2039,7 +2039,11 @@ describe("installed Habitat products", () => {
     const project = path.join(root, owner, "project.json");
     const name = "@fixture/grit-acceptance";
     const manifest = JSON.parse(await readFile(project, "utf8"));
-    manifest.targets = { ...manifest.targets, check: { executor: "nx:noop" } };
+    manifest.targets = {
+      ...manifest.targets,
+      check: { executor: "nx:noop" },
+      verify: { command: "bun --version" },
+    };
     await writeFile(project, JSON.stringify(manifest, null, 2) + "\n");
     await cp(
       path.join(workspaceRoot, "apps/habitat/test/fixtures/required-policy.mjs"),
@@ -2091,6 +2095,9 @@ describe("installed Habitat products", () => {
     expect(await review("--dry-run")).toContain(name);
     expect(await readFile(record, "utf8")).toBe(before);
     await review();
+    const reviewed = JSON.parse(await readFile(record, "utf8"));
+    reviewed.requiredTargets = [{ project: name, target: "verify" }];
+    await writeFile(record, JSON.stringify(reviewed, null, 2) + "\n");
     const accepted = await readFile(record, "utf8");
     const rootPackage = path.join(root, "package.json");
     const custom = JSON.parse(await readFile(rootPackage, "utf8"));
@@ -2139,6 +2146,20 @@ describe("installed Habitat products", () => {
     expect(passed.stdout + passed.stderr).toContain(
       "Habitat verified the check graph for 1 reviewed owner"
     );
+    const original = await readFile(project, "utf8");
+    delete manifest.targets.verify;
+    await writeFile(project, JSON.stringify(manifest, null, 2) + "\n");
+    const missingTarget = await hook();
+    expect(missingTarget.exitCode).not.toBe(0);
+    expect(missingTarget.stdout + missingTarget.stderr).toContain(name + ":verify");
+    delete reviewed.requiredTargets;
+    await writeFile(record, JSON.stringify(reviewed, null, 2) + "\n");
+    await commit("Drop both a check and its requirement");
+    const unapproved = await check();
+    expect(unapproved.exitCode).not.toBe(0);
+    expect(unapproved.stderr).toContain("differs from the approved selection");
+    await writeFile(project, original);
+    await writeFile(record, accepted);
     const pattern = path.join(root, ".habitat/blueprints/grit-acceptance/no-forbidden.md");
     const rule = await readFile(pattern, "utf8");
     await writeFile(pattern, rule.replace("forbidden()", "differentCall()"));
@@ -2148,7 +2169,6 @@ describe("installed Habitat products", () => {
     expect(changed.stdout + changed.stderr).toContain("changed selection or rule assets");
     await writeFile(pattern, rule);
 
-    const original = await readFile(project, "utf8");
     const config = JSON.parse(original);
     config.targets = { ...config.targets, "check:policy": { executor: "nx:noop" } };
     await writeFile(project, JSON.stringify(config, null, 2) + "\n");

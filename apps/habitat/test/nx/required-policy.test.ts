@@ -207,6 +207,36 @@ it.each([null, "{", "{}", '{"schemaVersion":1,"owners":[{"owner":"app","root":".
   }
 );
 
+const native = { project: "tools", target: "check:effect" };
+const diagnostics = { project: "@example/jobs", preset: "diagnostics:effect" };
+
+it("accepts explicit tasks independently of owner discovery", () => {
+  const policy = {
+    ...emptyPolicy,
+    requiredTargets: [native, diagnostics, { project: "tools", target: "diagnostics:effect" }],
+  };
+  expect(readPolicy(JSON.stringify(policy))).toEqual(policy);
+});
+
+it.each([
+  { requiredTargets: null },
+  { requiredTargets: [null] },
+  { requiredTargets: [{ project: "tools" }] },
+  { requiredTargets: [{ target: "typecheck" }] },
+  { requiredTargets: [{ ...native, extra: true }] },
+  { requiredTargets: [{ ...diagnostics, target: "typecheck" }] },
+  { requiredTargets: [{ ...diagnostics, preset: "custom" }] },
+  { requiredTargets: [{ ...native, project: " " }] },
+  { requiredTargets: [{ ...native, project: " tools" }] },
+  { requiredTargets: [{ ...native, target: "" }] },
+  { requiredTargets: [{ ...native, target: "compile " }] },
+  { requiredTargets: [{ ...native, target: "check" }] },
+  { requiredTargets: [native, native] },
+  { requiredTargets: [diagnostics, { project: diagnostics.project, target: diagnostics.preset }] },
+])("rejects invalid required tasks %j", (input) => {
+  expect(() => readPolicy(JSON.stringify({ ...emptyPolicy, ...input }))).toThrow(policyFile);
+});
+
 it("rejects duplicate owner approvals", () => {
   const { owners } = fixture().resolve();
   expect(() =>

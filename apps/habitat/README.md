@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.28.1 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.28.2 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -518,7 +518,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.28.1 @habitat-ai/sdk@0.28.1 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.28.2 @habitat-ai/sdk@0.28.2 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -581,7 +581,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.28.1.** Installed-package acceptance runs on
+**Windows is not supported in 0.28.2.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -645,10 +645,57 @@ builds and tests to that Nx run. Nx can reuse valid results.
 Use `bun run check --skip-nx-cache` for a fresh evaluation.
 
 The preset starts with an empty `scripts/habitat/required-policy.json`.
-The service and greeting generators add the owners they create. Commit the
-file with the manifests. It lets the check recognize a lost owner even if
-discovery now returns nothing. Native tools can still participate through
-their own Nx targets without selecting Habitat rules.
+The service and greeting generators record the owners they create, each
+new package's typecheck and any preset Effect diagnostics they enable.
+The resource package checks its nested provider. Commit the file with
+the manifests so Habitat can detect deleted owners and tasks.
+
+### Require a local task
+
+In an existing workspace, add `requiredTargets` alongside `owners` in
+`scripts/habitat/required-policy.json`. Keep the existing owners. A native
+Nx project can require a task even when `owners` is empty.
+
+```json
+{
+  "schemaVersion": 1,
+  "owners": [],
+  "requiredTargets": [
+    { "project": "manager-tools", "target": "check:effect" }
+  ]
+}
+```
+
+Keep the team's executable `check:effect` target. Add it to the same
+project's `check.dependsOn` and preserve other dependencies. The object
+form keeps the name local even if a project called `check` also exists.
+
+```json
+{
+  "check": {
+    "executor": "nx:noop",
+    "dependsOn": ["...", { "target": "check:effect" }]
+  }
+}
+```
+
+Use `target` for a team-defined task. Habitat verifies that Nx schedules
+one finite, executable task from that project's check. Local `nx:noop`
+targets can group extensions. Existing direct dependencies stay direct.
+Your team owns the command's behavior and cache inputs.
+
+For a project using Habitat's Effect compiler, use
+`{ "project": "@example/words", "preset": "diagnostics:effect" }`.
+This also verifies the selected configuration, compiler command, working
+directory and required inputs. List each task once. Leave optional work
+out of the list. Existing projects opt in explicitly.
+
+Selection review and check-only setup preserve your requirements. To
+rename a task, change its declaration, dependency and reviewed name
+together. Run `bun run check` and the pre-push hook, then update any
+[independent approval](#require-inherited-policy-coverage-in-ci) through
+its own review. To roll back, restore the matching package pins, lockfile,
+project configuration and reviewed file together.
 
 ### Review a manual change or adopt the check
 
@@ -680,8 +727,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.28.1
-bun add --exact @habitat-ai/sdk@0.28.1
+bun add --dev --exact @habitat-ai/cli@0.28.2
+bun add --exact @habitat-ai/sdk@0.28.2
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -701,7 +748,8 @@ setup. Repeating setup never approves a changed selection.
    work, even if it has no Habitat selection. Where `check` is missing,
    add `"check": { "executor": "nx:noop" }` inside `targets`. Nx applies
    defaults to existing targets. Retain your required `typecheck` and
-   `verify` targets. If a selection uses Grit, follow the [installation
+   `verify` targets. [Record the tasks that must survive deletion](#require-a-local-task)
+   in the reviewed file. If a selection uses Grit, follow the [installation
    instructions](#run-policy-checks-offline) under your own trust policy.
 4. Preview the wiring and resolve the reported conflicts. For example,
    move a test exclusion out of `namedInputs.default` into an input
@@ -759,7 +807,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.1/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.2/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. Run it on a clean revision with
 `APPROVED_POLICY` pointing to the protected file.
 

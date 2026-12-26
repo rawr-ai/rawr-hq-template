@@ -169,13 +169,22 @@ async function generateExample(
   expect(originalPolicy).toBeDefined();
   expect(after[policyPath]).not.toBe(originalPolicy);
   const selection = JSON.parse(await readFile(path.join(root, policyPath), "utf8"));
-  expect(selection.owners.map(({ owner }: { owner: string }) => owner)).toEqual([
+  const packages = [
     "@example/greeting-app",
     "@example/greeting-service",
     "@example/greeting-topic",
     "@example/words",
+  ];
+  expect(selection.owners.map(({ owner }: { owner: string }) => owner)).toEqual([
+    ...packages,
     "provider-words-dictionary",
   ]);
+  const required = packages.flatMap((project) => [
+    { project, target: "typecheck" },
+    { project, preset: "diagnostics:effect" },
+  ]);
+  expect(selection.requiredTargets).toHaveLength(required.length);
+  expect(selection.requiredTargets).toEqual(expect.arrayContaining(required));
   const providerProject = path.join(root, words, "providers/dictionary/project.json");
   expect(JSON.parse(await readFile(providerProject, "utf8"))).toMatchObject({
     name: "provider-words-dictionary",

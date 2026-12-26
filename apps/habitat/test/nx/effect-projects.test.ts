@@ -19,6 +19,7 @@ import migrateGeneratedPins, {
 } from "../../src/migrations/0-26-0-generated-pins";
 import { migrateGeneratedEffectProjects } from "../../src/nx/effect-projects";
 import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
+import { emptyPolicy, policyFile, readPolicy } from "../../src/nx/required-policy";
 import { habitatConsumerBinding } from "../../src/nx-generators";
 import { installedGeneratorVersions } from "../../src/product-version";
 
@@ -73,6 +74,43 @@ async function predecessorProjects(version = formerVersion): Promise<Tree> {
   writeJson(tree, "nx.json", currentNx);
   return tree;
 }
+
+it("preserves prior task choices and appends only missing service checks", async () => {
+  const tree = await predecessorProjects();
+  const prior = readPolicy(tree.read(policyFile, "utf8"));
+  expect(prior.requiredTargets).toEqual(
+    [
+      "@example/greeting-service",
+      "@example/words",
+      "@example/greeting-topic",
+      "@example/greeting-app",
+      jobs.name,
+    ].map((project) => ({ project, target: "typecheck" }))
+  );
+  const project = "@fixture/new-service";
+  const options = { ...jobs, name: project, directory: "domains/new" };
+  const requiredTargets = [...(prior.requiredTargets ?? []), { project, target: "typecheck" }];
+  writeJson(tree, policyFile, { ...prior, requiredTargets });
+  await createService(tree, options);
+  expect(readPolicy(tree.read(policyFile, "utf8")).requiredTargets).toEqual([
+    ...requiredTargets,
+    { project, preset: "diagnostics:effect" },
+  ]);
+});
+
+it("refuses to replace an authored diagnostics requirement before writing policy", async () => {
+  const tree = await predecessorProjects();
+  const project = "@fixture/new-service";
+  writeJson(tree, policyFile, {
+    ...emptyPolicy,
+    requiredTargets: [{ project, target: "diagnostics:effect" }],
+  });
+  const before = tree.read(policyFile, "utf8");
+  await expect(
+    createService(tree, { ...jobs, name: project, directory: "domains/new" })
+  ).rejects.toThrow(/authored diagnostics:effect/);
+  expect(tree.read(policyFile, "utf8")).toBe(before);
+});
 
 describe("Effect diagnostics project migration", () => {
   it("upgrades the greeting example and a service at a custom destination once", async () => {

@@ -1,5 +1,8 @@
-import type { ExecutorContext, TargetConfiguration } from "@nx/devkit";
-import { expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExecutorContext, TargetConfiguration, Task } from "@nx/devkit";
+import { expect, it, onTestFinished } from "vitest";
 import {
   effectTarget,
   presetBoundaryInputs,
@@ -57,6 +60,7 @@ function fixture() {
     ],
   };
   const context = {
+    root: "/virtual",
     nxJsonConfiguration: {
       namedInputs: structuredClone(standardNamedInputs),
       plugins: [
@@ -159,4 +163,213 @@ it("rejects a policy override and a missing input", () => {
   if (!task) throw Error("Missing fixture");
   task.overrides = { owner: "other" };
   expect(verifyGraph(context, owners)).toHaveLength(2);
+});
+
+function nativeProject() {
+  const { context } = fixture();
+  const graph = context.taskGraph!;
+  const projects = context.projectGraph!.nodes;
+  const required = [{ project: "manager-tools", target: "check:effect" }];
+  const targets: Record<string, TargetConfiguration> = {
+    check: { executor: "nx:noop" },
+    "check:effect": { executor: "nx:run-commands", options: { command: "bun run check:effect" } },
+  };
+  projects["manager-tools"] = {
+    type: "lib",
+    name: "manager-tools",
+    data: { root: "scripts", targets },
+  };
+  const add = (project: string, target: string): Task => {
+    const id = project + ":" + target;
+    const task = { id, target: { project, target }, overrides: {}, outputs: [], cache: true };
+    graph.tasks[id] = task;
+    return task;
+  };
+  const check = add("manager-tools", "check");
+  const local = add("manager-tools", "check:effect");
+  graph.dependencies[check.id] = [{ id: local.id }];
+  return { context, graph, required, targets, add, check, local };
+}
+
+it("requires the scheduled local task even without a selected blueprint", () => {
+  const { context, graph, required, targets, add, check, local } = nativeProject();
+  const verify = () => verifyGraph(context, new Map(), required);
+  expect(verify()).toEqual([]);
+  delete graph.tasks[local.id];
+  delete targets["check:effect"];
+  // Nx drops the object edge and can redirect the string to another project.
+  graph.dependencies[check.id] = [];
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+  graph.dependencies[check.id].push({ id: add("check", "effect").id });
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+  expect(verifyGraph(context, new Map())).toEqual([]);
+});
+
+it("requires one finite executable even when Nx preserves the name of a deleted script", () => {
+  const { context, graph, required, targets, local } = nativeProject();
+  const verify = () => verifyGraph(context, owners, required);
+  targets["check:effect"] = { executor: "nx:noop", dependsOn: ["^build"] };
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+  targets["check:effect"] = { executor: "nx:run-commands", options: { command: "bun test" } };
+  expect(verify()).toEqual([]);
+  local.continuous = true;
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+  local.continuous = false;
+  const id = local.id + ":ci";
+  graph.tasks[id] = { ...local, id, target: { ...local.target, configuration: "ci" } };
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+});
+
+it("checks the package script Nx selects even when inference describes a different one", () => {
+  const { context, required, targets, local } = nativeProject();
+  context.root = mkdtempSync(join(tmpdir(), "habitat-task-"));
+  onTestFinished(() => rmSync(context.root, { recursive: true, force: true }));
+  context.projectGraph!.nodes["manager-tools"].data.root = ".";
+  const verify = () => verifyGraph(context, new Map(), required);
+  const missing = [expect.stringContaining(local.id)];
+  const manifest = join(context.root, "package.json");
+  const script = "bun run diagnostics";
+  targets["check:effect"] = {
+    executor: "nx:run-script",
+    options: { script: "verify" },
+    configurations: { ci: { script: "alternate" } },
+    metadata: { scriptContent: script },
+  };
+  expect(verify()).toEqual(missing);
+  writeFileSync(manifest, JSON.stringify({ scripts: { verify: script, alternate: "  " } }));
+  expect(verify()).toEqual([]);
+  local.target.configuration = "ci";
+  expect(verify()).toEqual(missing);
+  targets["check:effect"].metadata = { scriptContent: "  " };
+  writeFileSync(manifest, JSON.stringify({ scripts: { verify: "  ", alternate: script } }));
+  expect(verify()).toEqual([]);
+  local.overrides = { script: "verify" };
+  expect(verify()).toEqual(missing);
+  delete targets["check:effect"].metadata;
+  local.overrides = { script: "absent" };
+  expect(verify()).toEqual(missing);
+});
+
+it("checks what nx:run-commands will run after configuration selection", () => {
+  const { context, required, targets, local } = nativeProject();
+  const verify = () => verifyGraph(context, owners, required);
+  const task = targets["check:effect"];
+  task.options = { commands: ["bun test", { command: "bun run check:effect" }] };
+  task.configurations = { empty: { commands: [] } };
+  expect(verify()).toEqual([]);
+  local.target.configuration = "empty";
+  const missing = [expect.stringContaining(local.id)];
+  expect(verify()).toEqual(missing);
+  delete local.target.configuration;
+  local.overrides = { commands: [] };
+  expect(verify()).toEqual(missing);
+  local.overrides = {};
+  task.options = { commands: [] };
+  expect(verify()).toEqual(missing);
+  task.options = { commands: [{ command: " " }] };
+  expect(verify()).toEqual(missing);
+  task.options = { command: ["bun", "test"] };
+  expect(verify()).toEqual([]);
+  task.options = { command: " " };
+  expect(verify()).toEqual(missing);
+  task.executor = "@example/native:verify";
+  task.options = {};
+  expect(verify()).toEqual([]);
+});
+
+it("follows only local grouping edges, even with a cycle or a second caller", () => {
+  const { context, graph, required, targets, add, check, local } = nativeProject();
+  const verify = () => verifyGraph(context, owners, required);
+  const group = add("manager-tools", "quality");
+  targets.quality = { executor: "nx:noop" };
+  graph.dependencies[check.id] = [{ id: group.id }];
+  graph.dependencies[group.id] = [{ id: check.id }, { id: local.id }];
+  expect(verify()).toEqual([]);
+  expect(verifyGraph(context, owners, [{ project: "manager-tools", target: "quality" }])).toEqual([
+    expect.stringContaining(group.id),
+  ]);
+  targets.quality = { executor: "nx:run-script" };
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+  graph.dependencies["service:check"].push({ id: local.id });
+  graph.dependencies[check.id] = [{ id: "service:check" }];
+  expect(verify()).toEqual([expect.stringContaining(local.id)]);
+  graph.dependencies[check.id] = [{ id: local.id }];
+  expect(verify()).toEqual([]);
+});
+
+it("verifies the effective preset diagnostics and preserves independently authored commands", () => {
+  const { context, graph, targets, add, check } = nativeProject();
+  const effect = add("manager-tools", "diagnostics:effect");
+  const preset = [{ project: "manager-tools", preset: "diagnostics:effect" }] as const;
+  const verify = () => verifyGraph(context, new Map(), preset);
+  graph.dependencies[check.id].push({ id: effect.id });
+  const diagnostics: TargetConfiguration = {
+    ...structuredClone(effectTarget),
+    options: { ...effectTarget.options, cwd: "scripts" },
+    configurations: { green: { command: "node -p 1" } },
+  };
+  targets["diagnostics:effect"] = diagnostics;
+  expect(verify()).toEqual([]);
+  effect.target.configuration = "green";
+  expect(verify()).toEqual([expect.stringContaining(effect.id)]);
+  expect(
+    verifyGraph(context, new Map(), [{ project: "manager-tools", target: "diagnostics:effect" }])
+  ).toEqual([]);
+  delete effect.target.configuration;
+  diagnostics.defaultConfiguration = "green";
+  expect(verify()).toEqual([expect.stringContaining(effect.id)]);
+  delete diagnostics.defaultConfiguration;
+  effect.overrides = { cwd: "other" };
+  expect(verify()).toEqual([expect.stringContaining(effect.id)]);
+  effect.overrides = {};
+  diagnostics.inputs = ["default"];
+  expect(verify()).toEqual([expect.stringContaining(effect.id)]);
+  diagnostics.inputs = effectTarget.inputs;
+  expect(verify()).toEqual([]);
+  const names = context.nxJsonConfiguration.namedInputs!;
+  names.typescriptRuntime = ["bunToolchain"];
+  expect(verify()).toEqual([expect.stringContaining("namedInputs.typescriptRuntime")]);
+  names.typescriptRuntime = standardNamedInputs.typescriptRuntime;
+  names.bunToolchain = ["{workspaceRoot}/package.json"];
+  expect(verify()).toContainEqual(
+    expect.stringContaining("namedInputs.bunToolchain for " + effect.id)
+  );
+});
+
+it("keeps nested providers in the resource's preset diagnostic inputs", () => {
+  const { context, graph, targets, add, check } = nativeProject();
+  const effect = add("manager-tools", "diagnostics:effect");
+  graph.dependencies[check.id].push({ id: effect.id }, { id: "habitat:lint" });
+  const rule = add("manager-tools", "check:policy");
+  graph.dependencies[check.id].push({ id: rule.id });
+  targets["check:policy"] = policy;
+  const root = "resources/lexicon";
+  const resource = context.projectGraph!.nodes["manager-tools"].data;
+  resource.root = root;
+  const inputs = [...effectTarget.inputs];
+  targets["diagnostics:effect"] = {
+    ...effectTarget,
+    options: { ...effectTarget.options, cwd: root },
+    inputs,
+  };
+  const provider = context.projectGraph!.nodes.service.data;
+  provider.root = root + "/providers/primary";
+  const selected = new Map([
+    ["manager-tools", { root, policy, boundaries: false, blueprint: "resource" }],
+    ["service", { root: provider.root, policy, boundaries: false, blueprint: "provider" }],
+  ]);
+  const verify = () =>
+    verifyGraph(context, selected, [{ project: "manager-tools", preset: "diagnostics:effect" }]);
+  const missing = [expect.stringContaining(effect.id)];
+  expect(verify()).toEqual(missing);
+  const glob = "{workspaceRoot}/resources/lexicon/providers/**/*.ts";
+  resource.namedInputs = { providers: [glob] };
+  expect(verify()).toEqual(missing);
+  inputs.push("providers");
+  expect(verify()).toEqual([]);
+  resource.namedInputs.providers = ["{projectRoot}/providers/**/*.ts"];
+  expect(verify()).toEqual(missing);
+  inputs.pop();
+  inputs.push(glob);
+  expect(verify()).toEqual([]);
 });

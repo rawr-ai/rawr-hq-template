@@ -666,7 +666,7 @@ and middleware. A socket does not inherit either.
 
 ### Select the callable procedures
 
-Keep the CLI and SDK on 0.28.1 and the native oRPC packages on the same
+Keep the CLI and SDK on 0.28.2 and the native oRPC packages on the same
 version. The server package uses `elysia@1.4.34`, `effect@4.2.2` and
 `@orpc/server`, `@orpc/openapi`, `@orpc/contract` and `@orpc/effect` at
 `2.0.0-beta.54`. The browser uses `@orpc/client@2.0.0-beta.54`.
@@ -974,7 +974,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.28.1 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.28.2 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

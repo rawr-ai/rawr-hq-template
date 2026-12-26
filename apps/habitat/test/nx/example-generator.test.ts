@@ -47,7 +47,19 @@ describe("Habitat greeting example", () => {
         .filter((change) => change.path !== policyFile)
         .slice(0, before.length)
     ).toEqual(before);
-    expect(readPolicy(tree.read(policyFile, "utf8")).owners.map((row) => row.owner)).toEqual([
+    const policy = readPolicy(tree.read(policyFile, "utf8"));
+    expect(policy.requiredTargets).toEqual(
+      [
+        "@example/greeting-service",
+        "@example/words",
+        "@example/greeting-topic",
+        "@example/greeting-app",
+      ].flatMap((project) => [
+        { project, target: "typecheck" },
+        { project, preset: "diagnostics:effect" },
+      ])
+    );
+    expect(policy.owners.map((row) => row.owner)).toEqual([
       "@example/greeting-app",
       "@example/greeting-service",
       "@example/greeting-topic",
