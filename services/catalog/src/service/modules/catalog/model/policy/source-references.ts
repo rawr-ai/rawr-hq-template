@@ -1,5 +1,6 @@
 import ts from "typescript";
 import type { CatalogIssue } from "../dto/catalog.js";
+import { bunSource, decodeModulePath } from "./module-address.js";
 import { type Placement, sourceOwnerFailure } from "./placement.js";
 import { isSourceModule } from "./repository-paths.js";
 
@@ -107,20 +108,24 @@ export function sourceReferenceIssues(
         const reference = node.text;
         if (!relative(reference)) return { resolvedModule: undefined };
         const mode = ts.getModeForUsageLocation(source, node, options);
-        const result = ts.resolveModuleName(
-          reference,
-          from,
-          options,
-          host,
-          undefined,
-          redirect,
-          mode
-        );
+        const resolve = (name: string) =>
+          ts.resolveModuleName(name, from, options, host, undefined, redirect, mode);
+        const result = resolve(reference);
         // A declaration can supply types beside a different live JavaScript implementation.
         const written = ts.resolveTripleslashReference(reference, from);
-        const resolved = result.resolvedModule?.resolvedFileName;
-        check(from, reference, written);
-        if (resolved && resolved !== written) check(from, reference, resolved);
+        const targets = new Set([written, result.resolvedModule?.resolvedFileName]);
+        // Bun accepts loader queries. Node ESM also decodes URL characters and drops fragments.
+        const request = reference.split("?", 1)[0];
+        const address =
+          request === reference ? written : ts.resolveTripleslashReference(request, from);
+        if (request !== reference) {
+          targets.add(address);
+          targets.add(resolve(request).resolvedModule?.resolvedFileName);
+        }
+        targets.add(bunSource(address, exists));
+        const pathname = decodeModulePath(request.split("#", 1)[0]);
+        if (pathname !== request) targets.add(ts.resolveTripleslashReference(pathname, from));
+        for (const target of targets) if (target) check(from, reference, target);
         return result;
       });
     },
