@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "terminal-sdk"
+ownerProject = "@habitat-ai/sdk"
+blueprint = "terminal-sdk"
+blueprintVersion = 1
+
+[roots]
+project = "packages/core/sdk"
+
+[selections]

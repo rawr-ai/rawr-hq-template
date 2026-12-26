@@ -1,29 +1,12 @@
 import { defineConfig } from "tsdown";
+import pack from "./habitat-pack.json" with { type: "json" };
 
 const privateWorkspacePackages = [
   "@habitat-ai/resource-telemetry",
   "@habitat-ai/resource-telemetry/providers/opentelemetry-node",
 ];
 
-const blueprintIds = [
-  "app",
-  "package",
-  "plugin",
-  "plugin-cli-topic",
-  "plugin-nx",
-  "provider",
-  "resource",
-  "runtime-bootgraph",
-  "runtime-compiler",
-  "runtime-definition",
-  "runtime-derivation",
-  "runtime-harnesses",
-  "runtime-mounting",
-  "runtime-observation",
-  "runtime-process-runtime",
-  "runtime-substrate-effect",
-  "service",
-];
+const blueprintIds = [...new Set(pack.blueprints.map(({ id }) => id))];
 
 export default defineConfig({
   entry: {

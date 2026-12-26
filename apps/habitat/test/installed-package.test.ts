@@ -147,25 +147,36 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
     "@habitat-ai/sdk/telemetry",
   ],
 } as const satisfies Readonly<Record<PublicProduct["name"], readonly string[]>>;
-const PACKED_BLUEPRINT_DIRECTORIES = [
-  "app",
-  "package",
-  "plugin",
-  "plugin-cli-topic",
-  "plugin-nx",
-  "provider",
-  "resource",
-  "runtime-bootgraph",
-  "runtime-compiler",
-  "runtime-definition",
-  "runtime-derivation",
-  "runtime-harnesses",
-  "runtime-mounting",
-  "runtime-observation",
-  "runtime-process-runtime",
-  "runtime-substrate-effect",
-  "service",
+// Expected independently of the producer manifest and the copy step.
+const PACKED_BLUEPRINT_VERSIONS = [
+  ["app", [1, 2]],
+  ["package", [1]],
+  ["plugin", [1, 2]],
+  ["plugin-cli-topic", [1, 2]],
+  ["plugin-nx", [1]],
+  ["provider", [1]],
+  ["resource", [1, 2, 3]],
+  ["runtime-bootgraph", [1, 2]],
+  ["runtime-compiler", [1, 2]],
+  ["runtime-definition", [1, 2, 3]],
+  ["runtime-derivation", [1, 2, 3]],
+  ["runtime-harnesses", [1, 2, 3, 4, 5, 6]],
+  ["runtime-mounting", [1, 2]],
+  ["runtime-observation", [1]],
+  ["runtime-process-runtime", [1, 2]],
+  ["runtime-schema", [1]],
+  ["runtime-substrate-effect", [1]],
+  ["service", [1, 2, 3, 4, 5, 6, 7]],
+  ["terminal-sdk", [1]],
 ] as const;
+const PACKED_BLUEPRINT_DIRECTORIES = PACKED_BLUEPRINT_VERSIONS.map(([id]) => id);
+const EXPECTED_PACK_MEMBERS = PACKED_BLUEPRINT_VERSIONS.flatMap(([id, versions]) =>
+  versions.map((version) => ({
+    id,
+    version,
+    path: `dist/blueprints/${id}/${version === 1 ? "" : `versions/${version}/`}blueprint.toml`,
+  }))
+);
 const RUNTIME_BOOTGRAPH_V1_CLOSURE = [
   "runtime-bootgraph/blueprint.toml",
   "runtime-bootgraph/skill.md",
@@ -1591,6 +1602,86 @@ describe("installed Habitat products", () => {
       await check("all");
     });
   });
+
+  it("checks the two SDK producer layouts from the installed pack", async ({ onTestFinished }) => {
+    const core = path.join(consumerRoot, "packages/core");
+    await mkdir(core);
+    onTestFinished(() => rm(core, { recursive: true, force: true }));
+    for (const owner of ["runtime/schema", "sdk"]) {
+      const source = path.join(workspaceRoot, "packages/core", owner);
+      await cp(source, path.join(core, owner), {
+        recursive: true,
+        filter: (file) => !["dist", "node_modules", "coverage"].includes(path.basename(file)),
+      });
+    }
+
+    async function add(file: string) {
+      const destination = path.join(core, file);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await writeFile(destination, "{}\n", { flag: "wx" });
+    }
+
+    const schemaFaults = ["runtime/schema/package.json", "runtime/schema/src/form/script.cjs"];
+    const sdkFaults = [
+      "sdk/src/service/new-unit/page.js",
+      "sdk/test/fixtures/restricted-build/app/src/page.css",
+      "sdk/test/fixtures/restricted-build/assets/page.html",
+      "sdk/test/fixtures/web-native/peer.txt",
+      "sdk/test/fixtures/web-native-helper/page.js",
+      "sdk/test/fixtures/nested/web-native/page.html",
+      "sdk/test/fixtures/nested/restricted-build/assets/peer.txt",
+    ];
+    async function check(shouldPass: boolean) {
+      const result = await run(
+        path.join(consumerRoot, "node_modules/.bin/habitat"),
+        ["check", "--rule", "runtime_schema_v1_structure", "--rule", "terminal_sdk_v1_structure"],
+        { cwd: consumerRoot }
+      );
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: shouldPass ? 0 : 1,
+        stderr: "",
+      });
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({ _tag: "Completed", ok: shouldPass });
+      expect(report.applications).toHaveLength(2);
+      for (const [instanceId, faults] of [
+        ["runtime-schema", schemaFaults],
+        ["terminal-sdk", sdkFaults],
+      ] as const) {
+        const application = report.applications.find(
+          (entry: { instanceId: string }) => entry.instanceId === instanceId
+        );
+        expect(application).toMatchObject({
+          disposition: { kind: "evaluated" },
+          status: shouldPass ? "pass" : "fail",
+        });
+        expect(application.findings).toHaveLength(shouldPass ? 0 : faults.length);
+        if (!shouldPass) {
+          for (const file of faults) {
+            expect(application.findings).toContainEqual(
+              expect.objectContaining({ code: "unexpected-child", path: `packages/core/${file}` })
+            );
+          }
+        }
+      }
+    }
+
+    for (const file of [
+      "runtime/schema/src/form/number.ts",
+      "runtime/schema/test/form/number.test.ts",
+      "sdk/src/service/new-unit/value.ts",
+      "sdk/test/fixtures/web-native-helper/runner.ts",
+      "sdk/test/fixtures/nested/web-native/runner.ts",
+    ]) {
+      await add(file);
+    }
+    await check(true);
+    const faults = [...schemaFaults, ...sdkFaults];
+    for (const file of faults) await add(file);
+    await check(false);
+    for (const file of faults) await rm(path.join(core, file));
+    await check(true);
+  }, 60_000);
 
   function runtimeHarnessFixture(version: 4 | 5 | 6) {
     const fixtureId = `runtime-harnesses-v${version}-acceptance`;
@@ -3731,10 +3822,7 @@ describe("installed Habitat products", () => {
       "@habitat-ai/sdk/blueprints/package/blueprint.toml"
     );
     const installedPack = JSON.parse(await readFile(installedPackPath, "utf8")) as {
-      readonly blueprints?: readonly {
-        readonly id?: unknown;
-        readonly version?: unknown;
-      }[];
+      readonly blueprints?: unknown;
       readonly protocolVersion?: unknown;
     };
     expect(installedPack).toEqual(
@@ -3743,49 +3831,18 @@ describe("installed Habitat products", () => {
       )
     );
     expect(installedPack.protocolVersion).toBe(1);
-    expect(installedPack.blueprints?.map(({ id, version }) => `${id}@${version}`)).toEqual([
-      "app@1",
-      "app@2",
-      "package@1",
-      "plugin@1",
-      "plugin@2",
-      "plugin-cli-topic@1",
-      "plugin-cli-topic@2",
-      "plugin-nx@1",
-      "provider@1",
-      "resource@1",
-      "resource@2",
-      "resource@3",
-      "runtime-bootgraph@1",
-      "runtime-bootgraph@2",
-      "runtime-compiler@1",
-      "runtime-compiler@2",
-      "runtime-definition@1",
-      "runtime-definition@2",
-      "runtime-definition@3",
-      "runtime-derivation@1",
-      "runtime-derivation@2",
-      "runtime-derivation@3",
-      "runtime-harnesses@1",
-      "runtime-harnesses@2",
-      "runtime-harnesses@3",
-      "runtime-harnesses@4",
-      "runtime-harnesses@5",
-      "runtime-harnesses@6",
-      "runtime-mounting@1",
-      "runtime-mounting@2",
-      "runtime-observation@1",
-      "runtime-process-runtime@1",
-      "runtime-process-runtime@2",
-      "runtime-substrate-effect@1",
-      "service@1",
-      "service@2",
-      "service@3",
-      "service@4",
-      "service@5",
-      "service@6",
-      "service@7",
-    ]);
+    expect(installedPack.blueprints).toEqual(EXPECTED_PACK_MEMBERS);
+    const sdkProject = JSON.parse(
+      await readFile(path.join(workspaceRoot, "packages/core/sdk/project.json"), "utf8")
+    );
+    const blueprintInputs = sdkProject.targets.build.inputs.filter(
+      (input: unknown) => typeof input === "string" && input.includes(".habitat/blueprints")
+    );
+    expect(blueprintInputs.sort()).toEqual(
+      PACKED_BLUEPRINT_DIRECTORIES.map(
+        (id) => `{workspaceRoot}/.habitat/blueprints/${id}/**/*`
+      ).sort()
+    );
 
     const canonicalBlueprintRoot = path.join(workspaceRoot, ".habitat/blueprints");
     const installedBlueprintRoot = path.resolve(path.dirname(installedBlueprintPath), "..");
@@ -4381,177 +4438,7 @@ describe("installed Habitat products", () => {
         ]),
       },
     });
-    expect(resolvedCatalog.catalog.policyPack.blueprints).toEqual([
-      { id: "app", path: "dist/blueprints/app/blueprint.toml", version: 1 },
-      { id: "app", path: "dist/blueprints/app/versions/2/blueprint.toml", version: 2 },
-      { id: "package", path: "dist/blueprints/package/blueprint.toml", version: 1 },
-      { id: "plugin", path: "dist/blueprints/plugin/blueprint.toml", version: 1 },
-      { id: "plugin", path: "dist/blueprints/plugin/versions/2/blueprint.toml", version: 2 },
-      {
-        id: "plugin-cli-topic",
-        path: "dist/blueprints/plugin-cli-topic/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "plugin-cli-topic",
-        path: "dist/blueprints/plugin-cli-topic/versions/2/blueprint.toml",
-        version: 2,
-      },
-      { id: "plugin-nx", path: "dist/blueprints/plugin-nx/blueprint.toml", version: 1 },
-      { id: "provider", path: "dist/blueprints/provider/blueprint.toml", version: 1 },
-      { id: "resource", path: "dist/blueprints/resource/blueprint.toml", version: 1 },
-      {
-        id: "resource",
-        path: "dist/blueprints/resource/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "resource",
-        path: "dist/blueprints/resource/versions/3/blueprint.toml",
-        version: 3,
-      },
-      {
-        id: "runtime-bootgraph",
-        path: "dist/blueprints/runtime-bootgraph/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-bootgraph",
-        path: "dist/blueprints/runtime-bootgraph/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "runtime-compiler",
-        path: "dist/blueprints/runtime-compiler/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-compiler",
-        path: "dist/blueprints/runtime-compiler/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "runtime-definition",
-        path: "dist/blueprints/runtime-definition/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-definition",
-        path: "dist/blueprints/runtime-definition/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "runtime-definition",
-        path: "dist/blueprints/runtime-definition/versions/3/blueprint.toml",
-        version: 3,
-      },
-      {
-        id: "runtime-derivation",
-        path: "dist/blueprints/runtime-derivation/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-derivation",
-        path: "dist/blueprints/runtime-derivation/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "runtime-derivation",
-        path: "dist/blueprints/runtime-derivation/versions/3/blueprint.toml",
-        version: 3,
-      },
-      {
-        id: "runtime-harnesses",
-        path: "dist/blueprints/runtime-harnesses/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-harnesses",
-        path: "dist/blueprints/runtime-harnesses/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "runtime-harnesses",
-        path: "dist/blueprints/runtime-harnesses/versions/3/blueprint.toml",
-        version: 3,
-      },
-      {
-        id: "runtime-harnesses",
-        path: "dist/blueprints/runtime-harnesses/versions/4/blueprint.toml",
-        version: 4,
-      },
-      {
-        id: "runtime-harnesses",
-        path: "dist/blueprints/runtime-harnesses/versions/5/blueprint.toml",
-        version: 5,
-      },
-      {
-        id: "runtime-harnesses",
-        path: "dist/blueprints/runtime-harnesses/versions/6/blueprint.toml",
-        version: 6,
-      },
-      {
-        id: "runtime-mounting",
-        path: "dist/blueprints/runtime-mounting/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-mounting",
-        path: "dist/blueprints/runtime-mounting/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "runtime-observation",
-        path: "dist/blueprints/runtime-observation/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-process-runtime",
-        path: "dist/blueprints/runtime-process-runtime/blueprint.toml",
-        version: 1,
-      },
-      {
-        id: "runtime-process-runtime",
-        path: "dist/blueprints/runtime-process-runtime/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "runtime-substrate-effect",
-        path: "dist/blueprints/runtime-substrate-effect/blueprint.toml",
-        version: 1,
-      },
-      { id: "service", path: "dist/blueprints/service/blueprint.toml", version: 1 },
-      {
-        id: "service",
-        path: "dist/blueprints/service/versions/2/blueprint.toml",
-        version: 2,
-      },
-      {
-        id: "service",
-        path: "dist/blueprints/service/versions/3/blueprint.toml",
-        version: 3,
-      },
-      {
-        id: "service",
-        path: "dist/blueprints/service/versions/4/blueprint.toml",
-        version: 4,
-      },
-      {
-        id: "service",
-        path: "dist/blueprints/service/versions/5/blueprint.toml",
-        version: 5,
-      },
-      {
-        id: "service",
-        path: "dist/blueprints/service/versions/6/blueprint.toml",
-        version: 6,
-      },
-      {
-        id: "service",
-        path: "dist/blueprints/service/versions/7/blueprint.toml",
-        version: 7,
-      },
-    ]);
+    expect(resolvedCatalog.catalog.policyPack.blueprints).toEqual(EXPECTED_PACK_MEMBERS);
     expect(resolvedCatalog.catalog.blueprints).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

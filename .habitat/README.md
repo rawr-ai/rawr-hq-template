@@ -68,6 +68,15 @@ repository compatibility rules continue to execute beside resolved package
 rule applications. The selected `service` definitions co-land their focused
 positive law, native Nx generator, complete package closure, and
 packed-consumer construction proof.
+
+The producer selects two separate layouts for the SDK distribution.
+[`runtime-schema@1`](../packages/core/runtime/schema/habitat.toml) keeps the
+private validator adapter package-less. [`terminal-sdk@1`](../packages/core/sdk/habitat.toml)
+covers the public package, its build and pack metadata, TypeScript modules
+and test fixtures. Only the designated browser and restricted-build fixtures
+admit their respective non-TypeScript assets. Neither selection grants an
+export or makes a test fixture a production entrypoint.
+
 The `runtime-definition@1` member preserves the original cold private
 definition closure. `runtime-definition@2` independently closes the
 provider-plan authoring owner and its behavior proofs. The selected

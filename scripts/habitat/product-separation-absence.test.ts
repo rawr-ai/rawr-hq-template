@@ -643,14 +643,24 @@ describe("cumulative product-separation absence", () => {
     expect(projects.habitat?.tags).toEqual(["type:tool", "role:architecture-policy"]);
     expect(readJson("scripts/habitat/project.json")).not.toHaveProperty("projectType");
     expect(projects.habitat?.projectType).not.toBe("application");
+    for (const [ownerProject, blueprint, blueprintVersion] of [
+      ["@habitat-ai/cli", "app", 2],
+      ["@habitat-ai/sdk", "terminal-sdk", 1],
+      ["runtime-schema", "runtime-schema", 1],
+    ] as const) {
+      const project = EXPECTED_PROJECT_ROOTS[ownerProject];
+      expect(
+        parseToml(readFileSync(path.join(workspaceRoot, project, "habitat.toml"), "utf8"))
+      ).toMatchObject({ ownerProject, blueprint, blueprintVersion, roots: { project } });
+      const targets = projects[ownerProject]?.targets;
+      expect(targets?.check?.dependsOn).toContain("check:policy");
+      expect(targets?.["check:policy"]?.options).toMatchObject({
+        command: `habitat check --owner ${ownerProject}`,
+      });
+    }
     expect(
-      parseToml(readFileSync(path.join(workspaceRoot, "apps/habitat/habitat.toml"), "utf8"))
-    ).toMatchObject({
-      ownerProject: "@habitat-ai/cli",
-      blueprint: "app",
-      blueprintVersion: 2,
-      roots: { project: "apps/habitat" },
-    });
+      (graph.dependencies["runtime-schema"] ?? []).filter(({ target }) => target in graph.nodes)
+    ).toEqual([]);
     expect(
       [
         ...new Set(
@@ -954,9 +964,13 @@ describe("cumulative product-separation absence", () => {
       expect((rootPackage.devDependencies as JsonObject)[peer]).toBe(version);
       expect(((rootLockWorkspace as JsonObject).devDependencies as JsonObject)[peer]).toBe(version);
     }
+    const cliPackage = readJson("apps/habitat/package.json");
+    expect(typeof sdkPackage.version).toBe("string");
+    expect(cliPackage.version).toBe(sdkPackage.version);
+    expect((cliPackage.dependencies as JsonObject)["@habitat-ai/sdk"]).toBe(sdkPackage.version);
     expect(lockWorkspaces["packages/core/sdk"]).toMatchObject({
       name: "@habitat-ai/sdk",
-      version: "0.9.3",
+      version: sdkPackage.version,
     });
     expect(lockPackages["@habitat-ai/sdk"]).toEqual([
       "@habitat-ai/sdk@workspace:packages/core/sdk",

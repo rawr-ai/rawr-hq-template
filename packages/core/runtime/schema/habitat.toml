@@ -1,0 +1,10 @@
+schemaVersion = 1
+id = "runtime-schema"
+ownerProject = "runtime-schema"
+blueprint = "runtime-schema"
+blueprintVersion = 1
+
+[roots]
+project = "packages/core/runtime/schema"
+
+[selections]

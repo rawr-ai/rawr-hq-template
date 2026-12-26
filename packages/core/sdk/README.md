@@ -1549,6 +1549,12 @@ authoring copy is inert during resolution, while a different local definition
 at the same identity is rejected as drift.
 Each member path locates one immutable, complete definition and runner-asset
 closure. A version neither inherits nor traverses assets from another version.
+
+Habitat itself selects `runtime-schema@1` for its private schema adapter and
+`terminal-sdk@1` for the public distribution. Using the SDK in an application
+requires neither selection. Import the schema API from
+`@habitat-ai/sdk/runtime/schema`.
+
 `runtime-bootgraph@1` and `runtime-compiler@1` preserve their original private
 structure closures. Their selected complete version-2 successors admit closed
 owner-local TypeScript helper and proof subdirectories. Every compiler and

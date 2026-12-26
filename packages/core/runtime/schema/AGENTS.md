@@ -40,6 +40,8 @@
 - Private source interface: `src/index.ts`.
 - Public assembly is owned by terminal SDK schema faces.
 - Nx scheduler identity: `runtime-schema`.
+- [habitat.toml](habitat.toml) selects `runtime-schema@1`. The owner check
+  covers TypeScript helpers and tests and rejects a package manifest.
 
 ## Validation
 

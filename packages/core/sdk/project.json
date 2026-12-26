@@ -22,8 +22,10 @@
         "{workspaceRoot}/.habitat/blueprints/runtime-mounting/**/*",
         "{workspaceRoot}/.habitat/blueprints/runtime-observation/**/*",
         "{workspaceRoot}/.habitat/blueprints/runtime-process-runtime/**/*",
+        "{workspaceRoot}/.habitat/blueprints/runtime-schema/**/*",
         "{workspaceRoot}/.habitat/blueprints/runtime-substrate-effect/**/*",
-        "{workspaceRoot}/.habitat/blueprints/service/**/*"
+        "{workspaceRoot}/.habitat/blueprints/service/**/*",
+        "{workspaceRoot}/.habitat/blueprints/terminal-sdk/**/*"
       ]
     },
     "check": {
