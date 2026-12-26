@@ -685,6 +685,16 @@ locations. Services may use `services/<name>` or
 `services/<family>/<name>`. Keep a family directory free of a service
 selection when it contains separate services.
 
+A JavaScript or TypeScript file at a production location still needs an
+owner when nobody imports it. For example, `apps/retired/worker.ts` can
+remain after its project files disappear. Restore the app and its
+`habitat.toml`, move the module into an existing app that owns the work,
+or remove the leftover file. The check covers Git-visible modules in
+catalog discovery, including new files before staging. Discovery skips
+directories such as `build`, `dist`, `generated` and `vendor`, even if
+Git tracks their contents. This check does not trace imports, establish
+the origin of build outputs or classify files outside production locations.
+
 If the source inventory fails, restore Git access and rerun the full check
 before relying on its result.
 

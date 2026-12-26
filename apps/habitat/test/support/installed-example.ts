@@ -302,18 +302,27 @@ async function checkConsumerGates(
   expect(clean.exitCode, output(clean)).toBe(0);
   expect(JSON.parse(clean.stdout)).toMatchObject({ _tag: "Completed", ok: true });
 
-  // No new owner, graph node or approval changed. The warm verifier must still see this file.
+  // Neither source adds a graph node or changes the reviewed owners.
   const extra = "resources/words/providers/backup";
   const directory = path.join(root, extra);
+  const retired = "apps/retired/worker.ts";
+  const orphan = path.join(root, retired);
   await mkdir(directory);
+  await mkdir(path.dirname(orphan));
   try {
     await writeFile(path.join(directory, "index.ts"), "export {};\n");
+    await writeFile(orphan, "export {};\n");
     const standalone = await checkLocations();
     expect(standalone.exitCode, output(standalone)).toBe(1);
     expect(JSON.parse(standalone.stdout)).toMatchObject({
       _tag: "Completed",
       ok: false,
       placementIssues: [
+        {
+          code: "authority-project-placement",
+          path: retired,
+          message: expect.stringContaining("apps/*"),
+        },
         {
           code: "authority-project-placement",
           path: extra,
@@ -323,6 +332,7 @@ async function checkConsumerGates(
     });
     const missing = await fullCheck();
     expect(missing.exitCode, output(missing)).not.toBe(0);
+    expect(output(missing)).toContain(retired);
     expect(output(missing)).toContain(`${extra}/habitat.toml`);
     const hook = await run("git", ["hook", "run", "pre-push", "--", "origin"], {
       cwd: root,
@@ -330,8 +340,10 @@ async function checkConsumerGates(
       timeoutMs: 120_000,
     });
     expect(hook.exitCode, output(hook)).not.toBe(0);
+    expect(output(hook)).toContain(retired);
     expect(output(hook)).toContain(`${extra}/habitat.toml`);
   } finally {
+    await rm(path.dirname(orphan), { recursive: true });
     await rm(directory, { recursive: true });
   }
   // The tool is valid in scripts.check. Exposing it as a command changes its role.
