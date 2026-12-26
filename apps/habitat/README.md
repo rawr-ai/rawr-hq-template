@@ -395,6 +395,8 @@ bunx nx add @habitat-ai/cli --no-interactive
 
 `nx add` invokes `init`. Existing nonempty hooks and unrelated Nx/Codex
 configuration remain consumer-owned. Run `bun run check` after initialization.
+Repeating setup keeps a supported Nx pin and aligns the Nx lint packages
+with it. Use Nx migrations to upgrade an existing workspace.
 For an earlier Habitat preset or existing selections, follow
 [Review a manual change or adopt the check](#review-a-manual-change-or-adopt-the-check).
 

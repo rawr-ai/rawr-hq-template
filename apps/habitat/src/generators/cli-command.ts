@@ -5,6 +5,7 @@ import { Validator } from "typebox/schema";
 import ts from "typescript";
 import { admittedBunVersion, DEFAULT_BUN_VERSION } from "../nx/repository-preset.js";
 import { installedGeneratorVersions } from "../product-version.js";
+import { readOfficialCommandRoot } from "./cli-command-root.js";
 import { stageVerifiedWrites } from "./verified-writes.js";
 
 const optionsValidator = new Validator(
@@ -27,10 +28,7 @@ export interface CliCommandGeneratorOptions {
 export default function createCliCommand(tree: Tree, options: CliCommandGeneratorOptions) {
   if (!optionsValidator.Check(options))
     throw new Error("Command options require safe topic and name identifiers.");
-  const rootPackage = readJson(tree, "package.json");
-  if (rootPackage.name !== "habitat-workspace" || rootPackage.private !== true) {
-    throw new Error("Official commands require the Habitat repository.");
-  }
+  const rootPackage = readOfficialCommandRoot(tree);
   const root = `plugins/cli/topics/${options.topic}`;
   const projectName = `@habitat-ai/plugin-${options.topic}`;
   const projects = getProjects(tree);

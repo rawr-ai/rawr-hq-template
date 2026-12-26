@@ -652,7 +652,7 @@ const originalRegistryEnvironment = new Map(
 );
 const installVersion = publishedRegistryVersion ?? CANDIDATE_VERSION;
 // Native migrate normally chooses latest; pin the npm 12/loopback-compatible CLI for repeatability.
-const ORDINARY_MIGRATION_CLI_VERSION = "24.1.1";
+const ORDINARY_MIGRATION_CLI_VERSION = "24.2.1";
 
 aroundEach((runTest, { signal }) => commandSignal.run(signal, runTest));
 
@@ -787,18 +787,18 @@ describe("installed Habitat products", () => {
       devDependencies: {
         "@biomejs/biome": "2.5.15",
         "@habitat-ai/cli": CANDIDATE_VERSION,
-        "@nx/eslint": "24.1.1",
-        "@nx/eslint-plugin": "24.1.1",
+        "@nx/eslint": "24.2.1",
+        "@nx/eslint-plugin": "24.2.1",
         "@typescript-eslint/parser": "8.76.0",
         "@types/node": "24.19.5",
         eslint: "10.17.0",
         husky: "9.1.7",
-        nx: "24.1.1",
+        nx: "24.2.1",
         typescript: "5.9.3",
       },
       trustedDependencies: ["@getgrit/cli"],
     });
-    await assertInstalledVersions(consumerRoot, { "@biomejs/biome": "2.5.15", nx: "24.1.1" });
+    await assertInstalledVersions(consumerRoot, { "@biomejs/biome": "2.5.15", nx: "24.2.1" });
     const hookConfig = await run("git", ["config", "--local", "--get", "core.hooksPath"], {
       cwd: consumerRoot,
     });
@@ -1965,7 +1965,7 @@ describe("installed Habitat products", () => {
       "bunx",
       [
         "--bun",
-        "create-nx-workspace@24.1.1",
+        "create-nx-workspace@24.2.1",
         name,
         `--preset=${cliSpecifier}`,
         "--packageManager=bun",
@@ -2014,8 +2014,8 @@ describe("installed Habitat products", () => {
       },
       devDependencies: {
         "@biomejs/biome": "2.5.15",
-        "@nx/eslint": "24.1.1",
-        "@nx/eslint-plugin": "24.1.1",
+        "@nx/eslint": "24.2.1",
+        "@nx/eslint-plugin": "24.2.1",
         "@typescript-eslint/parser": "8.76.0",
         "@types/node": "24.19.5",
         eslint: "10.17.0",
@@ -8194,7 +8194,7 @@ async function exportAcceptedCandidateHandoff(
 }
 
 async function createConsumer(): Promise<void> {
-  const devDependencies = { nx: "24.1.1" };
+  const devDependencies = { nx: "24.2.1" };
   const gritSubjectId = gritAcceptanceSubjectId(0);
   const ignoredCompatibilitySubjectPath = "packages/grit-compatibility/src/ignored.ts";
   const files: Readonly<Record<string, string>> = {

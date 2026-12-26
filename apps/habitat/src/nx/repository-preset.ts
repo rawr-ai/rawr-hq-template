@@ -45,8 +45,9 @@ const BIOME_VERSION = "2.5.15";
 const PREVIOUS_BIOME_VERSION = "2.5.3";
 const ESLINT_VERSION = "10.17.0";
 const PREVIOUS_ESLINT_VERSION = "10.0.3";
-const NX_VERSION = "24.1.1";
-const PREVIOUS_NX_VERSION = "23.1.1";
+const NX_VERSION = "24.2.1";
+const PREVIOUS_NX_VERSION = "24.1.1";
+const LEGACY_NX_VERSION = "23.1.1";
 const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.76.0";
 const PREVIOUS_TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
 const NODE_TYPES_VERSION = "24.19.5";
@@ -229,7 +230,7 @@ function standardDevDependencies(
   function pin(name: string, current: string, previous: string): string {
     const selected = selectedToolVersion(packageJson, name);
     if (selected === previous || selected === current) return selected;
-    return nxVersion === PREVIOUS_NX_VERSION ? previous : current;
+    return nxVersion === LEGACY_NX_VERSION ? previous : current;
   }
   return {
     "@biomejs/biome": pin("@biomejs/biome", BIOME_VERSION, PREVIOUS_BIOME_VERSION),
@@ -295,8 +296,18 @@ export function preservesCheckInputs(
     seen.add(name);
     return named[name].every(additive);
   }
+  function present(item: CheckInput): boolean {
+    if (actual.some((entry) => isDeepStrictEqual(entry, item))) return true;
+    // Nx 24.2 keeps the ESLint config in the hash even under file tracing.
+    // Extra selectors such as dependencies: true would change its scope.
+    return (
+      typeof item === "string" &&
+      (item.startsWith("{workspaceRoot}/") || item.startsWith("{projectRoot}/")) &&
+      actual.some((entry) => isDeepStrictEqual(entry, { fileset: item, always: true }))
+    );
+  }
   return (
-    required.every((item) => actual.some((entry) => isDeepStrictEqual(entry, item))) &&
+    required.every(present) &&
     actual.every(
       (item) => required.some((entry) => isDeepStrictEqual(entry, item)) || additive(item)
     )
@@ -718,7 +729,8 @@ export function initializeHabitatBunRepository(
   assertBunRepositoryArtifacts(tree);
   const packageJson = readRootPackage(tree);
   const selectedTypes = selectedToolVersion(packageJson, "bun-types");
-  const legacyNx = packageJson.devDependencies?.nx === PREVIOUS_NX_VERSION;
+  const retainedNx = packageJson.devDependencies?.nx;
+  const legacyNx = retainedNx === LEGACY_NX_VERSION;
   const inferredBunVersion =
     ADMITTED_BUN_VERSIONS.find((version) => version === selectedTypes) ??
     (legacyNx ? LEGACY_BUN_VERSION : DEFAULT_BUN_VERSION);
@@ -726,7 +738,7 @@ export function initializeHabitatBunRepository(
     packageJson.packageManager ?? `bun@${inferredBunVersion}`,
     "Habitat repository preset"
   );
-  const nxVersion = legacyNx ? PREVIOUS_NX_VERSION : NX_VERSION;
+  const nxVersion = legacyNx || retainedNx === PREVIOUS_NX_VERSION ? retainedNx : NX_VERSION;
   const toolDependencies = standardDevDependencies(
     packageJson,
     packageManager.slice("bun@".length),
@@ -737,7 +749,7 @@ export function initializeHabitatBunRepository(
   if (legacyNx) {
     if (packageManager !== `bun@${LEGACY_BUN_VERSION}` && requiresV3Lock(packageJson)) {
       throw new Error(
-        `Scoped Bun rules require a version 3 bun.lock with ${packageManager}. Upgrade Nx ${PREVIOUS_NX_VERSION} before applying those rules.`
+        `Scoped Bun rules require a version 3 bun.lock with ${packageManager}. Upgrade Nx ${LEGACY_NX_VERSION} before applying those rules.`
       );
     }
     const compatibleLock = tree.exists("bun.lock")
@@ -745,7 +757,7 @@ export function initializeHabitatBunRepository(
       : packageManager === `bun@${LEGACY_BUN_VERSION}`;
     if (!compatibleLock) {
       throw new Error(
-        `Nx ${PREVIOUS_NX_VERSION} requires a version 1 bun.lock with ${packageManager}. Upgrade Nx before regenerating the lockfile.`
+        `Nx ${LEGACY_NX_VERSION} requires a version 1 bun.lock with ${packageManager}. Upgrade Nx before regenerating the lockfile.`
       );
     }
   }

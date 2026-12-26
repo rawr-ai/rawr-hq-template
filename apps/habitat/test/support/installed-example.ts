@@ -107,7 +107,7 @@ async function adoptWorkspace({ root, run, version }: InstalledExampleInput, nx:
       type: "module",
       packageManager: "bun@1.5.0",
       workspaces: ["packages/*"],
-      devDependencies: { nx: "24.1.1" },
+      devDependencies: { nx: "24.2.1" },
     })
   );
   const git = await run("git", ["init", "--quiet"], { cwd: root });

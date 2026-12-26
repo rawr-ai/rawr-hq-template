@@ -441,8 +441,26 @@ describe("Habitat Bun repository preset", () => {
     }
   });
 
+  it.each([undefined, "24.1.1", "24.2.1"])(
+    "keeps the Nx tools aligned across repeated setup with initial pin %s",
+    (pin) => {
+      const tree = bunRepository();
+      writeJson(tree, "package.json", { private: true, devDependencies: { nx: pin } });
+      const initialize = () =>
+        initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+      initialize();
+      const nx = pin ?? "24.2.1";
+      expect(readJson(tree, "package.json")).toMatchObject({
+        devDependencies: { nx, "@nx/eslint": nx, "@nx/eslint-plugin": nx },
+      });
+      const before = tree.listChanges();
+      expect(initialize()).toEqual({ packageChanged: false });
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
+
   it("creates the portable scheduler and source-quality spine", () => {
-    const tree = bunRepository({ devDependencies: { nx: "24.1.1", "@nx/workspace": "24.1.1" } });
+    const tree = bunRepository({ devDependencies: { nx: "24.2.1", "@nx/workspace": "24.2.1" } });
 
     expect(
       initializeHabitatBunRepository(tree, habitatConsumerBinding, {
@@ -469,13 +487,13 @@ describe("Habitat Bun repository preset", () => {
       devDependencies: {
         "@biomejs/biome": "2.5.15",
         "@effect/tsgo": "0.79.0",
-        "@nx/eslint": "24.1.1",
-        "@nx/eslint-plugin": "24.1.1",
+        "@nx/eslint": "24.2.1",
+        "@nx/eslint-plugin": "24.2.1",
         "@typescript-eslint/parser": "8.76.0",
         "@types/node": "24.19.5",
         "bun-types": "1.5.0",
         eslint: "10.17.0",
-        nx: "24.1.1",
+        nx: "24.2.1",
         typescript: "5.9.3",
       },
     });
