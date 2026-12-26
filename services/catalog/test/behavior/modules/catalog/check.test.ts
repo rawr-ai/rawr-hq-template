@@ -288,6 +288,244 @@ describe("Habitat catalog check", () => {
     });
   });
 
+  test("a public import cannot promote a tool even when the command registration also fails", async () => {
+    const fixture = commandFixture({
+      "package.json": JSON.stringify({
+        private: true,
+        bin: { docs: "./tools/review/render.mjs" },
+        exports: { "./docs": "./tools/review/render.mjs" },
+      }),
+      "tools/review/render.mjs": "",
+    });
+    await withFixture(fixture, async (client, recording) => {
+      expect(await client.catalog.resolve({})).not.toHaveProperty("placementIssues");
+      expect(await client.catalog.check({ selectors: { rule: "review_rule" } })).toMatchObject({
+        ok: true,
+      });
+      expect(recording.inventory.calls).toHaveLength(0);
+      const result = await client.catalog.check({});
+      expect(recording.inventory.calls).toHaveLength(1);
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: [
+          { code: "authority-package-command", path: "package.json" },
+          {
+            code: "authority-package-entry",
+            path: "package.json",
+            message: expect.stringMatching(
+              /exports.*docs.*tools\/review\/render\.mjs.*review.*production/u
+            ),
+          },
+        ],
+      });
+      if (result._tag !== "Completed") return;
+      expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+        _tag: "Resolved",
+        placementIssues: result.placementIssues,
+      });
+      expect(result.applications.every((application) => application.status === "pass")).toBe(true);
+    });
+  });
+
+  test("package entries keep independent provider sources, tool packages and generated targets", async () => {
+    const fixture = commandFixture({
+      "package.json": JSON.stringify({
+        exports: { "./docs": null, "./app": "./apps/demo/src/test/worker.ts" },
+        scripts: { docs: "bun tools/review/render.mjs" },
+      }),
+      "apps/demo/src/test/worker.ts": "",
+      "apps/demo/test/fixture/package.json": JSON.stringify({ exports: "./gone.ts" }),
+      "tools/review/package.json": JSON.stringify({ exports: "./render.mjs" }),
+      "tools/review/render.mjs": "",
+      "resources/mail/package.json": JSON.stringify({
+        main: "./dist/contract.js",
+        exports: {
+          ".": { types: "./dist/contract.d.ts", default: "./contract.ts" },
+          "./providers/disk": "./providers/disk/index.ts",
+          "./provider-info": "./providers/disk/info.ts",
+          "./package.json": "./package.json",
+        },
+      }),
+      "resources/mail/contract.ts": "",
+      "resources/mail/dist/contract.js": "",
+      "resources/mail/providers/disk/info.ts": "",
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("every declared source needs an owner, including alternate conditions, types and fallbacks", async () => {
+    const manifest = "apps/demo/package.json";
+    const fixture = commandFixture({
+      [manifest]: JSON.stringify({
+        exports: {
+          ".": { types: "./test/not-public.d.mts", default: "./src/start.ts" },
+          "./custom": { browser: ["./src/start.ts", "./test/mock.mjs"], default: null },
+          "./encoded": "./%74est/data.mjs?raw=1",
+          "./build": "./tsdown.config.ts",
+        },
+      }),
+      "apps/demo/src/start.ts": "",
+      "apps/demo/test/not-public.d.mts": "",
+      "apps/demo/test/mock.mjs": "",
+      "apps/demo/test/data.mjs": "",
+      "apps/demo/tsdown.config.ts": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toHaveLength(4);
+    for (const entry of [
+      /types.*apps\/demo\/test\/not-public\.d\.mts/u,
+      /custom.*browser.*1.*apps\/demo\/test\/mock\.mjs/u,
+      /encoded.*apps\/demo\/test\/data\.mjs/u,
+      /build.*apps\/demo\/tsdown\.config\.ts/u,
+    ]) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-package-entry",
+        path: manifest,
+        message: expect.stringMatching(entry),
+      });
+    }
+  });
+
+  test("direct entry fields cannot make an unselected module public", async () => {
+    const fields = ["main", "module", "types", "typings", "browser", "exports"];
+    const fixture = commandFixture({
+      "package.json": JSON.stringify(
+        Object.fromEntries(
+          fields.map((key) => [key, key === "exports" ? "./loose.ts" : "loose.ts"])
+        )
+      ),
+      "loose.ts": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toHaveLength(fields.length);
+    for (const field of fields) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-package-entry",
+        path: "package.json",
+        message: expect.stringMatching(new RegExp(field + ".*loose.*production", "u")),
+      });
+    }
+  });
+
+  test("a parent-relative main field must belong to the actual destination owner", async () => {
+    const fixture = commandFixture({
+      "apps/demo/package.json": JSON.stringify({ main: "../../tools/review/render.mjs" }),
+      "tools/review/render.mjs": "",
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-package-entry",
+          path: "apps/demo/package.json",
+          message: expect.stringMatching(/main.*tools\/review\/render\.mjs.*production/u),
+        },
+      ],
+    });
+  });
+
+  test("direct package entries cannot resolve beyond the workspace", async () => {
+    const fixture = commandFixture({
+      "apps/demo/package.json": JSON.stringify({ main: "../../../external.ts" }),
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-package-entry",
+          path: "apps/demo/package.json",
+          message: expect.stringMatching(/main.*external.ts.*inside the workspace/u),
+        },
+      ],
+    });
+  });
+
+  test("a directory alias can resolve an unlisted entry while an absent output has no source there", async () => {
+    const fixture = commandFixture({
+      "apps/demo/package.json": JSON.stringify({
+        exports: {
+          "./alias": "./src/alias/fixture.mjs",
+          "./built": "./dist/client.js",
+          "./logical": "./src/worker.js",
+        },
+      }),
+      "apps/demo/test/fixture.mjs": "",
+      "apps/demo/src/worker.ts": "",
+    });
+    const { result } = await checkFixture(
+      {
+        ...fixture,
+        symlinks: [
+          { path: "apps/demo/src/alias", target: "directory", targetPath: "apps/demo/test" },
+        ],
+      },
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-package-entry",
+          path: "apps/demo/package.json",
+          message: expect.stringMatching(/src\/alias\/fixture\.mjs.*aliased/u),
+        },
+      ],
+    });
+  });
+
+  test("an entry cannot borrow an outer owner or launder ignored or aliased source", async () => {
+    const fixture = commandFixture(
+      {
+        "apps/demo/package.json": JSON.stringify({
+          exports: {
+            "./tool": "./src/util/tool.ts",
+            "./link": "./src/link.ts",
+            "./ignored": "./src/ignored.ts",
+            "./real": "./src/real.ts",
+          },
+        }),
+        "apps/demo/src/util/tool.ts": "",
+        "apps/demo/src/ignored.ts": "",
+        "apps/demo/src/real.ts": "",
+      },
+      { "apps/demo/src/util": "review" }
+    );
+    const link = "apps/demo/src/link.ts";
+    const { result } = await checkFixture(
+      {
+        ...fixture,
+        symlinks: [{ path: link, target: "file", targetPath: "apps/demo/src/real.ts" }],
+      },
+      {},
+      undefined,
+      () =>
+        Effect.succeed({
+          paths: [
+            ...defaultInventory(fixture).paths.filter((p) => !p.endsWith("ignored.ts")),
+            link,
+          ].sort(textOrder),
+          trackedNonFilePaths: [],
+        })
+    );
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toHaveLength(3);
+    for (const path of ["src/link.ts", "src/ignored.ts", "src/util/tool.ts"]) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-package-entry",
+        path: "apps/demo/package.json",
+        message: expect.stringContaining(path),
+      });
+    }
+  });
+
   test("native registrations choose the launcher, independently of script and fixture names", async () => {
     const fixture = commandFixture({
       "package.json": JSON.stringify({
