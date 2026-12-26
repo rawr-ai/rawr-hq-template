@@ -28,7 +28,10 @@
   bounded admission failures as a rejected result.
 - A full check and an explicit `catalog.resolve({ placement: true })`
   evaluate the pack's location constraints against selections and current
-  source. Keep the Git observation request-local and report placement issues
+  source. Package entries and relative source references share the closest
+  production owner decision. Give the TypeScript compiler only live paths
+  and canonical production text from this workspace. Keep the Git
+  observation request-local and report placement issues
   alongside application results. Discovery and focused checks remain available
   to diagnose a broken workspace.
 - `catalog.check` executes selected Grit `check` and native Habitat structure

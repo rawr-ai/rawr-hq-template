@@ -1,6 +1,6 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import type { CatalogIssue, HabitatCatalog, PolicyPackBlueprintGroup } from "../dto/catalog.js";
-import { isSourceModule } from "./repository-paths.js";
+import { excludedTarget, isSourceModule } from "./repository-paths.js";
 
 type Location = {
   readonly id: string;
@@ -199,4 +199,41 @@ export function projectPlacement(
     }
   }
   return { issues: [...issues.values()], manifests, owners };
+}
+
+export type Placement = ReturnType<typeof projectPlacement>;
+
+/** The closest project owns this file. An outer owner cannot lend its role. */
+export function sourceOwnerFailure(
+  target: string,
+  projects: Placement,
+  kind: "module" | "command" = "module"
+): string | undefined {
+  if (kind === "command" && excludedTarget(target)) {
+    return "generated or excluded output has no verified source owner";
+  }
+  const parts = target.split("/");
+  for (let i = parts.length - 1; i > 0; i--) {
+    const root = parts.slice(0, i).join("/");
+    const owner = projects.owners.get(root);
+    if (!owner) continue;
+    if (kind === "command") {
+      if (owner.productionKind !== "app") return `${owner.name} at ${root} is not an admitted app`;
+      if (i + 1 < parts.length && (parts[i] === "src" || parts[i] === "bin")) return;
+      return `the file is outside the launcher and host source of app ${root}`;
+    }
+    if (!owner.productionKind) return `${owner.name} at ${root} is not a production owner`;
+    const relative = target.slice(root.length + 1);
+    if (
+      relative.startsWith("test/") ||
+      relative === "tsdown.config.ts" ||
+      relative === "vitest.config.ts"
+    ) {
+      return `this is support code for ${owner.name} at ${root}`;
+    }
+    return;
+  }
+  return kind === "command"
+    ? "no selected app owns this file"
+    : "no selected production project owns this file";
 }

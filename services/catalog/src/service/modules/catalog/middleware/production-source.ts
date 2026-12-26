@@ -1,15 +1,12 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import { Effect, type FileSystem, type Path } from "effect";
 import type { CatalogIssue } from "../model/dto/catalog.js";
-import {
-  commandIssue,
-  entryOwnerFailure,
-  type Placement,
-  packageEntries,
-} from "../model/policy/package-entries.js";
+import { commandIssue, packageEntries } from "../model/policy/package-entries.js";
+import { type Placement, sourceOwnerFailure } from "../model/policy/placement.js";
+import { isSourceModule } from "../model/policy/repository-paths.js";
 
-/** Discovery saw live files, including file links. Only canonical sources can supply entries. */
-export const packageIssues = Effect.fnUntraced(function* (
+/** Entries and references share one inventory and the same nearest project decision. */
+export const productionSourceIssues = Effect.fnUntraced(function* (
   projects: Placement,
   inventory: SourceInventoryResult,
   files: ReadonlySet<string>,
@@ -27,12 +24,18 @@ export const packageIssues = Effect.fnUntraced(function* (
     return real._tag === "Success" && real.success === absolute;
   });
 
+  // A directory import may use package.json even when that directory isn't a project.
+  const metadata = new Map<string, string>();
+  for (const name of sources) {
+    if (name !== "package.json" && !name.endsWith("/package.json")) continue;
+    if (!(yield* canonical(name))) continue;
+    const contents = yield* Effect.result(fileSystem.readFileString(path.join(root, name)));
+    if (contents._tag === "Success") metadata.set(name, contents.success);
+  }
   for (const registration of projects.manifests) {
     const manifest = registration.path;
-    const contents = (yield* canonical(manifest))
-      ? yield* Effect.result(fileSystem.readFileString(path.join(root, manifest)))
-      : undefined;
-    if (contents?._tag !== "Success") {
+    const contents = metadata.get(manifest);
+    if (contents === undefined) {
       issues.push(
         commandIssue(
           manifest,
@@ -41,7 +44,7 @@ export const packageIssues = Effect.fnUntraced(function* (
       );
       continue;
     }
-    const parsed = packageEntries(registration, contents.success, files, path);
+    const parsed = packageEntries(registration, contents, files, path);
     issues.push(...parsed.issues);
     for (const entry of parsed.entries) {
       const { name, target } = entry;
@@ -52,7 +55,7 @@ export const packageIssues = Effect.fnUntraced(function* (
         if (present._tag === "Success" && !present.success) continue;
       }
       const reason =
-        entryOwnerFailure(entry, projects) ??
+        sourceOwnerFailure(target, projects, entry.kind) ??
         ((yield* canonical(target)) ? undefined : "the file is missing, ignored or aliased");
       if (!reason) continue;
       if (entry.kind === "command") {
@@ -70,6 +73,42 @@ export const packageIssues = Effect.fnUntraced(function* (
         });
       }
     }
+  }
+
+  const origins = new Map<string, string>();
+  for (const relative of sources) {
+    if (
+      !files.has(relative) ||
+      !isSourceModule(relative) ||
+      sourceOwnerFailure(relative, projects)
+    ) {
+      continue;
+    }
+    const absolute = path.join(root, relative);
+    const real = yield* Effect.result(fileSystem.realPath(absolute));
+    if (real._tag === "Success" && real.success !== absolute) continue;
+    const contents =
+      real._tag === "Success"
+        ? yield* Effect.result(fileSystem.readFileString(absolute))
+        : undefined;
+    if (contents?._tag !== "Success") {
+      issues.push({
+        code: "authority-source-reference",
+        path: relative,
+        message:
+          "Cannot read production source. Restore the file at its canonical path and rerun the full check.",
+      });
+      continue;
+    }
+    origins.set(relative, contents.success);
+  }
+  if (origins.size) {
+    const { sourceReferenceIssues } = yield* Effect.promise(
+      () => import("../model/policy/source-references.js")
+    );
+    const directory = root.split(path.sep).join("/") + "/";
+    for (const issue of sourceReferenceIssues(projects, files, origins, metadata, directory))
+      issues.push(issue);
   }
   return issues;
 });

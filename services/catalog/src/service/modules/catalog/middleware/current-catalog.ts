@@ -29,7 +29,7 @@ import {
 } from "../model/policy/catalog.js";
 import { projectPlacement } from "../model/policy/placement.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
-import { packageIssues } from "./package-entries.js";
+import { productionSourceIssues } from "./production-source.js";
 
 const authorityGlobs = [
   { kind: "blueprint" as const, pattern: ".habitat/blueprints/*/blueprint.toml" },
@@ -703,7 +703,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
       const placementIssues: CatalogIssue[] = [];
       if (liveFiles) {
         const projects = projectPlacement(result.catalog, inventory, liveFiles);
-        const entries = yield* packageIssues(
+        const sourceIssues = yield* productionSourceIssues(
           projects,
           inventory,
           liveFiles,
@@ -711,7 +711,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
           fileSystem,
           path
         );
-        placementIssues.push(...stableIssues([...projects.issues, ...entries]));
+        placementIssues.push(...stableIssues([...projects.issues, ...sourceIssues]));
       }
       return { kind: "ready" as const, inventory, placementIssues };
     });

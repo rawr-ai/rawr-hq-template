@@ -350,7 +350,14 @@ async function checkConsumerGates(
   const manifest = path.join(root, "package.json");
   const before = await readFile(manifest, "utf8");
   const target = "scripts/habitat/check.mjs";
+  const caller = `${app}/src/uses-fixture.ts`;
+  const fixture = `${app}/test/example.mjs`;
+  const fixtureDirectory = path.join(root, app, "test");
+  await mkdir(fixtureDirectory);
   try {
+    // The internal import crosses no Nx project boundary and has no package entry.
+    await writeFile(path.join(root, fixture), "export {};\n");
+    await writeFile(path.join(root, caller), 'import "../test/example.mjs";\n');
     await writeFile(
       manifest,
       JSON.stringify({
@@ -367,6 +374,11 @@ async function checkConsumerGates(
       ok: false,
       placementIssues: [
         {
+          code: "authority-source-reference",
+          path: caller,
+          message: expect.stringContaining(fixture),
+        },
+        {
           code: "authority-package-command",
           path: "package.json",
           message: expect.stringContaining(target),
@@ -382,6 +394,8 @@ async function checkConsumerGates(
     expect(scheduled.exitCode, output(scheduled)).not.toBe(0);
     for (const issue of report.placementIssues) expect(output(scheduled)).toContain(issue.message);
   } finally {
+    await rm(path.join(root, caller), { force: true });
+    await rm(fixtureDirectory, { recursive: true });
     await writeFile(manifest, before);
   }
   const verified = await fullCheck();

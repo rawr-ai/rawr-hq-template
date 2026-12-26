@@ -1,9 +1,8 @@
 import type { Path } from "effect";
 import type { CatalogIssue } from "../dto/catalog.js";
-import type { projectPlacement } from "./placement.js";
-import { excludedRepositoryDirectorySegments, isSourceModule } from "./repository-paths.js";
+import type { Placement } from "./placement.js";
+import { excludedTarget, isSourceModule } from "./repository-paths.js";
 
-export type Placement = ReturnType<typeof projectPlacement>;
 type Entry = {
   readonly kind: "command" | "module";
   readonly name: string;
@@ -132,45 +131,4 @@ function* declaredModules(pkg: object): Generator<[string, string]> {
       }
     }
   }
-}
-
-function excludedTarget(target: string) {
-  return target
-    .split("/")
-    .slice(0, -1)
-    .some((part) => excludedRepositoryDirectorySegments.has(part));
-}
-
-/** The closest project owns this file. An outer owner cannot lend its role. */
-export function entryOwnerFailure(
-  { kind, target }: Entry,
-  projects: Placement
-): string | undefined {
-  if (kind === "command" && excludedTarget(target)) {
-    return "generated or excluded output has no verified source owner";
-  }
-  const parts = target.split("/");
-  for (let i = parts.length - 1; i > 0; i--) {
-    const root = parts.slice(0, i).join("/");
-    const owner = projects.owners.get(root);
-    if (!owner) continue;
-    if (kind === "command") {
-      if (owner.productionKind !== "app") return `${owner.name} at ${root} is not an admitted app`;
-      if (i + 1 < parts.length && (parts[i] === "src" || parts[i] === "bin")) return;
-      return `the file is outside the launcher and host source of app ${root}`;
-    }
-    if (!owner.productionKind) return `${owner.name} at ${root} is not a production owner`;
-    const relative = target.slice(root.length + 1);
-    if (
-      relative.startsWith("test/") ||
-      relative === "tsdown.config.ts" ||
-      relative === "vitest.config.ts"
-    ) {
-      return `this is support code for ${owner.name} at ${root}`;
-    }
-    return;
-  }
-  return kind === "command"
-    ? "no selected app owns this file"
-    : "no selected production project owns this file";
 }

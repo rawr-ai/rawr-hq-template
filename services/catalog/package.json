@@ -33,14 +33,14 @@
     "picomatch": "4.0.7",
     "smol-toml": "1.9.1",
     "typebox": "1.4.9",
+    "typescript": "5.9.3",
     "@habitat-ai/sdk": "workspace:*",
     "@habitat-ai/resource-filesystem": "workspace:*"
   },
   "devDependencies": {
     "@effect/platform-node": "4.2.2",
     "@types/picomatch": "4.0.3",
-    "bun-types": "1.5.0",
-    "typescript": "^5.9.3"
+    "bun-types": "1.5.0"
   },
   "nx": {
     "tags": [

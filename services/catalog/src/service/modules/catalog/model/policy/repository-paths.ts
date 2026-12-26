@@ -16,3 +16,10 @@ export const excludedRepositoryDirectorySegments: ReadonlySet<string> = new Set(
   "node_modules",
   "vendor",
 ]);
+
+export function excludedTarget(target: string) {
+  return target
+    .split("/")
+    .slice(0, -1)
+    .some((part) => excludedRepositoryDirectorySegments.has(part));
+}
