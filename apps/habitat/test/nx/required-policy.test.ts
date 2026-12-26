@@ -60,7 +60,7 @@ function fixture() {
     policyPack: {
       name: pack.packageName,
       version: pack.packageVersion,
-      protocolVersion: 1,
+      protocolVersion: 2,
       blueprints: [],
     },
     blueprints: [{ definition, provenance: pack }],

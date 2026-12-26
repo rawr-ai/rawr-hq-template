@@ -81,6 +81,199 @@ type InstanceSpec = {
 };
 
 describe("Habitat catalog check", () => {
+  test("accepts independent selections, family helpers, service namespaces and local tooling", async () => {
+    const fixture = placementFixture({
+      "resources/mail": "resource",
+      "resources/mail/providers/disk": "provider",
+      "services/messages/inbox": "service",
+      "services/outbox": "service",
+      "tools/review": "review",
+    });
+    const { result, inventoryCalls } = await checkFixture(fixture, {});
+    expect(inventoryCalls).toHaveLength(1);
+    expect(result).toMatchObject({ _tag: "Completed", ok: true });
+    expect(result).not.toHaveProperty("placementIssues");
+    if (result._tag === "Completed") expect(result.applications).toHaveLength(5);
+  });
+
+  test("checks the placed child and its parent independently of passing local laws", async () => {
+    const child = "resources/mail/providers/disk";
+    for (const [selections, paths] of [
+      [{ "resources/mail": "resource" }, [child]],
+      [{ [child]: "provider" }, ["resources/mail"]],
+      [{}, ["resources/mail", child]],
+      [{ "resources/mail": "resource", [child]: "review" }, [child]],
+      [{ "resources/mail": "review", [child]: "provider" }, ["resources/mail"]],
+    ] as const) {
+      const fixture = placementFixture(selections);
+      await withFixture(fixture, async (client, recording) => {
+        const discovery = await client.catalog.resolve({});
+        expect(discovery._tag).toBe("Resolved");
+        expect(discovery).not.toHaveProperty("placementIssues");
+        expect(recording.inventory.calls).toHaveLength(0);
+
+        const result = await client.catalog.check({ selectors: {} });
+        expect(recording.inventory.calls).toHaveLength(1);
+        expect(result).toMatchObject({ _tag: "Completed", ok: false });
+        if (result._tag !== "Completed") return;
+        expect(result.applications).toHaveLength(Object.keys(selections).length);
+        for (const report of result.applications) expect(report.status).toBe("pass");
+        expect(result.placementIssues?.map((issue) => issue.path)).toEqual([...paths]);
+        for (const path of paths) {
+          expect(result.placementIssues).toContainEqual({
+            path,
+            code: "authority-project-placement",
+            message: expect.stringMatching(
+              path === child
+                ? /provider blueprint from the SDK.*habitat\.toml/u
+                : /disk.*resource blueprint from the SDK.*habitat\.toml/u
+            ),
+          });
+        }
+        expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+          _tag: "Resolved",
+          placementIssues: result.placementIssues,
+        });
+        expect(recording.inventory.calls).toHaveLength(2);
+        if (Object.values(selections).includes("review")) {
+          const scoped = await client.catalog.check({ selectors: { rule: "review_rule" } });
+          expect(scoped).toMatchObject({
+            _tag: "Completed",
+            ok: true,
+            applications: [{ status: "pass" }],
+          });
+          expect(scoped).not.toHaveProperty("placementIssues");
+          expect(recording.inventory.calls).toHaveLength(2);
+        }
+      });
+    }
+  });
+
+  test("a local version of the expected kind cannot substitute for the packaged child", async () => {
+    const child = "resources/mail/providers/disk";
+    const fixture = placementFixture({ "resources/mail": "resource", [child]: "provider" });
+    const manifest = `${child}/habitat.toml`;
+    const local = ".habitat/blueprints/provider/versions/2";
+    const original = fixture.files[manifest];
+    if (!original) throw new Error("Missing child fixture");
+    const files = {
+      ...fixture.files,
+      [manifest]: original.replace("blueprintVersion = 1", "blueprintVersion = 2"),
+      [`${local}/blueprint.toml`]: blueprintToml("provider", [{ id: "local_rule" }]).replace(
+        "version = 1",
+        "version = 2"
+      ),
+      [`${local}/local_rule.md`]: "# local_rule\n\n```grit\nlocal_rule()\n```\n",
+    };
+    const { result } = await checkFixture({ ...fixture, files }, {});
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [{ path: child, message: expect.stringContaining("provider@2") }],
+    });
+    if (result._tag === "Completed") {
+      expect(result.applications).toContainEqual(
+        expect.objectContaining({ ruleId: "local_rule", status: "pass" })
+      );
+    }
+  });
+
+  test("rejects displaced, relabeled and nested production projects", async () => {
+    const fixture = placementFixture({
+      "resources/mail": "resource",
+      "resources/mail/providers/disk": "provider",
+      "tools/adapter": "provider",
+      "services/search": "service",
+      "services/search/index": "service",
+      "services/substitute": "review",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        { path: "services/search/index", message: expect.stringContaining("namespace") },
+        {
+          path: "services/substitute",
+          message: expect.stringContaining("service blueprint from the SDK"),
+        },
+        { path: "tools/adapter", message: expect.stringContaining("resources/*/providers/*") },
+      ],
+    });
+  });
+
+  test("a directory alias cannot hide a provider or change its manifest root", async () => {
+    const child = "resources/mail/providers/disk";
+    for (const selected of [false, true]) {
+      const fixture = placementFixture({
+        "resources/mail": "resource",
+        ...(selected ? { [child]: "provider" } : {}),
+      });
+      const baseline = await checkFixture(fixture, {});
+      const aliased = await checkFixture(
+        {
+          ...fixture,
+          symlinks: [{ path: "alias", target: "directory", targetPath: child }],
+        },
+        {}
+      );
+      expect(aliased.result).toEqual(baseline.result);
+      expect(aliased.result).toMatchObject({ _tag: "Completed", ok: selected });
+    }
+  });
+
+  test("a tracked link replaced by live provider source still occupies its directory", async () => {
+    const path = "resources/mail/providers/disk/index.ts";
+    const fixture = placementFixture({ "resources/mail": "resource" });
+    const { result } = await checkFixture(fixture, {}, undefined, () =>
+      Effect.succeed({ paths: [path], trackedNonFilePaths: [path] })
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        { path: "resources/mail/providers/disk", code: "authority-project-placement" },
+      ],
+    });
+  });
+
+  test("requires both a live file and inventory evidence of an occupied child", async () => {
+    const fixture = placementFixture({ "resources/mail": "resource" });
+    const { result } = await checkFixture(fixture, {}, undefined, () =>
+      Effect.succeed({
+        paths: ["resources/mail/providers/old/index.ts", "resources/mail/providers/shared.ts"],
+        trackedNonFilePaths: [],
+      })
+    );
+    expect(result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("full checks still need inventory when no application is selected", async () => {
+    const fixture = { files: {} };
+    const empty = await checkFixture(fixture, {});
+    expect(empty.result).toEqual({ _tag: "Completed", ok: true, applications: [] });
+    const failed = await checkFixture(fixture, {}, undefined, () =>
+      Effect.fail({
+        _tag: "SourceInventoryFailure",
+        reason: "CommandFailed",
+        detail: "Git unavailable.",
+      })
+    );
+    expect(failed.inventoryCalls).toHaveLength(1);
+    expect(failed.result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      applications: [],
+      placementIssues: [
+        {
+          path: ".",
+          code: "authority-placement-inventory",
+          message: expect.stringContaining("Git unavailable."),
+        },
+      ],
+    });
+  });
+
   test("executes an admitted Grit asset from the selected policy package", async () => {
     const rule = { id: "package_rule" } satisfies RuleSpec;
     const { calls, result } = await checkFixture(
@@ -93,8 +286,8 @@ describe("Habitat catalog check", () => {
         },
         policyPack: {
           manifest: JSON.stringify({
-            protocolVersion: 1,
-            blueprints: [{ id: "package", version: 1, path: POLICY_PACK_BLUEPRINT_PATH }],
+            protocolVersion: 2,
+            blueprints: [{ id: "package", versions: [1], placement: { roots: ["packages/*"] } }],
           }),
         },
       },
@@ -122,15 +315,19 @@ describe("Habitat catalog check", () => {
       ],
       instances: [exampleInstance()],
     });
-    const { calls, inventoryCalls, result } = await checkFixture(fixture, {}, (input) => {
-      return Effect.succeed(
-        evaluationResults(input, ({ program }) => {
-          if (program.includes("a_clean")) return [];
-          const ruleId = program.includes("b_enforced") ? "b_enforced" : "c_advisory";
-          return [finding(`${input.subjectPaths[0]}/src/${ruleId}.ts`, `${ruleId} finding`)];
-        })
-      );
-    });
+    const { calls, inventoryCalls, result } = await checkFixture(
+      fixture,
+      { selectors: { runner: "grit" } },
+      (input) => {
+        return Effect.succeed(
+          evaluationResults(input, ({ program }) => {
+            if (program.includes("a_clean")) return [];
+            const ruleId = program.includes("b_enforced") ? "b_enforced" : "c_advisory";
+            return [finding(`${input.subjectPaths[0]}/src/${ruleId}.ts`, `${ruleId} finding`)];
+          })
+        );
+      }
+    );
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.programs.map(({ program }) => program)).toEqual([
@@ -1770,7 +1967,7 @@ forbidden = ["forbidden.txt"]
       ],
       instances: [exampleInstance()],
     });
-    const invalidResult = await checkFixture(invalid, {});
+    const invalidResult = await checkFixture(invalid, { selectors: { runner: "habitat" } });
     expect(invalidResult.inventoryCalls).toEqual([]);
     expect(invalidResult.result).toMatchObject({
       _tag: "Completed",
@@ -1783,7 +1980,9 @@ forbidden = ["forbidden.txt"]
       ],
     });
 
-    const unboundResult = await checkFixture(optionalUnboundStructureFixture(), {});
+    const unboundResult = await checkFixture(optionalUnboundStructureFixture(), {
+      selectors: { runner: "habitat" },
+    });
     expect(unboundResult.inventoryCalls).toEqual([]);
     expect(unboundResult.result).toMatchObject({
       _tag: "Completed",
@@ -1819,7 +2018,7 @@ forbidden = ["forbidden.txt"]
       instances: [exampleInstance()],
     });
 
-    const checked = await checkFixture(fixture, {});
+    const checked = await checkFixture(fixture, { selectors: { runner: "habitat" } });
 
     expect(checked.inventoryCalls).toEqual([]);
     expect(checked.result).toMatchObject({
@@ -1861,7 +2060,7 @@ mode = "open"
       instances: [exampleInstance()],
     });
 
-    const checked = await checkFixture(fixture, {});
+    const checked = await checkFixture(fixture, { selectors: { runner: "habitat" } });
 
     expect(checked.inventoryCalls).toEqual([]);
     expect(checked.result).toMatchObject({
@@ -1941,7 +2140,7 @@ mode = "open"
       ],
       instances: [exampleInstance()],
     });
-    const checked = await checkFixture(fixture, {});
+    const checked = await checkFixture(fixture, { selectors: { runner: "habitat" } });
     expect(checked.inventoryCalls).toEqual([]);
     expect(checked.result).toMatchObject({
       _tag: "Completed",
@@ -2895,7 +3094,7 @@ const DEFAULT_POLICY_PACK_PACKAGE_JSON = JSON.stringify({
   version: "1.2.3",
   private: false,
 });
-const DEFAULT_POLICY_PACK_MANIFEST = JSON.stringify({ protocolVersion: 1, blueprints: [] });
+const DEFAULT_POLICY_PACK_MANIFEST = JSON.stringify({ protocolVersion: 2, blueprints: [] });
 
 function evaluationResults(
   input: RuleEvaluationRequest,
@@ -2978,6 +3177,37 @@ function authorityFixture(options: {
     files[`${instance.projectPath}/habitat.toml`] = instanceToml(instance);
   }
   return { files };
+}
+
+function placementFixture(selections: Readonly<Record<string, string>>): Fixture {
+  const groups = [
+    { id: "provider", versions: [1], placement: { parent: "resource", roots: ["providers/*"] } },
+    { id: "resource", versions: [1], placement: { roots: ["resources/*"] } },
+    { id: "service", versions: [1], placement: { roots: ["services/*", "services/*/*"] } },
+  ];
+  const files: Record<string, string> = {
+    "resources/mail/providers/disk/index.ts": "export {};",
+    "resources/mail/providers/shared.ts": "export {};",
+  };
+  for (const { id } of [...groups, { id: "review" }]) {
+    const base = id === "review" ? ".habitat/blueprints" : `${POLICY_PACK_ROOT}/dist/blueprints`;
+    const rule = `${id}_rule`;
+    files[`${base}/${id}/blueprint.toml`] = blueprintToml(id, [{ id: rule }]);
+    files[`${base}/${id}/${rule}.md`] = `# ${rule}\n\n\`\`\`grit\n${rule}()\n\`\`\`\n`;
+  }
+  for (const [projectPath, blueprint] of Object.entries(selections)) {
+    const id = projectPath.replaceAll("/", "-");
+    files[`${projectPath}/habitat.toml`] = instanceToml({
+      id,
+      ownerProject: id,
+      blueprint,
+      projectPath,
+    });
+  }
+  return {
+    files,
+    policyPack: { manifest: JSON.stringify({ protocolVersion: 2, blueprints: groups }) },
+  };
 }
 
 function serviceStructureFixture(

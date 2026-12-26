@@ -177,8 +177,9 @@
   inputs. CLI workspace paths, environment interpretation, and native tool
   configuration belong to the CLI app and its selected resource providers.
 - The TypeBox bridge retains TypeBox 1.4.9 as its sole validation authority.
-- [habitat-pack.json](habitat-pack.json) is the closed protocol-1 policy
-  envelope and owns its current sorted member inventory. The version-1
+- [habitat-pack.json](habitat-pack.json) is the closed protocol-2 policy
+  envelope. Keep one group per kind with an ordered list of shipped versions
+  and a single placement. Derive member paths from identity. The version-1
   resource and service members preserve their released bytes; each version-2
   member is a complete successor with the same law and structure and narrowed
   Grit acquisition.

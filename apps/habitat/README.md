@@ -650,6 +650,46 @@ new package's typecheck and any preset Effect diagnostics they enable.
 The resource package checks its nested provider. Commit the file with
 the manifests so Habitat can detect deleted owners and tasks.
 
+### Check production project locations
+
+Run these commands from the repository root with the matching CLI and SDK
+installed. The first shows what Habitat discovered. The second also checks
+locations. The third evaluates the rules and locations together.
+
+```sh
+bunx --no-install habitat resolve --json
+bunx --no-install habitat resolve --placement --json
+bunx --no-install habitat check --json
+```
+
+With a protocol-2 pack, the last two commands exit nonzero on a misplaced
+project and list the path and remedy in `placementIssues`. The catalog can
+still resolve, and a local rule can still pass. The uncached verifier
+requests the same decision once during `bun run check`, including on a
+warm workspace. A check filtered by owner, instance, rule or runner
+evaluates only the requested rules.
+
+For example, if you see `resources/words/providers/dictionary` in the
+findings, check both manifests. The resource selects a shipped `resource`
+version at `resources/words/habitat.toml`. Its child selects a shipped
+`provider` version at `resources/words/providers/dictionary/habitat.toml`.
+Restore the corresponding project definitions and run `bun run check`.
+If you meant to retire the provider, remove its remaining source and
+[review the selection change](#review-a-manual-change-or-adopt-the-check).
+A shared file directly under `providers/` stays with the resource.
+
+The installed SDK's `habitat-pack.json` lists the permitted roots for each
+kind. For a misplaced project, move the project to a permitted root and
+update its anchor. Local tooling can keep its own rules outside production
+locations. Services may use `services/<name>` or
+`services/<family>/<name>`. Keep a family directory free of a service
+selection when it contains separate services.
+
+Location checks cover selected projects and occupied independent child
+directories. They do not establish ownership of every file in the
+repository. If the source inventory fails, restore Git access and rerun
+the full check before relying on its result.
+
 ### Require a local task
 
 In an existing workspace, add `requiredTargets` alongside `owners` in

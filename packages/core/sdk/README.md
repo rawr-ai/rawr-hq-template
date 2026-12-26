@@ -1501,11 +1501,21 @@ release. A service or plugin does not install its own exporter, replace the
 request runner, or decide when the process shuts down. The SDK is not a
 workspace policy client, package manager, or retained store.
 
-[habitat-pack.json](habitat-pack.json) is the closed protocol-1 policy envelope
-and declares the current sorted member inventory.
-Version 1 resolves from `dist/blueprints/<id>/blueprint.toml`; later versions
-resolve from `dist/blueprints/<id>/versions/<version>/blueprint.toml`. Presence in
-`dist/blueprints` alone grants no authority.
+[habitat-pack.json](habitat-pack.json) groups each blueprint id with the
+exact versions the SDK ships. Version 1 resolves from
+`dist/blueprints/<id>/blueprint.toml`. Later versions resolve from
+`dist/blueprints/<id>/versions/<version>/blueprint.toml`. The CLI reads
+only the declared members and checks their identities and assets.
+
+Protocol 2 adds the permitted locations once per kind. A `*` matches one
+path segment. For example, a resource at `resources/words` and a provider at
+`resources/words/providers/dictionary` each need their own `habitat.toml`.
+The provider's `providers/*` root is relative to the resource. Their versions
+remain independent. A tooling group grants no production location.
+
+Upgrade the CLI and SDK together. Keep valid project manifests unchanged.
+Run `habitat resolve --placement --json` to see location issues without
+running the rule suite. Run `bun run check` to verify the workspace.
 
 ### Service authoring and oRPC upgrades
 

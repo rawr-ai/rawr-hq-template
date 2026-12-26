@@ -119,7 +119,7 @@ describe("Habitat app composition", () => {
     const fixture = await makeWorkspace({
       instanceId: "mixed-package",
       ownerProject: "@rawr/mixed",
-      projectPath: "packages/mixed",
+      projectPath: "tools/mixed",
       rules: [
         { id: "alpha_structure", runner: "structure" },
         { id: "beta_grit", runner: "grit" },
@@ -150,6 +150,30 @@ describe("Habitat app composition", () => {
       ],
     });
   }, 60_000);
+
+  it("separates catalog discovery from checking a reserved project location", async () => {
+    const { root } = await makeWorkspace({
+      instanceId: "misplaced-package",
+      ownerProject: "@rawr/misplaced",
+      projectPath: "packages/misplaced",
+      rules: [{ id: "alpha_structure", runner: "structure" }],
+    });
+    const discovery = await runSourceCli(root, ["resolve"]);
+    expect(discovery.exitCode).toBe(0);
+    expect(JSON.parse(discovery.stdout)).not.toHaveProperty("placementIssues");
+    const verified = await runSourceCli(root, ["resolve", "--placement"]);
+    expect(verified.exitCode).toBe(1);
+    expect(JSON.parse(verified.stdout)).toMatchObject({
+      _tag: "Resolved",
+      placementIssues: [
+        {
+          path: "packages/misplaced",
+          code: "authority-project-placement",
+          message: expect.stringContaining("package blueprint from the SDK"),
+        },
+      ],
+    });
+  }, 30_000);
 
   it("prints a complete JSON result larger than Bun's 64 KiB stdout buffer", async () => {
     const finalRuleId = "zz_final_output_sentinel";

@@ -148,29 +148,90 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
   ],
 } as const satisfies Readonly<Record<PublicProduct["name"], readonly string[]>>;
 // Expected independently of the producer manifest and the copy step.
-const PACKED_BLUEPRINT_VERSIONS = [
-  ["app", [1, 2]],
-  ["package", [1]],
-  ["plugin", [1, 2]],
-  ["plugin-cli-topic", [1, 2]],
-  ["plugin-nx", [1]],
-  ["provider", [1]],
-  ["resource", [1, 2, 3]],
-  ["runtime-bootgraph", [1, 2]],
-  ["runtime-compiler", [1, 2]],
-  ["runtime-definition", [1, 2, 3]],
-  ["runtime-derivation", [1, 2, 3]],
-  ["runtime-harnesses", [1, 2, 3, 4, 5, 6]],
-  ["runtime-mounting", [1, 2]],
-  ["runtime-observation", [1]],
-  ["runtime-process-runtime", [1, 2]],
-  ["runtime-schema", [1]],
-  ["runtime-substrate-effect", [1]],
-  ["service", [1, 2, 3, 4, 5, 6, 7]],
-  ["terminal-sdk", [1]],
+const EXPECTED_PACK_GROUPS = [
+  { id: "app", versions: [1, 2], placement: { roots: ["apps/*"] } },
+  { id: "package", versions: [1], placement: { roots: ["packages/*"] } },
+  {
+    id: "plugin",
+    versions: [1, 2],
+    placement: {
+      roots: [
+        "plugins/agent/channels/*",
+        "plugins/agent/shell/*",
+        "plugins/agent/tools/*",
+        "plugins/async/consumers/*",
+        "plugins/async/schedules/*",
+        "plugins/async/workflows/*",
+        "plugins/desktop/background/*",
+        "plugins/desktop/menubar/*",
+        "plugins/desktop/windows/*",
+        "plugins/server/api/*",
+        "plugins/server/internal/*",
+        "plugins/server/local/*",
+        "plugins/server/mcp/*",
+        "plugins/web/app/*",
+      ],
+    },
+  },
+  { id: "plugin-cli-topic", versions: [1, 2], placement: { roots: ["plugins/cli/topics/*"] } },
+  { id: "plugin-nx", versions: [1], placement: "tooling" },
+  { id: "provider", versions: [1], placement: { parent: "resource", roots: ["providers/*"] } },
+  { id: "resource", versions: [1, 2, 3], placement: { roots: ["resources/*"] } },
+  {
+    id: "runtime-bootgraph",
+    versions: [1, 2],
+    placement: { roots: ["packages/core/runtime/bootgraph"] },
+  },
+  {
+    id: "runtime-compiler",
+    versions: [1, 2],
+    placement: { roots: ["packages/core/runtime/compiler"] },
+  },
+  {
+    id: "runtime-definition",
+    versions: [1, 2, 3],
+    placement: { roots: ["packages/core/runtime/definition"] },
+  },
+  {
+    id: "runtime-derivation",
+    versions: [1, 2, 3],
+    placement: { roots: ["packages/core/runtime/derivation"] },
+  },
+  {
+    id: "runtime-harnesses",
+    versions: [1, 2, 3, 4, 5, 6],
+    placement: { roots: ["packages/core/runtime/harnesses"] },
+  },
+  {
+    id: "runtime-mounting",
+    versions: [1, 2],
+    placement: { roots: ["packages/core/runtime/mounting"] },
+  },
+  {
+    id: "runtime-observation",
+    versions: [1],
+    placement: { roots: ["packages/core/runtime/observation"] },
+  },
+  {
+    id: "runtime-process-runtime",
+    versions: [1, 2],
+    placement: { roots: ["packages/core/runtime/process-runtime"] },
+  },
+  { id: "runtime-schema", versions: [1], placement: { roots: ["packages/core/runtime/schema"] } },
+  {
+    id: "runtime-substrate-effect",
+    versions: [1],
+    placement: { roots: ["packages/core/runtime/substrate/effect"] },
+  },
+  {
+    id: "service",
+    versions: [1, 2, 3, 4, 5, 6, 7],
+    placement: { roots: ["services/*", "services/*/*"] },
+  },
+  { id: "terminal-sdk", versions: [1], placement: { roots: ["packages/core/sdk"] } },
 ] as const;
-const PACKED_BLUEPRINT_DIRECTORIES = PACKED_BLUEPRINT_VERSIONS.map(([id]) => id);
-const EXPECTED_PACK_MEMBERS = PACKED_BLUEPRINT_VERSIONS.flatMap(([id, versions]) =>
+const PACKED_BLUEPRINT_DIRECTORIES = EXPECTED_PACK_GROUPS.map(({ id }) => id);
+const EXPECTED_PACK_MEMBERS = EXPECTED_PACK_GROUPS.flatMap(({ id, versions }) =>
   versions.map((version) => ({
     id,
     version,
@@ -193,6 +254,44 @@ const RUNTIME_POLICY_SUCCESSORS = [
   { id: "runtime-definition", version: 3 },
   { id: "runtime-derivation", version: 3 },
 ] as const;
+
+// Multiple runtime versions share one workspace. Each still runs its own laws.
+const MISPLACED_FIXTURE_ROOTS = [
+  "packages/resource-v2-acceptance",
+  "packages/resource-v3-acceptance",
+  "packages/runtime-bootgraph-acceptance",
+  "packages/runtime-compiler-acceptance",
+  "packages/runtime-definition-acceptance",
+  "packages/runtime-derivation-acceptance",
+  "packages/runtime-harnesses-v4-acceptance",
+  "packages/runtime-harnesses-v5-acceptance",
+  "packages/runtime-harnesses-v6-acceptance",
+  ...RUNTIME_POLICY_SUCCESSORS.map(({ id }) => `packages/${id}-successor-acceptance`),
+];
+
+function expectHistoricalPlacements(report: { readonly placementIssues: readonly unknown[] }) {
+  expect(report.placementIssues).toHaveLength(MISPLACED_FIXTURE_ROOTS.length);
+  expect(report.placementIssues).toEqual(
+    expect.arrayContaining(
+      MISPLACED_FIXTURE_ROOTS.map((path) =>
+        expect.objectContaining({
+          path,
+          code: "authority-project-placement",
+          message: expect.stringMatching(/\S/u),
+        })
+      )
+    )
+  );
+}
+
+function expectPassingApplications(report: {
+  readonly applications: readonly { readonly status: string }[];
+}) {
+  expect(
+    report.applications.filter(({ status }) => status !== "pass" && status !== "advisory-findings")
+  ).toEqual([]);
+}
+
 // Preserve the previously unpinned closures from main 374149800 before successor selection.
 const IMMUTABLE_RUNTIME_PREDECESSOR_SHA256 = {
   "runtime-bootgraph/blueprint.toml":
@@ -980,6 +1079,7 @@ describe("installed Habitat products", () => {
       const result = await run(habitat, ["check"], { cwd: consumerRoot });
       expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 1, stderr: "" });
       const report = JSON.parse(result.stdout);
+      expectHistoricalPlacements(report);
       const refusal = {
         status: "error",
         disposition: expect.objectContaining({
@@ -2105,7 +2205,7 @@ describe("installed Habitat products", () => {
 
     // Use one tracked subject from the same rule as the offline integrity controls.
     const blueprint = ".habitat/blueprints/grit-acceptance";
-    const owner = "packages/grit-acceptance";
+    const owner = "tools/grit-acceptance";
     await cp(path.join(consumerRoot, blueprint), path.join(root, blueprint), { recursive: true });
     await mkdir(path.join(root, owner, "src"), { recursive: true });
     await cp(
@@ -3830,8 +3930,8 @@ describe("installed Habitat products", () => {
         await readFile(path.join(workspaceRoot, "packages/core/sdk/habitat-pack.json"), "utf8")
       )
     );
-    expect(installedPack.protocolVersion).toBe(1);
-    expect(installedPack.blueprints).toEqual(EXPECTED_PACK_MEMBERS);
+    expect(installedPack.protocolVersion).toBe(2);
+    expect(installedPack.blueprints).toEqual(EXPECTED_PACK_GROUPS);
     const sdkProject = JSON.parse(
       await readFile(path.join(workspaceRoot, "packages/core/sdk/project.json"), "utf8")
     );
@@ -4194,7 +4294,7 @@ describe("installed Habitat products", () => {
       gritAcceptanceSubjectId(index)
     );
     const gritRelativePaths = gritSubjectIds.map(
-      (subjectId) => `packages/grit-acceptance/src/${subjectId}.ts`
+      (subjectId) => `tools/grit-acceptance/src/${subjectId}.ts`
     );
     const gritSubjectPaths = gritRelativePaths.map((relativePath) =>
       path.join(consumerRoot, relativePath)
@@ -4205,7 +4305,7 @@ describe("installed Habitat products", () => {
         gritSubjectPaths.slice(index, index + 128).map((file) => writeFile(file, "allowed();\n"))
       );
     }
-    const gritInstancePath = path.join(consumerRoot, "packages/grit-acceptance/habitat.toml");
+    const gritInstancePath = path.join(consumerRoot, "tools/grit-acceptance/habitat.toml");
     const ordinaryGritInstance = await readFile(gritInstancePath, "utf8");
     const largeGritInstance = gritAcceptanceInstanceToml(gritSubjectIds);
     await writeFile(gritInstancePath, largeGritInstance);
@@ -4221,7 +4321,7 @@ describe("installed Habitat products", () => {
       catalog: {
         policyPack: {
           name: "@habitat-ai/sdk",
-          protocolVersion: 1,
+          protocolVersion: 2,
           version: productVersion("@habitat-ai/sdk"),
         },
         instances: expect.arrayContaining([
@@ -4229,7 +4329,7 @@ describe("installed Habitat products", () => {
             id: "grit-acceptance",
             ownerProject: "@fixture/grit-acceptance",
             roots: expect.arrayContaining([
-              expect.objectContaining({ id: "project", path: "packages/grit-acceptance" }),
+              expect.objectContaining({ id: "project", path: "tools/grit-acceptance" }),
             ]),
           }),
           expect.objectContaining({
@@ -4348,7 +4448,7 @@ describe("installed Habitat products", () => {
                 entries: [
                   {
                     kind: "file",
-                    path: "packages/root-pattern-acceptance/src/**/*.ts",
+                    path: "tools/root-pattern-acceptance/src/**/*.ts",
                     source: {
                       id: "project",
                       kind: "root-pattern",
@@ -4438,7 +4538,27 @@ describe("installed Habitat products", () => {
         ]),
       },
     });
-    expect(resolvedCatalog.catalog.policyPack.blueprints).toEqual(EXPECTED_PACK_MEMBERS);
+    expect(resolvedCatalog.catalog.policyPack.blueprints).toEqual(EXPECTED_PACK_GROUPS);
+    const packedDefinitions = resolvedCatalog.catalog.blueprints.filter(
+      ({ provenance }: { readonly provenance: { readonly kind: string } }) =>
+        provenance.kind === "policy-pack"
+    );
+    expect(packedDefinitions).toHaveLength(EXPECTED_PACK_MEMBERS.length);
+    expect(packedDefinitions).toEqual(
+      expect.arrayContaining(
+        EXPECTED_PACK_MEMBERS.map(({ id, version, path }) =>
+          expect.objectContaining({
+            definition: expect.objectContaining({ id, version }),
+            provenance: expect.objectContaining({
+              kind: "policy-pack",
+              packageName: "@habitat-ai/sdk",
+              packageVersion: productVersion("@habitat-ai/sdk"),
+              packageRelativePath: path,
+            }),
+          })
+        )
+      )
+    );
     expect(resolvedCatalog.catalog.blueprints).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -4536,10 +4656,13 @@ describe("installed Habitat products", () => {
 
     const checked = await run(habitat, ["check"], { cwd: consumerRoot });
     expect(checked, checked.stderr || checked.stdout).toMatchObject({
-      exitCode: 0,
+      exitCode: 1,
       stderr: "",
     });
-    expect(JSON.parse(checked.stdout)).toMatchObject({
+    const mixedReport = JSON.parse(checked.stdout);
+    expectHistoricalPlacements(mixedReport);
+    expectPassingApplications(mixedReport);
+    expect(mixedReport).toMatchObject({
       _tag: "Completed",
       applications: expect.arrayContaining([
         expect.objectContaining({
@@ -4636,7 +4759,7 @@ describe("installed Habitat products", () => {
           findings: [],
         }),
       ]),
-      ok: true,
+      ok: false,
     });
 
     const edges = gritRelativePaths
@@ -5134,17 +5257,19 @@ describe("installed Habitat products", () => {
       run("bun", [installedEntrypoint, "check"], { cwd: consumerRoot }),
     ]);
     expect(nodeChecked, nodeChecked.stderr || nodeChecked.stdout).toMatchObject({
-      exitCode: 0,
+      exitCode: 1,
       stderr: "",
     });
     expect(bunChecked, bunChecked.stderr || bunChecked.stdout).toMatchObject({
-      exitCode: 0,
+      exitCode: 1,
       stderr: "",
     });
     const nodeReport = JSON.parse(nodeChecked.stdout);
+    expectHistoricalPlacements(nodeReport);
+    expectPassingApplications(nodeReport);
     expect(nodeReport).toMatchObject({
       _tag: "Completed",
-      ok: true,
+      ok: false,
       applications: expect.arrayContaining([
         expect.objectContaining({
           instanceId: "grit-acceptance",
@@ -5230,6 +5355,9 @@ describe("installed Habitat products", () => {
     expect(prePush.stdout + prePush.stderr).toContain(
       "@fixture/grit-acceptance: unreviewed selection"
     );
+    expect(prePush.stdout + prePush.stderr).toContain(
+      "packages/resource-v3-acceptance/habitat.toml"
+    );
     const outerIdentity = await run("git", ["config", "--local", "--get", "user.name"], {
       cwd: consumerRoot,
     });
@@ -5246,7 +5374,7 @@ describe("installed Habitat products", () => {
       gritInputs?.filter(
         (input) =>
           typeof input === "string" &&
-          input.startsWith("{workspaceRoot}/packages/grit-acceptance/src/")
+          input.startsWith("{workspaceRoot}/tools/grit-acceptance/src/")
       )
     ).toEqual(gritRelativePaths.map((relativePath) => `{workspaceRoot}/${relativePath}`));
 
@@ -5294,12 +5422,12 @@ describe("installed Habitat products", () => {
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/root-pattern-acceptance/no-forbidden.md",
       "{workspaceRoot}/.habitat/index.json",
-      "{workspaceRoot}/packages/root-pattern-acceptance/src/**/*.ts",
+      "{workspaceRoot}/tools/root-pattern-acceptance/src/**/*.ts",
     ]);
 
     const includedSubjectPath = path.join(
       consumerRoot,
-      "packages/root-pattern-acceptance/src/included.ts"
+      "tools/root-pattern-acceptance/src/included.ts"
     );
     await writeFile(includedSubjectPath, "forbidden();\n");
     const evaluatedRootPattern = await run(
@@ -5326,7 +5454,7 @@ describe("installed Habitat products", () => {
           disposition: { kind: "evaluated" },
           findings: [
             expect.objectContaining({
-              path: "packages/root-pattern-acceptance/src/included.ts",
+              path: "tools/root-pattern-acceptance/src/included.ts",
             }),
           ],
           instanceId: "root-pattern-acceptance",
@@ -5342,7 +5470,7 @@ describe("installed Habitat products", () => {
         (application: { readonly findings: readonly { readonly path: string }[] }) =>
           application.findings.map((finding) => finding.path)
       )
-    ).toEqual(["packages/root-pattern-acceptance/src/included.ts"]);
+    ).toEqual(["tools/root-pattern-acceptance/src/included.ts"]);
 
     const executedRootPattern = await run(
       nx,
@@ -8111,18 +8239,18 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
       null,
       2
     )}\n`,
-    [`packages/grit-acceptance/src/${gritSubjectId}.ts`]: "allowed();\n",
-    "packages/grit-acceptance/habitat.toml": gritAcceptanceInstanceToml([gritSubjectId]),
-    "packages/grit-acceptance/package.json": `${JSON.stringify(
+    [`tools/grit-acceptance/src/${gritSubjectId}.ts`]: "allowed();\n",
+    "tools/grit-acceptance/habitat.toml": gritAcceptanceInstanceToml([gritSubjectId]),
+    "tools/grit-acceptance/package.json": `${JSON.stringify(
       { name: "@fixture/grit-acceptance", private: true, version: "0.0.0" },
       null,
       2
     )}\n`,
-    "packages/grit-acceptance/project.json": `${JSON.stringify(
+    "tools/grit-acceptance/project.json": `${JSON.stringify(
       {
         name: "@fixture/grit-acceptance",
         projectType: "library",
-        sourceRoot: "packages/grit-acceptance/src",
+        sourceRoot: "tools/grit-acceptance/src",
       },
       null,
       2
@@ -8143,23 +8271,23 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     )}\n`,
     [ignoredCompatibilitySubjectPath]: "forbidden();\n",
     "packages/grit-compatibility/src/visible.ts": "allowed();\n",
-    "packages/root-pattern-acceptance/habitat.toml": rootPatternAcceptanceInstanceToml(),
-    "packages/root-pattern-acceptance/package.json": `${JSON.stringify(
+    "tools/root-pattern-acceptance/habitat.toml": rootPatternAcceptanceInstanceToml(),
+    "tools/root-pattern-acceptance/package.json": `${JSON.stringify(
       { name: "@fixture/root-pattern-acceptance", private: true, version: "0.0.0" },
       null,
       2
     )}\n`,
-    "packages/root-pattern-acceptance/project.json": `${JSON.stringify(
+    "tools/root-pattern-acceptance/project.json": `${JSON.stringify(
       {
         name: "@fixture/root-pattern-acceptance",
         projectType: "library",
-        sourceRoot: "packages/root-pattern-acceptance/src",
+        sourceRoot: "tools/root-pattern-acceptance/src",
       },
       null,
       2
     )}\n`,
-    "packages/root-pattern-acceptance/src/included.ts": "allowed();\n",
-    "packages/root-pattern-acceptance/test/excluded.ts": "forbidden();\n",
+    "tools/root-pattern-acceptance/src/included.ts": "allowed();\n",
+    "tools/root-pattern-acceptance/test/excluded.ts": "forbidden();\n",
     "packages/resource-v2-acceptance/contract.ts":
       "export type AcceptanceResource = { readonly ready: true };\n",
     "packages/resource-v2-acceptance/habitat.toml": resourceV2AcceptanceInstanceToml(),
@@ -8642,7 +8770,8 @@ pathTemplate = "src/{member}.ts"
 }
 
 function gritAcceptanceSubjectId(index: number): string {
-  return `subject-${String(index).padStart(4, "0")}-${"x".repeat(64)}`;
+  // Keep the Windows command line and the large Unix batch at their original sizes.
+  return `subject-${String(index).padStart(4, "0")}-${"x".repeat(67)}`;
 }
 
 function gritAcceptanceInstanceToml(subjectIds: readonly string[]): string {
@@ -8653,7 +8782,7 @@ blueprint = "grit-acceptance"
 blueprintVersion = 1
 
 [roots]
-project = "packages/grit-acceptance"
+project = "tools/grit-acceptance"
 
 [selections]
 subjects = ${JSON.stringify(subjectIds)}
@@ -8734,7 +8863,7 @@ blueprint = "root-pattern-acceptance"
 blueprintVersion = 3
 
 [roots]
-project = "packages/root-pattern-acceptance"
+project = "tools/root-pattern-acceptance"
 
 [selections]
 `;

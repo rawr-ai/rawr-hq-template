@@ -23,9 +23,10 @@ export function executeHabitat(input: ExecuteHabitatOptions): Promise<unknown> {
 
 /** A bounded native invocation returns only validated data, never an escaped managed client. */
 export async function resolveCatalogForWorkspace(
-  input: Omit<ExecuteHabitatOptions, "args">
+  input: Omit<ExecuteHabitatOptions, "args">,
+  { placement = false } = {}
 ): Promise<Awaited<ReturnType<Client["catalog"]["resolve"]>>> {
-  const value = await invoke(input, ["resolve"]);
+  const value = await invoke(input, placement ? ["resolve", "--placement"] : ["resolve"]);
   const schemas = contract.catalog.resolve["~orpc"].outputSchemas;
   if (schemas?.length !== 1 || schemas[0] === undefined)
     throw new TypeError("Catalog resolve must declare its output schema.");

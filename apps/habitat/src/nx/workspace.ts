@@ -6,8 +6,8 @@ export function workspaceOptions(workspaceRoot: string) {
   return { appRoot: cliPackageRoot(), workspaceRoot, development: import.meta.url.endsWith(".ts") };
 }
 
-export function readCatalog(workspaceRoot: string) {
-  return resolveCatalogForWorkspace(workspaceOptions(workspaceRoot));
+export function readCatalog(workspaceRoot: string, options?: { placement?: boolean }) {
+  return resolveCatalogForWorkspace(workspaceOptions(workspaceRoot), options);
 }
 
 export async function resolveForWorkspace(workspaceRoot: string) {

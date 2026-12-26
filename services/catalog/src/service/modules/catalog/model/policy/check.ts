@@ -1,5 +1,5 @@
 import type { RuleEvaluationFinding } from "@habitat-ai/resource-rule-evaluation";
-import type { HabitatCatalog } from "../dto/catalog.js";
+import type { CatalogIssue, HabitatCatalog } from "../dto/catalog.js";
 import type {
   CheckApplicationReport,
   CheckCatalogInput,
@@ -107,6 +107,17 @@ type CheckSelection =
 
 const knownRunnerSelectors = new Set(["grit", "habitat", "nx"]);
 
+/** Empty selector objects are still full checks. */
+export function isFullCheck({ selectors }: CheckCatalogInput): boolean {
+  return (
+    selectors?.owner === undefined &&
+    selectors?.instance === undefined &&
+    selectors?.rule === undefined &&
+    selectors?.rules === undefined &&
+    selectors?.runner === undefined
+  );
+}
+
 /** Selects the closed executable Grit-check and native structure application set. */
 export function selectCheckApplications(
   catalog: HabitatCatalog,
@@ -119,12 +130,7 @@ export function selectCheckApplications(
       ...(selectors?.rules ?? []),
     ]),
   ];
-  const hasExplicitSelectors =
-    selectors?.owner !== undefined ||
-    selectors?.instance !== undefined ||
-    selectors?.rule !== undefined ||
-    selectors?.rules !== undefined ||
-    selectors?.runner !== undefined;
+  const hasExplicitSelectors = !isFullCheck(input);
   const issues: CheckSelectionIssue[] = [];
   if (selectors?.owner !== undefined) {
     const issue = selectionIssue(catalog, "owner", selectors.owner);
@@ -301,13 +307,17 @@ export function failedStructureApplication(
 
 /** Completes a check from already ordered application reports. */
 export function completedCheck(
-  applications: readonly CheckApplicationReport[]
+  applications: readonly CheckApplicationReport[],
+  placementIssues: CatalogIssue[] = []
 ): CheckCatalogResult {
   return {
     _tag: "Completed",
-    ok: applications.every(
-      (application) => application.status === "pass" || application.status === "advisory-findings"
-    ),
+    ...(placementIssues.length > 0 ? { placementIssues } : {}),
+    ok:
+      placementIssues.length === 0 &&
+      applications.every(
+        (application) => application.status === "pass" || application.status === "advisory-findings"
+      ),
     applications: [...applications],
   };
 }

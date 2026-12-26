@@ -2,10 +2,7 @@ import type {
   RuleEvaluationFinding,
   RuleEvaluationProgramResult,
 } from "@habitat-ai/resource-rule-evaluation";
-import {
-  MAX_SOURCE_INVENTORY_ENTRIES,
-  type SourceInventoryResult,
-} from "@habitat-ai/resource-source-inventory";
+import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import { Effect, type FileSystem, type Path, type PlatformError, Result } from "effect";
 import picomatch from "picomatch";
 import { parse as parseToml } from "smol-toml";
@@ -28,6 +25,7 @@ import {
   failedStructureApplication,
   type GritCheckApplication,
   isCompatibilityRule,
+  isFullCheck,
   notApplicableApplication,
   selectCheckApplications,
 } from "../model/policy/check.js";
@@ -100,7 +98,8 @@ type StructureObservationPreparation =
 
 /** Selects and evaluates every application admitted by the request-local catalog. */
 export const check = module.check.effect(function* ({ context, input }) {
-  const resolved = yield* context.currentCatalog;
+  const full = isFullCheck(input);
+  const resolved = yield* context.currentCatalog(full);
   if (resolved._tag === "Rejected") {
     return catalogRejected(resolved.issues);
   }
@@ -225,34 +224,20 @@ export const check = module.check.effect(function* ({ context, input }) {
     });
   }
 
-  const needsInventory = preparations.some(
-    (prepared) =>
-      (prepared.kind === "structure" &&
-        prepared.preparation.kind === "admitted" &&
-        prepared.preparation.value.scopes.length > 0) ||
-      (prepared.kind === "grit" && requiresSourceInventory(prepared.application))
-  );
-  let inventoryPreparation: SourceInventoryPreparation = { kind: "not-required" };
-  if (needsInventory) {
-    const inventoryAttempt = yield* Effect.result(
-      context.sourceInventory.observe({
-        root: context.workspaceRoot,
-        maxEntries: MAX_SOURCE_INVENTORY_ENTRIES,
-      })
+  const needsInventory =
+    full ||
+    preparations.some(
+      (prepared) =>
+        (prepared.kind === "structure" &&
+          prepared.preparation.kind === "admitted" &&
+          prepared.preparation.value.scopes.length > 0) ||
+        (prepared.kind === "grit" && requiresSourceInventory(prepared.application))
     );
-    if (inventoryAttempt._tag === "Failure") {
-      inventoryPreparation = {
-        kind: "failed",
-        detail: `Source inventory failed (${inventoryAttempt.failure.reason}): ${inventoryAttempt.failure.detail}`,
-      };
-    } else {
-      inventoryPreparation = {
-        kind: "ready",
-        inventory: inventoryAttempt.success,
-        universe: makeStructureUniverse(inventoryAttempt.success),
-      };
-    }
-  }
+  const sources = needsInventory ? yield* resolved.sources : undefined;
+  const inventoryPreparation: SourceInventoryPreparation =
+    sources?.kind === "ready"
+      ? { ...sources, universe: makeStructureUniverse(sources.inventory) }
+      : (sources ?? { kind: "not-required" });
 
   const reports: Array<CheckApplicationReport | undefined> = new Array(preparations.length);
   const readyGritEvaluations: ReadyGritEvaluation[] = [];
@@ -437,7 +422,7 @@ export const check = module.check.effect(function* ({ context, input }) {
     }
     completedReports.push(report);
   }
-  return completedCheck(completedReports);
+  return completedCheck(completedReports, sources?.placementIssues);
 });
 
 function catalogRejected(issues: readonly CatalogIssue[]): CheckCatalogResult {

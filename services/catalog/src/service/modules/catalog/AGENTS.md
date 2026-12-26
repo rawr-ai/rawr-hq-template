@@ -22,6 +22,11 @@
 
 - `resolve` returns a closed resolved/rejected result and never hides expected
   repository, parse, schema, or semantic failures as defects.
+- Middleware discovers manifests at canonical directories and supplies a
+  lazy source observation. Policy compares the selected pack's locations
+  with live Git-visible paths. Both `resolve` with placement requested and
+  an unfiltered `check` use the same decision. Preserve focused evaluation
+  for repairs and keep the filesystem observation out of the public result.
 - `check` intersects selectors over version 3 applications and distinct
   version 2 compatibility rules, then evaluates both through the same Grit and
   native Habitat structure paths. Compatibility Grit acquisition is narrowed

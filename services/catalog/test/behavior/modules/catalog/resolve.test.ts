@@ -47,7 +47,7 @@ describe("Habitat catalog resolve", () => {
         policyPack: {
           name: POLICY_PACK_NAME,
           version: "1.2.3",
-          protocolVersion: 1,
+          protocolVersion: 2,
           blueprints: [],
         },
         blueprints: [],
@@ -103,8 +103,8 @@ describe("Habitat catalog resolve", () => {
 
   test("rejects wrong protocol and additional manifest fields", async () => {
     for (const manifest of [
-      { protocolVersion: 2, blueprints: [] },
-      { protocolVersion: 1, blueprints: [], unexpected: true },
+      { protocolVersion: 1, blueprints: [] },
+      { protocolVersion: 2, blueprints: [], unexpected: true },
     ]) {
       const result = await resolveFixture({
         files: {},
@@ -152,7 +152,7 @@ describe("Habitat catalog resolve", () => {
       _tag: "Resolved",
       catalog: {
         policyPack: {
-          blueprints: [{ id: "package", version: 1, path: POLICY_PACK_BLUEPRINT_PATH }],
+          blueprints: [PACKAGE_GROUP],
         },
         blueprints: [
           {
@@ -236,7 +236,7 @@ describe("Habitat catalog resolve", () => {
       ...policyPackInstanceFixture({ definition: blueprintToml({ id: "service" }) }),
     });
     const wrongVersion = await resolveFixture({
-      ...policyPackInstanceFixture({ memberVersion: 2 }),
+      ...policyPackInstanceFixture({ definition: blueprintToml({ version: 2 }) }),
     });
 
     expect(malformed).toMatchObject({
@@ -280,11 +280,11 @@ describe("Habitat catalog resolve", () => {
     });
   });
 
-  test("rejects normalized and symbolic-link escapes for package members and assets", async () => {
+  test("rejects supplied member paths and symbolic-link escapes for package members and assets", async () => {
     const invalidPath = await resolveFixture({
       files: {},
       policyPack: {
-        manifest: policyPackManifest([{ id: "package", version: 1, path: "../blueprint.toml" }]),
+        manifest: policyPackManifest([{ ...PACKAGE_GROUP, path: "../blueprint.toml" }]),
       },
     });
     const escapingMember = await resolveFixture({
@@ -314,7 +314,9 @@ describe("Habitat catalog resolve", () => {
 
     expect(invalidPath).toMatchObject({
       _tag: "Rejected",
-      issues: [expect.objectContaining({ code: "authority-path-invalid" })],
+      issues: expect.arrayContaining([
+        expect.objectContaining({ code: "authority-schema-invalid" }),
+      ]),
     });
     for (const result of [escapingMember, escapingAsset]) {
       expect(result).toMatchObject({
@@ -324,16 +326,78 @@ describe("Habitat catalog resolve", () => {
     }
   });
 
-  test("rejects duplicate and out-of-order package members", async () => {
+  test("resolves nonconsecutive packaged versions from their canonical files", async () => {
+    const fixture = policyPackInstanceFixture();
+    const group = { ...PACKAGE_GROUP, versions: [1, 3] };
+    const root = "dist/blueprints/package/versions/3";
+    const result = await resolveFixture({
+      ...fixture,
+      files: {
+        ...fixture.files,
+        [`${POLICY_PACK_ROOT}/${root}/blueprint.toml`]: blueprintToml({
+          version: 3,
+          ruleId: "package_v3_structure",
+        }),
+        [`${POLICY_PACK_ROOT}/${root}/structure.toml`]: structureToml(),
+      },
+      policyPack: { manifest: policyPackManifest([group]) },
+    });
+    expect(result).toMatchObject({
+      _tag: "Resolved",
+      catalog: {
+        policyPack: { protocolVersion: 2, blueprints: [group] },
+        blueprints: [
+          { definition: { version: 1 } },
+          {
+            definition: { version: 3 },
+            provenance: { packageRelativePath: `${root}/blueprint.toml` },
+          },
+        ],
+        applications: [{ blueprintVersion: 1 }],
+      },
+    });
+  });
+
+  test("rejects malformed groups, versions and placement templates before file lookup", async () => {
+    for (const group of [
+      { id: "package", version: 1, path: POLICY_PACK_BLUEPRINT_PATH },
+      { ...PACKAGE_GROUP, id: "../package" },
+      { ...PACKAGE_GROUP, extra: true },
+      ...[[], [0], [-1], [1.5], [Number.MAX_SAFE_INTEGER + 1], ["1"]].map((versions) => ({
+        ...PACKAGE_GROUP,
+        versions,
+      })),
+      ...[
+        {},
+        { roots: [] },
+        { roots: ["packages/*"], extra: true },
+        ...["", "/abs", "a/", "a//b", "a/../b", "a/.", "a\\b", "A", "*", "*/a", "a/b*", "a/**"].map(
+          (root) => ({ roots: [root] })
+        ),
+      ].map((placement) => ({ ...PACKAGE_GROUP, placement })),
+    ]) {
+      const result = await resolveFixture({
+        files: {},
+        policyPack: { manifest: policyPackManifest([group]) },
+      });
+      expect(result).toMatchObject({
+        _tag: "Rejected",
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: "authority-schema-invalid" }),
+        ]),
+      });
+    }
+  });
+
+  test("rejects duplicate or unordered groups, versions and placement roots", async () => {
+    const service = { ...PACKAGE_GROUP, id: "service", placement: { roots: ["services/*"] } };
     for (const blueprints of [
-      [
-        { id: "package", version: 1, path: POLICY_PACK_BLUEPRINT_PATH },
-        { id: "package", version: 1, path: "dist/blueprints/other/blueprint.toml" },
-      ],
-      [
-        { id: "service", version: 1, path: "dist/blueprints/service/blueprint.toml" },
-        { id: "package", version: 1, path: POLICY_PACK_BLUEPRINT_PATH },
-      ],
+      [PACKAGE_GROUP, PACKAGE_GROUP],
+      [service, PACKAGE_GROUP],
+      [{ ...PACKAGE_GROUP, versions: [1, 1] }],
+      [{ ...PACKAGE_GROUP, versions: [10, 2] }],
+      [{ ...PACKAGE_GROUP, placement: { roots: ["a/*", "a/*"] } }],
+      [{ ...PACKAGE_GROUP, placement: { roots: ["b/*", "a/*"] } }],
     ]) {
       const result = await resolveFixture({
         files: {},
@@ -342,6 +406,35 @@ describe("Habitat catalog resolve", () => {
       expect(result).toMatchObject({
         _tag: "Rejected",
         issues: [{ code: "authority-order-invalid" }],
+      });
+    }
+  });
+
+  test("rejects invalid parents and overlapping production locations", async () => {
+    const child = {
+      id: "provider",
+      versions: [1],
+      placement: { parent: "package", roots: ["providers/*"] },
+    };
+    const worker = { id: "worker", versions: [1] };
+    for (const blueprints of [
+      [child],
+      [{ ...PACKAGE_GROUP, placement: "tooling" }, child],
+      [
+        PACKAGE_GROUP,
+        child,
+        { ...worker, placement: { parent: "provider", roots: ["workers/*"] } },
+      ],
+      [PACKAGE_GROUP, { ...child, placement: { roots: ["packages/core"] } }],
+      [PACKAGE_GROUP, child, { ...worker, placement: { roots: ["packages/*/providers/*"] } }],
+    ]) {
+      const result = await resolveFixture({
+        files: {},
+        policyPack: { manifest: policyPackManifest(blueprints) },
+      });
+      expect(result).toMatchObject({
+        _tag: "Rejected",
+        issues: [{ code: "authority-definition-invalid" }],
       });
     }
   });
@@ -1132,7 +1225,9 @@ describe("Habitat catalog resolve", () => {
 
     expect(result).toMatchObject({
       _tag: "Rejected",
-      issues: [expect.objectContaining({ code: "authority-schema-invalid" })],
+      issues: expect.arrayContaining([
+        expect.objectContaining({ code: "authority-schema-invalid" }),
+      ]),
     });
   });
 
@@ -1712,21 +1807,15 @@ const DEFAULT_POLICY_PACK_PACKAGE_JSON = JSON.stringify({
   version: "1.2.3",
   private: false,
 });
-const DEFAULT_POLICY_PACK_MANIFEST = JSON.stringify({ protocolVersion: 1, blueprints: [] });
+const DEFAULT_POLICY_PACK_MANIFEST = JSON.stringify({ protocolVersion: 2, blueprints: [] });
 
-function policyPackManifest(
-  blueprints: readonly {
-    readonly id: string;
-    readonly version: number;
-    readonly path: string;
-  }[] = [{ id: "package", version: 1, path: POLICY_PACK_BLUEPRINT_PATH }]
-): string {
-  return JSON.stringify({ protocolVersion: 1, blueprints });
+const PACKAGE_GROUP = { id: "package", versions: [1], placement: { roots: ["packages/*"] } };
+
+function policyPackManifest(blueprints: readonly unknown[] = [PACKAGE_GROUP]): string {
+  return JSON.stringify({ protocolVersion: 2, blueprints });
 }
 
-function policyPackInstanceFixture(
-  options: { readonly definition?: string; readonly memberVersion?: number } = {}
-): Fixture {
+function policyPackInstanceFixture(options: { readonly definition?: string } = {}): Fixture {
   return {
     files: {
       [`${POLICY_PACK_ROOT}/${POLICY_PACK_BLUEPRINT_PATH}`]: options.definition ?? blueprintToml(),
@@ -1735,15 +1824,7 @@ function policyPackInstanceFixture(
       "packages/example/test/contract/api.typecheck.ts": "export {};\n",
     },
     directories: ["packages/example/src"],
-    policyPack: {
-      manifest: policyPackManifest([
-        {
-          id: "package",
-          version: options.memberVersion ?? 1,
-          path: POLICY_PACK_BLUEPRINT_PATH,
-        },
-      ]),
-    },
+    policyPack: { manifest: policyPackManifest() },
   };
 }
 

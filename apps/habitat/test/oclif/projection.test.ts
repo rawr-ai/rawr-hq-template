@@ -17,7 +17,7 @@ const resolved: Awaited<ReturnType<Client["catalog"]["resolve"]>> = {
   _tag: "Resolved",
   catalog: {
     schemaVersion: 3,
-    policyPack: { name: "@habitat-ai/sdk", version: "0.3.1", protocolVersion: 1, blueprints: [] },
+    policyPack: { name: "@habitat-ai/sdk", version: "0.3.1", protocolVersion: 2, blueprints: [] },
     blueprints: [],
     instances: [],
     applications: [],

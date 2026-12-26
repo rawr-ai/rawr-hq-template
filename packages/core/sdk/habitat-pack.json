@@ -1,220 +1,152 @@
 {
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "blueprints": [
     {
       "id": "app",
-      "version": 1,
-      "path": "dist/blueprints/app/blueprint.toml"
-    },
-    {
-      "id": "app",
-      "version": 2,
-      "path": "dist/blueprints/app/versions/2/blueprint.toml"
+      "versions": [1, 2],
+      "placement": {
+        "roots": ["apps/*"]
+      }
     },
     {
       "id": "package",
-      "version": 1,
-      "path": "dist/blueprints/package/blueprint.toml"
+      "versions": [1],
+      "placement": {
+        "roots": ["packages/*"]
+      }
     },
     {
       "id": "plugin",
-      "version": 1,
-      "path": "dist/blueprints/plugin/blueprint.toml"
-    },
-    {
-      "id": "plugin",
-      "version": 2,
-      "path": "dist/blueprints/plugin/versions/2/blueprint.toml"
+      "versions": [1, 2],
+      "placement": {
+        "roots": [
+          "plugins/agent/channels/*",
+          "plugins/agent/shell/*",
+          "plugins/agent/tools/*",
+          "plugins/async/consumers/*",
+          "plugins/async/schedules/*",
+          "plugins/async/workflows/*",
+          "plugins/desktop/background/*",
+          "plugins/desktop/menubar/*",
+          "plugins/desktop/windows/*",
+          "plugins/server/api/*",
+          "plugins/server/internal/*",
+          "plugins/server/local/*",
+          "plugins/server/mcp/*",
+          "plugins/web/app/*"
+        ]
+      }
     },
     {
       "id": "plugin-cli-topic",
-      "version": 1,
-      "path": "dist/blueprints/plugin-cli-topic/blueprint.toml"
-    },
-    {
-      "id": "plugin-cli-topic",
-      "version": 2,
-      "path": "dist/blueprints/plugin-cli-topic/versions/2/blueprint.toml"
+      "versions": [1, 2],
+      "placement": {
+        "roots": ["plugins/cli/topics/*"]
+      }
     },
     {
       "id": "plugin-nx",
-      "version": 1,
-      "path": "dist/blueprints/plugin-nx/blueprint.toml"
+      "versions": [1],
+      "placement": "tooling"
     },
     {
       "id": "provider",
-      "version": 1,
-      "path": "dist/blueprints/provider/blueprint.toml"
+      "versions": [1],
+      "placement": {
+        "parent": "resource",
+        "roots": ["providers/*"]
+      }
     },
     {
       "id": "resource",
-      "version": 1,
-      "path": "dist/blueprints/resource/blueprint.toml"
-    },
-    {
-      "id": "resource",
-      "version": 2,
-      "path": "dist/blueprints/resource/versions/2/blueprint.toml"
-    },
-    {
-      "id": "resource",
-      "version": 3,
-      "path": "dist/blueprints/resource/versions/3/blueprint.toml"
+      "versions": [1, 2, 3],
+      "placement": {
+        "roots": ["resources/*"]
+      }
     },
     {
       "id": "runtime-bootgraph",
-      "version": 1,
-      "path": "dist/blueprints/runtime-bootgraph/blueprint.toml"
-    },
-    {
-      "id": "runtime-bootgraph",
-      "version": 2,
-      "path": "dist/blueprints/runtime-bootgraph/versions/2/blueprint.toml"
+      "versions": [1, 2],
+      "placement": {
+        "roots": ["packages/core/runtime/bootgraph"]
+      }
     },
     {
       "id": "runtime-compiler",
-      "version": 1,
-      "path": "dist/blueprints/runtime-compiler/blueprint.toml"
-    },
-    {
-      "id": "runtime-compiler",
-      "version": 2,
-      "path": "dist/blueprints/runtime-compiler/versions/2/blueprint.toml"
+      "versions": [1, 2],
+      "placement": {
+        "roots": ["packages/core/runtime/compiler"]
+      }
     },
     {
       "id": "runtime-definition",
-      "version": 1,
-      "path": "dist/blueprints/runtime-definition/blueprint.toml"
-    },
-    {
-      "id": "runtime-definition",
-      "version": 2,
-      "path": "dist/blueprints/runtime-definition/versions/2/blueprint.toml"
-    },
-    {
-      "id": "runtime-definition",
-      "version": 3,
-      "path": "dist/blueprints/runtime-definition/versions/3/blueprint.toml"
+      "versions": [1, 2, 3],
+      "placement": {
+        "roots": ["packages/core/runtime/definition"]
+      }
     },
     {
       "id": "runtime-derivation",
-      "version": 1,
-      "path": "dist/blueprints/runtime-derivation/blueprint.toml"
-    },
-    {
-      "id": "runtime-derivation",
-      "version": 2,
-      "path": "dist/blueprints/runtime-derivation/versions/2/blueprint.toml"
-    },
-    {
-      "id": "runtime-derivation",
-      "version": 3,
-      "path": "dist/blueprints/runtime-derivation/versions/3/blueprint.toml"
+      "versions": [1, 2, 3],
+      "placement": {
+        "roots": ["packages/core/runtime/derivation"]
+      }
     },
     {
       "id": "runtime-harnesses",
-      "version": 1,
-      "path": "dist/blueprints/runtime-harnesses/blueprint.toml"
-    },
-    {
-      "id": "runtime-harnesses",
-      "version": 2,
-      "path": "dist/blueprints/runtime-harnesses/versions/2/blueprint.toml"
-    },
-    {
-      "id": "runtime-harnesses",
-      "version": 3,
-      "path": "dist/blueprints/runtime-harnesses/versions/3/blueprint.toml"
-    },
-    {
-      "id": "runtime-harnesses",
-      "version": 4,
-      "path": "dist/blueprints/runtime-harnesses/versions/4/blueprint.toml"
-    },
-    {
-      "id": "runtime-harnesses",
-      "version": 5,
-      "path": "dist/blueprints/runtime-harnesses/versions/5/blueprint.toml"
-    },
-    {
-      "id": "runtime-harnesses",
-      "version": 6,
-      "path": "dist/blueprints/runtime-harnesses/versions/6/blueprint.toml"
+      "versions": [1, 2, 3, 4, 5, 6],
+      "placement": {
+        "roots": ["packages/core/runtime/harnesses"]
+      }
     },
     {
       "id": "runtime-mounting",
-      "version": 1,
-      "path": "dist/blueprints/runtime-mounting/blueprint.toml"
-    },
-    {
-      "id": "runtime-mounting",
-      "version": 2,
-      "path": "dist/blueprints/runtime-mounting/versions/2/blueprint.toml"
+      "versions": [1, 2],
+      "placement": {
+        "roots": ["packages/core/runtime/mounting"]
+      }
     },
     {
       "id": "runtime-observation",
-      "version": 1,
-      "path": "dist/blueprints/runtime-observation/blueprint.toml"
+      "versions": [1],
+      "placement": {
+        "roots": ["packages/core/runtime/observation"]
+      }
     },
     {
       "id": "runtime-process-runtime",
-      "version": 1,
-      "path": "dist/blueprints/runtime-process-runtime/blueprint.toml"
-    },
-    {
-      "id": "runtime-process-runtime",
-      "version": 2,
-      "path": "dist/blueprints/runtime-process-runtime/versions/2/blueprint.toml"
+      "versions": [1, 2],
+      "placement": {
+        "roots": ["packages/core/runtime/process-runtime"]
+      }
     },
     {
       "id": "runtime-schema",
-      "version": 1,
-      "path": "dist/blueprints/runtime-schema/blueprint.toml"
+      "versions": [1],
+      "placement": {
+        "roots": ["packages/core/runtime/schema"]
+      }
     },
     {
       "id": "runtime-substrate-effect",
-      "version": 1,
-      "path": "dist/blueprints/runtime-substrate-effect/blueprint.toml"
+      "versions": [1],
+      "placement": {
+        "roots": ["packages/core/runtime/substrate/effect"]
+      }
     },
     {
       "id": "service",
-      "version": 1,
-      "path": "dist/blueprints/service/blueprint.toml"
-    },
-    {
-      "id": "service",
-      "version": 2,
-      "path": "dist/blueprints/service/versions/2/blueprint.toml"
-    },
-    {
-      "id": "service",
-      "version": 3,
-      "path": "dist/blueprints/service/versions/3/blueprint.toml"
-    },
-    {
-      "id": "service",
-      "version": 4,
-      "path": "dist/blueprints/service/versions/4/blueprint.toml"
-    },
-    {
-      "id": "service",
-      "version": 5,
-      "path": "dist/blueprints/service/versions/5/blueprint.toml"
-    },
-    {
-      "id": "service",
-      "version": 6,
-      "path": "dist/blueprints/service/versions/6/blueprint.toml"
-    },
-    {
-      "id": "service",
-      "version": 7,
-      "path": "dist/blueprints/service/versions/7/blueprint.toml"
+      "versions": [1, 2, 3, 4, 5, 6, 7],
+      "placement": {
+        "roots": ["services/*", "services/*/*"]
+      }
     },
     {
       "id": "terminal-sdk",
-      "version": 1,
-      "path": "dist/blueprints/terminal-sdk/blueprint.toml"
+      "versions": [1],
+      "placement": {
+        "roots": ["packages/core/sdk"]
+      }
     }
   ]
 }

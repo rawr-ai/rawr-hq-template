@@ -9,7 +9,6 @@ export const module = service.catalog.use(currentCatalog).use(async ({ context, 
       fileSystem: context.deps.fileSystem,
       path: context.deps.path,
       ruleEvaluation: context.deps.ruleEvaluation,
-      sourceInventory: context.deps.sourceInventory,
       workspaceRoot: context.scope.workspaceRoot,
     },
   })

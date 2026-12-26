@@ -329,7 +329,7 @@ function resolvedCatalog(
       policyPack: {
         name: "@habitat-ai/sdk",
         version: "0.3.1",
-        protocolVersion: 1,
+        protocolVersion: 2,
         blueprints: [],
       },
       blueprints: [],

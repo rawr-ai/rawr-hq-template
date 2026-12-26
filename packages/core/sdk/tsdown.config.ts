@@ -6,7 +6,7 @@ const privateWorkspacePackages = [
   "@habitat-ai/resource-telemetry/providers/opentelemetry-node",
 ];
 
-const blueprintIds = [...new Set(pack.blueprints.map(({ id }) => id))];
+const blueprintIds = pack.blueprints.map(({ id }) => id);
 
 export default defineConfig({
   entry: {
