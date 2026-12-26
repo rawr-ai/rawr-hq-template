@@ -373,13 +373,16 @@ async function checkConsumerGates(
   try {
     // The internal import crosses no Nx project boundary and has no package entry.
     await writeFile(path.join(root, fixture), "export {};\n");
-    await writeFile(path.join(root, caller), 'import "../test/example.mjs";\n');
+    await writeFile(
+      path.join(root, caller),
+      'import "../test/example.mjs";\nimport "../test/example.mjs?worker";\n'
+    );
     await writeFile(
       manifest,
       JSON.stringify({
         ...JSON.parse(before),
         bin: { greet: target },
-        exports: { "./check": `./${target}` },
+        exports: { "./check": `./${target}`, "./tools/*": "./scripts/habitat/*.mjs" },
       })
     );
     const standalone = await checkLocations();
@@ -392,7 +395,12 @@ async function checkConsumerGates(
         {
           code: "authority-source-reference",
           path: caller,
-          message: expect.stringContaining(fixture),
+          message: expect.stringContaining(`../test/example.mjs resolves to ${fixture}`),
+        },
+        {
+          code: "authority-source-reference",
+          path: caller,
+          message: expect.stringContaining(`../test/example.mjs?worker resolves to ${fixture}`),
         },
         {
           code: "authority-package-command",
@@ -402,7 +410,12 @@ async function checkConsumerGates(
         {
           code: "authority-package-entry",
           path: "package.json",
-          message: expect.stringContaining(target),
+          message: expect.stringContaining(`exports[./check] targets ${target}`),
+        },
+        {
+          code: "authority-package-entry",
+          path: "package.json",
+          message: expect.stringContaining(`exports[./tools/*] targets ${target}`),
         },
       ],
     });

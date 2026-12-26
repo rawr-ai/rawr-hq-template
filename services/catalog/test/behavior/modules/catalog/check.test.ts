@@ -141,6 +141,84 @@ describe("Habitat catalog check", () => {
     });
   });
 
+  test("module URLs keep the written reference and the actual workspace source", async () => {
+    const origin = "apps/demo/src/main.ts";
+    const targets = [
+      ["../test/worker.mjs?worker", "worker.mjs"],
+      ["../test/data.mjs#revision", "data.mjs"],
+      ["../test/%64ata.mjs", "data.mjs"],
+      ["../test/with%23hash.ts?v=2", "with#hash.ts"],
+      ["../test/entry.js?raw", "entry.ts"],
+      ["../test/dir?version=1", "dir/index.ts"],
+    ] as const;
+    const fixture = commandFixture({
+      [origin]: targets.map(([name]) => `import "${name}";`).join("\n"),
+      ...Object.fromEntries(targets.map(([, file]) => [`apps/demo/test/${file}`, ""])),
+    });
+    await withFixture(fixture, async (client, recording) => {
+      const result = await client.catalog.check({});
+      expect(recording.inventory.calls).toHaveLength(1);
+      expect(result).toMatchObject({ _tag: "Completed", ok: false });
+      if (result._tag !== "Completed") return;
+      expect(result.placementIssues).toHaveLength(targets.length);
+      for (const [reference, file] of targets) {
+        expect(result.placementIssues).toContainEqual({
+          code: "authority-source-reference",
+          path: origin,
+          message: expect.stringContaining(`${reference} resolves to apps/demo/test/${file}`),
+        });
+      }
+      expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+        placementIssues: result.placementIssues,
+      });
+    });
+  });
+
+  test("module URLs preserve owned code and never manufacture a path separator", async () => {
+    const fixture = commandFixture({
+      "apps/demo/src/main.ts": [
+        'export * from "./h%65lper.mjs#public";',
+        'import("./helper.mjs?v=2");',
+        'import "../test/parts%2Ffile.mjs";',
+        'import "../test/missing%.ts";',
+        'import "./helper.mjs?target=../test/data.mjs";',
+      ].join("\n"),
+      "apps/demo/src/helper.mjs": "",
+      "apps/demo/test/parts/file.mjs": "",
+      "apps/demo/test/data.mjs": "",
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("Bun source substitutions coexist with compiler declarations and exact implementations", async () => {
+    const fixture = commandFixture({
+      "apps/demo/src/main.ts": [
+        'import "../test/worker.js?worker";',
+        'import("../test/item.jsx");',
+        'import "../test/side.cjs";',
+        'import "../test/real.mjs";',
+      ].join("\n"),
+      "apps/demo/test/worker.d.ts": "",
+      "apps/demo/test/worker.mts": "",
+      "apps/demo/test/item.mts": "",
+      "apps/demo/test/side.cts": "",
+      "apps/demo/test/real.mjs": "",
+      "apps/demo/test/real.mts": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    const expected = ["item.mts", "real.mjs", "real.mts", "side.cts", "worker.d.ts", "worker.mts"];
+    expect(result.placementIssues).toHaveLength(expected.length);
+    for (const file of expected) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-source-reference",
+        path: "apps/demo/src/main.ts",
+        message: expect.stringContaining(`resolves to apps/demo/test/${file} `),
+      });
+    }
+  });
+
   test("directory metadata can redirect to or away from test support", async () => {
     const origin = "apps/demo/src/main.ts";
     const fixture = commandFixture({
@@ -854,6 +932,94 @@ required = ["render.mjs", "format.mjs"]
       });
       expect(result.applications.every((application) => application.status === "pass")).toBe(true);
     });
+  });
+
+  test("export patterns require owners for nested, repeated and substituted source addresses", async () => {
+    const manifest = "apps/demo/package.json";
+    const exports = {
+      "./doc/*": { import: "./src/*.mjs", browser: [null, "./test/doc/*.mjs"] },
+      "./doc/x": null,
+      "./both/*.mjs": "./test/pairs/*-*.mjs",
+      "./coded/*": "./%74est/encoded/*.ts?rev",
+      "./jobs/*": "./test/jobs/*.js",
+      "./runner/*": "./test/run/*.mjs",
+      "./bare/*": "./test/bare/*-*",
+      "./nested/*": "./test/nested/*/run",
+      "./slash/*": "./test//slash//*.mjs",
+      "./suffix/*": "./test/*.config",
+      "./cli": "./test/direct.cjs",
+      "./fixed/*": "./test/constant.ts",
+      "./generated/*": "./dist/*",
+    };
+    const expected = [
+      ["./doc/*", "doc/x.mjs"],
+      ["./doc/*", "doc/nested/y.mjs"],
+      ["./both/*.mjs", "pairs/key-key.mjs"],
+      ["./coded/*", "encoded/asset.ts"],
+      ["./jobs/*", "jobs/worker.ts"],
+      ["./runner/*", "run/worker.mts"],
+      ["./bare/*", "bare/x-x.ts"],
+      ["./nested/*", "nested/a/run.mts"],
+      ["./slash/*", "slash/x.mjs"],
+      ["./cli", "direct.cts"],
+      ["./fixed/*", "constant.ts"],
+    ] as const;
+    const files = {
+      "apps/demo/src/main.mjs": "",
+      "apps/demo/test/pairs/a-b.mjs": "",
+      "apps/demo/test/bare/x-y.ts": "",
+      "apps/demo/test/vitest.config.ts": "",
+      "apps/demo/test/doc/.mjs": "",
+      "apps/demo/dist/generated.mjs": "",
+      ...Object.fromEntries(expected.map(([, file]) => [`apps/demo/test/${file}`, ""])),
+    };
+    const fixture = commandFixture({ ...files, [manifest]: JSON.stringify({ exports }) });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toHaveLength(expected.length);
+    for (const [key, file] of expected) {
+      const issue = result.placementIssues?.find(({ message }) =>
+        message.includes(`targets apps/demo/test/${file} `)
+      );
+      expect(issue).toMatchObject({
+        code: "authority-package-entry",
+        path: manifest,
+        message: expect.stringContaining(`exports[${key}]`),
+      });
+    }
+    const repaired = commandFixture({
+      ...files,
+      [manifest]: JSON.stringify({ exports: { "./doc/*": "./src/*.mjs", "./empty/*": null } }),
+    });
+    expect((await checkFixture(repaired, {})).result).toMatchObject({
+      _tag: "Completed",
+      ok: true,
+    });
+  });
+
+  test("only a subpath pattern substitutes a raw target star", async () => {
+    const manifest = "apps/demo/package.json";
+    const files = {
+      [manifest]: JSON.stringify({
+        exports: { "./literal": "./test/*.mjs", "./encoded/*": "./test/%2A.mjs" },
+      }),
+      "apps/demo/test/other.mjs": "",
+    };
+    expect((await checkFixture(commandFixture(files), {})).result).toMatchObject({ ok: true });
+    if (process.platform === "win32") return; // Windows forbids a literal star in a filename.
+    const withStar = commandFixture({ ...files, "apps/demo/test/*.mjs": "" });
+    const { result } = await checkFixture(withStar, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toHaveLength(2);
+    for (const key of ["./literal", "./encoded/*"]) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-package-entry",
+        path: manifest,
+        message: expect.stringContaining(`exports[${key}] targets apps/demo/test/*.mjs `),
+      });
+    }
   });
 
   test("package entries keep independent provider sources, tool packages and generated targets", async () => {

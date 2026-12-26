@@ -1,5 +1,6 @@
 import type { Path } from "effect";
 import type { CatalogIssue } from "../dto/catalog.js";
+import { bunSource, decodeModulePath, exportPattern } from "./module-address.js";
 import type { Placement } from "./placement.js";
 import { excludedTarget, isSourceModule } from "./repository-paths.js";
 
@@ -86,7 +87,17 @@ export function packageEntries(
   }
   if (checkEntries) {
     for (const [name, source] of declaredModules(pkg)) {
-      if (!isSourceModule(source) || source.includes("*")) continue;
+      if (typeof source !== "string") {
+        const [first, ...rest] = source;
+        const matches = exportPattern([base + first.slice(2), ...rest], files);
+        for (const target of files) {
+          if (isSourceModule(target) && matches(target) && !excludedTarget(target)) {
+            entries.push({ kind: "module", name, target });
+          }
+        }
+        continue;
+      }
+      if (!isSourceModule(source)) continue;
       const target = path.join(base, source).split(path.sep).join("/");
       if (path.isAbsolute(source) || target.startsWith("../") || source.includes("\0")) {
         issues.push({
@@ -97,14 +108,17 @@ export function packageEntries(
         continue;
       }
       // Warm build directories cannot supply evidence of their own source.
-      if (!excludedTarget(target)) entries.push({ kind: "module", name, target });
+      if (excludedTarget(target)) continue;
+      entries.push({ kind: "module", name, target });
+      const implementation = bunSource(target, (file) => files.has(file));
+      if (implementation) entries.push({ kind: "module", name, target: implementation });
     }
   }
   return { entries, issues };
 }
 
 /** Inspect declarations, including alternatives the current host would never choose. */
-function* declaredModules(pkg: object): Generator<[string, string]> {
+function* declaredModules(pkg: object): Generator<[string, string | string[]]> {
   for (const [name, value] of Object.entries(pkg)) {
     if (name !== "exports") {
       if (
@@ -115,19 +129,23 @@ function* declaredModules(pkg: object): Generator<[string, string]> {
       }
       continue;
     }
-    const pending: [string, unknown][] = [[name, value]];
-    for (const [field, entry] of pending) {
+    const pending: [string, unknown, boolean][] = [[name, value, false]];
+    for (const [field, entry, pattern] of pending) {
       if (entry && typeof entry === "object") {
-        for (const [key, child] of Object.entries(entry)) pending.push([`${field}[${key}]`, child]);
-      } else if (typeof entry === "string" && entry.startsWith("./")) {
-        // Exports use relative URLs. A query or fragment is not part of the file name.
-        const pathname = entry.split(/[?#]/u, 1)[0];
-        try {
-          yield [field, decodeURIComponent(pathname)];
-        } catch {
-          // An invalid URL may still name a literal file to another loader.
-          yield [field, pathname];
+        for (const [key, child] of Object.entries(entry)) {
+          const subpath =
+            field === "exports" && key.startsWith("./") && key.split("*").length === 2;
+          pending.push([`${field}[${key}]`, child, pattern || subpath]);
         }
+      } else if (typeof entry === "string" && entry.startsWith("./")) {
+        const pathname = entry.split(/[?#]/u, 1)[0].replace(/\/{2,}/gu, "/");
+        // A percent-encoded star is a filename character even under a pattern key.
+        yield [
+          field,
+          pattern && pathname.includes("*")
+            ? pathname.split("*").map(decodeModulePath)
+            : decodeModulePath(pathname),
+        ];
       }
     }
   }

@@ -808,8 +808,14 @@ Habitat checks the root package and packages at production locations. It
 checks concrete JavaScript and TypeScript source files named in `exports`
 (including conditions and fallback arrays) and in string `main`, `module`,
 `browser`, `types` and `typings` fields. It inspects declarations even when
-the current host skips a condition. A `null` entry names no file. Keep
-checking your build outputs and wildcard mappings separately.
+the current host skips a condition.
+
+Keep export patterns narrow. For example, `"./*": "./*"` can expose the
+package's tests. Point the pattern at `"./src/*"` if that whole subtree
+is public, or list the individual modules. A `null` entry contributes no
+file, but blocking one spelling can still leave the same file reachable
+through an encoded name. Habitat checks all source files matched by the
+declared target. Verify compiled output separately.
 
 ### Fix a production import
 
@@ -825,7 +831,10 @@ The full check reads each selected project's Git-visible production
 JavaScript and TypeScript sources, including private helpers. It checks
 relative module references that the shipped TypeScript compiler resolves
 under Habitat's bundler settings, relative triple-slash paths and any
-distinct source file at the exact address written in an import. Keep Nx
+distinct source file at the exact address written in an import. A query
+such as `?worker`, a fragment or a percent-encoded character can still
+refer to the same file. If a JavaScript file is absent, check the TypeScript
+file Bun loads for that address as well. Keep Nx
 dependency checks and typechecking enabled. Placement alone cannot verify
 package names, custom aliases, computed paths or generated output.
 
