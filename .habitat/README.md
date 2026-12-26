@@ -58,8 +58,12 @@ The current selected generic kinds are:
 - `app`: one closed product-composition shell. Narrower app kinds own their
   host-specific runtime and entrypoint faces.
 
-The SDK protocol-1 policy pack's sorted member inventory is declared in
-[its manifest](../packages/core/sdk/habitat-pack.json).
+The SDK [policy pack](../packages/core/sdk/habitat-pack.json) groups each
+kind's shipped versions and authorized project roots under one id. In
+protocol 2, a whole-segment `*` consumes one name. A parent makes a root
+relative to a separate project. Tooling has no production placement.
+See the [location check](../apps/habitat/README.md#check-production-project-locations)
+for diagnostics and repairs.
 Each member resolves its definition and runner assets from the selected
 package with policy-pack provenance. A repository activates one only through
 its own `habitat.toml` instance; an exact producer-source copy is inert, and a

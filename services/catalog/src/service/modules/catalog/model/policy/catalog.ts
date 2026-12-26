@@ -18,13 +18,14 @@ import {
   type HabitatInstanceManifest,
   HabitatInstanceManifestSchema,
   MAX_CATALOG_ISSUES,
-  type PolicyPackBlueprintMember,
+  type PolicyPackBlueprintGroup,
   type PolicyPackManifest,
   PolicyPackManifestSchema,
   type PolicyPackPackageJson,
   PolicyPackPackageJsonSchema,
   type ResolveCatalogResult,
 } from "../dto/catalog.js";
+import { placementConflict } from "./placement.js";
 
 const MEMBER_PLACEHOLDER = "{member}";
 const GLOB_CHARACTERS = /[*?[\]!]/;
@@ -79,8 +80,8 @@ export type PolicyPackSource = {
   readonly name: string;
   readonly version: string;
   readonly packageRoot: string;
-  readonly protocolVersion: 1;
-  readonly blueprints: readonly PolicyPackBlueprintMember[];
+  readonly protocolVersion: PolicyPackManifest["protocolVersion"];
+  readonly blueprints: readonly PolicyPackBlueprintGroup[];
 };
 
 /** App-selected absolute package locators interpreted before filesystem I/O. */
@@ -182,38 +183,68 @@ export function admitPolicyPackPackageJson(
       };
 }
 
-/** Admits the closed protocol envelope and its ordered unique member declarations. */
+/** Admits the ordered groups before deriving any package file paths. */
 export function admitPolicyPackManifest(
   value: unknown,
-  sourcePath: string,
-  path: Path.Path
+  sourcePath: string
 ):
   | { readonly ok: true; readonly value: PolicyPackManifest }
   | { readonly ok: false; readonly issues: readonly CatalogIssue[] } {
   const admitted = admit(policyPackManifestValidator, value, sourcePath);
   if (!admitted.ok) return admitted;
-  const issues = admitted.value.blueprints.flatMap((member) =>
-    policyPackMemberPathIssues(member, sourcePath, path)
+  const groups = admitted.value.blueprints;
+  const issues = sortedUniqueIssues(
+    groups.map(({ id }) => id),
+    sourcePath,
+    "Policy-pack blueprint ids"
   );
-  const expected = [...admitted.value.blueprints].sort(comparePolicyPackMembers);
-  const identities = new Set(
-    admitted.value.blueprints.map((member) => `${member.id}@${member.version}`)
+  const primary = new Set(
+    groups
+      .filter(({ placement }) => placement !== "tooling" && placement.parent === undefined)
+      .map(({ id }) => id)
   );
-  const paths = new Set(admitted.value.blueprints.map((member) => member.path));
-  if (
-    identities.size !== admitted.value.blueprints.length ||
-    paths.size !== admitted.value.blueprints.length ||
-    !admitted.value.blueprints.every((member, index) => member === expected[index])
-  ) {
-    issues.push(
-      issue(
-        "authority-order-invalid",
-        sourcePath,
-        "Policy-pack blueprint members must be ordered by id, version, and path with unique identities and paths."
-      )
-    );
+  for (const { id, versions, placement } of groups) {
+    if (versions.some((version, index) => version <= (versions[index - 1] ?? 0))) {
+      issues.push(
+        issue("authority-order-invalid", sourcePath, `Versions of ${id} must increase strictly.`)
+      );
+    }
+    if (placement === "tooling") continue;
+    issues.push(...sortedUniqueIssues(placement.roots, sourcePath, `Placement roots for ${id}`));
+    if (placement.parent !== undefined && !primary.has(placement.parent)) {
+      issues.push(
+        issue(
+          "authority-definition-invalid",
+          sourcePath,
+          `Parent of ${id} must be a top-level production kind in the pack.`
+        )
+      );
+    }
   }
-  return issues.length === 0 ? admitted : { ok: false, issues };
+  if (issues.length > 0) return { ok: false, issues };
+  const conflict = placementConflict(groups);
+  return conflict === undefined
+    ? admitted
+    : { ok: false, issues: [issue("authority-definition-invalid", sourcePath, conflict)] };
+}
+
+type PolicyPackBlueprintMember = {
+  readonly id: string;
+  readonly version: number;
+  readonly path: string;
+};
+
+/** Expands admitted versions to canonical package files in manifest order. */
+export function policyPackMembers(
+  groups: readonly PolicyPackBlueprintGroup[]
+): PolicyPackBlueprintMember[] {
+  return groups.flatMap(({ id, versions }) =>
+    versions.map((version) => ({
+      id,
+      version,
+      path: `dist/blueprints/${id}/${version === 1 ? "" : `versions/${version}/`}blueprint.toml`,
+    }))
+  );
 }
 
 /** Service-observed filesystem facts for one referenced repository path. */
@@ -663,7 +694,9 @@ export function resolveCatalog(
 }
 
 /** Constructs a bounded, sorted rejected result for operational failures. */
-export function rejected(issues: readonly CatalogIssue[]): ResolveCatalogResult {
+export function rejected(
+  issues: readonly CatalogIssue[]
+): Extract<ResolveCatalogResult, { _tag: "Rejected" }> {
   const stable = stableIssues(issues);
   return {
     _tag: "Rejected",
@@ -1445,24 +1478,6 @@ function packageRelativePathIssues(
     : [];
 }
 
-function policyPackMemberPathIssues(
-  member: PolicyPackBlueprintMember,
-  sourcePath: string,
-  path: Path.Path
-): CatalogIssue[] {
-  const issues = packageRelativePathIssues(member.path, sourcePath, path);
-  if (path.basename(member.path) !== "blueprint.toml") {
-    issues.push(
-      issue(
-        "authority-path-invalid",
-        sourcePath,
-        `Policy-pack member "${member.id}@${member.version}" must name a blueprint.toml file.`
-      )
-    );
-  }
-  return issues;
-}
-
 function repositoryPatternIssues(
   candidate: string,
   sourcePath: string,
@@ -1673,15 +1688,6 @@ function compareBlueprintSources(left: BlueprintSource, right: BlueprintSource):
   );
 }
 
-function comparePolicyPackMembers(
-  left: PolicyPackBlueprintMember,
-  right: PolicyPackBlueprintMember
-): number {
-  return (
-    textOrder(left.id, right.id) || left.version - right.version || textOrder(left.path, right.path)
-  );
-}
-
 function blueprintIdentity(definition: BlueprintDefinition): string {
   return `${definition.id}@${definition.version}`;
 }
@@ -1698,7 +1704,8 @@ function toRepositoryPath(value: string, path: Path.Path): string {
   return path.sep === "/" ? value : value.split(path.sep).join("/");
 }
 
-function stableIssues(issues: readonly CatalogIssue[]): CatalogIssue[] {
+/** Bounds, deduplicates and orders diagnostics for a catalog rejection. */
+export function stableIssues(issues: readonly CatalogIssue[]): CatalogIssue[] {
   const unique = new Map<string, CatalogIssue>();
   for (const candidate of issues) {
     const bounded = {

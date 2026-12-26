@@ -2,11 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExecutorContext } from "@nx/devkit";
 import { confirmWorkspaceCheck, isWorkspaceCheck } from "../nx/check-run.js";
-import { projectCatalogOwners } from "../nx/projection.js";
+import { projectCatalogOwners, requireCatalog } from "../nx/projection.js";
 import { comparePolicy, policyFile, readPolicy, resolvedPolicy } from "../nx/required-policy.js";
 import { verifyBoundaries } from "../nx/verify-boundaries.js";
 import { type ExpectedOwner, verifyGraph } from "../nx/verify-graph.js";
-import { resolveForWorkspace, runtimeInputs } from "../nx/workspace.js";
+import { readCatalog, runtimeInputs } from "../nx/workspace.js";
 
 export default async function verifyChecks(_options: unknown, context: ExecutorContext) {
   // A focused Nx invocation deliberately has a smaller graph than a full workspace check.
@@ -23,7 +23,8 @@ export default async function verifyChecks(_options: unknown, context: ExecutorC
     });
   }
   const required = readPolicy(contents);
-  const catalog = await resolveForWorkspace(root);
+  const result = await readCatalog(root, { placement: true });
+  const catalog = requireCatalog(result);
   const errors = comparePolicy(required, resolvedPolicy(root, catalog, required));
   if (!errors.length) {
     const projects = projectCatalogOwners(catalog, runtimeInputs, required);
@@ -47,6 +48,10 @@ export default async function verifyChecks(_options: unknown, context: ExecutorC
         });
     }
     errors.push(...verifyGraph(context, expected, required.requiredTargets));
+  }
+  if (result._tag === "Resolved") {
+    for (const issue of result.placementIssues ?? [])
+      errors.push(`${issue.path}: ${issue.message}`);
   }
   for (const error of errors) console.error(error);
   if (errors.length) return { success: false };

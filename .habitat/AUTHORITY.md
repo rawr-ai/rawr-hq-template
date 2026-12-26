@@ -97,8 +97,9 @@ stays vendor-owned, resource acquisition stays substrate-owned, and raw process
 handles do not enter consumer projections. Its blueprint package carriage adds
 no public lifecycle API.
 
-The protocol-1 SDK pack's current sorted member inventory is declared in
-[its manifest](../packages/core/sdk/habitat-pack.json). Existing versions remain
+The [protocol-2 SDK pack](../packages/core/sdk/habitat-pack.json) declares
+the exact versions and authorized locations for each kind. A project at
+an authorized root still needs its own selection. Existing versions remain
 immutable for exact existing selections. `runtime-definition@1` preserves the
 original cold private owner.
 `runtime-definition@2` independently closes the provider-plan authoring owner

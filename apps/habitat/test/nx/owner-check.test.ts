@@ -7,7 +7,7 @@ type Report = Completed["applications"][number];
 const project = { id: "project", required: true, kind: "directory" } as const;
 const catalog: ResolvedCatalog = {
   schemaVersion: 3,
-  policyPack: { name: "@habitat-ai/sdk", version: "1.0.0", protocolVersion: 1, blueprints: [] },
+  policyPack: { name: "@habitat-ai/sdk", version: "1.0.0", protocolVersion: 2, blueprints: [] },
   instances: [
     {
       ownerProject: "app",

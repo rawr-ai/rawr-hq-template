@@ -1,0 +1,147 @@
+import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
+import type { CatalogIssue, HabitatCatalog, PolicyPackBlueprintGroup } from "../dto/catalog.js";
+
+type Location = {
+  readonly id: string;
+  readonly segments: readonly string[];
+  readonly parent?: { readonly id: string; readonly depth: number };
+};
+
+// Parents have already been admitted as primary groups. A mount is always one level deep.
+function locations(groups: readonly PolicyPackBlueprintGroup[]): Location[] {
+  const result: Location[] = [];
+  for (const { id, placement } of groups) {
+    if (placement === "tooling") continue;
+    if (!placement.parent) {
+      for (const root of placement.roots) result.push({ id, segments: root.split("/") });
+      continue;
+    }
+    const parent = groups.find((group) => group.id === placement.parent);
+    if (!parent || parent.placement === "tooling") continue;
+    for (const base of parent.placement.roots) {
+      const prefix = base.split("/");
+      for (const root of placement.roots) {
+        result.push({
+          id,
+          segments: [...prefix, ...root.split("/")],
+          parent: { id: parent.id, depth: prefix.length },
+        });
+      }
+    }
+  }
+  return result;
+}
+
+/** Refuse any two templates that could claim the same project. */
+export function placementConflict(groups: readonly PolicyPackBlueprintGroup[]): string | undefined {
+  const known: Location[] = [];
+  for (const location of locations(groups)) {
+    const { segments } = location;
+    const other = known.find(
+      (entry) =>
+        entry.segments.length === segments.length &&
+        entry.segments.every(
+          (part, i) => part === "*" || segments[i] === "*" || part === segments[i]
+        )
+    );
+    if (other) {
+      return `Overlapping locations for ${other.id} (${other.segments.join("/")}) and ${location.id} (${segments.join("/")}).`;
+    }
+    known.push(location);
+  }
+  return undefined;
+}
+
+function matches(location: Location, parts: readonly string[]): boolean {
+  return location.segments.every((part, i) => part === "*" || part === parts[i]);
+}
+
+/** Check both directions. A path demands a selection but can never supply one. */
+export function projectPlacementIssues(
+  catalog: HabitatCatalog,
+  inventory: SourceInventoryResult,
+  liveFiles: ReadonlySet<string>
+): CatalogIssue[] {
+  const allowed = locations(catalog.policyPack.blueprints);
+  const mounted = allowed.filter((location) => location.parent);
+  const selected = new Map(
+    catalog.instances.map((instance) => [
+      instance.manifestPath.split("/").slice(0, -1).join("/") || ".",
+      instance,
+    ])
+  );
+  const packaged = new Set(
+    catalog.blueprints
+      .filter(({ provenance }) => provenance.kind === "policy-pack")
+      .map(({ definition }) => `${definition.id}@${definition.version}`)
+  );
+  const issues = new Map<string, CatalogIssue>();
+  const report = (path: string, message: string) => {
+    issues.set(path, { code: "authority-project-placement", path, message });
+  };
+  const permittedRoots = (id: string) =>
+    allowed
+      .filter((entry) => entry.id === id)
+      .map((entry) => entry.segments.join("/"))
+      .join(" or ");
+  const required = new Map<string, Location>();
+  for (const [root, instance] of selected) {
+    const parts = root.split("/");
+    const slot = allowed.find(
+      (entry) => entry.segments.length === parts.length && matches(entry, parts)
+    );
+    if (!slot) {
+      const roots = permittedRoots(instance.blueprint);
+      if (roots)
+        report(
+          root,
+          `Move ${instance.blueprint} to ${roots} and update its project root and habitat.toml.`
+        );
+      continue;
+    }
+    required.set(root, slot);
+    if (!slot.parent) {
+      // A service family can hold services, or the shorter path can itself be a service.
+      const ancestor = parts.slice(0, -1).join("/");
+      if (selected.get(ancestor)?.blueprint === slot.id) {
+        report(
+          root,
+          `${ancestor} already selects ${slot.id}. Move this project to a sibling or keep the parent as an unselected namespace.`
+        );
+      }
+    }
+  }
+
+  // Git can retain deleted files. Discovery has already observed each live file.
+  // A helper directly beside mounted directories does not occupy a directory.
+  for (const path of inventory.paths) {
+    if (!liveFiles.has(path)) continue;
+    const parts = path.split("/");
+    for (const slot of mounted) {
+      if (parts.length <= slot.segments.length || !matches(slot, parts)) continue;
+      const root = parts.slice(0, slot.segments.length).join("/");
+      required.set(root, slot);
+    }
+  }
+  const requireSelection = (root: string, id: string, reason: string) => {
+    const actual = selected.get(root);
+    const identity = actual ? `${actual.blueprint}@${actual.blueprintVersion}` : undefined;
+    if (actual?.blueprint === id && identity && packaged.has(identity)) return;
+    const roots = actual && actual.blueprint !== id && permittedRoots(actual.blueprint);
+    const repair = roots
+      ? `Move ${actual.blueprint} to ${roots} and update its project root and manifest.`
+      : `Restore the project and select a shipped ${id} version.`;
+    report(
+      root,
+      `${reason} requires the ${id} blueprint from the SDK. Found ${identity ?? "no selection"} at ${root}/habitat.toml. ${repair}`
+    );
+  };
+  for (const [root, { id, parent }] of required) {
+    requireSelection(root, id, "This location");
+    if (parent) {
+      const base = root.split("/").slice(0, parent.depth).join("/");
+      requireSelection(base, parent.id, `The ${id} at ${root}`);
+    }
+  }
+  return [...issues.values()];
+}

@@ -140,8 +140,11 @@ Application bounds execution.
 
 ## Current Realization
 
-The accepted `@habitat-ai/sdk` protocol-1 policy pack admits the exact sorted
-members declared in [its manifest](../packages/core/sdk/habitat-pack.json).
+The [protocol-2 SDK pack](../packages/core/sdk/habitat-pack.json) admits
+exact versions grouped by kind. A production location constrains the
+instance's project anchor. An occupied child location requires independent
+selections for the child and its parent. Neither inherits the other's rules.
+A family helper file beside the child directories remains with the family.
 `runtime-process-runtime@1` closes the private process binding and execution
 owner; it is neither a new package nor a public lifecycle facade.
 `runtime-definition@1` is the immutable original cold private definition
@@ -168,10 +171,9 @@ service successor whose official Effect-oRPC bootstrap is projected through
 the terminal SDK while SDK-internal services preserve an acyclic earlier
 selection.
 
-Protocol 1 already supports nested declared rule assets. It does not realize
-blueprint relations, capability activation, niche admission, inheritance,
-cross-version asset traversal, or implicit directory discovery. That narrow
-protocol is a release boundary, not the whole ontology.
+Protocol 2 preserves nested rule assets. The parent field describes only
+placement. It grants no capability, niche admission, inheritance, cross-version
+asset traversal or automatic selection.
 
 ## Relations
 

@@ -26,6 +26,11 @@
 
 - The catalog module resolves closed version 3 local authority and reports all
   bounded admission failures as a rejected result.
+- A full check and an explicit `catalog.resolve({ placement: true })`
+  evaluate the pack's location constraints against selections and current
+  source. Keep the Git observation request-local and report placement issues
+  alongside application results. Discovery and focused checks remain available
+  to diagnose a broken workspace.
 - `catalog.check` executes selected Grit `check` and native Habitat structure
   applications from both admitted authority generations. One request-local
   Git-visible source inventory supplies version 2 exact-path coverage and

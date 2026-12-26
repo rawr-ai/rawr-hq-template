@@ -92,6 +92,8 @@ const CatalogIssueCodeSchema = Type.Union(
     Type.Literal("authority-blueprint-missing"),
     Type.Literal("authority-compatibility-invalid"),
     Type.Literal("authority-definition-invalid"),
+    Type.Literal("authority-project-placement"),
+    Type.Literal("authority-placement-inventory"),
     Type.Literal("authority-definition-kind-mismatch"),
     Type.Literal("authority-duplicate-blueprint"),
     Type.Literal("authority-duplicate-instance"),
@@ -124,22 +126,43 @@ export const PolicyPackPackageJsonSchema = Type.Object(
   { additionalProperties: true, description: "Selected policy-pack npm metadata." }
 );
 
-/** One exact blueprint member declared by the selected policy pack. */
-export const PolicyPackBlueprintMemberSchema = Type.Object(
+const PolicyPackBlueprintGroupSchema = Type.Object(
   {
     id: IdSchema,
-    version: Type.Integer({ minimum: 1, description: "Exact blueprint version." }),
-    path: RelativePathSchema,
+    versions: Type.Array(
+      Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Exact version." }),
+      { minItems: 1, description: "Shipped versions in ascending order." }
+    ),
+    placement: Type.Union(
+      [
+        Type.Literal("tooling"),
+        Type.Object(
+          {
+            parent: Type.Optional(IdSchema),
+            roots: Type.Array(
+              Type.String({
+                maxLength: 4_096,
+                pattern: "^[a-z0-9_-]+(?:/(?:[a-z0-9_-]+|\\*))*$",
+                description: "Literal path with optional whole-segment project names.",
+              }),
+              { minItems: 1, description: "Sorted repository or parent-relative locations." }
+            ),
+          },
+          { additionalProperties: false, description: "Production project locations." }
+        ),
+      ],
+      { description: "Location policy shared by all versions of this blueprint." }
+    ),
   },
-  { additionalProperties: false, description: "One declared policy-pack blueprint member." }
+  { additionalProperties: false, description: "One blueprint kind in the selected pack." }
 );
 
-/** Closed selected policy-pack protocol 1 manifest. */
+/** Closed selected policy-pack protocol 2 manifest. */
 export const PolicyPackManifestSchema = Type.Object(
   {
-    protocolVersion: Type.Literal(1, { description: "Supported policy-pack protocol." }),
-    blueprints: Type.Array(PolicyPackBlueprintMemberSchema, {
-      description: "Closed declared blueprint member set.",
+    protocolVersion: Type.Literal(2, { description: "Supported policy-pack protocol." }),
+    blueprints: Type.Array(PolicyPackBlueprintGroupSchema, {
+      description: "Blueprint groups in unique id order.",
     }),
   },
   { additionalProperties: false, description: "Closed Habitat policy-pack manifest." }
@@ -767,12 +790,7 @@ const ResolvedPolicyPackSchema = Type.Object(
   {
     name: PackageNameSchema,
     version: PackageVersionSchema,
-    protocolVersion: Type.Literal(1, {
-      description: "Admitted policy-pack protocol version.",
-    }),
-    blueprints: Type.Array(PolicyPackBlueprintMemberSchema, {
-      description: "Admitted blueprint members in manifest order.",
-    }),
+    ...PolicyPackManifestSchema.properties,
   },
   { additionalProperties: false, description: "One admitted selected policy pack." }
 );
@@ -795,9 +813,11 @@ const HabitatCatalogSchema = Type.Object(
   { additionalProperties: false, description: "Complete Habitat authority catalog." }
 );
 
-/** Closed empty request; the service owns repository authority enumeration. */
+/** The service owns repository authority enumeration and optional placement checks. */
 export const ResolveCatalogInputSchema = Type.Object(
-  {},
+  {
+    placement: Type.Optional(Type.Boolean({ description: "Check production project locations." })),
+  },
   { additionalProperties: false, description: "Catalog resolution request." }
 );
 
@@ -811,6 +831,15 @@ export const CatalogIssueSchema = Type.Object(
   { additionalProperties: false, description: "One expected catalog admission issue." }
 );
 
+/** Findings from a full placement check. Discovery does not request this observation. */
+export const PlacementIssuesSchema = Type.Optional(
+  Type.Array(CatalogIssueSchema, {
+    minItems: 1,
+    maxItems: MAX_CATALOG_ISSUES,
+    description: "Project locations that need repair before the workspace passes.",
+  })
+);
+
 /** Closed resolved/rejected result union for catalog resolution. */
 export const ResolveCatalogResultSchema = Type.Union(
   [
@@ -818,6 +847,7 @@ export const ResolveCatalogResultSchema = Type.Union(
       {
         _tag: Type.Literal("Resolved", { description: "Successful resolution discriminant." }),
         catalog: HabitatCatalogSchema,
+        placementIssues: PlacementIssuesSchema,
       },
       { additionalProperties: false, description: "Successfully resolved catalog result." }
     ),
@@ -842,8 +872,8 @@ export type BlueprintDefinition = Static<typeof BlueprintDefinitionSchema>;
 /** Selected npm package metadata admitted for a policy pack. */
 export type PolicyPackPackageJson = Static<typeof PolicyPackPackageJsonSchema>;
 
-/** One exact blueprint member declared by the selected policy pack. */
-export type PolicyPackBlueprintMember = Static<typeof PolicyPackBlueprintMemberSchema>;
+/** One packaged blueprint kind with its versions and placement. */
+export type PolicyPackBlueprintGroup = Static<typeof PolicyPackBlueprintGroupSchema>;
 
 /** Closed selected policy-pack protocol manifest. */
 export type PolicyPackManifest = Static<typeof PolicyPackManifestSchema>;

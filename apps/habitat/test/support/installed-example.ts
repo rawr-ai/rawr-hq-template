@@ -292,6 +292,48 @@ async function checkConsumerGates(
       env,
       timeoutMs: 120_000,
     });
+  const checkLocations = () =>
+    run("bun", ["node_modules/@habitat-ai/cli/bin/run.js", "check"], {
+      cwd: root,
+      env,
+      timeoutMs: 60_000,
+    });
+  const clean = await checkLocations();
+  expect(clean.exitCode, output(clean)).toBe(0);
+  expect(JSON.parse(clean.stdout)).toMatchObject({ _tag: "Completed", ok: true });
+
+  // No new owner, graph node or approval changed. The warm verifier must still see this file.
+  const extra = "resources/words/providers/backup";
+  const directory = path.join(root, extra);
+  await mkdir(directory);
+  try {
+    await writeFile(path.join(directory, "index.ts"), "export {};\n");
+    const standalone = await checkLocations();
+    expect(standalone.exitCode, output(standalone)).toBe(1);
+    expect(JSON.parse(standalone.stdout)).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-project-placement",
+          path: extra,
+          message: expect.stringContaining("provider blueprint from the SDK"),
+        },
+      ],
+    });
+    const missing = await fullCheck();
+    expect(missing.exitCode, output(missing)).not.toBe(0);
+    expect(output(missing)).toContain(`${extra}/habitat.toml`);
+    const hook = await run("git", ["hook", "run", "pre-push", "--", "origin"], {
+      cwd: root,
+      env,
+      timeoutMs: 120_000,
+    });
+    expect(hook.exitCode, output(hook)).not.toBe(0);
+    expect(output(hook)).toContain(`${extra}/habitat.toml`);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
   const verified = await fullCheck();
   expect(verified.exitCode, output(verified)).toBe(0);
   expect(verified.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");

@@ -1,3 +1,4 @@
+import { MAX_SOURCE_INVENTORY_ENTRIES } from "@habitat-ai/resource-source-inventory";
 import { Effect, type FileSystem, type Path, type PlatformError } from "effect";
 import { parse as parseToml } from "smol-toml";
 import { base } from "../../../base.js";
@@ -19,11 +20,14 @@ import {
   type InstanceSource,
   type PolicyPackRunnerAssetSource,
   type PolicyPackSource,
+  policyPackMembers,
   policyPackRunnerAssetPaths,
   referencedRepositoryPaths,
   rejected,
   resolveCatalog,
+  stableIssues,
 } from "../model/policy/catalog.js";
+import { projectPlacementIssues } from "../model/policy/placement.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
 
 const authorityGlobs = [
@@ -46,7 +50,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
   const { fileSystem, path } = context.deps;
   const workspaceRoot = context.scope.workspaceRoot;
   const policyPackSelection = context.config.policyPack;
-  const currentCatalog = Effect.gen(function* () {
+  const currentCatalog = Effect.fnUntraced(function* (placement: boolean) {
     const selectedPolicyPack = admitPolicyPackSelection(policyPackSelection, path);
     if (!selectedPolicyPack.ok) return rejected(selectedPolicyPack.issues);
 
@@ -109,11 +113,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
       selection.name,
       packageSourcePath
     );
-    const admittedManifest = admitPolicyPackManifest(
-      parsedManifest.success,
-      manifestSourcePath,
-      path
-    );
+    const admittedManifest = admitPolicyPackManifest(parsedManifest.success, manifestSourcePath);
     if (!admittedPackage.ok) policyPackIssues.push(...admittedPackage.issues);
     if (!admittedManifest.ok) policyPackIssues.push(...admittedManifest.issues);
     if (!admittedPackage.ok || !admittedManifest.ok) return rejected(policyPackIssues);
@@ -138,7 +138,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
       blueprints: admittedManifest.value.blueprints,
     };
     const packageBlueprints: BlueprintSource[] = [];
-    for (const member of policyPack.blueprints) {
+    for (const member of policyPackMembers(policyPack.blueprints)) {
       const memberSourcePath = `${policyPack.name}/${member.path}`;
       const memberRead = yield* readPolicyPackFile({
         fileSystem,
@@ -289,9 +289,9 @@ export const middleware = base.middleware(async ({ context, next }) => {
     }
 
     // The installed glob provider skips hidden directories, so manifests use a confined traversal.
+    const liveFiles = placement ? new Set<string>() : undefined;
     const manifestCandidates: string[] = [];
     const pendingDirectories = [{ relativePath: "", realPath: workspaceRealRoot }];
-    const visitedDirectories = new Set([workspaceRealRoot]);
     let manifestDirectoryIndex = 0;
     let manifestDirectoryBoundReached = false;
     while (manifestDirectoryIndex < pendingDirectories.length && !manifestDirectoryBoundReached) {
@@ -334,6 +334,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
           continue;
         }
         if (statAttempt.success.type === "File") {
+          liveFiles?.add(relativePath);
           if (entry === "habitat.toml" && !relativePath.startsWith(".habitat/blueprints/")) {
             manifestCandidates.push(relativePath);
           }
@@ -353,8 +354,12 @@ export const middleware = base.middleware(async ({ context, next }) => {
           );
           continue;
         }
-        if (!isContained(workspaceRealRoot, realPathAttempt.success, path)) continue;
-        if (visitedDirectories.has(realPathAttempt.success)) continue;
+        // A directory link must never claim its target before the canonical path is visited.
+        const canonical = toRepositoryPath(
+          path.relative(workspaceRealRoot, realPathAttempt.success),
+          path.sep
+        );
+        if (canonical !== relativePath) continue;
         if (pendingDirectories.length >= MAX_MANIFEST_DIRECTORIES) {
           enumerationIssues.push({
             code: "authority-resolution-failed",
@@ -364,7 +369,6 @@ export const middleware = base.middleware(async ({ context, next }) => {
           manifestDirectoryBoundReached = true;
           break;
         }
-        visitedDirectories.add(realPathAttempt.success);
         pendingDirectories.push({ relativePath, realPath: realPathAttempt.success });
       }
     }
@@ -666,7 +670,37 @@ export const middleware = base.middleware(async ({ context, next }) => {
       });
     }
 
-    return resolveCatalog(documents, pathFacts, workspaceRoot, workspaceRealRoot, path);
+    const result = resolveCatalog(documents, pathFacts, workspaceRoot, workspaceRealRoot, path);
+    if (result._tag === "Rejected") return result;
+
+    // Evaluate only when requested. The rules and placement share this one Git observation.
+    const sources = Effect.gen(function* () {
+      const attempt = yield* Effect.result(
+        context.deps.sourceInventory.observe({
+          root: workspaceRoot,
+          maxEntries: MAX_SOURCE_INVENTORY_ENTRIES,
+        })
+      );
+      if (attempt._tag === "Failure") {
+        const detail = `Source inventory failed (${attempt.failure.reason}): ${attempt.failure.detail}`;
+        const placementIssues = liveFiles
+          ? stableIssues([
+              {
+                code: "authority-placement-inventory",
+                path: ".",
+                message: `${detail} Restore the repository inventory and rerun the full check.`,
+              },
+            ])
+          : [];
+        return { kind: "failed" as const, detail, placementIssues };
+      }
+      const inventory = attempt.success;
+      const placementIssues = liveFiles
+        ? stableIssues(projectPlacementIssues(result.catalog, inventory, liveFiles))
+        : [];
+      return { kind: "ready" as const, inventory, placementIssues };
+    });
+    return { ...result, sources };
   });
 
   return next({ context: { currentCatalog } });
