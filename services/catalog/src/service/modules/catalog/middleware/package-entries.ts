@@ -3,13 +3,13 @@ import { Effect, type FileSystem, type Path } from "effect";
 import type { CatalogIssue } from "../model/dto/catalog.js";
 import {
   commandIssue,
-  commandOwnerFailure,
+  entryOwnerFailure,
   type Placement,
-  packageCommands,
-} from "../model/policy/package-commands.js";
+  packageEntries,
+} from "../model/policy/package-entries.js";
 
-/** Discovery saw live files, including file links. Only canonical sources can supply commands. */
-export const commandIssues = Effect.fnUntraced(function* (
+/** Discovery saw live files, including file links. Only canonical sources can supply entries. */
+export const packageIssues = Effect.fnUntraced(function* (
   projects: Placement,
   inventory: SourceInventoryResult,
   files: ReadonlySet<string>,
@@ -27,7 +27,8 @@ export const commandIssues = Effect.fnUntraced(function* (
     return real._tag === "Success" && real.success === absolute;
   });
 
-  for (const manifest of projects.manifests) {
+  for (const registration of projects.manifests) {
+    const manifest = registration.path;
     const contents = (yield* canonical(manifest))
       ? yield* Effect.result(fileSystem.readFileString(path.join(root, manifest)))
       : undefined;
@@ -35,24 +36,38 @@ export const commandIssues = Effect.fnUntraced(function* (
       issues.push(
         commandIssue(
           manifest,
-          "Restore a readable, Git-visible package.json at its canonical path to check installed commands."
+          "Restore a readable, Git-visible package.json at its canonical path to check package entries."
         )
       );
       continue;
     }
-    const parsed = packageCommands(manifest, contents.success, files);
+    const parsed = packageEntries(registration, contents.success, files, path);
     issues.push(...parsed.issues);
-    for (const { name, target } of parsed.commands) {
+    for (const entry of parsed.entries) {
+      const { name, target } = entry;
+      if (entry.kind === "module" && !files.has(target)) {
+        // A case variant or directory link can reach a file under an unlisted name.
+        // A genuinely absent address may instead rely on extension substitution.
+        const present = yield* Effect.result(fileSystem.exists(path.join(root, target)));
+        if (present._tag === "Success" && !present.success) continue;
+      }
       const reason =
-        commandOwnerFailure(target, projects) ??
+        entryOwnerFailure(entry, projects) ??
         ((yield* canonical(target)) ? undefined : "the file is missing, ignored or aliased");
-      if (reason) {
+      if (!reason) continue;
+      if (entry.kind === "command") {
         issues.push(
           commandIssue(
             manifest,
             `Command ${name} targets ${target} but ${reason}. Point it to a selected SDK app's bin/ or src/ launcher, or remove the registration.`
           )
         );
+      } else {
+        issues.push({
+          code: "authority-package-entry",
+          path: manifest,
+          message: `${name} targets ${target} but ${reason}. Point it to a public module of a selected production project or remove the entry.`,
+        });
       }
     }
   }

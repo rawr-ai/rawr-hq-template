@@ -717,6 +717,27 @@ This checks the first file. It cannot infer the source of a compiled
 target from a warm `dist/` directory, follow the launcher's imports or
 establish ownership of every other file in the repository.
 
+### Check a package entry
+
+Keep repository tools in scripts or Nx targets. A private root package can
+still make a tool importable with `"exports": { "./docs": "./tools/render.mjs" }`.
+Remove that export. If consumers need part of the tool, move the reusable
+code to an appropriate production project and expose its public module.
+
+For `authority-package-entry`, follow the field and target in the message.
+The closest project must own production code. Its top-level `test/` tree,
+`tsdown.config.ts` and `vitest.config.ts` are for repository use. A resource
+can export a module from its own separately selected provider. More
+specific rules still apply, such as a service's single `./client` entry.
+
+Habitat checks the root package and packages at production locations. It
+checks concrete JavaScript and TypeScript source files named in `exports`
+(including conditions and fallback arrays) and in string `main`, `module`,
+`browser`, `types` and `typings` fields. It inspects declarations even when
+the current host skips a condition. A `null` entry names no file. Keep
+checking your build outputs, wildcard mappings and transitive imports
+separately.
+
 ### Require a local task
 
 In an existing workspace, add `requiredTargets` alongside `owners` in

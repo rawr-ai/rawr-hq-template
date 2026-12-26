@@ -346,12 +346,19 @@ async function checkConsumerGates(
     await rm(path.dirname(orphan), { recursive: true });
     await rm(directory, { recursive: true });
   }
-  // The tool is valid in scripts.check. Exposing it as a command changes its role.
+  // A valid check script cannot become an installed command or an import.
   const manifest = path.join(root, "package.json");
   const before = await readFile(manifest, "utf8");
   const target = "scripts/habitat/check.mjs";
   try {
-    await writeFile(manifest, JSON.stringify({ ...JSON.parse(before), bin: { greet: target } }));
+    await writeFile(
+      manifest,
+      JSON.stringify({
+        ...JSON.parse(before),
+        bin: { greet: target },
+        exports: { "./check": `./${target}` },
+      })
+    );
     const standalone = await checkLocations();
     expect(standalone.exitCode, output(standalone)).toBe(1);
     const report = JSON.parse(standalone.stdout);
@@ -364,11 +371,16 @@ async function checkConsumerGates(
           path: "package.json",
           message: expect.stringContaining(target),
         },
+        {
+          code: "authority-package-entry",
+          path: "package.json",
+          message: expect.stringContaining(target),
+        },
       ],
     });
     const scheduled = await fullCheck();
     expect(scheduled.exitCode, output(scheduled)).not.toBe(0);
-    expect(output(scheduled)).toContain(report.placementIssues[0].message);
+    for (const issue of report.placementIssues) expect(output(scheduled)).toContain(issue.message);
   } finally {
     await writeFile(manifest, before);
   }

@@ -1,3 +1,7 @@
+export function isSourceModule(path: string): boolean {
+  return /\.(?:[cm]?[jt]s|[jt]sx)$/iu.test(path);
+}
+
 /** Directory segments excluded from repository authority and compatibility Grit subjects. */
 export const excludedRepositoryDirectorySegments: ReadonlySet<string> = new Set([
   ".git",

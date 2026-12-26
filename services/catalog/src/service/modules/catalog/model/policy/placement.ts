@@ -1,5 +1,6 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import type { CatalogIssue, HabitatCatalog, PolicyPackBlueprintGroup } from "../dto/catalog.js";
+import { isSourceModule } from "./repository-paths.js";
 
 type Location = {
   readonly id: string;
@@ -89,15 +90,14 @@ export function projectPlacement(
       .join(" or ");
   const required = new Map<string, Location>();
   // A repository rule can identify a nested owner without any blueprint instance.
-  const owners = new Map(
-    Object.entries(catalog.compatibility.ownerRoots).map(([name, root]) => [root, name])
+  const owners = new Map<string, { name: string; productionKind?: string }>(
+    Object.entries(catalog.compatibility.ownerRoots).map(([name, root]) => [root, { name }])
   );
-  const appRoots = new Set<string>();
   const namespaces = new Set<string>();
   const slotFor = (parts: string[]) =>
     allowed.find((entry) => entry.segments.length === parts.length && matches(entry, parts));
   for (const [root, instance] of selected) {
-    owners.set(root, `${instance.blueprint}@${instance.blueprintVersion}`);
+    owners.set(root, { name: `${instance.blueprint}@${instance.blueprintVersion}` });
     const parts = root.split("/");
     const slot = slotFor(parts);
     if (!slot) {
@@ -134,7 +134,7 @@ export function projectPlacement(
       const root = parts.slice(0, slot.segments.length).join("/");
       required.set(root, slot);
     }
-    if (!/\.(?:[cm]?[jt]s|[jt]sx)$/iu.test(path)) continue;
+    if (!isSourceModule(path)) continue;
 
     // A specific kind (packages/core/sdk) takes precedence over packages/*.
     // For alternative depths of one kind, either real anchor can own the file.
@@ -159,7 +159,7 @@ export function projectPlacement(
     const actual = selected.get(root);
     const identity = actual ? `${actual.blueprint}@${actual.blueprintVersion}` : undefined;
     if (actual?.blueprint === id && identity && packaged.has(identity)) {
-      if (id === "app") appRoots.add(root);
+      owners.set(root, { name: identity, productionKind: id });
       return;
     }
     const roots = actual && actual.blueprint !== id && permittedRoots(actual.blueprint);
@@ -186,16 +186,17 @@ export function projectPlacement(
     );
   }
   // A missing selection or a Git exclusion must not hide a live registration.
-  const manifests: string[] = [];
+  const manifests: { path: string; checkEntries: boolean }[] = [];
   for (const path of liveFiles) {
-    if (path === "package.json") manifests.push(path);
+    if (path === "package.json") manifests.push({ path, checkEntries: true });
     else if (path.endsWith("/package.json")) {
       const root = path.slice(0, -"/package.json".length);
       const parts = root.split("/");
       const slot = slotFor(parts);
       const parent = selected.get(parts.slice(0, -1).join("/"));
-      if (owners.has(root) || (slot && parent?.blueprint !== slot.id)) manifests.push(path);
+      const reserved = slot !== undefined && parent?.blueprint !== slot.id;
+      if (owners.has(root) || reserved) manifests.push({ path, checkEntries: reserved });
     }
   }
-  return { issues: [...issues.values()], manifests, owners, appRoots };
+  return { issues: [...issues.values()], manifests, owners };
 }
