@@ -88,8 +88,8 @@ export function packageEntries(
   if (checkEntries) {
     for (const [name, source] of declaredModules(pkg)) {
       if (typeof source !== "string") {
-        const [first, ...rest] = source;
-        const matches = exportPattern([base + first.slice(2), ...rest], files);
+        const [first, ...rest] = source.parts;
+        const matches = exportPattern([base + first.slice(2), ...rest], files, source.key);
         for (const target of files) {
           if (isSourceModule(target) && matches(target) && !excludedTarget(target)) {
             entries.push({ kind: "module", name, target });
@@ -118,7 +118,9 @@ export function packageEntries(
 }
 
 /** Inspect declarations, including alternatives the current host would never choose. */
-function* declaredModules(pkg: object): Generator<[string, string | string[]]> {
+function* declaredModules(
+  pkg: object
+): Generator<[string, string | { key: string; parts: string[] }]> {
   for (const [name, value] of Object.entries(pkg)) {
     if (name !== "exports") {
       if (
@@ -129,13 +131,13 @@ function* declaredModules(pkg: object): Generator<[string, string | string[]]> {
       }
       continue;
     }
-    const pending: [string, unknown, boolean][] = [[name, value, false]];
+    const pending: [string, unknown, string?][] = [[name, value]];
     for (const [field, entry, pattern] of pending) {
       if (entry && typeof entry === "object") {
         for (const [key, child] of Object.entries(entry)) {
           const subpath =
             field === "exports" && key.startsWith("./") && key.split("*").length === 2;
-          pending.push([`${field}[${key}]`, child, pattern || subpath]);
+          pending.push([`${field}[${key}]`, child, subpath ? key : pattern]);
         }
       } else if (typeof entry === "string" && entry.startsWith("./")) {
         const pathname = entry.split(/[?#]/u, 1)[0].replace(/\/{2,}/gu, "/");
@@ -143,7 +145,7 @@ function* declaredModules(pkg: object): Generator<[string, string | string[]]> {
         yield [
           field,
           pattern && pathname.includes("*")
-            ? pathname.split("*").map(decodeModulePath)
+            ? { key: pattern, parts: pathname.split("*").map(decodeModulePath) }
             : decodeModulePath(pathname),
         ];
       }

@@ -940,6 +940,7 @@ required = ["render.mjs", "format.mjs"]
       "./doc/*": { import: "./src/*.mjs", browser: [null, "./test/doc/*.mjs"] },
       "./doc/x": null,
       "./both/*.mjs": "./test/pairs/*-*.mjs",
+      "./tail*": "./test/suffix*.js",
       "./coded/*": "./%74est/encoded/*.ts?rev",
       "./jobs/*": "./test/jobs/*.js",
       "./runner/*": "./test/run/*.mjs",
@@ -952,7 +953,9 @@ required = ["render.mjs", "format.mjs"]
       "./generated/*": "./dist/*",
     };
     const expected = [
+      ["./doc/*", "doc/.mjs"],
       ["./doc/*", "doc/x.mjs"],
+      ["./tail*", "suffix.ts"],
       ["./doc/*", "doc/nested/y.mjs"],
       ["./both/*.mjs", "pairs/key-key.mjs"],
       ["./coded/*", "encoded/asset.ts"],
@@ -969,7 +972,7 @@ required = ["render.mjs", "format.mjs"]
       "apps/demo/test/pairs/a-b.mjs": "",
       "apps/demo/test/bare/x-y.ts": "",
       "apps/demo/test/vitest.config.ts": "",
-      "apps/demo/test/doc/.mjs": "",
+      "apps/demo/test/pairs/-.mjs": "",
       "apps/demo/dist/generated.mjs": "",
       ...Object.fromEntries(expected.map(([, file]) => [`apps/demo/test/${file}`, ""])),
     };

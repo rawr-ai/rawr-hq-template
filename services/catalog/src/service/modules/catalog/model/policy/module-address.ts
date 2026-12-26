@@ -29,13 +29,16 @@ export function bunSource(address: string, exists: (file: string) => boolean) {
 }
 
 /** Invert a package target against live files without evaluating consumer code. */
-export function exportPattern(parts: readonly string[], files: ReadonlySet<string>) {
-  const width = parts.join("").length;
+export function exportPattern(parts: readonly string[], files: ReadonlySet<string>, key: string) {
+  const literal = parts.join("");
+  // Bun accepts an empty capture on trailing stars, including "./doc/" for "./doc/*".
+  const empty = key.endsWith("*") ? literal.replace(/\/{2,}/gu, "/") : undefined;
   const prefix = parts[0];
   const directory = prefix.slice(0, prefix.lastIndexOf("/") + 1);
   const exists = (path: string) => files.has(path);
   function matches(address: string) {
-    const size = (address.length - width) / (parts.length - 1);
+    if (address === empty) return true;
+    const size = (address.length - literal.length) / (parts.length - 1);
     if (size <= 0 || !Number.isInteger(size) || !address.startsWith(prefix)) return false;
     const capture = address.slice(prefix.length, prefix.length + size);
     return parts.join(capture) === address;

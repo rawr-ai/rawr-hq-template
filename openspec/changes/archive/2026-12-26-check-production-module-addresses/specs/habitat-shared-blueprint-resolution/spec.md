@@ -21,6 +21,7 @@ Full placement SHALL check the ownership of a relative module's literal and reso
 - **WHEN** the target is `./test/*-*.mjs`
 - **THEN** the declaration covers `./test/k-k.mjs` and leaves `./test/k-j.mjs` alone
 - **AND** a literal key with no star performs no substitution
+- **AND** a key ending in a star also covers the empty capture accepted by Bun
 
 #### Scenario: Bun loads a typed implementation
 
