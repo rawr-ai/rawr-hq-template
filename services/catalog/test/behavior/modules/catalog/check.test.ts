@@ -96,6 +96,110 @@ describe("Habitat catalog check", () => {
     if (result._tag === "Completed") expect(result.applications).toHaveLength(5);
   });
 
+  test("unreferenced source needs a selected project even after all its metadata disappears", async () => {
+    const missing = "apps/left/src/worker.mts";
+    const sibling = "services/messages/search/src/query.ts";
+    const orphan = "packages/unassigned.cjs";
+    const fixture = commandFixture(
+      {
+        [missing]: "export {};",
+        [sibling]: "",
+        [orphan]: "",
+        "apps/demo/src/main.tsx": "",
+        "services/messages/inbox/src/index.ts": "",
+        "services/outbox/src/modules/submit.ts": "",
+        "tools/review/render.mjs": "",
+        "apps/AGENTS.md": "",
+        "packages/empty/.gitkeep": "",
+      },
+      { "services/messages/inbox": "service", "services/outbox": "service" }
+    );
+    await withFixture(fixture, async (client, recording) => {
+      expect(await client.catalog.resolve({})).not.toHaveProperty("placementIssues");
+      expect(recording.inventory.calls).toHaveLength(0);
+      const result = await client.catalog.check({});
+      expect(recording.inventory.calls).toHaveLength(1);
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: [
+          {
+            path: missing,
+            code: "authority-project-placement",
+            message: expect.stringMatching(/app.*habitat\.toml/u),
+          },
+          { path: orphan, message: expect.stringContaining("packages/*") },
+          { path: sibling, message: expect.stringContaining("services/*/*") },
+        ],
+      });
+      if (result._tag !== "Completed") return;
+      expect(result.applications.every((entry) => entry.status === "pass")).toBe(true);
+      expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+        _tag: "Resolved",
+        placementIssues: result.placementIssues,
+      });
+      expect(await client.catalog.check({ selectors: { rule: "app_rule" } })).toMatchObject({
+        _tag: "Completed",
+        ok: true,
+      });
+    });
+  });
+
+  test("a more specific production kind needs its own selection below a general package", async () => {
+    const path = "packages/core/sdk/src/client.js";
+    const files = { [path]: "", "packages/core/helper.d.ts": "" };
+    const base = { "packages/core": "package" };
+    const { result } = await checkFixture(commandFixture(files, base), {});
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [{ path, message: expect.stringContaining("terminal-sdk") }],
+    });
+    const repaired = commandFixture(files, { ...base, "packages/core/sdk": "terminal-sdk" });
+    expect((await checkFixture(repaired, {})).result).toMatchObject({
+      _tag: "Completed",
+      ok: true,
+    });
+  });
+
+  test("a project file groups repairs for one missing service without selecting it", async () => {
+    const fixture = commandFixture(
+      {
+        "services/search/project.json": "{}",
+        "services/search/test/proof.ts": "",
+        "services/search/src/client.ts": "",
+        "services/messages/project.json": "{}",
+        "services/messages/inbox/src/client.ts": "",
+        "services/messages/outbox/src/client.ts": "",
+        "services/messages/history/src/client.ts": "",
+      },
+      { "services/messages/history": "service" }
+    );
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        { path: "services/messages/inbox/src/client.ts" },
+        { path: "services/messages/outbox/src/client.ts" },
+        { path: "services/search/src/client.ts" },
+      ],
+    });
+  });
+
+  test("only live visible source occupies a primary location", async () => {
+    const ignored = "packages/other/untracked.ts";
+    const fixture = commandFixture({ [ignored]: "", "apps/gone/dist/out.js": "" });
+    const visible = defaultInventory(fixture).paths.filter((path) => path !== ignored);
+    const { result } = await checkFixture(fixture, {}, undefined, () =>
+      Effect.succeed({
+        paths: [...visible, "apps/gone/removed.ts"].sort(textOrder),
+        trackedNonFilePaths: [],
+      })
+    );
+    expect(result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
   test("checks the placed child and its parent independently of passing local laws", async () => {
     const child = "resources/mail/providers/disk";
     for (const [selections, paths] of [
@@ -3516,9 +3620,11 @@ function commandFixture(files: Fixture["files"], selections: Record<string, stri
 function placementFixture(selections: Readonly<Record<string, string>>): Fixture {
   const groups = [
     { id: "app", versions: [1], placement: { roots: ["apps/*"] } },
+    { id: "package", versions: [1], placement: { roots: ["packages/*"] } },
     { id: "provider", versions: [1], placement: { parent: "resource", roots: ["providers/*"] } },
     { id: "resource", versions: [1], placement: { roots: ["resources/*"] } },
     { id: "service", versions: [1], placement: { roots: ["services/*", "services/*/*"] } },
+    { id: "terminal-sdk", versions: [1], placement: { roots: ["packages/core/sdk"] } },
   ];
   const files: Record<string, string> = {
     "resources/mail/providers/disk/index.ts": "export {};",

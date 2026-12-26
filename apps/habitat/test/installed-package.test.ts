@@ -269,19 +269,21 @@ const MISPLACED_FIXTURE_ROOTS = [
   ...RUNTIME_POLICY_SUCCESSORS.map(({ id }) => `packages/${id}-successor-acceptance`),
 ];
 
-function expectHistoricalPlacements(report: { readonly placementIssues: readonly unknown[] }) {
-  expect(report.placementIssues).toHaveLength(MISPLACED_FIXTURE_ROOTS.length);
-  expect(report.placementIssues).toEqual(
-    expect.arrayContaining(
-      MISPLACED_FIXTURE_ROOTS.map((path) =>
-        expect.objectContaining({
-          path,
-          code: "authority-project-placement",
-          message: expect.stringMatching(/\S/u),
-        })
-      )
-    )
-  );
+function expectFixturePlacements(report: { readonly placementIssues: readonly unknown[] }) {
+  const misplaced = (path: string, message: RegExp) =>
+    expect.objectContaining({
+      path,
+      code: "authority-project-placement",
+      message: expect.stringMatching(message),
+    });
+  const expected = [
+    ...MISPLACED_FIXTURE_ROOTS.map((path) => misplaced(path, /\S/u)),
+    // The native caller and the Grit subject have Nx projects but no Habitat selections.
+    misplaced("apps/caller/cold-service-client.mjs", /selected app .*habitat\.toml/u),
+    misplaced("packages/grit-compatibility/src/visible.ts", /selected package .*habitat\.toml/u),
+  ];
+  expect(report.placementIssues).toEqual(expect.arrayContaining(expected));
+  expect(report.placementIssues).toHaveLength(expected.length);
 }
 
 function expectPassingApplications(report: {
@@ -1079,7 +1081,7 @@ describe("installed Habitat products", () => {
       const result = await run(habitat, ["check"], { cwd: consumerRoot });
       expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 1, stderr: "" });
       const report = JSON.parse(result.stdout);
-      expectHistoricalPlacements(report);
+      expectFixturePlacements(report);
       const refusal = {
         status: "error",
         disposition: expect.objectContaining({
@@ -4660,7 +4662,7 @@ describe("installed Habitat products", () => {
       stderr: "",
     });
     const mixedReport = JSON.parse(checked.stdout);
-    expectHistoricalPlacements(mixedReport);
+    expectFixturePlacements(mixedReport);
     expectPassingApplications(mixedReport);
     expect(mixedReport).toMatchObject({
       _tag: "Completed",
@@ -5265,7 +5267,7 @@ describe("installed Habitat products", () => {
       stderr: "",
     });
     const nodeReport = JSON.parse(nodeChecked.stdout);
-    expectHistoricalPlacements(nodeReport);
+    expectFixturePlacements(nodeReport);
     expectPassingApplications(nodeReport);
     expect(nodeReport).toMatchObject({
       _tag: "Completed",

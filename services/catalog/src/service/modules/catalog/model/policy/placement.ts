@@ -64,6 +64,9 @@ export function projectPlacement(
 ) {
   const allowed = locations(catalog.policyPack.blueprints);
   const mounted = allowed.filter((location) => location.parent);
+  const primary = allowed
+    .filter((location) => !location.parent)
+    .sort((a, b) => b.segments.length - a.segments.length);
   const selected = new Map(
     catalog.instances.map((instance) => [
       instance.manifestPath.split("/").slice(0, -1).join("/") || ".",
@@ -90,6 +93,7 @@ export function projectPlacement(
     Object.entries(catalog.compatibility.ownerRoots).map(([name, root]) => [root, name])
   );
   const appRoots = new Set<string>();
+  const namespaces = new Set<string>();
   const slotFor = (parts: string[]) =>
     allowed.find((entry) => entry.segments.length === parts.length && matches(entry, parts));
   for (const [root, instance] of selected) {
@@ -109,6 +113,7 @@ export function projectPlacement(
     if (!slot.parent) {
       // A service family can hold services, or the shorter path can itself be a service.
       const ancestor = parts.slice(0, -1).join("/");
+      if (instance.blueprint === slot.id) namespaces.add(ancestor);
       if (selected.get(ancestor)?.blueprint === slot.id) {
         report(
           root,
@@ -118,6 +123,7 @@ export function projectPlacement(
     }
   }
 
+  const unclaimed = new Map<string, { file: string; kind: string }>();
   // Git can retain deleted files. Discovery has already observed each live file.
   // A helper directly beside mounted directories does not occupy a directory.
   for (const path of inventory.paths) {
@@ -128,6 +134,26 @@ export function projectPlacement(
       const root = parts.slice(0, slot.segments.length).join("/");
       required.set(root, slot);
     }
+    if (!/\.(?:[cm]?[jt]s|[jt]sx)$/iu.test(path)) continue;
+
+    // A specific kind (packages/core/sdk) takes precedence over packages/*.
+    // For alternative depths of one kind, either real anchor can own the file.
+    const slots = primary.filter(
+      (slot) => parts.length >= slot.segments.length && matches(slot, parts)
+    );
+    const expected = slots[0];
+    if (!expected) continue;
+    const anchor = (slot: Location) => parts.slice(0, slot.segments.length).join("/");
+    const candidates = slots.filter(({ id }) => id === expected.id);
+    if (candidates.some((slot) => selected.has(anchor(slot)))) continue;
+
+    // A surviving project file can group repairs, but a namespace cannot own its children.
+    const project = candidates.find((slot) => {
+      const root = anchor(slot);
+      return !namespaces.has(root) && liveFiles.has(`${root}/project.json`);
+    });
+    const root = anchor(project ?? expected);
+    if (!unclaimed.has(root)) unclaimed.set(root, { file: path, kind: expected.id });
   }
   const requireSelection = (root: string, id: string, reason: string) => {
     const actual = selected.get(root);
@@ -151,6 +177,13 @@ export function projectPlacement(
       const base = root.split("/").slice(0, parent.depth).join("/");
       requireSelection(base, parent.id, `The ${id} at ${root}`);
     }
+  }
+  for (const [root, { file, kind }] of unclaimed) {
+    if (issues.has(root)) continue;
+    report(
+      file,
+      `This source needs a selected ${kind} at ${permittedRoots(kind)}. Restore the project's habitat.toml or move the file into a selected ${kind}.`
+    );
   }
   // A missing selection or a Git exclusion must not hide a live registration.
   const manifests: string[] = [];
