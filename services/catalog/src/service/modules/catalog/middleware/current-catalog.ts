@@ -27,8 +27,9 @@ import {
   resolveCatalog,
   stableIssues,
 } from "../model/policy/catalog.js";
-import { projectPlacementIssues } from "../model/policy/placement.js";
+import { projectPlacement } from "../model/policy/placement.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
+import { commandIssues } from "./package-commands.js";
 
 const authorityGlobs = [
   { kind: "blueprint" as const, pattern: ".habitat/blueprints/*/blueprint.toml" },
@@ -314,7 +315,6 @@ export const middleware = base.middleware(async ({ context, next }) => {
         continue;
       }
       for (const entry of stablePaths(readDirectoryAttempt.success)) {
-        if (excludedRepositoryDirectorySegments.has(entry)) continue;
         const relativePath = toRepositoryPath(
           directory.relativePath === "" ? entry : `${directory.relativePath}/${entry}`,
           path.sep
@@ -340,7 +340,12 @@ export const middleware = base.middleware(async ({ context, next }) => {
           }
           continue;
         }
-        if (statAttempt.success.type !== "Directory") continue;
+        // An executable named "build" is a file. Only skip excluded directory trees.
+        if (
+          statAttempt.success.type !== "Directory" ||
+          excludedRepositoryDirectorySegments.has(entry)
+        )
+          continue;
         const realPathAttempt = yield* Effect.result(fileSystem.realPath(absolutePath));
         if (realPathAttempt._tag === "Failure") {
           if (isNotFound(realPathAttempt.failure)) continue;
@@ -695,9 +700,19 @@ export const middleware = base.middleware(async ({ context, next }) => {
         return { kind: "failed" as const, detail, placementIssues };
       }
       const inventory = attempt.success;
-      const placementIssues = liveFiles
-        ? stableIssues(projectPlacementIssues(result.catalog, inventory, liveFiles))
-        : [];
+      const placementIssues: CatalogIssue[] = [];
+      if (liveFiles) {
+        const projects = projectPlacement(result.catalog, inventory, liveFiles);
+        const commands = yield* commandIssues(
+          projects,
+          inventory,
+          liveFiles,
+          workspaceRealRoot,
+          fileSystem,
+          path
+        );
+        placementIssues.push(...stableIssues([...projects.issues, ...commands]));
+      }
       return { kind: "ready" as const, inventory, placementIssues };
     });
     return { ...result, sources };

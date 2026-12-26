@@ -93,6 +93,7 @@ const CatalogIssueCodeSchema = Type.Union(
     Type.Literal("authority-compatibility-invalid"),
     Type.Literal("authority-definition-invalid"),
     Type.Literal("authority-project-placement"),
+    Type.Literal("authority-package-command"),
     Type.Literal("authority-placement-inventory"),
     Type.Literal("authority-definition-kind-mismatch"),
     Type.Literal("authority-duplicate-blueprint"),
@@ -836,7 +837,7 @@ export const PlacementIssuesSchema = Type.Optional(
   Type.Array(CatalogIssueSchema, {
     minItems: 1,
     maxItems: MAX_CATALOG_ISSUES,
-    description: "Project locations that need repair before the workspace passes.",
+    description: "Project locations or installed command targets that need repair.",
   })
 );
 

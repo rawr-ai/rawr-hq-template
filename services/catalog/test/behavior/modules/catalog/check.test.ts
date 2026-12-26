@@ -149,6 +149,329 @@ describe("Habitat catalog check", () => {
     }
   });
 
+  test("a root command cannot promote a reviewed tool, while repair checks stay scoped", async () => {
+    const fixture = commandFixture({
+      "package.json": JSON.stringify({ private: true, bin: { docs: "./tools/review/render.mjs" } }),
+      "tools/review/render.mjs": "",
+    });
+    await withFixture(fixture, async (client, recording) => {
+      expect(await client.catalog.resolve({})).not.toHaveProperty("placementIssues");
+      expect(await client.catalog.check({ selectors: { rule: "review_rule" } })).toMatchObject({
+        _tag: "Completed",
+        ok: true,
+      });
+      expect(recording.inventory.calls).toHaveLength(0);
+      const result = await client.catalog.check({});
+      expect(recording.inventory.calls).toHaveLength(1);
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: [
+          {
+            code: "authority-package-command",
+            path: "package.json",
+            message: expect.stringMatching(/docs.*tools\/review\/render\.mjs.*review.*app/u),
+          },
+        ],
+      });
+      if (result._tag !== "Completed") return;
+      for (const report of result.applications) expect(report.status).toBe("pass");
+      expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+        _tag: "Resolved",
+        placementIssues: result.placementIssues,
+      });
+      expect(recording.inventory.calls).toHaveLength(2);
+    });
+  });
+
+  test("native registrations choose the launcher, independently of script and fixture names", async () => {
+    const fixture = commandFixture({
+      "package.json": JSON.stringify({
+        private: true,
+        bin: { serve: "./apps/demo/src/renamed.ts" },
+        scripts: { preview: "bun tools/review/render.mjs" },
+      }),
+      "apps/demo/package.json": JSON.stringify({
+        name: "@org/demo",
+        bin: "./bin/run.js",
+        oclif: { bin: "demo" },
+      }),
+      "apps/demo/bin/run.js": "",
+      "apps/demo/src/renamed.ts": "",
+      "apps/demo/test/fixture/package.json": JSON.stringify({ bin: "./absent" }),
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("directory registration covers immediate files including extensionless launchers", async () => {
+    const fixture = commandFixture({
+      "apps/demo/package.json": JSON.stringify({ directories: { bin: "./bin/" } }),
+      "apps/demo/bin/tool": "",
+      "apps/demo/bin/second.js": "",
+      "apps/demo/bin/subdir/ignore": "",
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({ _tag: "Completed", ok: true });
+    const outside = commandFixture({
+      "package.json": JSON.stringify({ directories: { bin: "tools/review" } }),
+      "tools/review/tool": "",
+      "tools/review/.hidden": "",
+      "tools/review/subdir/ignore": "",
+    });
+    const { result } = await checkFixture(outside, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues?.map(({ message }) => message)).toEqual([
+      expect.stringContaining("tools/review/.hidden"),
+      expect.stringContaining("tools/review/habitat.toml"),
+      expect.stringContaining("tools/review/tool"),
+    ]);
+  });
+
+  test("an admitted app cannot supply a cold declaration, fixture, generated output or nested tool", async () => {
+    const fixture = commandFixture(
+      {
+        "apps/demo/package.json": JSON.stringify({
+          bin: {
+            cold: "cli.ts",
+            proof: "test/fixture.ts",
+            built: "dist/application.js",
+            nested: "src/support/run.ts",
+            gone: "src/absent.ts",
+            traversal: "../demo/src/live.ts",
+            live: "src/live.ts",
+          },
+        }),
+        "apps/demo/cli.ts": "",
+        "apps/demo/test/fixture.ts": "",
+        "apps/demo/dist/application.js": "",
+        "apps/demo/src/support/run.ts": "",
+        "apps/demo/src/live.ts": "",
+      },
+      { "apps/demo/src/support": "review" }
+    );
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toHaveLength(6);
+    for (const target of [
+      "cli.ts",
+      "test/fixture.ts",
+      "dist/application.js",
+      "src/support/run.ts",
+      "src/absent.ts",
+      "../demo/src/live.ts",
+    ]) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-package-command",
+        path: "apps/demo/package.json",
+        message: expect.stringContaining(target),
+      });
+    }
+  });
+
+  test("removing or replacing the app selection does not hide its registration", async () => {
+    const manifest = "apps/demo/package.json";
+    const files = {
+      [manifest]: JSON.stringify({ bin: "src/main.ts" }),
+      "apps/demo/src/main.ts": "",
+    };
+    const valid = commandFixture(files);
+    const { ["apps/demo/habitat.toml"]: removed, ...withoutApp } = valid.files;
+    expect(removed).toBeDefined();
+    for (const fixture of [
+      { ...valid, files: withoutApp },
+      commandFixture(files, { "apps/demo": "review" }),
+    ]) {
+      const { result } = await checkFixture(fixture, {});
+      expect(result).toMatchObject({ _tag: "Completed", ok: false });
+      if (result._tag !== "Completed") return;
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-package-command",
+        path: manifest,
+        message: expect.stringMatching(/apps\/demo\/src\/main\.ts.*app/u),
+      });
+    }
+  });
+
+  test("directory exclusions do not hide an executable named build, including a file link", async () => {
+    const manifest = "apps/demo/package.json";
+    const target = "apps/demo/bin/build";
+    const valid = commandFixture({
+      [manifest]: JSON.stringify({ bin: "./bin/build" }),
+      [target]: "",
+    });
+    expect((await checkFixture(valid, {})).result).toMatchObject({ _tag: "Completed", ok: true });
+    const linked = commandFixture({
+      [manifest]: JSON.stringify({ directories: { bin: "bin" } }),
+      "apps/demo/bin/other": "",
+    });
+    const { result } = await checkFixture(
+      {
+        ...linked,
+        symlinks: [{ path: target, target: "file", targetPath: "apps/demo/bin/other" }],
+      },
+      {},
+      undefined,
+      () =>
+        Effect.succeed({
+          paths: [...defaultInventory(linked).paths, target].sort(textOrder),
+          trackedNonFilePaths: [],
+        })
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-package-command",
+          path: manifest,
+          message: expect.stringMatching(/bin\/build.*aliased/u),
+        },
+      ],
+    });
+  });
+
+  test("a live ignored package in an unselected app slot cannot conceal its registration", async () => {
+    const manifest = "apps/absent/package.json";
+    const fixture = commandFixture({ [manifest]: JSON.stringify({ bin: "tool.ts" }) });
+    const { result } = await checkFixture(fixture, {}, undefined, () =>
+      Effect.succeed({
+        paths: defaultInventory(fixture).paths.filter((path) => path !== manifest),
+        trackedNonFilePaths: [],
+      })
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-package-command",
+          path: manifest,
+          message: expect.stringContaining("Git-visible"),
+        },
+      ],
+    });
+  });
+
+  test("a linked package is never read as a registration, even when Git records an ordinary file", async () => {
+    const fixture = commandFixture({});
+    const manifest = "package.json";
+    const { result } = await checkFixture(
+      {
+        ...fixture,
+        symlinks: [
+          { path: manifest, target: "file", contents: JSON.stringify({ bin: "outside" }) },
+        ],
+      },
+      {},
+      undefined,
+      () =>
+        Effect.succeed({
+          paths: [...defaultInventory(fixture).paths, manifest].sort(textOrder),
+          trackedNonFilePaths: [],
+        })
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-package-command",
+          path: manifest,
+          message: expect.stringContaining("canonical"),
+        },
+      ],
+    });
+  });
+
+  test("Bun selects an explicit bin before directories.bin and falls back when it is absent", async () => {
+    const dirs = { bin: "tools/review" };
+    for (const bin of ["apps/demo/src/main.ts", { serve: "apps/demo/src/main.ts" }, {}]) {
+      const fixture = commandFixture({
+        "package.json": JSON.stringify({ bin, directories: dirs }),
+        "apps/demo/src/main.ts": "",
+      });
+      expect((await checkFixture(fixture, {})).result).toMatchObject({
+        _tag: "Completed",
+        ok: true,
+      });
+    }
+    const invalid = commandFixture({
+      "package.json": JSON.stringify({
+        bin: { docs: "tools/review/render.mjs" },
+        directories: { bin: "apps/demo/bin" },
+      }),
+      "apps/demo/bin/run": "",
+      "tools/review/render.mjs": "",
+    });
+    expect((await checkFixture(invalid, {})).result).toMatchObject({
+      ok: false,
+      placementIssues: [{ message: expect.stringContaining("tools/review/render.mjs") }],
+    });
+    for (const bin of [null, "", []]) {
+      const fixture = commandFixture({
+        "package.json": JSON.stringify({ bin, directories: dirs }),
+      });
+      expect((await checkFixture(fixture, {})).result).toMatchObject({
+        ok: false,
+        placementIssues: [{ message: expect.stringContaining("tools/review/habitat.toml") }],
+      });
+    }
+  });
+
+  test("unsafe paths or malformed command declarations require a package repair", async () => {
+    for (const contents of [
+      "{",
+      JSON.stringify({ bin: { run: "/outside" } }),
+      JSON.stringify({ bin: { run: null } }),
+      JSON.stringify({ bin: "apps/demo/src/../other.ts" }),
+      JSON.stringify({ bin: 1 }),
+      JSON.stringify({ directories: { bin: "../apps/demo" } }),
+    ]) {
+      const { result } = await checkFixture(commandFixture({ "package.json": contents }), {});
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: [{ code: "authority-package-command", path: "package.json" }],
+      });
+    }
+  });
+
+  test("a nested repository owner cannot borrow the app role while a check of the app itself is valid", async () => {
+    const nested = "apps/demo/src/maintenance";
+    const overlay = JSON.stringify({
+      schemaVersion: 2,
+      ownerRoots: { demo: "apps/demo", maintenance: nested },
+    });
+    const clean = commandFixture({
+      ".habitat/index.json": overlay,
+      "package.json": JSON.stringify({ bin: { demo: "./apps/demo/src/host.ts" } }),
+      "apps/demo/src/host.ts": "",
+      [`${nested}/render.mjs`]: "",
+    });
+    expect((await checkFixture(clean, {})).result).toMatchObject({ _tag: "Completed", ok: true });
+    const { result } = await checkFixture(
+      {
+        ...clean,
+        files: {
+          ...clean.files,
+          "package.json": JSON.stringify({ bin: { docs: `${nested}/render.mjs` } }),
+          [`${nested}/package.json`]: JSON.stringify({ bin: "render.mjs" }),
+        },
+      },
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [`${nested}/package.json`, "package.json"].map((path) => ({
+        code: "authority-package-command",
+        path,
+        message: expect.stringMatching(/render\.mjs.*maintenance.*app/u),
+      })),
+    });
+  });
+
   test("a local version of the expected kind cannot substitute for the packaged child", async () => {
     const child = "resources/mail/providers/disk";
     const fixture = placementFixture({ "resources/mail": "resource", [child]: "provider" });
@@ -3179,8 +3502,20 @@ function authorityFixture(options: {
   return { files };
 }
 
+function commandFixture(files: Fixture["files"], selections: Record<string, string> = {}): Fixture {
+  const base = placementFixture({
+    "resources/mail": "resource",
+    "resources/mail/providers/disk": "provider",
+    "tools/review": "review",
+    "apps/demo": "app",
+    ...selections,
+  });
+  return { ...base, files: { ...base.files, ...files } };
+}
+
 function placementFixture(selections: Readonly<Record<string, string>>): Fixture {
   const groups = [
+    { id: "app", versions: [1], placement: { roots: ["apps/*"] } },
     { id: "provider", versions: [1], placement: { parent: "resource", roots: ["providers/*"] } },
     { id: "resource", versions: [1], placement: { roots: ["resources/*"] } },
     { id: "service", versions: [1], placement: { roots: ["services/*", "services/*/*"] } },

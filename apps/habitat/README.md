@@ -685,10 +685,27 @@ locations. Services may use `services/<name>` or
 `services/<family>/<name>`. Keep a family directory free of a service
 selection when it contains separate services.
 
-Location checks cover selected projects and occupied independent child
-directories. They do not establish ownership of every file in the
-repository. If the source inventory fails, restore Git access and rerun
-the full check before relying on its result.
+If the source inventory fails, restore Git access and rerun the full check
+before relying on its result.
+
+### Check an installed command
+
+Keep the command in the package that installs it. The workspace root can
+name an app launcher with `"bin": { "greet": "./apps/greeting/src/index.ts" }`.
+The app package can instead register its own `"bin": "./bin/run.js"`.
+Use one registration. Habitat reads the package at the repository root
+and at selected projects and reserved project locations, including private
+packages. With `directories.bin`, every immediate file is a command.
+
+If `placementIssues` reports `authority-package-command`, follow the named
+target from that manifest. Put the launcher in the selected app's `bin/`
+or `src/` and use its real, Git-visible path. A role file such as `cli.ts`
+declares what to start. The launcher starts it. For a repository tool,
+remove the installed command and keep the package script or Nx target.
+
+This checks the first file. It cannot infer the source of a compiled
+target from a warm `dist/` directory, follow the launcher's imports or
+establish ownership of every other file in the repository.
 
 ### Require a local task
 
