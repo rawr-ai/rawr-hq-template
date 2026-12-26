@@ -20,15 +20,12 @@ import { Validator } from "typebox/schema";
 
 import { assertExistingPaths } from "../generators/verified-writes.js";
 import { assertAddedWorkspaceNames } from "./bun-workspaces.js";
+import { workspaceCheckCaller as caller } from "./check-caller.js";
 import { type HabitatConsumerBinding, planHabitatNxRegistration } from "./initialization.js";
 
 import { emptyPolicy, policyFile, readPolicy, reviewCommand } from "./required-policy.js";
 
 const callerPath = "scripts/habitat/check.mjs";
-const caller = `import { runWorkspaceCheck } from "@habitat-ai/cli/nx-check";
-
-process.exitCode = await runWorkspaceCheck();
-`;
 const previousCheck = "nx run-many -t check";
 const previousCI = "nx run-many -t build,check,test";
 const PACKAGE_PATH = "package.json";

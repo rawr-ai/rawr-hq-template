@@ -31,9 +31,12 @@
   source. Package entries and relative source references share the closest
   production owner decision. Give the TypeScript compiler only live paths
   and canonical production text from this workspace. Keep the Git
-  observation request-local and report placement issues
-  alongside application results. Discovery and focused checks remain available
-  to diagnose a broken workspace.
+  observation request-local. Share native structure admission between
+  placement and evaluation. A qualified local structure can name exact
+  repository tools and tests. Only the shipped pack grants production
+  ownership. Report placement issues alongside application results.
+  Discovery and focused checks remain available to diagnose a broken
+  workspace.
 - `catalog.check` executes selected Grit `check` and native Habitat structure
   applications from both admitted authority generations. One request-local
   Git-visible source inventory supplies version 2 exact-path coverage and

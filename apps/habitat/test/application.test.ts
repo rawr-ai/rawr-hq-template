@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import type { CreateNodesResultArray } from "@nx/devkit";
 import { afterEach, describe, expect, it } from "vitest";
+import { declareFixtureSources } from "./support/repository-sources.js";
 
 // Oclif dynamically loads native modules, so its caller must share that loader, not Vitest's VM.
 const { createNodes } = createRequire(import.meta.url)(
@@ -126,8 +127,17 @@ describe("Habitat app composition", () => {
       ],
     });
 
+    await mkdir(path.join(fixture.root, "scripts/habitat"), { recursive: true });
+    await writeFile(
+      path.join(fixture.root, ".habitat/index.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        ownerRoots: { habitat: "scripts/habitat" },
+      })
+    );
+    await declareFixtureSources(fixture.root, "tools/mixed", ["allowed.ts", "habitat.toml"]);
     const checked = await runSourceCli(fixture.root, ["check"], undefined, 45_000);
-    expect(checked).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0, stderr: "" });
     expect(JSON.parse(checked.stdout)).toMatchObject({
       _tag: "Completed",
       ok: true,
@@ -147,6 +157,7 @@ describe("Habitat app composition", () => {
           disposition: { kind: "evaluated" },
           findings: [],
         },
+        { ruleId: "fixture_sources", status: "pass" },
       ],
     });
   }, 60_000);

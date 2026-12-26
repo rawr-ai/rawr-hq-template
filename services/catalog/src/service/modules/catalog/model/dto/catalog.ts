@@ -96,6 +96,8 @@ const CatalogIssueCodeSchema = Type.Union(
     Type.Literal("authority-package-command"),
     Type.Literal("authority-package-entry"),
     Type.Literal("authority-source-reference"),
+    Type.Literal("authority-repository-source"),
+    Type.Literal("authority-unowned-source"),
     Type.Literal("authority-placement-inventory"),
     Type.Literal("authority-definition-kind-mismatch"),
     Type.Literal("authority-duplicate-blueprint"),

@@ -25,6 +25,7 @@ export type Context = {
   };
   readonly config: {
     readonly policyPack: SelectedPolicyPack;
+    readonly workspaceCheckCaller?: string;
   };
   readonly invocation: EmptyContextLane;
   readonly provided: EmptyContextLane;

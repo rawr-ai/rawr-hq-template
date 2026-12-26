@@ -1,6 +1,6 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import type { CatalogIssue, HabitatCatalog, PolicyPackBlueprintGroup } from "../dto/catalog.js";
-import { excludedTarget, isSourceModule } from "./repository-paths.js";
+import { excludedTarget, isSourceModule, workspaceCheckPath } from "./repository-paths.js";
 
 type Location = {
   readonly id: string;
@@ -61,7 +61,8 @@ function matches(location: Location, parts: readonly string[]): boolean {
 export function projectPlacement(
   catalog: HabitatCatalog,
   inventory: SourceInventoryResult,
-  liveFiles: ReadonlySet<string>
+  liveFiles: ReadonlySet<string>,
+  repositorySources: ReadonlySet<string>
 ) {
   const allowed = locations(catalog.policyPack.blueprints);
   const mounted = allowed.filter((location) => location.parent);
@@ -94,6 +95,7 @@ export function projectPlacement(
     Object.entries(catalog.compatibility.ownerRoots).map(([name, root]) => [root, { name }])
   );
   const namespaces = new Set<string>();
+  const tooling = new Set<string>();
   const slotFor = (parts: string[]) =>
     allowed.find((entry) => entry.segments.length === parts.length && matches(entry, parts));
   for (const [root, instance] of selected) {
@@ -101,6 +103,16 @@ export function projectPlacement(
     const parts = root.split("/");
     const slot = slotFor(parts);
     if (!slot) {
+      const identity = `${instance.blueprint}@${instance.blueprintVersion}`;
+      if (
+        root !== "." &&
+        packaged.has(identity) &&
+        catalog.policyPack.blueprints.some(
+          (group) => group.id === instance.blueprint && group.placement === "tooling"
+        )
+      ) {
+        tooling.add(root);
+      }
       const roots = permittedRoots(instance.blueprint);
       if (roots)
         report(
@@ -142,10 +154,37 @@ export function projectPlacement(
       (slot) => parts.length >= slot.segments.length && matches(slot, parts)
     );
     const expected = slots[0];
-    if (!expected) continue;
+    if (!expected) {
+      // Repository use never grants a production owner or fills a missing production slot.
+      const reserved = parts[0] === "src";
+      if (!reserved && repositorySources.has(path)) continue;
+      if (!reserved && path !== workspaceCheckPath && tooling.size) {
+        const owner = parts.slice(0, -1);
+        while (owner.length && !selected.has(owner.join("/"))) owner.pop();
+        if (tooling.has(owner.join("/"))) continue;
+      }
+      issues.set(path, {
+        code: "authority-unowned-source",
+        path,
+        message:
+          path === workspaceCheckPath
+            ? "Restore the installed preset's check caller and its uncached habitat:check target. Move custom wrappers to a separate file."
+            : reserved
+              ? "Root src/ cannot own source. Move production code into a selected Habitat project and repository tools outside src/."
+              : 'No Habitat project owns this source. Move it into a selected production project or name the exact repository file in a local structure overlay with sourceRole = "repository".',
+      });
+      continue;
+    }
     const anchor = (slot: Location) => parts.slice(0, slot.segments.length).join("/");
     const candidates = slots.filter(({ id }) => id === expected.id);
-    if (candidates.some((slot) => selected.has(anchor(slot)))) continue;
+    if (candidates.some((slot) => selected.has(anchor(slot)))) {
+      if (repositorySources.has(path))
+        report(
+          path,
+          `This source belongs to a selected ${expected.id} location. Remove its repository role or move the tool outside production.`
+        );
+      continue;
+    }
 
     // A surviving project file can group repairs, but a namespace cannot own its children.
     const project = candidates.find((slot) => {

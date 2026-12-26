@@ -1,20 +1,30 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import { Effect, type FileSystem, type Path } from "effect";
-import type { CatalogIssue } from "../model/dto/catalog.js";
+import type { CatalogIssue, HabitatCatalog } from "../model/dto/catalog.js";
 import { commandIssue, packageEntries } from "../model/policy/package-entries.js";
-import { type Placement, sourceOwnerFailure } from "../model/policy/placement.js";
-import { isSourceModule } from "../model/policy/repository-paths.js";
+import { projectPlacement, sourceOwnerFailure } from "../model/policy/placement.js";
+import { isSourceModule, workspaceCheckPath } from "../model/policy/repository-paths.js";
 
 /** Entries and references share one inventory and the same nearest project decision. */
-export const productionSourceIssues = Effect.fnUntraced(function* (
-  projects: Placement,
-  inventory: SourceInventoryResult,
-  files: ReadonlySet<string>,
-  root: string,
-  fileSystem: FileSystem.FileSystem,
-  path: Path.Path
-) {
-  const issues: CatalogIssue[] = [];
+export const sourcePlacementIssues = Effect.fnUntraced(function* ({
+  catalog,
+  repositorySources,
+  workspaceCheckCaller,
+  inventory,
+  files,
+  root,
+  fileSystem,
+  path,
+}: {
+  catalog: HabitatCatalog;
+  repositorySources: ReadonlySet<string>;
+  workspaceCheckCaller: string | undefined;
+  inventory: SourceInventoryResult;
+  files: ReadonlySet<string>;
+  root: string;
+  fileSystem: FileSystem.FileSystem;
+  path: Path.Path;
+}) {
   const sources = new Set(inventory.paths);
   for (const path of inventory.trackedNonFilePaths) sources.delete(path);
   const canonical = Effect.fnUntraced(function* (relative: string) {
@@ -24,13 +34,50 @@ export const productionSourceIssues = Effect.fnUntraced(function* (
     return real._tag === "Success" && real.success === absolute;
   });
 
+  const read = Effect.fnUntraced(function* (relative: string) {
+    if (!(yield* canonical(relative))) return;
+    const result = yield* Effect.result(fileSystem.readFileString(path.join(root, relative)));
+    if (result._tag === "Success") return result.success;
+  });
+  const issues: CatalogIssue[] = [];
+  // A missing or linked member needs repair, not a second declaration.
+  const declared = new Set(repositorySources);
+  declared.delete(workspaceCheckPath);
+  // Required membership must hold even on a cache hit for the structure rule.
+  for (const file of repositorySources) {
+    if (!(yield* canonical(file))) {
+      issues.push({
+        code: "authority-repository-source",
+        path: file,
+        message:
+          "Restore this required repository source as a Git-visible file at its canonical path or update the structure.toml scope and review the change.",
+      });
+    }
+  }
+  const eslint = "eslint.config.mjs";
+  if (files.has(workspaceCheckPath) || files.has(eslint)) {
+    const nx = yield* read("nx.json");
+    if (nx !== undefined) {
+      const { presetInputs } = yield* Effect.promise(() => import("../model/policy/preset.js"));
+      const inputs = presetInputs(nx, yield* read("scripts/habitat/project.json"));
+      if (
+        inputs?.check &&
+        workspaceCheckCaller &&
+        (yield* read(workspaceCheckPath)) === workspaceCheckCaller
+      )
+        declared.add(workspaceCheckPath);
+      if (inputs?.eslint && (yield* canonical(eslint))) declared.add(eslint);
+    }
+  }
+  const projects = projectPlacement(catalog, inventory, files, declared);
+  issues.push(...projects.issues);
+
   // A directory import may use package.json even when that directory isn't a project.
   const metadata = new Map<string, string>();
   for (const name of sources) {
     if (name !== "package.json" && !name.endsWith("/package.json")) continue;
-    if (!(yield* canonical(name))) continue;
-    const contents = yield* Effect.result(fileSystem.readFileString(path.join(root, name)));
-    if (contents._tag === "Success") metadata.set(name, contents.success);
+    const contents = yield* read(name);
+    if (contents !== undefined) metadata.set(name, contents);
   }
   for (const registration of projects.manifests) {
     const manifest = registration.path;

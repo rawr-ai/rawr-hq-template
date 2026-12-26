@@ -1,3 +1,5 @@
+export const workspaceCheckPath = "scripts/habitat/check.mjs";
+
 export function isSourceModule(path: string): boolean {
   return /\.(?:[cm]?[jt]s|[jt]sx)$/iu.test(path);
 }

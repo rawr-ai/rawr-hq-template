@@ -89,6 +89,11 @@ Rules under `.habitat/overlays` are qualified repository constraints rather
 than reusable blueprint law. They may select exact owner-local inventory, but
 cannot duplicate, weaken, or replace generic kind law.
 
+A [repository source scope](../apps/habitat/README.md#declare-a-repository-tool-or-test)
+names an exact file or the required direct files of a closed directory.
+It grants no production location, package entry or application dependency.
+An import, coverage pattern or Grit selection cannot add members.
+
 ## Current Realization
 
 `runtime-process-runtime@1` closes the private package-less owner for consumer

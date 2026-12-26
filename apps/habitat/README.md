@@ -692,11 +692,85 @@ remain after its project files disappear. Restore the app and its
 or remove the leftover file. The check covers Git-visible modules in
 catalog discovery, including new files before staging. Discovery skips
 directories such as `build`, `dist`, `generated` and `vendor`, even if
-Git tracks their contents. This check does not trace imports, establish
-the origin of build outputs or classify files outside production locations.
+Git tracks their contents. [Relative references](#fix-a-production-import)
+and package entries have their own checks. A compiled file alone cannot
+establish its source.
 
 If the source inventory fails, restore Git access and rerun the full check
 before relying on its result.
+
+### Declare a repository tool or test
+
+For `authority-unowned-source`, first decide what runs the file. Put a
+worker in the project that owns it. Keep a project's tests in its own
+test directory. Root `src/` is reserved. Moving a worker to `tools/`
+or giving it a test filename still leaves it without an owner.
+
+Use a local structure rule for a tool or test shared across the repository.
+For example, suppose a documentation preview uses `tools/doc/render.mjs`
+and `tools/doc/format.mjs`. In a preset workspace, include the existing
+`habitat` project in `.habitat/index.json`. Preserve any other owners.
+
+```json
+{ "schemaVersion": 2, "ownerRoots": { "habitat": "scripts/habitat" } }
+```
+
+In `.habitat/overlays/repository/rules/document_tools/`, create
+`baseline.json` containing `[]` and these two files.
+
+**`structure.toml`**
+
+```toml
+schemaVersion = 3
+
+[[scopes]]
+name = "preview"
+root = "tools/doc"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = ["render.mjs", "format.mjs"]
+```
+
+**`rule.json`**
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "document_tools",
+  "title": "Check documentation preview tools",
+  "placement": { "niche": "repository", "blueprint": "_self", "category": "structure" },
+  "operation": { "kind": "check" },
+  "ownerProject": "habitat",
+  "lane": "enforced",
+  "forbids": "unreviewed preview inputs",
+  "why": "The preview runs these two files.",
+  "remediate": "Restore the tools or review a change to the scope.",
+  "message": "Unexpected preview inputs.",
+  "pathCoverage": [{ "kind": "exact-path", "patterns": ["tools/doc/**"] }],
+  "supportFiles": { "baseline": ".habitat/overlays/repository/rules/document_tools/baseline.json" },
+  "runner": {
+    "name": "habitat",
+    "mode": "structure",
+    "files": { "structure": ".habitat/overlays/repository/rules/document_tools/structure.toml" }
+  }
+}
+```
+
+Run `bunx --no-install habitat check --rule document_tools`, then
+[review the selection change](#review-a-manual-change-or-adopt-the-check)
+and run `bun run check`. If a required file goes missing, restore it at
+its Git-visible path or revise the scope and review it again.
+
+Only literal, required direct files receive a role. For a single file,
+use `kind = "file"` with its exact path as `root` and omit `required`.
+Globs in `allowed` or `pathCoverage`, imports and local Grit selections
+cannot enroll more files. Keep those files out of production imports,
+package exports and installed commands.
+
+The preset already accounts for its installed `scripts/habitat/check.mjs`
+caller and connected `eslint.config.mjs`. Keep the caller unchanged.
+Put a custom wrapper in a separate declared tool.
 
 ### Check an installed command
 
@@ -913,7 +987,10 @@ remain required. Advisory findings are allowed on advisory rules.
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
 Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.2/apps/habitat/test/fixtures/required-policy.mjs)
-as `scripts/required-policy.mjs`. Run it on a clean revision with
+as `scripts/required-policy.mjs`. [Declare that file as a repository
+tool](#declare-a-repository-tool-or-test) and review the selection before
+approving it. A closed file scope names just the caller. Protect the
+script's contents separately. Run on a clean revision with
 `APPROVED_POLICY` pointing to the protected file.
 
 ```sh
