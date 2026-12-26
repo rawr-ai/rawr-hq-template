@@ -1,0 +1,140 @@
+schemaVersion = 2
+
+[[scopes]]
+name = "terminal-sdk-project"
+rootRole = "project"
+relativePath = "."
+kind = "directory"
+mode = "closed"
+required = [
+  "AGENTS.md",
+  "LICENSE",
+  "README.md",
+  "habitat-pack.json",
+  "habitat.toml",
+  "package.json",
+  "project.json",
+  "tsconfig.json",
+  "tsdown.config.ts",
+  "src",
+  "test",
+]
+allowed = []
+
+[[scopes]]
+name = "terminal-sdk-project-files"
+rootRole = "project"
+relativePath = "@(AGENTS.md|LICENSE|README.md|habitat-pack.json|habitat.toml|package.json|project.json|tsconfig.json|tsdown.config.ts)"
+kind = "file"
+mode = "closed"
+
+[[scopes]]
+name = "terminal-sdk-source"
+rootRole = "project"
+relativePath = "src"
+kind = "directory"
+mode = "closed"
+required = [
+  "app",
+  "effect",
+  "execution",
+  "index.ts",
+  "plugins",
+  "runtime",
+  "service",
+  "telemetry.ts",
+]
+allowed = []
+
+[[scopes]]
+name = "terminal-sdk-module"
+rootRole = "project"
+relativePath = "src/**/[a-z]*([a-z0-9]|-[a-z0-9])"
+kind = "directory"
+mode = "closed"
+allowed = ["[a-z]*([a-z0-9]|-[a-z0-9])", "[a-z]*([a-z0-9]|-[a-z0-9]).ts"]
+
+[[scopes]]
+name = "terminal-sdk-module-files"
+rootRole = "project"
+relativePath = "src/**/*.ts"
+kind = "file"
+mode = "closed"
+
+[[scopes]]
+name = "terminal-sdk-proof"
+rootRole = "project"
+relativePath = "test"
+kind = "directory"
+mode = "closed"
+required = ["fixtures", "[a-z]*([a-z0-9]|-[a-z0-9]).test.ts"]
+allowed = ["[a-z]*([a-z0-9]|-[a-z0-9]).types.ts"]
+
+[[scopes]]
+name = "terminal-sdk-fixtures"
+rootRole = "project"
+relativePath = "test/fixtures"
+kind = "directory"
+mode = "closed"
+allowed = [
+  "[a-z]*([a-z0-9]|-[a-z0-9])",
+  "[a-z]*([a-z0-9]|-[a-z0-9]).ts",
+  "[a-z]*([a-z0-9]|-[a-z0-9]).types.ts",
+]
+
+[[scopes]]
+# Normal fixtures and the restricted build's example app are TypeScript trees.
+name = "terminal-sdk-typed-fixtures"
+rootRole = "project"
+# Match directories. Each mixed fixture below has its own closed scope.
+relativePath = "test/fixtures/!(**/*.*|*.*|restricted-build|restricted-build/assets|web-native)"
+kind = "directory"
+mode = "closed"
+allowed = [
+  "[a-z]*([a-z0-9]|-[a-z0-9])",
+  "[a-z]*([a-z0-9]|-[a-z0-9]).ts",
+  "[a-z]*([a-z0-9]|-[a-z0-9]).@(d|app|types).ts",
+]
+
+[[scopes]]
+name = "terminal-sdk-restricted-build"
+rootRole = "project"
+relativePath = "test/fixtures/restricted-build"
+kind = "directory"
+mode = "closed"
+required = ["app", "assets"]
+allowed = ["README.md", "[a-z]*([a-z0-9]|-[a-z0-9]).ts"]
+
+[[scopes]]
+name = "terminal-sdk-restricted-assets"
+rootRole = "project"
+relativePath = "test/fixtures/restricted-build/assets"
+kind = "directory"
+mode = "closed"
+allowed = ["@(peer|writer).txt"]
+
+[[scopes]]
+name = "terminal-sdk-web-fixture"
+rootRole = "project"
+relativePath = "test/fixtures/web-native"
+kind = "directory"
+mode = "closed"
+allowed = [
+  "[a-z]*([a-z0-9]|-[a-z0-9]).ts",
+  "[a-z]*([a-z0-9]|-[a-z0-9]).d.ts",
+  "page.@(js|css|html)",
+]
+
+[[scopes]]
+name = "terminal-sdk-test-files"
+rootRole = "project"
+relativePath = "test/**/*.ts"
+kind = "file"
+mode = "closed"
+
+[[scopes]]
+name = "terminal-sdk-example-assets"
+rootRole = "project"
+relativePath = "test/fixtures/{restricted-build/README.md,restricted-build/assets/@(peer|writer).txt,web-native/page.@(js|css|html)}"
+kind = "file"
+mode = "closed"

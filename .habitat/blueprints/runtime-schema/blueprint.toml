@@ -1,0 +1,24 @@
+schemaVersion = 1
+id = "runtime-schema"
+version = 1
+
+[[rules]]
+id = "runtime_schema_v1_structure"
+lane = "enforced"
+message = "The runtime schema owner must keep its package-less adapter and tests together."
+remediate = "Restore the runtime schema project, its private TypeScript source and its tests."
+
+[rules.runner]
+name = "habitat"
+mode = "structure"
+structure = "structure.toml"
+
+[instance]
+manifest = "habitat.toml"
+anchorRoot = "project"
+selections = []
+
+[[instance.roots]]
+id = "project"
+required = true
+kind = "directory"

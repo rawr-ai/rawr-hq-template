@@ -1,0 +1,24 @@
+schemaVersion = 1
+id = "terminal-sdk"
+version = 1
+
+[[rules]]
+id = "terminal_sdk_v1_structure"
+lane = "enforced"
+message = "The terminal SDK keeps its export sources, pack manifest and build configuration together."
+remediate = "Restore the SDK distribution files and keep non-exported test fixtures under test."
+
+[rules.runner]
+name = "habitat"
+mode = "structure"
+structure = "structure.toml"
+
+[instance]
+manifest = "habitat.toml"
+anchorRoot = "project"
+selections = []
+
+[[instance.roots]]
+id = "project"
+required = true
+kind = "directory"

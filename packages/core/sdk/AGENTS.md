@@ -235,8 +235,13 @@
   or baseline instrumentation.
 - `tsdown` bundles workspace implementation owners into `dist` and leaves only
   declared third-party dependencies external.
-- The build copies `.habitat/blueprints` into `dist/blueprints` without
-  modifying the canonical authoring source. Exact producer definitions resolve
+- This project selects `terminal-sdk@1` in [habitat.toml](habitat.toml).
+  Keep new source modules and test helpers in TypeScript. The web and
+  restricted-build fixtures have separate scopes for their native assets.
+- The build copies the distinct directories named by `habitat-pack.json` from
+  `.habitat/blueprints` into `dist/blueprints`. When adding a kind, include
+  the directory in the Nx build inputs and the independent installed-package
+  inventory. Exact producer definitions resolve
   as inert duplicates of the package authority; drift at the same identity is
   rejected.
 - The copied and hashed build-input inventory contains the exact manifest-listed

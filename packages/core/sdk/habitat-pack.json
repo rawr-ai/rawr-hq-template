@@ -167,6 +167,11 @@
       "path": "dist/blueprints/runtime-process-runtime/versions/2/blueprint.toml"
     },
     {
+      "id": "runtime-schema",
+      "version": 1,
+      "path": "dist/blueprints/runtime-schema/blueprint.toml"
+    },
+    {
       "id": "runtime-substrate-effect",
       "version": 1,
       "path": "dist/blueprints/runtime-substrate-effect/blueprint.toml"
@@ -205,6 +210,11 @@
       "id": "service",
       "version": 7,
       "path": "dist/blueprints/service/versions/7/blueprint.toml"
+    },
+    {
+      "id": "terminal-sdk",
+      "version": 1,
+      "path": "dist/blueprints/terminal-sdk/blueprint.toml"
     }
   ]
 }
