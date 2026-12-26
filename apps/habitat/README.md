@@ -713,9 +713,9 @@ or `src/` and use its real, Git-visible path. A role file such as `cli.ts`
 declares what to start. The launcher starts it. For a repository tool,
 remove the installed command and keep the package script or Nx target.
 
-This checks the first file. It cannot infer the source of a compiled
-target from a warm `dist/` directory, follow the launcher's imports or
-establish ownership of every other file in the repository.
+This checks the launcher's first file. A warm `dist/` directory cannot
+establish the source of a compiled command. The full check also examines
+relative source references as described below.
 
 ### Check a package entry
 
@@ -735,8 +735,25 @@ checks concrete JavaScript and TypeScript source files named in `exports`
 (including conditions and fallback arrays) and in string `main`, `module`,
 `browser`, `types` and `typings` fields. It inspects declarations even when
 the current host skips a condition. A `null` entry names no file. Keep
-checking your build outputs, wildcard mappings and transitive imports
-separately.
+checking your build outputs and wildcard mappings separately.
+
+### Fix a production import
+
+If `apps/greeting/src/format.ts` imports `../test/example.js`, TypeScript
+might resolve it to `apps/greeting/test/example.ts`. Both files belong to
+the same app, but production cannot depend on test support.
+`authority-source-reference` identifies the caller, the written reference
+and the destination. Move the shared implementation into production and
+import it from the test. If the caller only runs in tests, move it into
+`test/` instead.
+
+The full check reads each selected project's Git-visible production
+JavaScript and TypeScript sources, including private helpers. It checks
+relative module references that the shipped TypeScript compiler resolves
+under Habitat's bundler settings, relative triple-slash paths and any
+distinct source file at the exact address written in an import. Keep Nx
+dependency checks and typechecking enabled. Placement alone cannot verify
+package names, custom aliases, computed paths or generated output.
 
 ### Require a local task
 

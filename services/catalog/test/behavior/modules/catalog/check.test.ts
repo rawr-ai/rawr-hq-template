@@ -96,6 +96,206 @@ describe("Habitat catalog check", () => {
     if (result._tag === "Completed") expect(result.applications).toHaveLength(5);
   });
 
+  test("full placement reports the production helper that reaches support and unowned sources", async () => {
+    const helper = "apps/demo/src/private/helper.ts";
+    const fixture = commandFixture(
+      {
+        "apps/demo/src/main.ts": 'import "./private/helper.js";',
+        [helper]: [
+          'import "../../test/data.js";',
+          'import type { Alias as Name } from "../../../../misc/name.js";',
+          'export * from "../support/run.js";',
+        ].join("\n"),
+        "apps/demo/test/data.ts": 'import "../src/private/helper.js";',
+        "misc/name.d.ts": "export type Alias = string;",
+        "apps/demo/src/support/run.ts": "",
+      },
+      { "apps/demo/src/support": "review" }
+    );
+    await withFixture(fixture, async (client) => {
+      const result = await client.catalog.check({});
+      expect(result).toMatchObject({ _tag: "Completed", ok: false });
+      if (result._tag !== "Completed") return;
+      expect(result.placementIssues).toHaveLength(3);
+      for (const message of [
+        /\.\.\/\.\.\/test\/data\.js.*apps\/demo\/test\/data\.ts.*support.*production/iu,
+        /\.\.\/\.\.\/\.\.\/\.\.\/misc\/name\.js.*misc\/name\.d\.ts.*no selected.*production/iu,
+        /\.\.\/support\/run\.js.*apps\/demo\/src\/support\/run\.ts.*review.*production/iu,
+      ]) {
+        expect(result.placementIssues).toContainEqual({
+          code: "authority-source-reference",
+          path: helper,
+          message: expect.stringMatching(message),
+        });
+      }
+      expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+        _tag: "Resolved",
+        placementIssues: result.placementIssues,
+      });
+    });
+  });
+
+  test("directory metadata can redirect to or away from test support", async () => {
+    const origin = "apps/demo/src/main.ts";
+    const fixture = commandFixture({
+      [origin]: 'import "./lib"; import "../test";',
+      "apps/demo/src/lib/package.json": JSON.stringify({ types: "../../test/mock.d.ts" }),
+      "apps/demo/src/lib/index.ts": "",
+      "apps/demo/test/mock.d.ts": "",
+      "apps/demo/test/package.json": JSON.stringify({ types: "../src/public.d.ts" }),
+      "apps/demo/test/index.ts": "",
+      "apps/demo/src/public.d.ts": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-source-reference",
+          path: origin,
+          message: expect.stringContaining("./lib resolves to apps/demo/test/mock.d.ts"),
+        },
+      ],
+    });
+  });
+
+  test("absolute addresses do not name files under a synthetic compiler root", async () => {
+    const fixture = commandFixture({
+      "apps/demo/src/main.ts": [
+        '/// <reference path="/workspace/apps/demo/test/mock.d.ts" />',
+        'import "/workspace/apps/demo/test/mock.js";',
+      ].join("\n"),
+      "apps/demo/test/mock.d.ts": "",
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({ ok: true });
+  });
+
+  test("relative directives cannot include proof declarations", async () => {
+    const origin = "apps/demo/src/types.d.ts";
+    const fixture = commandFixture({
+      [origin]: [
+        '/// <reference path="../test/mock.d.ts" />',
+        '/// <reference path="../test/other" />',
+        '/// <reference types="../test/types" />',
+        '/// <reference path="../test/not-a-module" />',
+      ].join("\n"),
+      "apps/demo/test/mock.d.ts": "",
+      "apps/demo/test/other.d.ts": "",
+      "apps/demo/test/types.d.ts": "",
+      "apps/demo/test/not-a-module/index.ts": "",
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-source-reference",
+          path: origin,
+          message: expect.stringContaining("apps/demo/test/mock.d.ts"),
+        },
+        { path: origin, message: expect.stringContaining("apps/demo/test/other.d.ts") },
+        { path: origin, message: expect.stringContaining("apps/demo/test/types.d.ts") },
+      ],
+    });
+  });
+
+  test("only full placement reads production sources and accepts a provider importing its resource", async () => {
+    const reads: string[] = [];
+    const fixture = commandFixture({
+      "resources/mail/providers/disk/index.ts": 'import "../../contract.js";',
+      "resources/mail/contract.ts": `export const example = 'import "./test/mock.js";';`,
+      "resources/mail/test/mock.ts": 'import "../contract.js";',
+      "tools/review/run.ts": 'import "../../resources/mail/test/mock.js";',
+      "resources/mail/dist/out.js": "",
+      "resources/mail/node_modules/example/index.js": "",
+    });
+    await withFixture(
+      {
+        ...fixture,
+        clientFileSystem: (fs) =>
+          FileSystem.makeNoop({
+            ...fs,
+            readFileString: (file, options) => {
+              if (/\.[jt]s$/u.test(file)) reads.push(file);
+              return fs.readFileString(file, options);
+            },
+          }),
+      },
+      async (client) => {
+        await client.catalog.resolve({});
+        await client.catalog.check({ selectors: { rule: "review_rule" } });
+        expect(reads).toEqual([]);
+        expect(await client.catalog.check({})).toMatchObject({ _tag: "Completed", ok: true });
+        expect(reads.sort(textOrder)).toEqual([
+          expect.stringContaining("/resources/mail/contract.ts"),
+          expect.stringContaining("/resources/mail/providers/disk/index.ts"),
+          expect.stringContaining("/resources/mail/providers/shared.ts"),
+        ]);
+      }
+    );
+  });
+
+  test("an unreadable production source needs repair at its own path", async () => {
+    const origin = "apps/demo/src/private.ts";
+    const { result } = await checkFixture(
+      {
+        ...commandFixture({ [origin]: "" }),
+        clientFileSystem: (fs) =>
+          FileSystem.makeNoop({
+            ...fs,
+            readFileString: (file, options) =>
+              file.endsWith(`/${origin}`)
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Unknown",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: file,
+                      cause: { code: "EIO" },
+                    })
+                  )
+                : fs.readFileString(file, options),
+          }),
+      },
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-source-reference",
+          path: origin,
+          message: expect.stringMatching(/read/iu),
+        },
+      ],
+    });
+  });
+
+  test("a type substitute cannot hide the live JavaScript implementation", async () => {
+    const origin = "apps/demo/src/main.ts";
+    const fixture = commandFixture({
+      [origin]: 'export { run } from "./run.js";',
+      "apps/demo/src/run.d.ts": "export declare function run(): string;",
+      "apps/demo/src/run.js": "export const run = () => 'runtime';",
+    });
+    const { result } = await checkFixture(fixture, {}, undefined, () =>
+      Effect.succeed({
+        paths: defaultInventory(fixture).paths.filter((name) => !name.endsWith("/run.js")),
+        trackedNonFilePaths: [],
+      })
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-source-reference",
+          path: origin,
+          message: expect.stringMatching(/\.\/run\.js.*apps\/demo\/src\/run\.js.*ignored/u),
+        },
+      ],
+    });
+  });
+
   test("unreferenced source needs a selected project even after all its metadata disappears", async () => {
     const missing = "apps/left/src/worker.mts";
     const sibling = "services/messages/search/src/query.ts";

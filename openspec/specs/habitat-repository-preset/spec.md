@@ -394,3 +394,13 @@ A direct source entry that violates placement SHALL fail both the standalone ful
 - **WHEN** the repository check passed and a package now exports an existing support module
 - **THEN** the next ordinary and standalone checks both identify the export
 - **AND** restoring an owned source destination clears the fault without a cache reset
+
+### Requirement: An internal source edit can invalidate a reviewed production entry
+
+The installed standalone full check and ordinary workspace check SHALL apply the same relative reference decision even when the owner, package metadata and reviewed policy have not changed. Discovery and focused checks SHALL remain available without this observation.
+
+#### Scenario: A warm project changes one implementation file
+
+- **WHEN** both checks passed before an internal file began importing a test fixture
+- **THEN** both checks identify the offending reference without an ownership or graph change
+- **AND** repairing the reference permits both checks to pass without a cache reset
