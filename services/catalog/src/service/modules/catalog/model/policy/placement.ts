@@ -57,11 +57,11 @@ function matches(location: Location, parts: readonly string[]): boolean {
 }
 
 /** Check both directions. A path demands a selection but can never supply one. */
-export function projectPlacementIssues(
+export function projectPlacement(
   catalog: HabitatCatalog,
   inventory: SourceInventoryResult,
   liveFiles: ReadonlySet<string>
-): CatalogIssue[] {
+) {
   const allowed = locations(catalog.policyPack.blueprints);
   const mounted = allowed.filter((location) => location.parent);
   const selected = new Map(
@@ -85,11 +85,17 @@ export function projectPlacementIssues(
       .map((entry) => entry.segments.join("/"))
       .join(" or ");
   const required = new Map<string, Location>();
+  // A repository rule can identify a nested owner without any blueprint instance.
+  const owners = new Map(
+    Object.entries(catalog.compatibility.ownerRoots).map(([name, root]) => [root, name])
+  );
+  const appRoots = new Set<string>();
+  const slotFor = (parts: string[]) =>
+    allowed.find((entry) => entry.segments.length === parts.length && matches(entry, parts));
   for (const [root, instance] of selected) {
+    owners.set(root, `${instance.blueprint}@${instance.blueprintVersion}`);
     const parts = root.split("/");
-    const slot = allowed.find(
-      (entry) => entry.segments.length === parts.length && matches(entry, parts)
-    );
+    const slot = slotFor(parts);
     if (!slot) {
       const roots = permittedRoots(instance.blueprint);
       if (roots)
@@ -126,7 +132,10 @@ export function projectPlacementIssues(
   const requireSelection = (root: string, id: string, reason: string) => {
     const actual = selected.get(root);
     const identity = actual ? `${actual.blueprint}@${actual.blueprintVersion}` : undefined;
-    if (actual?.blueprint === id && identity && packaged.has(identity)) return;
+    if (actual?.blueprint === id && identity && packaged.has(identity)) {
+      if (id === "app") appRoots.add(root);
+      return;
+    }
     const roots = actual && actual.blueprint !== id && permittedRoots(actual.blueprint);
     const repair = roots
       ? `Move ${actual.blueprint} to ${roots} and update its project root and manifest.`
@@ -143,5 +152,17 @@ export function projectPlacementIssues(
       requireSelection(base, parent.id, `The ${id} at ${root}`);
     }
   }
-  return [...issues.values()];
+  // A missing selection or a Git exclusion must not hide a live registration.
+  const manifests: string[] = [];
+  for (const path of liveFiles) {
+    if (path === "package.json") manifests.push(path);
+    else if (path.endsWith("/package.json")) {
+      const root = path.slice(0, -"/package.json".length);
+      const parts = root.split("/");
+      const slot = slotFor(parts);
+      const parent = selected.get(parts.slice(0, -1).join("/"));
+      if (owners.has(root) || (slot && parent?.blueprint !== slot.id)) manifests.push(path);
+    }
+  }
+  return { issues: [...issues.values()], manifests, owners, appRoots };
 }

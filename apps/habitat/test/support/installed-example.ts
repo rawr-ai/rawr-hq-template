@@ -334,6 +334,32 @@ async function checkConsumerGates(
   } finally {
     await rm(directory, { recursive: true });
   }
+  // The tool is valid in scripts.check. Exposing it as a command changes its role.
+  const manifest = path.join(root, "package.json");
+  const before = await readFile(manifest, "utf8");
+  const target = "scripts/habitat/check.mjs";
+  try {
+    await writeFile(manifest, JSON.stringify({ ...JSON.parse(before), bin: { greet: target } }));
+    const standalone = await checkLocations();
+    expect(standalone.exitCode, output(standalone)).toBe(1);
+    const report = JSON.parse(standalone.stdout);
+    expect(report).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        {
+          code: "authority-package-command",
+          path: "package.json",
+          message: expect.stringContaining(target),
+        },
+      ],
+    });
+    const scheduled = await fullCheck();
+    expect(scheduled.exitCode, output(scheduled)).not.toBe(0);
+    expect(output(scheduled)).toContain(report.placementIssues[0].message);
+  } finally {
+    await writeFile(manifest, before);
+  }
   const verified = await fullCheck();
   expect(verified.exitCode, output(verified)).toBe(0);
   expect(verified.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
