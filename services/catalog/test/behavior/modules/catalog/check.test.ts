@@ -38,6 +38,7 @@ type RecordingSourceInventory = {
 
 type Fixture = {
   readonly files: Readonly<Record<string, string>>;
+  readonly workspaceCheckCaller?: string;
   readonly policyPack?: {
     readonly packageJson?: string;
     readonly manifest?: string;
@@ -116,7 +117,12 @@ describe("Habitat catalog check", () => {
       const result = await client.catalog.check({});
       expect(result).toMatchObject({ _tag: "Completed", ok: false });
       if (result._tag !== "Completed") return;
-      expect(result.placementIssues).toHaveLength(3);
+      expect(result.placementIssues).toHaveLength(4);
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-unowned-source",
+        path: "misc/name.d.ts",
+        message: expect.stringContaining("sourceRole"),
+      });
       for (const message of [
         /\.\.\/\.\.\/test\/data\.js.*apps\/demo\/test\/data\.ts.*support.*production/iu,
         /\.\.\/\.\.\/\.\.\/\.\.\/misc\/name\.js.*misc\/name\.d\.ts.*no selected.*production/iu,
@@ -204,6 +210,7 @@ describe("Habitat catalog check", () => {
       "resources/mail/providers/disk/index.ts": 'import "../../contract.js";',
       "resources/mail/contract.ts": `export const example = 'import "./test/mock.js";';`,
       "resources/mail/test/mock.ts": 'import "../contract.js";',
+      ...reviewTool("tools/review/run.ts"),
       "tools/review/run.ts": 'import "../../resources/mail/test/mock.js";',
       "resources/mail/dist/out.js": "",
       "resources/mail/node_modules/example/index.js": "",
@@ -296,6 +303,324 @@ describe("Habitat catalog check", () => {
     });
   });
 
+  test("repository scopes admit only named files and leave detached workers visible", async () => {
+    const orphans = [
+      "detached/worker.ts",
+      "renamed/worker.ts",
+      "scripts/habitat/worker.ts",
+      "src/worker.ts",
+      "test/worker.test.ts",
+      "tools/doc/worker.mjs",
+      "worker.ts",
+    ];
+    const fixture = repositoryFixture({
+      "tools/doc/render.mjs": 'import "./worker.mjs";',
+      ...Object.fromEntries(orphans.map((path) => [path, "export {};"])),
+    });
+    await withFixture(fixture, async (client) => {
+      expect(await client.catalog.resolve({})).not.toHaveProperty("placementIssues");
+      expect(await client.catalog.check({ selectors: { rule: "app_rule" } })).toMatchObject({
+        _tag: "Completed",
+        ok: true,
+      });
+      const result = await client.catalog.check({});
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: orphans.map((path) => ({ code: "authority-unowned-source", path })),
+      });
+      if (result._tag !== "Completed") return;
+      expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+        _tag: "Resolved",
+        placementIssues: result.placementIssues,
+      });
+    });
+  });
+
+  test("removing detached workers leaves a closed repository tool and exact config file", async () => {
+    const { result } = await checkFixture(repositoryFixture({}), {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("placement notices a missing member even when the local rule's coverage omits it", async () => {
+    const missing = "tools/doc/format.mjs";
+    const fixture = repositoryFixture({});
+    const files = { ...fixture.files };
+    delete files[missing];
+    const manifest = ".habitat/overlays/repository/rules/docs_structure/rule.json";
+    files[manifest] = JSON.stringify({
+      ...JSON.parse(files[manifest]),
+      pathCoverage: [{ kind: "exact-path", patterns: ["tools/doc/render.mjs"] }],
+    });
+    const placementIssues = [
+      {
+        code: "authority-repository-source",
+        path: missing,
+        message: expect.stringContaining("Restore"),
+      },
+    ];
+    await withFixture({ ...fixture, files }, async (client) => {
+      expect(await client.catalog.resolve({ placement: true })).toMatchObject({
+        _tag: "Resolved",
+        placementIssues,
+      });
+      expect(await client.catalog.check({})).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues,
+      });
+      expect(await client.catalog.check({ selectors: { rule: "docs_structure" } })).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        applications: [{ status: "fail" }],
+      });
+    });
+  });
+
+  test("a link replacing a declared tool needs one repair at the declared path", async () => {
+    const fixture = repositoryFixture({});
+    const file = "tools/doc/render.mjs";
+    const files = { ...fixture.files };
+    delete files[file];
+    const { result } = await checkFixture(
+      { ...fixture, files, symlinks: [{ path: file, target: "file" }] },
+      {},
+      undefined,
+      () => Effect.succeed(defaultInventory(fixture))
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [{ code: "authority-repository-source", path: file }],
+    });
+  });
+
+  test("one full check reads its local structure once without reading the tool's contents", async () => {
+    const reads: string[] = [];
+    const structure = ".habitat/overlays/repository/rules/docs_structure/structure.toml";
+    await withFixture(
+      {
+        ...repositoryFixture({}),
+        clientFileSystem: (fs, path, root) =>
+          FileSystem.makeNoop({
+            ...fs,
+            readFileString: (file, options) => {
+              const relative = path.relative(root, file);
+              if (relative === structure || relative.startsWith("tools/doc/")) reads.push(relative);
+              return fs.readFileString(file, options);
+            },
+          }),
+      },
+      async (client, recording) => {
+        await client.catalog.resolve({});
+        await client.catalog.check({ selectors: { rule: "app_rule" } });
+        expect(reads).toEqual([]);
+        const before = recording.inventory.calls.length;
+        expect(await client.catalog.check({})).toMatchObject({ _tag: "Completed", ok: true });
+        expect(recording.inventory.calls).toHaveLength(before + 1);
+        expect(reads).toEqual([structure]);
+        await client.catalog.resolve({ placement: true });
+        expect(reads).toEqual([structure, structure]);
+      }
+    );
+  });
+
+  test("repository files cannot become production dependencies, exports or commands", async () => {
+    const fixture = repositoryFixture({
+      "apps/demo/src/main.ts": 'import "../../../tools/doc/render.mjs";',
+      "package.json": JSON.stringify({
+        exports: { "./docs": "./tools/doc/render.mjs" },
+        bin: { docs: "./tools/doc/render.mjs" },
+      }),
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        { code: "authority-source-reference", path: "apps/demo/src/main.ts" },
+        { code: "authority-package-command", path: "package.json" },
+        { code: "authority-package-entry", path: "package.json" },
+      ],
+    });
+  });
+
+  test("a repository declaration cannot claim a production owner or replace a missing one", async () => {
+    for (const file of ["apps/demo/src/owned.ts", "apps/unselected/src/unclaimed.ts"]) {
+      const fixture = commandFixture({ ...reviewTool(file), [file]: "" });
+      const { result } = await checkFixture(fixture, {});
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: [
+          {
+            code: "authority-project-placement",
+            path: file,
+            message: expect.stringContaining("app"),
+          },
+        ],
+      });
+    }
+  });
+
+  test("unsupported, open or nonliteral scopes grant no role even to a matching source", async () => {
+    const file = "tools/review/render.mjs";
+    const path = ".habitat/overlays/repository/rules/docs_structure/structure.toml";
+    const base = reviewTool(file);
+    const valid = base[path];
+    for (const structure of [
+      valid.replace("schemaVersion = 3", "schemaVersion = 1"),
+      valid.replace("closed", "open"),
+      valid.replace("render.mjs", "*.mjs"),
+      valid.replace(file, `!${file}`),
+      valid.replace(file, "src/render.mjs"),
+      valid + "allowEmpty = true\n",
+      valid.replace("/render.mjs", "").replace('kind = "file"', 'kind = "directory"') +
+        'required = ["*.mjs"]\n',
+    ]) {
+      const { result } = await checkFixture(
+        commandFixture({ ...base, [path]: structure, [file]: "" }),
+        {}
+      );
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: [{ code: "authority-unowned-source", path: file }],
+        applications: expect.arrayContaining([
+          expect.objectContaining({
+            ruleId: "docs_structure",
+            status: "error",
+            disposition: expect.objectContaining({ reason: "StructureInvalid" }),
+          }),
+        ]),
+      });
+    }
+  });
+
+  test("an allowed pattern cannot enroll other source files in a repository scope", async () => {
+    const path = ".habitat/overlays/repository/rules/docs_structure/structure.toml";
+    const fixture = repositoryFixture({ "tools/doc/worker.mjs": "" });
+    const structure = fixture.files[path].replace(
+      'name = "docs"',
+      'name = "docs"\nallowed = ["*"]'
+    );
+    const { result } = await checkFixture(
+      { ...fixture, files: { ...fixture.files, [path]: structure } },
+      {}
+    );
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [{ code: "authority-unowned-source", path: "tools/doc/worker.mjs" }],
+      applications: expect.arrayContaining([
+        expect.objectContaining({ ruleId: "docs_structure", status: "pass" }),
+      ]),
+    });
+  });
+
+  test("only the installed caller and connected preset inputs receive their native roles", async () => {
+    const caller = "scripts/habitat/check.mjs";
+    const eslint = "eslint.config.mjs";
+    const workspaceCheckCaller = "runCheck();\n";
+    const files = {
+      "nx.json": JSON.stringify({
+        plugins: [
+          "@habitat-ai/cli/nx-plugin",
+          { plugin: "@nx/eslint/plugin", options: { targetName: "check:boundaries" } },
+        ],
+        targetDefaults: { check: { dependsOn: ["check:boundaries"] } },
+      }),
+      "scripts/habitat/project.json": JSON.stringify({
+        name: "habitat",
+        root: "scripts/habitat",
+        targets: { check: { executor: "@habitat-ai/cli:verify-checks", cache: false } },
+      }),
+      [caller]: workspaceCheckCaller,
+      [eslint]: "throw new Error('a check must not execute user configuration');",
+    };
+    const check = async (edits: Fixture["files"]) =>
+      (
+        await checkFixture(
+          {
+            ...commandFixture({ ...files, ...edits }),
+            workspaceCheckCaller,
+          },
+          {}
+        )
+      ).result;
+    expect(await check({})).toMatchObject({ _tag: "Completed", ok: true });
+    const brokenCallers: Fixture["files"][] = [
+      { [caller]: "runWorker();" },
+      { "scripts/habitat/project.json": "{}" },
+      { ...reviewTool(caller), [caller]: "runWorker();" },
+    ];
+    for (const changes of brokenCallers) {
+      expect(await check(changes)).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        placementIssues: [{ path: caller, message: expect.stringContaining("preset") }],
+      });
+    }
+    expect(
+      await check({ "nx.json": files["nx.json"].replace('["check:boundaries"]', "[]") })
+    ).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [{ path: eslint }],
+    });
+    expect(await check({ "nx.json": "{" })).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [{ path: eslint }, { path: caller }],
+    });
+  });
+
+  test("an unmarked compatibility scope and local Grit selection grant no repository role", async () => {
+    const fixture = repositoryFixture({
+      ".habitat/overlays/repository/rules/docs_structure/structure.toml": `schemaVersion = 1
+
+[[scopes]]
+name = "docs"
+root = "tools/doc"
+kind = "directory"
+mode = "closed"
+required = ["render.mjs", "format.mjs"]
+`,
+      "tools/review/run.ts": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        "eslint.config.mjs",
+        "tools/doc/format.mjs",
+        "tools/doc/render.mjs",
+        "tools/review/run.ts",
+      ].map((path) => ({ code: "authority-unowned-source", path })),
+    });
+  });
+
+  test("a shipped tooling project covers its own source and grants no production owner", async () => {
+    const fixture = commandFixture(
+      {
+        "tools/generator/src/index.ts": "",
+        "tools/neighbor.ts": "",
+        "apps/demo/src/main.ts": 'import "../../../tools/generator/src/index.ts";',
+      },
+      { "tools/generator": "plugin-nx" }
+    );
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      placementIssues: [
+        { code: "authority-source-reference", path: "apps/demo/src/main.ts" },
+        { code: "authority-unowned-source", path: "tools/neighbor.ts" },
+      ],
+    });
+  });
+
   test("unreferenced source needs a selected project even after all its metadata disappears", async () => {
     const missing = "apps/left/src/worker.mts";
     const sibling = "services/messages/search/src/query.ts";
@@ -308,6 +633,7 @@ describe("Habitat catalog check", () => {
         "apps/demo/src/main.tsx": "",
         "services/messages/inbox/src/index.ts": "",
         "services/outbox/src/modules/submit.ts": "",
+        ...reviewTool(),
         "tools/review/render.mjs": "",
         "apps/AGENTS.md": "",
         "packages/empty/.gitkeep": "",
@@ -456,6 +782,7 @@ describe("Habitat catalog check", () => {
   test("a root command cannot promote a reviewed tool, while repair checks stay scoped", async () => {
     const fixture = commandFixture({
       "package.json": JSON.stringify({ private: true, bin: { docs: "./tools/review/render.mjs" } }),
+      ...reviewTool(),
       "tools/review/render.mjs": "",
     });
     await withFixture(fixture, async (client, recording) => {
@@ -495,6 +822,7 @@ describe("Habitat catalog check", () => {
         bin: { docs: "./tools/review/render.mjs" },
         exports: { "./docs": "./tools/review/render.mjs" },
       }),
+      ...reviewTool(),
       "tools/review/render.mjs": "",
     });
     await withFixture(fixture, async (client, recording) => {
@@ -537,6 +865,7 @@ describe("Habitat catalog check", () => {
       "apps/demo/src/test/worker.ts": "",
       "apps/demo/test/fixture/package.json": JSON.stringify({ exports: "./gone.ts" }),
       "tools/review/package.json": JSON.stringify({ exports: "./render.mjs" }),
+      ...reviewTool(),
       "tools/review/render.mjs": "",
       "resources/mail/package.json": JSON.stringify({
         main: "./dist/contract.js",
@@ -602,7 +931,12 @@ describe("Habitat catalog check", () => {
     const { result } = await checkFixture(fixture, {});
     expect(result).toMatchObject({ _tag: "Completed", ok: false });
     if (result._tag !== "Completed") return;
-    expect(result.placementIssues).toHaveLength(fields.length);
+    expect(result.placementIssues).toHaveLength(fields.length + 1);
+    expect(result.placementIssues).toContainEqual({
+      code: "authority-unowned-source",
+      path: "loose.ts",
+      message: expect.stringContaining("sourceRole"),
+    });
     for (const field of fields) {
       expect(result.placementIssues).toContainEqual({
         code: "authority-package-entry",
@@ -615,6 +949,7 @@ describe("Habitat catalog check", () => {
   test("a parent-relative main field must belong to the actual destination owner", async () => {
     const fixture = commandFixture({
       "apps/demo/package.json": JSON.stringify({ main: "../../tools/review/render.mjs" }),
+      ...reviewTool(),
       "tools/review/render.mjs": "",
     });
     expect((await checkFixture(fixture, {})).result).toMatchObject({
@@ -944,6 +1279,7 @@ describe("Habitat catalog check", () => {
         directories: { bin: "apps/demo/bin" },
       }),
       "apps/demo/bin/run": "",
+      ...reviewTool(),
       "tools/review/render.mjs": "",
     });
     expect((await checkFixture(invalid, {})).result).toMatchObject({
@@ -1269,6 +1605,7 @@ describe("Habitat catalog check", () => {
 
   test("expands root patterns to sorted unique live regular files from the shared inventory", async () => {
     const authority = authorityFixture({
+      packagedAt: "packages/*",
       blueprints: [
         {
           id: "package",
@@ -3421,7 +3758,11 @@ mode = "open"
         },
       ],
     });
-    expect(JSON.stringify(checked.result)).not.toContain("packages/foo/target.ts");
+    if (checked.result._tag !== "Completed") return;
+    expect(JSON.stringify(checked.result.applications)).not.toContain("packages/foo/target.ts");
+    expect(checked.result.placementIssues).toMatchObject([
+      { code: "authority-unowned-source", path: "packages/foo/target.ts" },
+    ]);
   });
 
   test("resolves distinct source and package paths from the project root", async () => {
@@ -3937,6 +4278,7 @@ async function withFixture<T>(
           },
           scope: { workspaceRoot },
           config: {
+            workspaceCheckCaller: fixture.workspaceCheckCaller,
             policyPack: {
               name: POLICY_PACK_NAME,
               packageJsonPath: path.join(workspaceRoot, POLICY_PACK_ROOT, "package.json"),
@@ -4018,13 +4360,15 @@ function defaultInventory(fixture: Fixture): SourceInventoryResult {
 function authorityFixture(options: {
   readonly blueprints: readonly BlueprintSpec[];
   readonly instances: readonly InstanceSpec[];
+  readonly packagedAt?: string;
 }): Fixture {
   const files: Record<string, string> = {};
+  const base = options.packagedAt ? `${POLICY_PACK_ROOT}/dist/blueprints` : ".habitat/blueprints";
   for (const blueprint of [...options.blueprints].sort((left, right) =>
     textOrder(left.id, right.id)
   )) {
     const rules = [...blueprint.rules].sort((left, right) => textOrder(left.id, right.id));
-    const blueprintRoot = `.habitat/blueprints/${blueprint.id}`;
+    const blueprintRoot = `${base}/${blueprint.id}`;
     files[`${blueprintRoot}/blueprint.toml`] = blueprintToml(blueprint.id, rules);
     for (const rule of rules) {
       if (rule.runner === "structure") {
@@ -4041,7 +4385,10 @@ function authorityFixture(options: {
   )) {
     files[`${instance.projectPath}/habitat.toml`] = instanceToml(instance);
   }
-  return { files };
+  if (!options.packagedAt) return { files };
+  const placement = { roots: [options.packagedAt] };
+  const blueprints = options.blueprints.map(({ id }) => ({ id, versions: [1], placement }));
+  return { files, policyPack: { manifest: JSON.stringify({ protocolVersion: 2, blueprints }) } };
 }
 
 function commandFixture(files: Fixture["files"], selections: Record<string, string> = {}): Fixture {
@@ -4059,6 +4406,7 @@ function placementFixture(selections: Readonly<Record<string, string>>): Fixture
   const groups = [
     { id: "app", versions: [1], placement: { roots: ["apps/*"] } },
     { id: "package", versions: [1], placement: { roots: ["packages/*"] } },
+    { id: "plugin-nx", versions: [1], placement: "tooling" },
     { id: "provider", versions: [1], placement: { parent: "resource", roots: ["providers/*"] } },
     { id: "resource", versions: [1], placement: { roots: ["resources/*"] } },
     { id: "service", versions: [1], placement: { roots: ["services/*", "services/*/*"] } },
@@ -4097,6 +4445,7 @@ function serviceStructureFixture(
   } = {}
 ): Fixture {
   const authority = authorityFixture({
+    packagedAt: "packages/*",
     blueprints: [
       {
         id: "service",
@@ -4129,7 +4478,83 @@ function serviceStructureFixture(
     ...options.extraFiles,
   };
   for (const path of options.omitFiles ?? []) delete files[path];
-  return { files };
+  return { ...authority, files };
+}
+
+function repositoryRule(structure: string, patterns: string[]): Fixture["files"] {
+  const root = ".habitat/overlays/repository/rules/docs_structure";
+  return {
+    ".habitat/index.json": JSON.stringify({
+      schemaVersion: 2,
+      ownerRoots: { habitat: "scripts/habitat" },
+    }),
+    [`${root}/rule.json`]: JSON.stringify({
+      schemaVersion: 2,
+      id: "docs_structure",
+      title: "Require documentation tools",
+      placement: { niche: "repository", blueprint: "_self", category: "structure" },
+      operation: { kind: "check" },
+      ownerProject: "habitat",
+      lane: "enforced",
+      forbids: "undocumented scripts",
+      why: "Only declared tools may render documentation.",
+      remediate: "Restore the declared tools.",
+      message: "Unexpected documentation tool.",
+      pathCoverage: [{ kind: "exact-path", patterns }],
+      supportFiles: { baseline: `${root}/baseline.json` },
+      runner: {
+        name: "habitat",
+        mode: "structure",
+        files: { structure: `${root}/structure.toml` },
+      },
+    }),
+    [`${root}/baseline.json`]: "[]",
+    [`${root}/structure.toml`]: structure,
+    "scripts/habitat/README.md": "",
+  };
+}
+
+function reviewTool(file = "tools/review/render.mjs") {
+  return repositoryRule(
+    `schemaVersion = 3
+[[scopes]]
+name = "review"
+root = "${file}"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"
+`,
+    [file]
+  );
+}
+
+function repositoryFixture(files: Fixture["files"]): Fixture {
+  return commandFixture({
+    ...repositoryRule(
+      `schemaVersion = 3
+
+[[scopes]]
+name = "docs"
+root = "tools/doc"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = ["render.mjs", "format.mjs"]
+
+[[scopes]]
+name = "lint-config"
+root = "eslint.config.mjs"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"
+`,
+      ["tools/doc/**", "eslint.config.mjs"]
+    ),
+    "tools/doc/render.mjs": 'import "./format.mjs";',
+    "tools/doc/format.mjs": "",
+    "eslint.config.mjs": "",
+    ...files,
+  });
 }
 
 function compatibilityFixture(

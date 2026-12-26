@@ -9,6 +9,7 @@ import {
   type StructureDocument,
   StructureDocumentSchema,
 } from "../dto/structure.js";
+import { isSourceModule } from "./repository-paths.js";
 
 const STRUCTURE_PICOMATCH_OPTIONS: Readonly<picomatch.PicomatchOptions> = Object.freeze({
   contains: false,
@@ -51,6 +52,7 @@ type BoundStructureScope = {
 export type AdmittedStructureApplication = {
   readonly application: HabitatStructureApplication;
   readonly scopes: readonly BoundStructureScope[];
+  readonly repositorySources?: readonly string[];
 };
 
 /** Inventory-derived source universe shared by every application in one invocation. */
@@ -100,15 +102,53 @@ export function admitStructureDocument(
           errors
             .slice(0, 20)
             .map((error) => error.message)
-            .join("; ") || "Structure document does not satisfy compatibility schema version 1.",
+            .join("; ") || "Structure document does not satisfy the local structure schema.",
       };
     }
     const semanticIssue = compatibilityStructureSemanticIssue(value);
     if (semanticIssue !== undefined) return { ok: false, detail: semanticIssue };
+    const repositorySources: string[] = [];
+    if (value.schemaVersion === 3) {
+      const packet = application.manifestPath;
+      if (
+        !/^\.habitat\/overlays\/[^/]+\/rules\/[^/]+\/rule\.json$/u.test(packet) ||
+        application.runner.structure.relativePath !==
+          packet.replace(/rule\.json$/u, "structure.toml")
+      ) {
+        return {
+          ok: false,
+          detail:
+            "Use a qualified local overlay and its adjacent structure.toml for repository sources.",
+        };
+      }
+      for (const scope of value.scopes) {
+        if (scope.sourceRole !== "repository") continue;
+        const required = scope.required ?? [];
+        const members =
+          scope.kind === "file"
+            ? [scope.root]
+            : required.map((file) => appendPath(scope.root, file)).filter(isSourceModule);
+        if (
+          scope.mode !== "closed" ||
+          scope.allowEmpty ||
+          !literal(scope.root) ||
+          !required.every(literal) ||
+          !members.length ||
+          members.some((name) => !isSourceModule(name) || name.startsWith("src/"))
+        ) {
+          return {
+            ok: false,
+            detail: `Scope "${scope.name}" needs a closed, literal file or exact required source files outside root src/. Globs cannot grant repository roles.`,
+          };
+        }
+        repositorySources.push(...members);
+      }
+    }
     return {
       ok: true,
       admitted: {
         application,
+        repositorySources,
         scopes: value.scopes.map((scope) => ({
           name: scope.name,
           relativePath: scope.root,
@@ -260,6 +300,11 @@ function isValidGlob(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function literal(value: string): boolean {
+  const pattern = picomatch.scan(value, { scanToEnd: true });
+  return !pattern.isGlob && !pattern.negated;
 }
 
 function isCompatibilityStructureApplication(

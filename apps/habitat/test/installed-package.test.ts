@@ -53,6 +53,7 @@ import {
 } from "./support/prepublication-migration-guard.js";
 import { assertInstalledQualifiedGenerators } from "./support/qualified-generator-matrix.js";
 import { readWorkspaceReleaseVersion } from "./support/release-candidate.js";
+import { declareFixtureSources } from "./support/repository-sources.js";
 import { spawnInstalledCommand } from "./support/spawn-installed-command.js";
 
 type CommandResult = Readonly<{
@@ -281,6 +282,13 @@ function expectFixturePlacements(report: { readonly placementIssues: readonly un
     // The native caller and the Grit subject have Nx projects but no Habitat selections.
     misplaced("apps/caller/cold-service-client.mjs", /selected app .*habitat\.toml/u),
     misplaced("packages/grit-compatibility/src/visible.ts", /selected package .*habitat\.toml/u),
+    // Neither a custom check command nor local Grit selection owns a source file.
+    ...[
+      "hook-check.mjs",
+      "tools/hook-check/src/index.ts",
+      "tools/root-pattern-acceptance/src/included.ts",
+      "tools/root-pattern-acceptance/test/excluded.ts",
+    ].map((path) => expect.objectContaining({ path, code: "authority-unowned-source" })),
   ];
   expect(report.placementIssues).toEqual(expect.arrayContaining(expected));
   expect(report.placementIssues).toHaveLength(expected.length);
@@ -2242,6 +2250,11 @@ describe("installed Habitat products", () => {
       path.join(workspaceRoot, "apps/habitat/test/fixtures/required-policy.mjs"),
       path.join(root, script)
     );
+    await declareFixtureSources(root, `${owner}/src`, ["example.ts"], [script]);
+    await cp(
+      path.join(consumerRoot, ".habitat/index.json"),
+      path.join(root, ".habitat/index.json")
+    );
     const options = {
       cwd: root,
       env: { PATH: fixturePath, NX_DEFAULT_OUTPUT_STYLE: "static-failures-only" },
@@ -2326,6 +2339,11 @@ describe("installed Habitat products", () => {
           sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
         }),
       }),
+      {
+        owner: "habitat",
+        root: "scripts/habitat",
+        overlay: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      },
     ]);
     await commit("Adopt protected policy job");
     await cp(record, inventory);
@@ -2337,7 +2355,7 @@ describe("installed Habitat products", () => {
     const passed = await hook();
     expect(passed.exitCode, passed.stderr + passed.stdout).toBe(0);
     expect(passed.stdout + passed.stderr).toContain(
-      "Habitat verified the check graph for 1 reviewed owner"
+      "Habitat verified the check graph for 2 reviewed owners"
     );
     const original = await readFile(project, "utf8");
     delete manifest.targets.verify;
@@ -2379,12 +2397,23 @@ describe("installed Habitat products", () => {
     expect(refused.exitCode, refused.stdout + refused.stderr).not.toBe(0);
     expect(refused.stdout + refused.stderr).toContain(name + ": missing owner");
     await review();
-    await commit("Propose an empty bootstrap");
+    await commit("Keep only the repository tools");
     const stale = await check();
     expect(stale.exitCode).not.toBe(0);
     expect(stale.stderr).toContain("differs from the approved selection");
     await cp(record, inventory);
-    const bootstrap = await check();
+    const tools = await check();
+    expect(tools.exitCode, tools.stderr + tools.stdout).toBe(0);
+    expect(tools.stdout).toContain("Habitat verified the check graph for 1 reviewed owner.");
+
+    // Remove the optional tools and their declared sources before claiming an empty preset.
+    await rm(path.join(root, script));
+    await rm(path.join(root, owner, "src/example.ts"));
+    await rm(path.join(root, ".habitat/overlays"), { recursive: true });
+    await rm(path.join(root, ".habitat/index.json"));
+    await review();
+    await commit("Restore the empty bootstrap");
+    const bootstrap = await run("bun", ["run", "check"], options);
     expect(bootstrap.exitCode, bootstrap.stderr + bootstrap.stdout).toBe(0);
     expect(bootstrap.stdout).toContain("Habitat verified the check graph for 0 reviewed owners");
   }
@@ -4311,6 +4340,11 @@ describe("installed Habitat products", () => {
     const ordinaryGritInstance = await readFile(gritInstancePath, "utf8");
     const largeGritInstance = gritAcceptanceInstanceToml(gritSubjectIds);
     await writeFile(gritInstancePath, largeGritInstance);
+    await declareFixtureSources(
+      consumerRoot,
+      "tools/grit-acceptance/src",
+      gritSubjectIds.map((id) => `${id}.ts`)
+    );
     const resolved = await run(habitat, ["resolve"], { cwd: consumerRoot });
     expect(resolved, resolved.stderr || resolved.stdout).toMatchObject({
       exitCode: 0,
@@ -8360,6 +8394,7 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     await mkdir(path.dirname(absolutePath), { recursive: true });
     await writeFile(absolutePath, contents);
   }
+  await declareFixtureSources(consumerRoot, "tools/grit-acceptance/src", [`${gritSubjectId}.ts`]);
 
   const initialized = await run("git", ["init", "--quiet"], { cwd: consumerRoot });
   if (initialized.exitCode !== 0) {

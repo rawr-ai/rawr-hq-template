@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import type { StartAppOptions } from "@habitat-ai/sdk/app";
+import { workspaceCheckCaller } from "../src/nx/check-caller.js";
 
 const require = createRequire(import.meta.url);
 
@@ -17,6 +18,7 @@ export function runtimeSources(appRoot: string, workspaceRoot: string): StartApp
     memory: {
       "habitat.catalog.scope": { workspaceRoot: resolve(workspaceRoot) },
       "habitat.catalog.config": {
+        workspaceCheckCaller,
         policyPack: {
           name: "@habitat-ai/sdk",
           packageJsonPath: require.resolve("@habitat-ai/sdk/package.json"),

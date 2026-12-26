@@ -110,8 +110,18 @@ export const StructureDocumentSchema = Type.Object(
   { additionalProperties: false, description: "Closed Habitat structure document." }
 );
 
-/** Sole structural authority for one version-one compatibility structure document. */
-export const CompatibilityStructureDocumentSchema = Type.Object(
+/** Local overlays can opt into exact repository membership without changing older scopes. */
+const RepositoryStructureScopeSchema = Type.Object(
+  {
+    ...CompatibilityStructureScopeSchema.properties,
+    sourceRole: Type.Optional(
+      Type.Literal("repository", { description: "Exact repository-only source membership." })
+    ),
+  },
+  { additionalProperties: false, description: "One local structure scope." }
+);
+
+const LegacyStructureDocumentSchema = Type.Object(
   {
     schemaVersion: Type.Literal(1, { description: "Compatibility structure schema version." }),
     scopes: Type.Array(CompatibilityStructureScopeSchema, {
@@ -122,14 +132,29 @@ export const CompatibilityStructureDocumentSchema = Type.Object(
   { additionalProperties: false, description: "Closed compatibility structure document." }
 );
 
+/** Local structure documents. Blueprint-owned documents retain version two. */
+export const CompatibilityStructureDocumentSchema = Type.Union([
+  LegacyStructureDocumentSchema,
+  Type.Object(
+    {
+      schemaVersion: Type.Literal(3, { description: "Repository structure schema version." }),
+      scopes: Type.Array(RepositoryStructureScopeSchema, {
+        minItems: 1,
+        description: "Named repository scopes evaluated in declared order.",
+      }),
+    },
+    { additionalProperties: false, description: "Qualified local structure with source roles." }
+  ),
+]);
+
 /** Structurally validated version-two Habitat structure document. */
 export type StructureDocument = Static<typeof StructureDocumentSchema>;
 
 /** One structurally validated version-two structure scope. */
 export type StructureScope = StructureDocument["scopes"][number];
 
-/** Structurally validated version-one compatibility structure document. */
+/** Structurally validated local structure document. */
 export type CompatibilityStructureDocument = Static<typeof CompatibilityStructureDocumentSchema>;
 
-/** One structurally validated version-one compatibility structure scope. */
+/** One structurally validated local structure scope. */
 export type CompatibilityStructureScope = CompatibilityStructureDocument["scopes"][number];

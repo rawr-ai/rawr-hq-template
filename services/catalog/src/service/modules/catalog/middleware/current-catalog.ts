@@ -27,9 +27,10 @@ import {
   resolveCatalog,
   stableIssues,
 } from "../model/policy/catalog.js";
-import { projectPlacement } from "../model/policy/placement.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
-import { productionSourceIssues } from "./production-source.js";
+import { isHabitatStructureApplication } from "../model/policy/structure.js";
+import { sourcePlacementIssues } from "./source-placement.js";
+import { structureReader } from "./structure.js";
 
 const authorityGlobs = [
   { kind: "blueprint" as const, pattern: ".habitat/blueprints/*/blueprint.toml" },
@@ -678,6 +679,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
     const result = resolveCatalog(documents, pathFacts, workspaceRoot, workspaceRealRoot, path);
     if (result._tag === "Rejected") return result;
 
+    const structure = structureReader(fileSystem);
     // Evaluate only when requested. The rules and placement share this one Git observation.
     const sources = Effect.gen(function* () {
       const attempt = yield* Effect.result(
@@ -702,20 +704,33 @@ export const middleware = base.middleware(async ({ context, next }) => {
       const inventory = attempt.success;
       const placementIssues: CatalogIssue[] = [];
       if (liveFiles) {
-        const projects = projectPlacement(result.catalog, inventory, liveFiles);
-        const sourceIssues = yield* productionSourceIssues(
-          projects,
+        const repositorySources = new Set<string>();
+        for (const rule of result.catalog.compatibility.rules) {
+          if (
+            !isHabitatStructureApplication(rule) ||
+            !rule.manifestPath.startsWith(".habitat/overlays/")
+          )
+            continue;
+          const scope = yield* structure(rule);
+          if (scope.kind === "admitted") {
+            for (const file of scope.value.repositorySources ?? []) repositorySources.add(file);
+          }
+        }
+        const sourceIssues = yield* sourcePlacementIssues({
+          catalog: result.catalog,
+          repositorySources,
+          workspaceCheckCaller: context.config.workspaceCheckCaller,
           inventory,
-          liveFiles,
-          workspaceRealRoot,
+          files: liveFiles,
+          root: workspaceRealRoot,
           fileSystem,
-          path
-        );
-        placementIssues.push(...stableIssues([...projects.issues, ...sourceIssues]));
+          path,
+        });
+        placementIssues.push(...stableIssues(sourceIssues));
       }
       return { kind: "ready" as const, inventory, placementIssues };
     });
-    return { ...result, sources };
+    return { ...result, sources, structure };
   });
 
   return next({ context: { currentCatalog } });

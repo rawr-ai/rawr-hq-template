@@ -56,6 +56,7 @@ export const definition = defineService({
   config: RuntimeSchema.fromTypeBox(
     Type.Object(
       {
+        workspaceCheckCaller: Type.Optional(Type.String({ minLength: 1 })),
         policyPack: Type.Object(
           {
             name: Type.String({ minLength: 1 }),

@@ -5,7 +5,7 @@ import type {
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import { Effect, type FileSystem, type Path, type PlatformError, Result } from "effect";
 import picomatch from "picomatch";
-import { parse as parseToml } from "smol-toml";
+import type { StructurePreparation } from "../middleware/structure.js";
 import {
   type CatalogIssue,
   MAX_ROOT_PATTERN_ACQUISITION_COMMAND_LINE_UNITS,
@@ -31,8 +31,6 @@ import {
 } from "../model/policy/check.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
 import {
-  type AdmittedStructureApplication,
-  admitStructureDocument,
   evaluateStructurePlan,
   isHabitatStructureApplication,
   makeStructureUniverse,
@@ -59,10 +57,6 @@ const COMPATIBILITY_COVERAGE_PICOMATCH_OPTIONS: Readonly<picomatch.PicomatchOpti
     strictSlashes: true,
   });
 
-type StructureCheckApplicationReport = Extract<CheckApplicationReport, { runner: "habitat" }>;
-type StructurePreparation =
-  | { readonly kind: "failed"; readonly report: StructureCheckApplicationReport }
-  | { readonly kind: "admitted"; readonly value: AdmittedStructureApplication };
 type CheckApplicationPreparation =
   | { readonly kind: "grit"; readonly application: GritCheckApplication }
   | { readonly kind: "structure"; readonly preparation: StructurePreparation };
@@ -172,56 +166,7 @@ export const check = module.check.effect(function* ({ context, input }) {
       preparations.push({ kind: "grit", application });
       continue;
     }
-    const structureAttempt = yield* Effect.result(
-      context.fileSystem.readFileString(application.runner.structure.absolutePath)
-    );
-    if (structureAttempt._tag === "Failure") {
-      preparations.push({
-        kind: "structure",
-        preparation: {
-          kind: "failed",
-          report: failedStructureApplication(
-            application,
-            "StructureReadFailed",
-            `Unable to read structure asset "${application.runner.structure.relativePath}".`
-          ),
-        },
-      });
-      continue;
-    }
-
-    const parseAttempt = yield* Effect.result(
-      Effect.try(() => parseToml(structureAttempt.success))
-    );
-    if (parseAttempt._tag === "Failure") {
-      preparations.push({
-        kind: "structure",
-        preparation: {
-          kind: "failed",
-          report: failedStructureApplication(
-            application,
-            "StructureInvalid",
-            `Invalid Habitat structure TOML in "${application.runner.structure.relativePath}".`
-          ),
-        },
-      });
-      continue;
-    }
-    const admission = admitStructureDocument(parseAttempt.success, application);
-    if (!admission.ok) {
-      preparations.push({
-        kind: "structure",
-        preparation: {
-          kind: "failed",
-          report: failedStructureApplication(application, "StructureInvalid", admission.detail),
-        },
-      });
-      continue;
-    }
-    preparations.push({
-      kind: "structure",
-      preparation: { kind: "admitted", value: admission.admitted },
-    });
+    preparations.push({ kind: "structure", preparation: yield* resolved.structure(application) });
   }
 
   const needsInventory =

@@ -302,16 +302,19 @@ async function checkConsumerGates(
   expect(clean.exitCode, output(clean)).toBe(0);
   expect(JSON.parse(clean.stdout)).toMatchObject({ _tag: "Completed", ok: true });
 
-  // Neither source adds a graph node or changes the reviewed owners.
+  // None of these sources adds a graph node or changes the reviewed owners.
   const extra = "resources/words/providers/backup";
   const directory = path.join(root, extra);
   const retired = "apps/retired/worker.ts";
   const orphan = path.join(root, retired);
+  const detached = ["renamed/worker.ts", "src/worker.ts"];
   await mkdir(directory);
   await mkdir(path.dirname(orphan));
+  for (const file of detached) await mkdir(path.dirname(path.join(root, file)));
   try {
     await writeFile(path.join(directory, "index.ts"), "export {};\n");
     await writeFile(orphan, "export {};\n");
+    for (const file of detached) await writeFile(path.join(root, file), "export {};\n");
     const standalone = await checkLocations();
     expect(standalone.exitCode, output(standalone)).toBe(1);
     expect(JSON.parse(standalone.stdout)).toMatchObject({
@@ -324,15 +327,26 @@ async function checkConsumerGates(
           message: expect.stringContaining("apps/*"),
         },
         {
+          code: "authority-unowned-source",
+          path: detached[0],
+          message: expect.stringContaining("sourceRole"),
+        },
+        {
           code: "authority-project-placement",
           path: extra,
           message: expect.stringContaining("provider blueprint from the SDK"),
+        },
+        {
+          code: "authority-unowned-source",
+          path: detached[1],
+          message: expect.stringContaining("Root src/"),
         },
       ],
     });
     const missing = await fullCheck();
     expect(missing.exitCode, output(missing)).not.toBe(0);
     expect(output(missing)).toContain(retired);
+    for (const file of detached) expect(output(missing)).toContain(file);
     expect(output(missing)).toContain(`${extra}/habitat.toml`);
     const hook = await run("git", ["hook", "run", "pre-push", "--", "origin"], {
       cwd: root,
@@ -341,8 +355,10 @@ async function checkConsumerGates(
     });
     expect(hook.exitCode, output(hook)).not.toBe(0);
     expect(output(hook)).toContain(retired);
+    for (const file of detached) expect(output(hook)).toContain(file);
     expect(output(hook)).toContain(`${extra}/habitat.toml`);
   } finally {
+    for (const file of detached) await rm(path.dirname(path.join(root, file)), { recursive: true });
     await rm(path.dirname(orphan), { recursive: true });
     await rm(directory, { recursive: true });
   }
