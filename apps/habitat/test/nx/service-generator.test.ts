@@ -61,7 +61,7 @@ describe("Habitat service generator", () => {
       name: options.name,
       private: true,
       type: "module",
-      packageManager: "bun@1.3.14",
+      packageManager: "bun@1.5.0",
       files: ["dist"],
       exports: {
         "./client": {
@@ -242,26 +242,14 @@ describe("Habitat service generator", () => {
     await expectRejectedWithoutWrites(options, tree);
   });
 
-  it.each(["bun@1.4.5", "bun@1.5.0"])(
-    "copies the consumer's %s package manager into the generated service",
+  it.each(["bun@1.3.14", "bun@1.4.5", "npm@11.0.0"])(
+    "rejects unsupported package manager %s before any write",
     async (packageManager) => {
-      const tree = workspaceTree(packageManager);
-      await createService(tree, options);
-      expect(readJson(tree, `${options.directory}/package.json`)).toMatchObject({
-        packageManager,
-      });
+      await expectRejectedWithoutWrites(options, workspaceTree(packageManager));
     }
   );
 
-  it("rejects non-Bun consumers and destinations outside declared workspaces", async () => {
-    const nonBun = workspaceTree();
-    writeJson(nonBun, "package.json", {
-      name: "@proj/source",
-      packageManager: "npm@11.0.0",
-      workspaces: ["services/*"],
-    });
-    await expectRejectedWithoutWrites(options, nonBun);
-
+  it("rejects destinations outside declared workspaces", async () => {
     await expectRejectedWithoutWrites({
       ...options,
       directory: "outside/jobs",
@@ -269,7 +257,7 @@ describe("Habitat service generator", () => {
   });
 });
 
-function workspaceTree(packageManager = "bun@1.3.14"): Tree {
+function workspaceTree(packageManager = "bun@1.5.0"): Tree {
   const tree = createTreeWithEmptyWorkspace({ layout: "apps-libs" });
   writeJson(tree, "package.json", {
     name: "@proj/source",

@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -39,18 +40,21 @@ const ALTERNATE_PACKAGE_MANAGER_PATHS = [
   "yarn.lock",
 ] as const;
 export const DEFAULT_BUN_VERSION = "1.5.0";
-const LEGACY_BUN_VERSION = "1.3.14";
-const ADMITTED_BUN_VERSIONS = [LEGACY_BUN_VERSION, "1.4.5", DEFAULT_BUN_VERSION];
-const BIOME_VERSION = "2.5.15";
-const PREVIOUS_BIOME_VERSION = "2.5.3";
-const ESLINT_VERSION = "10.17.0";
-const PREVIOUS_ESLINT_VERSION = "10.0.3";
-const NX_VERSION = "24.1.1";
-const PREVIOUS_NX_VERSION = "23.1.1";
-const TYPESCRIPT_ESLINT_PARSER_VERSION = "8.76.0";
-const PREVIOUS_TYPESCRIPT_ESLINT_PARSER_VERSION = "8.66.0";
-const NODE_TYPES_VERSION = "24.19.5";
-const PREVIOUS_NODE_TYPES_VERSION = "24.13.3";
+const nxManifest: {
+  version: string;
+  "nx-migrations": { packageGroup: (string | { package: string; version: string })[] };
+} = createRequire(import.meta.url)("nx/package.json");
+export const NX_VERSION = nxManifest.version;
+// Object members have independent release versions. Only the strings share Nx's pin.
+const companions = nxManifest["nx-migrations"].packageGroup.filter(
+  (member) => typeof member === "string"
+);
+export const currentToolchainPins = {
+  nx: NX_VERSION,
+  ...Object.fromEntries(companions.map((name) => [name, NX_VERSION])),
+  "bun-types": DEFAULT_BUN_VERSION,
+};
+const BUN_MANAGER = `bun@${DEFAULT_BUN_VERSION}`;
 const EFFECT_COMPILER_VERSION = "0.79.0";
 const effectTools = { "@effect/tsgo": EFFECT_COMPILER_VERSION };
 const EFFECT_PLUGIN = "@effect/language-service";
@@ -219,43 +223,17 @@ const standardScripts = {
   typecheck: "nx run-many -t typecheck",
 } as const;
 
-function standardDevDependencies(
-  packageJson: RootPackage,
-  bunVersion: string,
-  nxVersion: string
-): Readonly<Record<string, string>> {
-  // Existing projects keep their exact pin. assertBunPackage rejects unsupported
-  // or conflicting declarations before the preset writes any files.
-  function pin(name: string, current: string, previous: string): string {
-    const selected = selectedToolVersion(packageJson, name);
-    if (selected === previous || selected === current) return selected;
-    return nxVersion === PREVIOUS_NX_VERSION ? previous : current;
-  }
-  return {
-    "@biomejs/biome": pin("@biomejs/biome", BIOME_VERSION, PREVIOUS_BIOME_VERSION),
-    "@nx/eslint": nxVersion,
-    "@nx/eslint-plugin": nxVersion,
-    "@typescript-eslint/parser": pin(
-      "@typescript-eslint/parser",
-      TYPESCRIPT_ESLINT_PARSER_VERSION,
-      PREVIOUS_TYPESCRIPT_ESLINT_PARSER_VERSION
-    ),
-    "@types/node": pin("@types/node", NODE_TYPES_VERSION, PREVIOUS_NODE_TYPES_VERSION),
-    "bun-types": bunVersion,
-    eslint: pin("eslint", ESLINT_VERSION, PREVIOUS_ESLINT_VERSION),
-    nx: nxVersion,
-    typescript: "5.9.3",
-  };
-}
-
-function selectedToolVersion(packageJson: RootPackage, name: string): unknown {
-  const override = packageJson.overrides?.[name];
-  return (
-    packageJson.devDependencies?.[name] ??
-    (bunRuleObject(override) ? override["."] : override) ??
-    packageJson.resolutions?.[name]
-  );
-}
+const standardDevDependencies = {
+  "@biomejs/biome": "2.5.15",
+  "@nx/eslint": NX_VERSION,
+  "@nx/eslint-plugin": NX_VERSION,
+  "@typescript-eslint/parser": "8.76.0",
+  "@types/node": "24.19.5",
+  "bun-types": DEFAULT_BUN_VERSION,
+  eslint: "10.17.0",
+  nx: NX_VERSION,
+  typescript: "5.9.3",
+};
 
 export const standardNamedInputs: NonNullable<NxJsonConfiguration["namedInputs"]> = {
   default: ["{projectRoot}/**/*", "!{projectRoot}/dist/**", "!{projectRoot}/coverage/**"],
@@ -333,7 +311,7 @@ const boundaryInputs = [
 export const presetBoundaryInputs = [
   "default",
   "^default",
-  "{workspaceRoot}/eslint.config.mjs",
+  { fileset: "{workspaceRoot}/eslint.config.mjs", always: true },
   "{workspaceRoot}/tools/eslint-rules/**/*",
   { externalDependencies: ["eslint"] },
   ...boundaryInputs,
@@ -510,13 +488,17 @@ export function assertHabitatBunConsumer(tree: Tree): string {
     packageJson.packageManager,
     "Habitat initialization"
   );
-  const nxPackageManager = requireNxJson(tree).cli?.packageManager;
+  assertNxBunManager(requireNxJson(tree));
+  return packageManager;
+}
+
+function assertNxBunManager(nx: NxJsonConfiguration): void {
+  const nxPackageManager = nx.cli?.packageManager;
   if (nxPackageManager !== undefined && nxPackageManager !== "bun") {
     throw new Error(
       `Habitat initialization requires Nx package manager 'bun'; received '${nxPackageManager}'.`
     );
   }
-  return packageManager;
 }
 
 /** Check the initialized foundation and any existing selections before staging an example. */
@@ -687,17 +669,6 @@ const habitatProjectDocument = {
 export const presetLintTarget = habitatProjectDocument.targets.lint;
 const previousTarget = { executor: "nx:noop", cache: false, outputs: [] };
 
-// A previously generated 2.5.3 workspace may still have the original exact lint target.
-// Accept it on re-entry without changing consumer files. New targets always cover mixed case.
-const originalLintTarget = {
-  ...habitatProjectDocument.targets.lint,
-  inputs: [
-    `{workspaceRoot}/**/*.{${biomeExtensions}}`,
-    "{workspaceRoot}/**/{.all-contributorsrc,.arcconfig,.auto-changelog,.bowerrc,.c8rc,.htmlhintrc,.imgbotconfig,.jslintrc,.nycrc,.tern-config,.tern-project,.vuerc,.watchmanconfig,.ember-cli,.jscsrc,.jshintrc,.babelrc,.hintrc,.swcrc,mcmod.info}",
-    ...habitatProjectDocument.targets.lint.inputs.slice(2),
-  ],
-};
-
 type TextFilePlan = Readonly<{
   contents: string;
   path: string;
@@ -717,55 +688,31 @@ export function initializeHabitatBunRepository(
   assertBunManager(options.packageManager);
   assertBunRepositoryArtifacts(tree);
   const packageJson = readRootPackage(tree);
-  const selectedTypes = selectedToolVersion(packageJson, "bun-types");
-  const legacyNx = packageJson.devDependencies?.nx === PREVIOUS_NX_VERSION;
-  const inferredBunVersion =
-    ADMITTED_BUN_VERSIONS.find((version) => version === selectedTypes) ??
-    (legacyNx ? LEGACY_BUN_VERSION : DEFAULT_BUN_VERSION);
   const packageManager = requireBunPackageManager(
-    packageJson.packageManager ?? `bun@${inferredBunVersion}`,
+    packageJson.packageManager ?? BUN_MANAGER,
     "Habitat repository preset"
   );
-  const nxVersion = legacyNx ? PREVIOUS_NX_VERSION : NX_VERSION;
-  const toolDependencies = standardDevDependencies(
-    packageJson,
-    packageManager.slice("bun@".length),
-    nxVersion
-  );
-  assertBunPackage(packageJson, toolDependencies);
-  // Nx 23.1.1 can read a retained v1 lock but cannot read the newer formats.
-  if (legacyNx) {
-    if (packageManager !== `bun@${LEGACY_BUN_VERSION}` && requiresV3Lock(packageJson)) {
-      throw new Error(
-        `Scoped Bun rules require a version 3 bun.lock with ${packageManager}. Upgrade Nx ${PREVIOUS_NX_VERSION} before applying those rules.`
-      );
-    }
-    const compatibleLock = tree.exists("bun.lock")
-      ? readJson<{ lockfileVersion?: unknown }>(tree, "bun.lock")?.lockfileVersion === 1
-      : packageManager === `bun@${LEGACY_BUN_VERSION}`;
-    if (!compatibleLock) {
-      throw new Error(
-        `Nx ${PREVIOUS_NX_VERSION} requires a version 1 bun.lock with ${packageManager}. Upgrade Nx before regenerating the lockfile.`
-      );
-    }
-  }
-  const biomeVersion = toolDependencies["@biomejs/biome"];
+  const nxJson = requireNxJson(tree);
+  assertNxBunManager(nxJson);
+  assertBunPackage(packageJson);
+  const biomeVersion = standardDevDependencies["@biomejs/biome"];
   const biomeConfig = jsonDocument({
     $schema: `https://biomejs.dev/schemas/${biomeVersion}/schema.json`,
     ...biomeSettings,
   });
   assertCanonicalTextFoundation(tree, biomeConfig);
   const workspaces = planWorkspaces(tree, packageJson);
-  const projects = assertHabitatProjectAuthority(tree, biomeVersion);
+  const projects = assertHabitatProjectAuthority(tree);
   const owner = existingEffectOwner(tree, packageJson, projects);
   const enableEffect = owner === undefined;
-  const tools = enableEffect ? { ...toolDependencies, ...effectTools } : toolDependencies;
+  const tools = enableEffect
+    ? { ...standardDevDependencies, ...effectTools }
+    : standardDevDependencies;
   if (enableEffect) assertBunTools(packageJson, effectTools);
   if (owner)
     logger.warn(`Kept existing Effect tooling at ${owner}. Habitat did not add its Effect check.`);
   const nextPackage = planRootPackage(packageJson, packageManager, tools, workspaces);
   const typescriptConfig = readTypeScriptConfig(tree);
-  const nxJson = requireNxJson(tree);
   const nxRegistration = planHabitatNxRegistration(nxJson, binding);
   const nextNx = planNxJson(nxRegistration.value, enableEffect);
   const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig, enableEffect);
@@ -805,15 +752,14 @@ export function adoptWorkspaceChecks(tree: Tree, binding: HabitatConsumerBinding
     }
   }
 
-  if (
-    !pkg.packageManager?.startsWith("bun@") ||
-    !semver.valid(pkg.packageManager.slice(4)) ||
-    (nx.cli?.packageManager && nx.cli.packageManager !== "bun")
-  )
-    errors.push(
-      "Declare the installed bun@version in package.json and use bun as the Nx package manager."
-    );
-  const required = ["nx", "@nx/eslint", "eslint", "@biomejs/biome"];
+  inspect(() => requireBunPackageManager(pkg.packageManager, "Habitat check adoption"));
+  inspect(() => assertNxBunManager(nx));
+  const required: (keyof typeof standardDevDependencies)[] = [
+    "nx",
+    "@nx/eslint",
+    "eslint",
+    "@biomejs/biome",
+  ];
   for (const suffix of ["js", "cjs", "ts", "mts", "cts"]) {
     const path = "eslint.config." + suffix;
     if (tree.exists(path))
@@ -824,13 +770,24 @@ export function adoptWorkspaceChecks(tree: Tree, binding: HabitatConsumerBinding
   const eslint = tree.read("eslint.config.mjs", "utf8");
   if (!eslint?.trim() || eslint === previousEslintConfig || eslint === eslintConfig)
     required.push("@nx/eslint-plugin", "@typescript-eslint/parser");
-  const missing = required.filter(
-    (name) => !pkg.devDependencies?.[name] && !pkg.dependencies?.[name]
+  for (const name of required) {
+    const version = standardDevDependencies[name];
+    if (!pkg.devDependencies?.[name] && !pkg.dependencies?.[name])
+      errors.push(`Install with Bun before adoption: bun add -D ${name}@${version}.`);
+  }
+  const checkTools = Object.fromEntries(
+    required.map((name) => [name, standardDevDependencies[name]])
   );
-  if (missing.length)
-    errors.push(
-      `Install with Bun before adoption: ${missing.join(", ")}. Match the installed Nx version for @nx packages.`
-    );
+  inspect(() =>
+    assertBunTools(
+      pkg,
+      {
+        ...currentToolchainPins,
+        ...checkTools,
+      },
+      true
+    )
+  );
 
   const scripts = pkg.scripts ?? {};
   if (
@@ -845,7 +802,7 @@ export function adoptWorkspaceChecks(tree: Tree, binding: HabitatConsumerBinding
     errors.push(
       "Set package.json nx.includedScripts to the root scripts Nx should run, excluding check. Use [] if there are none."
     );
-  const projects = inspect(() => assertHabitatProjectAuthority(tree));
+  const projects = inspect(() => assertHabitatProjectAuthority(tree, true));
   const plan = projects && inspect(() => plannedTextFiles(tree));
   const registered = inspect(() => planHabitatNxRegistration(nx, binding));
   const plugins = inspect(() => planNxEslintRegistration((registered?.value ?? nx).plugins));
@@ -932,54 +889,6 @@ export function readAdoptedPresetPackage(tree: Tree, binding: HabitatConsumerBin
   return manifest;
 }
 
-/** An upgrade only extends the owned workspace list and check defaults.
- * Running the full initializer here would reinstall unrelated foundation files.
- */
-export function upgradePresetChecks(tree: Tree, binding: HabitatConsumerBinding) {
-  const manifest = readAdoptedPresetPackage(tree, binding);
-  if (!manifest) return;
-  const workspaces = planWorkspaces(tree, manifest);
-  const nx = requireNxJson(tree);
-  const current = effectDiagnosticsEnabled(tree);
-  const owner = existingEffectOwner(tree, manifest, getProjects(tree));
-  const enroll =
-    current ||
-    (!owner &&
-      (manifest.scripts?.check === standardScripts.check ||
-        manifest.scripts?.check === previousCheck) &&
-      isDeepStrictEqual(nx.targetDefaults?.check, standardTargetDefaults.check) &&
-      nx.namedInputs?.typescriptRuntime !== undefined);
-  const nextPackage = { ...manifest, workspaces };
-  if (!enroll) {
-    logger.warn(
-      `Kept consumer checks at ${owner ?? "the workspace root"}. Review Effect diagnostics separately.`
-    );
-  } else if (!current) {
-    const config = readTypeScriptConfig(tree);
-    if (!config) throw new Error(`Missing preset file '${TYPESCRIPT_CONFIG_PATH}'.`);
-    assertBunTools(manifest, effectTools);
-    nextPackage.devDependencies = { ...manifest.devDependencies, ...effectTools };
-    const compilerOptions = config.compilerOptions ?? {};
-    const editor = withEffectPlugin(compilerOptions.plugins);
-    if (editor !== compilerOptions.plugins) {
-      writeJson(tree, TYPESCRIPT_CONFIG_PATH, {
-        ...config,
-        compilerOptions: { ...compilerOptions, plugins: editor },
-      });
-    }
-    updateNxJson(tree, {
-      ...nx,
-      targetDefaults: {
-        ...nx.targetDefaults,
-        [EFFECT_TARGET]: effectTarget,
-      },
-    });
-  }
-  const packageChanged = !isDeepStrictEqual(manifest, nextPackage);
-  if (packageChanged) writeJson(tree, PACKAGE_PATH, nextPackage);
-  return { packageChanged, enroll, addedCompiler: enroll && !current };
-}
-
 function readRootPackage(tree: Tree): RootPackage {
   if (!tree.exists(PACKAGE_PATH)) {
     throw new Error("Habitat repository generation requires package.json.");
@@ -1016,14 +925,11 @@ function assertBunManager(packageManager: string | undefined): void {
   }
 }
 
-export function admittedBunVersion(packageManager: unknown): string | undefined {
-  return ADMITTED_BUN_VERSIONS.find((version) => packageManager === `bun@${version}`);
-}
-
 function requireBunPackageManager(packageManager: string | undefined, owner: string): string {
-  if (packageManager === undefined || admittedBunVersion(packageManager) === undefined) {
-    const admitted = ADMITTED_BUN_VERSIONS.map((version) => `'bun@${version}'`).join(", ");
-    throw new Error(`${owner} requires packageManager ${admitted}; received '${packageManager}'.`);
+  if (packageManager !== BUN_MANAGER) {
+    throw new Error(
+      `${owner} requires packageManager '${BUN_MANAGER}'; received '${packageManager}'. Select Bun ${DEFAULT_BUN_VERSION}, update package.json and run bun install before retrying.`
+    );
   }
   return packageManager;
 }
@@ -1104,24 +1010,7 @@ function replacesDependency(
   });
 }
 
-// Bun 1.4+ rewrites even a retained v1 lock when it serializes scoped rules.
-// A bare package (including @scope/name) or a self-only rule still fits v1.
-function requiresV3Lock(packageJson: RootPackage): boolean {
-  const rules = packageJson.overrides ?? packageJson.resolutions ?? {};
-  return Object.entries(rules).some(([selector, rule]) => {
-    if (!packageJson.overrides && bunRuleObject(rule)) return false;
-    const key = withoutGlobPrefix(selector);
-    return (
-      !/^(?:@[^/]+\/)?[^/@>]+$/.test(key) ||
-      (bunRuleObject(rule) && Object.keys(rule).some((child) => child !== "."))
-    );
-  });
-}
-
-function assertBunPackage(
-  packageJson: RootPackage,
-  toolDependencies: Readonly<Record<string, string>>
-): void {
+function assertBunPackage(packageJson: RootPackage): void {
   if (packageJson.private === false) {
     throw new Error("Habitat repository preset requires a private workspace root.");
   }
@@ -1149,31 +1038,46 @@ function assertBunPackage(
       );
     }
   }
-  assertBunTools(packageJson, toolDependencies);
+  assertBunTools(packageJson, { ...currentToolchainPins, ...standardDevDependencies });
 }
 
-function assertBunTools(
+/** Validate existing declarations and Bun controls before staging a toolchain change. */
+export function assertBunTools(
   packageJson: RootPackage,
-  toolDependencies: Readonly<Record<string, string>>
+  toolDependencies: Readonly<Record<string, string>>,
+  allowDependencies = false,
+  parents: ReadonlySet<string> = new Set(["@habitat-ai/cli"])
 ): void {
   for (const [name, version] of Object.entries(toolDependencies)) {
-    for (const bucket of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
-      if (packageJson[bucket]?.[name] !== undefined) {
+    for (const bucket of [
+      "dependencies",
+      "optionalDependencies",
+      "peerDependencies",
+      "devDependencies",
+    ] as const) {
+      const existing = packageJson[bucket]?.[name];
+      if (existing === undefined) continue;
+      if (bucket !== "devDependencies" && !(allowDependencies && bucket === "dependencies")) {
         throw new Error(
-          `Habitat repository preset requires tool dependency '${name}' in devDependencies.`
+          `Habitat repository preset requires tool dependency '${name}' in devDependencies. Move it to devDependencies at ${version} and run bun install.`
+        );
+      }
+      if (existing !== version) {
+        const remedy =
+          name === "nx"
+            ? `Move any pending migrations.json aside. Run bunx nx migrate nx@${NX_VERSION}, review the package changes, run bun install and bunx nx migrate --run-migrations, then restore and run the saved plan if present. Retry with all Nx tools pinned to ${NX_VERSION}.`
+            : companions.includes(name)
+              ? `Align ${name}@${version} with nx@${NX_VERSION} in ${bucket}. Move any pending migrations.json aside. Run bunx nx report to identify the lowest installed Nx version. Run bunx nx migrate --from=<lowest> --to=${NX_VERSION} with that version, review changes, run bun install and bunx nx migrate --run-migrations, then restore and run the saved plan if present.`
+              : `Pin ${name}@${version} in ${bucket}, run bun install and retry.`;
+        throw new Error(
+          `Habitat repository preset found incompatible tool dependency '${name}@${existing}'. ${remedy}`
         );
       }
     }
-    const existing = packageJson.devDependencies?.[name];
-    if (existing !== undefined && existing !== version) {
-      throw new Error(
-        `Habitat repository preset found incompatible tool dependency '${name}@${existing}'.`
-      );
-    }
     for (const control of ["overrides", "resolutions"] as const) {
-      if (replacesDependency(packageJson, control, name, version)) {
+      if (replacesDependency(packageJson, control, name, version, parents, toolDependencies)) {
         throw new Error(
-          `Habitat repository preset found incompatible ${control} selection for tool '${name}'.`
+          `Habitat repository preset found incompatible ${control} selection for tool '${name}'. Align package.json ${control} with ${name}@${version} and run bun install before retrying.`
         );
       }
     }
@@ -1186,7 +1090,7 @@ function assertBunTools(
   }
 }
 
-function assertHabitatProjectAuthority(tree: Tree, biomeVersion?: string) {
+function assertHabitatProjectAuthority(tree: Tree, checksOnly = false) {
   const emptyHabitatProject = isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
   const projects = getProjects(emptyHabitatProject ? withoutHabitatProject(tree) : tree);
   const project = projects.get("habitat");
@@ -1213,8 +1117,8 @@ function assertHabitatProjectAuthority(tree: Tree, biomeVersion?: string) {
     throw new Error(`${HABITAT_PROJECT_PATH} must not declare projectType.`);
   }
   for (const target of ["check", "format", "lint"] as const) {
-    if (target === "format" && biomeVersion === undefined) continue;
-    if (target === "lint" && biomeVersion === undefined) {
+    if (target === "format" && checksOnly) continue;
+    if (target === "lint" && checksOnly) {
       const inputs = project?.targets?.lint?.inputs;
       if (
         inputs &&
@@ -1226,12 +1130,6 @@ function assertHabitatProjectAuthority(tree: Tree, biomeVersion?: string) {
       )
         continue;
     }
-    if (
-      target === "lint" &&
-      (biomeVersion === undefined || biomeVersion === PREVIOUS_BIOME_VERSION) &&
-      isDeepStrictEqual(input.targets.lint, originalLintTarget)
-    )
-      continue;
     if (target === "check" && isDeepStrictEqual(input.targets.check, previousTarget)) continue;
     if (!isDeepStrictEqual(input.targets[target], habitatProjectDocument.targets[target])) {
       throw new Error(`${HABITAT_PROJECT_PATH} has incompatible Habitat target '${target}'.`);
@@ -1427,12 +1325,8 @@ function plannedTextFiles(tree: Tree, biomeConfig?: string) {
   if (!fresh) {
     const project = readJson<Static<typeof HabitatProjectSchema>>(tree, HABITAT_PROJECT_PATH);
     const upgradeCheck = isDeepStrictEqual(project.targets.check, previousTarget);
-    const upgradeLint =
-      (upgradeCheck || biomeConfig === undefined) &&
-      isDeepStrictEqual(project.targets.lint, originalLintTarget);
-    if (upgradeCheck || upgradeLint) {
-      if (upgradeCheck) project.targets.check = habitatProjectDocument.targets.check;
-      if (upgradeLint) project.targets.lint = presetLintTarget;
+    if (upgradeCheck) {
+      project.targets.check = habitatProjectDocument.targets.check;
       files.push({ path: HABITAT_PROJECT_PATH, contents: jsonDocument(project) });
     }
   }
