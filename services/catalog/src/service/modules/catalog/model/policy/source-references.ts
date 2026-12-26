@@ -2,6 +2,7 @@ import ts from "typescript";
 import type { CatalogIssue } from "../dto/catalog.js";
 import { bunSource, decodeModulePath } from "./module-address.js";
 import { type Placement, sourceOwnerFailure } from "./placement.js";
+import { erasedImport, privatePackage, privateTargets } from "./private-imports.js";
 import { isSourceModule } from "./repository-paths.js";
 
 const settings: ts.CompilerOptions = {
@@ -21,7 +22,7 @@ function relative(name: string) {
   return name.startsWith(".") && ts.isExternalModuleNameRelative(name);
 }
 
-/** TypeScript resolves relative names against live paths. Only production files supply text. */
+/** Relative names and private imports share the same closed view of workspace source. */
 export function sourceReferenceIssues(
   projects: Placement,
   files: ReadonlySet<string>,
@@ -104,27 +105,60 @@ export function sourceReferenceIssues(
       return source;
     },
     resolveModuleNameLiterals(names, from, redirect, options, source) {
+      const scope = names.some((node) => node.text.startsWith("#"))
+        ? privatePackage(from, host)
+        : undefined;
       return names.map((node) => {
         const reference = node.text;
-        if (!relative(reference)) return { resolvedModule: undefined };
+        const local = relative(reference);
+        if (!local && (!scope || !reference.startsWith("#"))) return { resolvedModule: undefined };
         const mode = ts.getModeForUsageLocation(source, node, options);
-        const resolve = (name: string) =>
-          ts.resolveModuleName(name, from, options, host, undefined, redirect, mode);
-        const result = resolve(reference);
-        // A declaration can supply types beside a different live JavaScript implementation.
-        const written = ts.resolveTripleslashReference(reference, from);
-        const targets = new Set([written, result.resolvedModule?.resolvedFileName]);
-        // Bun accepts loader queries. Node ESM also decodes URL characters and drops fragments.
-        const request = reference.split("?", 1)[0];
-        const address =
-          request === reference ? written : ts.resolveTripleslashReference(request, from);
-        if (request !== reference) {
-          targets.add(address);
-          targets.add(resolve(request).resolvedModule?.resolvedFileName);
+        const targets = new Set<string | undefined>();
+        function collect(name: string, base: string) {
+          const resolve = (request: string) =>
+            ts.resolveModuleName(request, base, options, host, undefined, redirect, mode);
+          const result = resolve(name);
+          // A declaration can supply types beside a different live JavaScript implementation.
+          const written = ts.resolveTripleslashReference(name, base);
+          targets.add(written);
+          targets.add(result.resolvedModule?.resolvedFileName);
+          // Bun accepts loader queries. Node ESM also decodes URL characters and drops fragments.
+          const request = name.split("?", 1)[0];
+          const address =
+            request === name ? written : ts.resolveTripleslashReference(request, base);
+          if (request !== name) {
+            targets.add(address);
+            targets.add(resolve(request).resolvedModule?.resolvedFileName);
+          }
+          targets.add(bunSource(address, exists));
+          const pathname = decodeModulePath(request.split("#", 1)[0]);
+          if (pathname !== request) {
+            const decoded = ts.resolveTripleslashReference(pathname, base);
+            targets.add(decoded);
+            if (!local) targets.add(bunSource(decoded, exists));
+          }
+          return result;
         }
-        targets.add(bunSource(address, exists));
-        const pathname = decodeModulePath(request.split("#", 1)[0]);
-        if (pathname !== request) targets.add(ts.resolveTripleslashReference(pathname, from));
+        let result: ts.ResolvedModuleWithFailedLookupLocations = { resolvedModule: undefined };
+        if (local) {
+          result = collect(reference, from);
+        } else if (scope) {
+          if (erasedImport(source, node)) {
+            result = ts.resolveModuleName(
+              reference,
+              from,
+              options,
+              scope.typeHost,
+              undefined,
+              redirect,
+              mode
+            );
+            targets.add(result.resolvedModule?.resolvedFileName);
+          } else {
+            for (const target of privateTargets(scope.imports, node, mode))
+              collect(target, scope.manifest);
+          }
+        }
         for (const target of targets) if (target) check(from, reference, target);
         return result;
       });

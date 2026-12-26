@@ -141,6 +141,175 @@ describe("Habitat catalog check", () => {
     });
   });
 
+  test("used private imports follow local implementations even with approved types", async () => {
+    const origin = "apps/demo/src/start.ts";
+    const imports = {
+      "#name": { types: "./src/api.d.ts", import: "./test/main.js", require: "./test/unneeded.js" },
+      "#mode/*": { bun: "./test/*.mjs", default: "./src/start.ts" },
+      "#side": { node: { require: "./src/start.ts" }, default: "./test/data.js?worker" },
+      "#args": ["external", "./test/cjs.cjs"],
+      "#repeat/*": "./test/*-*.ts",
+      "#inline": { types: "./src/api.d.ts", default: "./test/inline.ts" },
+      "#/foo": "./test/hello.ts",
+    };
+    const fixture = commandFixture({
+      [origin]: [
+        'import { name } from "#name";',
+        'import("#mode/worker");',
+        'export * from "#side";',
+        'import args = require("#args");',
+        'import "#repeat/$&";',
+        'import { type T } from "#inline";',
+        'import "#/foo";',
+      ].join("\n"),
+      "apps/demo/package.json": JSON.stringify({ imports }),
+      "apps/demo/src/api.d.ts": "export declare const name: string; export type T = string;",
+      "apps/demo/test/main.ts": "",
+      "apps/demo/test/unneeded.js": "",
+      "apps/demo/test/worker.mts": "",
+      "apps/demo/test/data.ts": "",
+      "apps/demo/test/cjs.cts": "",
+      "apps/demo/test/$&-$&.ts": "",
+      "apps/demo/test/inline.ts": "",
+      "apps/demo/test/hello.ts": "",
+    });
+    const { result, inventoryCalls } = await checkFixture(fixture, {});
+    expect(inventoryCalls).toHaveLength(1);
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    const expected = [
+      ["#name", "main.ts"],
+      ["#mode/worker", "worker.mts"],
+      ["#side", "data.ts"],
+      ["#args", "cjs.cts"],
+      ["#repeat/$&", "$&-$&.ts"],
+      ["#inline", "inline.ts"],
+      ["#/foo", "hello.ts"],
+    ];
+    expect(result.placementIssues).toHaveLength(expected.length);
+    for (const [name, target] of expected) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-source-reference",
+        path: origin,
+        message: expect.stringContaining(`${name} resolves to apps/demo/test/${target} `),
+      });
+    }
+  });
+
+  test("private imports use the nearest scope and the most specific mapping, including null", async () => {
+    const fixture = commandFixture({
+      "apps/demo/package.json": JSON.stringify({
+        imports: {
+          "#*": "./test/fail.ts",
+          "#unused": "./test/fail.ts",
+          "#alias/*": "./test/fail.ts",
+          "#alias/x*": "./test/fail.ts",
+          "#alias/x*.js": "./src/*.ts",
+          "#alias/x-one.js": null,
+          "#exact": "./src/ok.ts",
+          "#package": "external",
+          "#cycle": "#cycle",
+          "#cjs": { import: "./test/fail.ts", require: "./src/ok.ts" },
+        },
+      }),
+      "apps/demo/src/ok.ts": "export {};",
+      "apps/demo/src/from.ts": [
+        'import "#alias/xok.js";',
+        'import "#alias/x-one.js";',
+        'import "#exact";',
+        'import "#package";',
+        'import "#cycle";',
+        'import cjs = require("#cjs");',
+      ].join("\n"),
+      "apps/demo/src/other/package.json": "{}",
+      "apps/demo/src/other/index.ts": 'import "#unused";',
+      "apps/demo/test/fail.ts": 'import "#unused";',
+    });
+    expect((await checkFixture(fixture, {})).result).toMatchObject({ _tag: "Completed", ok: true });
+  });
+
+  test("private imports preserve different Bun and Node pattern and module choices", async () => {
+    const origin = "apps/demo/src/main.cts";
+    const fixture = commandFixture({
+      "apps/demo/package.json": JSON.stringify({
+        imports: {
+          "#*": "./test/node.ts",
+          "#api*": "./test/other*.js",
+          "#api/*": "./test/nested*.js",
+          "#mixed": { import: "./test/imp.js", require: "./src/good.ts" },
+          "#escaped": "./%74est/with%20space.js",
+          "#asset": "./test/asset.ts",
+        },
+      }),
+      [origin]: [
+        'import "#api";',
+        'import "#api/";',
+        'export * from "#mixed";',
+        'import "#escaped";',
+        'import "#asset?raw";',
+      ].join("\n"),
+      "apps/demo/src/good.ts": "",
+      "apps/demo/test/node.ts": "",
+      "apps/demo/test/other.ts": "",
+      "apps/demo/test/nested.ts": "",
+      "apps/demo/test/imp.ts": "",
+      "apps/demo/test/with space.ts": "",
+      "apps/demo/test/asset.ts": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    for (const [name, target] of [
+      ["#api", "node.ts"],
+      ["#api", "other.ts"],
+      ["#api/", "nested.ts"],
+      ["#mixed", "imp.ts"],
+      ["#escaped", "with space.ts"],
+      ["#asset?raw", "asset.ts"],
+    ]) {
+      expect(result.placementIssues).toContainEqual({
+        code: "authority-source-reference",
+        path: origin,
+        message: expect.stringContaining(`${name} resolves to apps/demo/test/${target} `),
+      });
+    }
+  });
+
+  test("private imports erased by TypeScript check the declaration alone", async () => {
+    const origin = "apps/demo/src/types.ts";
+    const fixture = commandFixture({
+      "apps/demo/package.json": JSON.stringify({
+        imports: {
+          "#ok": { types: "./src/api.d.ts", default: "./test/runtime.ts" },
+          "#bad": { types: "./test/api.d.ts", default: "./src/api.d.ts" },
+          "#cycle": "#cycle",
+        },
+      }),
+      [origin]: [
+        'import type { X } from "#ok";',
+        'export type { Y } from "#ok";',
+        'type Z = import("#ok").Z;',
+        'import type value = require("#ok");',
+        'import type { W } from "#bad";',
+        'import type { Cycle } from "#cycle";',
+        'declare module "#ok" { export interface Extra { key: string } }',
+      ].join("\n"),
+      "apps/demo/src/api.d.ts": 'export * from "#ok";',
+      "apps/demo/test/api.d.ts": "",
+      "apps/demo/test/runtime.ts": "",
+    });
+    const { result } = await checkFixture(fixture, {});
+    expect(result).toMatchObject({ _tag: "Completed", ok: false });
+    if (result._tag !== "Completed") return;
+    expect(result.placementIssues).toEqual([
+      {
+        code: "authority-source-reference",
+        path: origin,
+        message: expect.stringContaining("#bad resolves to apps/demo/test/api.d.ts "),
+      },
+    ]);
+  });
+
   test("module URLs keep the written reference and the actual workspace source", async () => {
     const origin = "apps/demo/src/main.ts";
     const targets = [

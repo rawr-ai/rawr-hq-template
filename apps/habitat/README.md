@@ -834,9 +834,18 @@ under Habitat's bundler settings, relative triple-slash paths and any
 distinct source file at the exact address written in an import. A query
 such as `?worker`, a fragment or a percent-encoded character can still
 refer to the same file. If a JavaScript file is absent, check the TypeScript
-file Bun loads for that address as well. Keep Nx
-dependency checks and typechecking enabled. Placement alone cannot verify
-package names, custom aliases, computed paths or generated output.
+file Bun loads for that address as well.
+
+For a private import such as `#example`, check the nearest `package.json`.
+If `types` points to production but `bun` or `default` points to a fixture,
+move the implementation into production or keep the import in a test.
+Habitat checks local alternatives of the matching `imports` key, including
+conditions the current host skips. An explicit `import type` only needs the
+compiler's type destination. Unused aliases do not create dependencies.
+
+Keep Nx dependency checks and typechecking enabled. Placement alone cannot
+verify external package names, TypeScript path mappings, computed paths or
+generated output.
 
 ### Require a local task
 

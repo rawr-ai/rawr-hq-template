@@ -38,6 +38,7 @@ export async function assertInstalledExample(input: InstalledExampleInput): Prom
   const nx = (args: readonly string[]) =>
     run("bunx", args, { cwd: root, env: environment, timeoutMs: 120_000 });
   await adoptWorkspace(input, nx);
+  await checkPackageEntries(input, environment);
   await generateExample(input, nx);
   await checkResolvedPackages(root, version);
   await checkConsumerGates(input, nx, environment);
@@ -53,7 +54,6 @@ export async function assertInstalledExample(input: InstalledExampleInput): Prom
     });
   await build();
   await checkRuntime(root, hello);
-  await checkDeclarationConsumer(input);
 
   // The original rejected French. Try the extension straight from the installed guide.
   const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
@@ -82,6 +82,9 @@ export async function assertInstalledExample(input: InstalledExampleInput): Prom
   expect(invalid.exitCode, output(invalid)).not.toBe(0);
   expect(invalid.stderr).toContain("Invalid GREETING_LANGUAGE");
   expect(invalid.stdout).toBe("");
+
+  // The extra reader and plugin packages change the lockfile for every project.
+  await checkDeclarationConsumer(input);
 }
 
 async function adoptWorkspace({ root, run, version }: InstalledExampleInput, nx: RunNx) {
@@ -260,13 +263,80 @@ async function checkResolvedPackages(root: string, version: string) {
   }
 }
 
-async function checkConsumerGates(
+async function expectPlacementFailures(
   { root, run }: InstalledExampleInput,
-  nx: RunNx,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  placementIssues: readonly { code: string; path: string; message: unknown }[],
+  via: "check" | "pre-push" = "check"
 ) {
+  const options = { cwd: root, env, timeoutMs: 120_000 };
+  const standalone = await run("bun", ["node_modules/@habitat-ai/cli/bin/run.js", "check"], {
+    ...options,
+    timeoutMs: 60_000,
+  });
+  expect(standalone.exitCode, output(standalone)).toBe(1);
+  const report = JSON.parse(standalone.stdout);
+  expect(report).toMatchObject({ _tag: "Completed", ok: false, placementIssues });
+  const scheduled =
+    via === "pre-push"
+      ? await run("git", ["hook", "run", "pre-push", "--", "origin"], options)
+      : await run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], options);
+  const diagnostics = output(scheduled);
+  expect(scheduled.exitCode, diagnostics).not.toBe(0);
+  for (const issue of report.placementIssues) {
+    expect(diagnostics).toContain(issue.path);
+    expect(diagnostics).toContain(issue.message);
+  }
+  return diagnostics;
+}
+
+// Test root package registrations before there are application projects to rebuild.
+async function checkPackageEntries(input: InstalledExampleInput, env: NodeJS.ProcessEnv) {
+  const { root } = input;
+  const manifest = path.join(root, "package.json");
+  const before = await readFile(manifest, "utf8");
+  const target = "scripts/habitat/check.mjs";
+  try {
+    await writeFile(
+      manifest,
+      JSON.stringify({
+        ...JSON.parse(before),
+        bin: { greet: target },
+        exports: { "./check": `./${target}`, "./tools/*": "./scripts/habitat/*.mjs" },
+      })
+    );
+    await expectPlacementFailures(input, env, [
+      {
+        code: "authority-package-command",
+        path: "package.json",
+        message: expect.stringContaining(target),
+      },
+      {
+        code: "authority-package-entry",
+        path: "package.json",
+        message: expect.stringContaining(`exports[./check] targets ${target}`),
+      },
+      {
+        code: "authority-package-entry",
+        path: "package.json",
+        message: expect.stringContaining(`exports[./tools/*] targets ${target}`),
+      },
+    ]);
+  } finally {
+    await writeFile(manifest, before);
+  }
+}
+
+async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: NodeJS.ProcessEnv) {
+  const { root, run } = input;
   const ci = () =>
     run("bun", ["run", "ci", "--parallel=2", "--outputStyle=static"], {
+      cwd: root,
+      env,
+      timeoutMs: 120_000,
+    });
+  const fullCheck = () =>
+    run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], {
       cwd: root,
       env,
       timeoutMs: 120_000,
@@ -282,23 +352,11 @@ async function checkConsumerGates(
   ]) {
     expect(cold.stdout, id).toContain(`"ownerProject": "${id}"`);
   }
-  const warm = await ci();
-  expect(warm.exitCode, output(warm)).toBe(0);
-  expect(warm.stdout).toContain("existing outputs match the cache");
-
-  const fullCheck = () =>
-    run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], {
-      cwd: root,
-      env,
-      timeoutMs: 120_000,
-    });
-  const checkLocations = () =>
-    run("bun", ["node_modules/@habitat-ai/cli/bin/run.js", "check"], {
-      cwd: root,
-      env,
-      timeoutMs: 60_000,
-    });
-  const clean = await checkLocations();
+  const clean = await run("bun", ["node_modules/@habitat-ai/cli/bin/run.js", "check"], {
+    cwd: root,
+    env,
+    timeoutMs: 60_000,
+  });
   expect(clean.exitCode, output(clean)).toBe(0);
   expect(JSON.parse(clean.stdout)).toMatchObject({ _tag: "Completed", ok: true });
 
@@ -315,12 +373,12 @@ async function checkConsumerGates(
     await writeFile(path.join(directory, "index.ts"), "export {};\n");
     await writeFile(orphan, "export {};\n");
     for (const file of detached) await writeFile(path.join(root, file), "export {};\n");
-    const standalone = await checkLocations();
-    expect(standalone.exitCode, output(standalone)).toBe(1);
-    expect(JSON.parse(standalone.stdout)).toMatchObject({
-      _tag: "Completed",
-      ok: false,
-      placementIssues: [
+    // The installed hook runs the ordinary check on this same warm workspace.
+    expect(await readFile(path.join(root, ".husky/pre-push"), "utf8")).toMatch(/^bun run check$/mu);
+    const hook = await expectPlacementFailures(
+      input,
+      env,
+      [
         {
           code: "authority-project-placement",
           path: retired,
@@ -342,30 +400,16 @@ async function checkConsumerGates(
           message: expect.stringContaining("Root src/"),
         },
       ],
-    });
-    const missing = await fullCheck();
-    expect(missing.exitCode, output(missing)).not.toBe(0);
-    expect(output(missing)).toContain(retired);
-    for (const file of detached) expect(output(missing)).toContain(file);
-    expect(output(missing)).toContain(`${extra}/habitat.toml`);
-    const hook = await run("git", ["hook", "run", "pre-push", "--", "origin"], {
-      cwd: root,
-      env,
-      timeoutMs: 120_000,
-    });
-    expect(hook.exitCode, output(hook)).not.toBe(0);
-    expect(output(hook)).toContain(retired);
-    for (const file of detached) expect(output(hook)).toContain(file);
-    expect(output(hook)).toContain(`${extra}/habitat.toml`);
+      "pre-push"
+    );
+    expect(hook).toContain(`${extra}/habitat.toml`);
   } finally {
     for (const file of detached) await rm(path.dirname(path.join(root, file)), { recursive: true });
     await rm(path.dirname(orphan), { recursive: true });
     await rm(directory, { recursive: true });
   }
-  // A valid check script cannot become an installed command or an import.
-  const manifest = path.join(root, "package.json");
-  const before = await readFile(manifest, "utf8");
-  const target = "scripts/habitat/check.mjs";
+  const appManifest = path.join(root, app, "package.json");
+  const beforeApp = await readFile(appManifest, "utf8");
   const caller = `${app}/src/uses-fixture.ts`;
   const fixture = `${app}/test/example.mjs`;
   const fixtureDirectory = path.join(root, app, "test");
@@ -373,62 +417,46 @@ async function checkConsumerGates(
   try {
     // The internal import crosses no Nx project boundary and has no package entry.
     await writeFile(path.join(root, fixture), "export {};\n");
+    const pkg = JSON.parse(beforeApp);
     await writeFile(
-      path.join(root, caller),
-      'import "../test/example.mjs";\nimport "../test/example.mjs?worker";\n'
-    );
-    await writeFile(
-      manifest,
+      appManifest,
       JSON.stringify({
-        ...JSON.parse(before),
-        bin: { greet: target },
-        exports: { "./check": `./${target}`, "./tools/*": "./scripts/habitat/*.mjs" },
+        ...pkg,
+        imports: {
+          ...pkg.imports,
+          "#example": { types: "./src/index.ts", default: "./test/example.mjs" },
+        },
       })
     );
-    const standalone = await checkLocations();
-    expect(standalone.exitCode, output(standalone)).toBe(1);
-    const report = JSON.parse(standalone.stdout);
-    expect(report).toMatchObject({
-      _tag: "Completed",
-      ok: false,
-      placementIssues: [
-        {
-          code: "authority-source-reference",
-          path: caller,
-          message: expect.stringContaining(`../test/example.mjs resolves to ${fixture}`),
-        },
-        {
-          code: "authority-source-reference",
-          path: caller,
-          message: expect.stringContaining(`../test/example.mjs?worker resolves to ${fixture}`),
-        },
-        {
-          code: "authority-package-command",
-          path: "package.json",
-          message: expect.stringContaining(target),
-        },
-        {
-          code: "authority-package-entry",
-          path: "package.json",
-          message: expect.stringContaining(`exports[./check] targets ${target}`),
-        },
-        {
-          code: "authority-package-entry",
-          path: "package.json",
-          message: expect.stringContaining(`exports[./tools/*] targets ${target}`),
-        },
-      ],
-    });
-    const scheduled = await fullCheck();
-    expect(scheduled.exitCode, output(scheduled)).not.toBe(0);
-    for (const issue of report.placementIssues) expect(output(scheduled)).toContain(issue.message);
+    await writeFile(
+      path.join(root, caller),
+      'import "#example";\nimport "../test/example.mjs";\nimport "../test/example.mjs?worker";\n'
+    );
+    await expectPlacementFailures(input, env, [
+      {
+        code: "authority-source-reference",
+        path: caller,
+        message: expect.stringContaining(`#example resolves to ${fixture}`),
+      },
+      {
+        code: "authority-source-reference",
+        path: caller,
+        message: expect.stringContaining(`../test/example.mjs resolves to ${fixture}`),
+      },
+      {
+        code: "authority-source-reference",
+        path: caller,
+        message: expect.stringContaining(`../test/example.mjs?worker resolves to ${fixture}`),
+      },
+    ]);
   } finally {
     await rm(path.join(root, caller), { force: true });
     await rm(fixtureDirectory, { recursive: true });
-    await writeFile(manifest, before);
+    await writeFile(appManifest, beforeApp);
   }
-  const verified = await fullCheck();
+  const verified = await ci();
   expect(verified.exitCode, output(verified)).toBe(0);
+  expect(verified.stdout).toContain("existing outputs match the cache");
   expect(verified.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
   const tooling = path.join(root, "scripts/habitat/project.json");
   const original = await readFile(tooling, "utf8");

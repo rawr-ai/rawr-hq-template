@@ -28,10 +28,11 @@
   bounded admission failures as a rejected result.
 - A full check and an explicit `catalog.resolve({ placement: true })`
   evaluate the pack's location constraints against selections and current
-  source. Package entries and relative source references share the closest
-  production owner decision. Give the TypeScript compiler only live paths
-  and canonical production text from this workspace. Keep the Git
-  observation request-local. Share native structure admission between
+  source. Package entries, relative source references and used private
+  package imports share the closest production owner decision.
+  Give the TypeScript compiler only live paths and canonical production
+  text from this workspace. Keep the Git observation request-local.
+  Share native structure admission between
   placement and evaluation. A qualified local structure can name exact
   repository tools and tests. Only the shipped pack grants production
   ownership. Report placement issues alongside application results.
