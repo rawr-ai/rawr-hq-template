@@ -1,5 +1,6 @@
 import ts from "typescript";
 import type { CatalogIssue } from "../dto/catalog.js";
+import { compilerPaths, mappedTargets } from "./compiler-paths.js";
 import { bunSource, decodeModulePath } from "./module-address.js";
 import { type Placement, sourceOwnerFailure } from "./placement.js";
 import { erasedImport, privatePackage, privateTargets } from "./private-imports.js";
@@ -22,15 +23,23 @@ function relative(name: string) {
   return name.startsWith(".") && ts.isExternalModuleNameRelative(name);
 }
 
-/** Relative names and private imports share the same closed view of workspace source. */
+type SourceObservation = {
+  readonly root: string;
+  readonly files: ReadonlySet<string>;
+  readonly origins: ReadonlyMap<string, string>;
+  readonly metadata: ReadonlyMap<string, string>;
+  readonly configBySource: ReadonlyMap<string, string>;
+  readonly configTexts: ReadonlyMap<string, string>;
+};
+
+/** All local references share the same closed view of workspace source. */
 export function sourceReferenceIssues(
   projects: Placement,
-  files: ReadonlySet<string>,
-  origins: ReadonlyMap<string, string>,
-  metadata: ReadonlyMap<string, string>,
-  root: string
+  observation: SourceObservation
 ): CatalogIssue[] {
+  const { root, files, origins, metadata, configBySource, configTexts } = observation;
   const issues: CatalogIssue[] = [];
+  const lookup = compilerPaths(root, configBySource, configTexts, settings);
   const exists = (name: string) => name.startsWith(root) && files.has(name.slice(root.length));
 
   function check(from: string, reference: string, name: string) {
@@ -46,7 +55,7 @@ export function sourceReferenceIssues(
     });
   }
 
-  // A closed host never reads a project config, follows a symlink or loads a workspace plugin.
+  // The host only sees the observation. It cannot follow links or run project plugins.
   const host: ts.CompilerHost = {
     getCurrentDirectory: () => root,
     getCanonicalFileName: (name) => name,
@@ -56,7 +65,7 @@ export function sourceReferenceIssues(
     writeFile: () => {
       throw new Error("Source ownership cannot emit files.");
     },
-    fileExists: (name) => (isSourceModule(name) || name.endsWith("/package.json")) && exists(name),
+    fileExists: (name) => (isSourceModule(name) || name.endsWith(".json")) && exists(name),
     readFile(name) {
       if (!exists(name)) return;
       const path = name.slice(root.length);
@@ -105,15 +114,22 @@ export function sourceReferenceIssues(
       return source;
     },
     resolveModuleNameLiterals(names, from, redirect, options, source) {
+      const mapping = lookup(from);
       const scope = names.some((node) => node.text.startsWith("#"))
         ? privatePackage(from, host)
         : undefined;
       return names.map((node) => {
         const reference = node.text;
         const local = relative(reference);
-        if (!local && (!scope || !reference.startsWith("#"))) return { resolvedModule: undefined };
+        const privateScope = reference.startsWith("#") ? scope : undefined;
+        if (!local && !privateScope && !mapping) return { resolvedModule: undefined };
         const mode = ts.getModeForUsageLocation(source, node, options);
         const targets = new Set<string | undefined>();
+        const erased = erasedImport(source, node);
+        if (mapping && !ts.isExternalModuleNameRelative(reference)) {
+          for (const target of mappedTargets(reference, from, mapping, host, mode, erased))
+            targets.add(target);
+        }
         function collect(name: string, base: string) {
           const resolve = (request: string) =>
             ts.resolveModuleName(request, base, options, host, undefined, redirect, mode);
@@ -142,21 +158,21 @@ export function sourceReferenceIssues(
         let result: ts.ResolvedModuleWithFailedLookupLocations = { resolvedModule: undefined };
         if (local) {
           result = collect(reference, from);
-        } else if (scope) {
-          if (erasedImport(source, node)) {
+        } else if (privateScope && (!erased || targets.size === 0)) {
+          if (erased) {
             result = ts.resolveModuleName(
               reference,
               from,
               options,
-              scope.typeHost,
+              privateScope.typeHost,
               undefined,
               redirect,
               mode
             );
             targets.add(result.resolvedModule?.resolvedFileName);
           } else {
-            for (const target of privateTargets(scope.imports, node, mode))
-              collect(target, scope.manifest);
+            for (const target of privateTargets(privateScope.imports, node, mode))
+              collect(target, privateScope.manifest);
           }
         }
         for (const target of targets) if (target) check(from, reference, target);

@@ -150,12 +150,41 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
     origins.set(relative, contents.success);
   }
   if (origins.size) {
+    const directory = root.split(path.sep).join("/") + "/";
+    const { localConfig, sourceConfigs } = yield* Effect.promise(
+      () => import("../model/policy/compiler-paths.js")
+    );
+    const configBySource = sourceConfigs(directory, files, origins.keys());
+    const configTexts = new Map<string, string>();
+    const pending = new Set(configBySource.values());
+    for (const config of pending) {
+      const relative = config.slice(directory.length);
+      const text = origins.get(relative) ?? metadata.get(relative) ?? (yield* read(relative));
+      const input = text === undefined ? undefined : localConfig(directory, files, config, text);
+      if (!input) {
+        issues.push({
+          code: "authority-source-reference",
+          path: relative,
+          message:
+            "Cannot check local compiler paths. Restore a readable, canonical Git-visible configuration and use arrays of strings for paths.",
+        });
+        continue;
+      }
+      configTexts.set(config, input.text);
+      for (const base of input.bases) pending.add(base);
+    }
     const { sourceReferenceIssues } = yield* Effect.promise(
       () => import("../model/policy/source-references.js")
     );
-    const directory = root.split(path.sep).join("/") + "/";
-    for (const issue of sourceReferenceIssues(projects, files, origins, metadata, directory))
-      issues.push(issue);
+    const references = sourceReferenceIssues(projects, {
+      root: directory,
+      files,
+      origins,
+      metadata,
+      configBySource,
+      configTexts,
+    });
+    for (const issue of references) issues.push(issue);
   }
   return issues;
 });
