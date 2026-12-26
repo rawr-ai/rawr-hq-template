@@ -19,6 +19,10 @@ export function migrateGeneratedHabitat27Pins(tree: Tree): string[] | undefined 
   return migrateAdoptedPins(tree, (tree) => advancePins(tree, "0.27"));
 }
 
+export function migrateGeneratedHabitat28Pins(tree: Tree): string[] | undefined {
+  return migrateAdoptedPins(tree, (tree) => advancePins(tree, "0.28"));
+}
+
 function migrateAdoptedPins(tree: Tree, migrate: (tree: Tree) => boolean): string[] | undefined {
   if (!readAdoptedPresetPackage(tree, habitatConsumerBinding)) return;
   if (migrate(tree)) {

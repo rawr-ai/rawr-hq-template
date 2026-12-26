@@ -2621,6 +2621,7 @@ describe("installed Habitat products", () => {
     { previousVersion: "0.25.0", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
     { previousVersion: "0.26.4", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
     { previousVersion: "0.27.1", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
+    { previousVersion: "0.28.2", nxVersion: "24.1.1", bunVersion: "1.5.0", lockVersion: 2 },
   ] as const)(
     "migrates the $previousVersion foundation to the exact candidate pair idempotently",
     async ({ previousVersion, nxVersion, bunVersion, lockVersion }) => {
@@ -2628,7 +2629,7 @@ describe("installed Habitat products", () => {
       const packagePath = path.join(root, "package.json");
       const migrationPath = path.join(root, "migrations.json");
       const legacy = bunVersion === "1.3.14";
-      const generatedExample = previousVersion === "0.26.4" || previousVersion === "0.27.1";
+      const generatedExample = ["0.26.4", "0.27.1", "0.28.2"].includes(previousVersion);
       const runsProjectChecks = legacy || previousVersion === "0.24.0";
       const alreadyEnrolled = !runsProjectChecks;
       const historicalBun = legacy ? await previousMigrationBun() : "bun";
@@ -2806,25 +2807,18 @@ describe("installed Habitat products", () => {
         package: "@habitat-ai/cli",
         version: "0.25.0",
       });
-      const generatedPins = expect.objectContaining({
-        name: "0-26-0-generated-pins",
-        package: "@habitat-ai/cli",
-        version: "0.26.0",
-      });
-      const generatedHabitatPins = expect.objectContaining({
-        name: "0-27-0-generated-pins",
-        package: "@habitat-ai/cli",
-        version: "0.27.0",
-      });
+      const pinStep = (minor: number) =>
+        expect.objectContaining({
+          name: `0-${minor}-0-generated-pins`,
+          package: "@habitat-ai/cli",
+          version: `0.${minor}.0`,
+        });
       expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual([
         ...(runsProjectChecks ? [projectChecks] : []),
-        ...(generatedExample ? [] : [generatedPins]),
-        ...(previousVersion === "0.27.1" ? [] : [generatedHabitatPins]),
-        expect.objectContaining({
-          name: "0-28-0-generated-pins",
-          package: "@habitat-ai/cli",
-          version: "0.28.0",
-        }),
+        ...(generatedExample ? [] : [pinStep(26)]),
+        ...(!generatedExample || previousVersion === "0.26.4" ? [pinStep(27)] : []),
+        ...(previousVersion === "0.28.2" ? [] : [pinStep(28)]),
+        pinStep(29),
       ]);
 
       const installed = await run("bun", ["install", "--ignore-scripts"], {

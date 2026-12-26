@@ -16,8 +16,8 @@ Use this command if you trust the pinned Habitat preset to run in the new
 directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
-bunx --bun create-nx-workspace@24.1.1 my-workspace \
-  --preset=@habitat-ai/cli@0.28.2 --packageManager=bun \
+bunx --bun create-nx-workspace@24.2.1 my-workspace \
+  --preset=@habitat-ai/cli@0.29.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -520,7 +520,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.28.2 @habitat-ai/sdk@0.28.2 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.29.0 @habitat-ai/sdk@0.29.0 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -542,10 +542,11 @@ In a Habitat preset workspace, the 0.25 and 0.26 migrations advance exact
 packages, plus the matching CLI pin on the greeting app. The 0.26 migration
 also advances an existing exact `effect@4.2.1` there to `4.2.2`. A service
 without a direct Effect import still needs no Effect dependency.
-The 0.27 migration updates exact stable 0.26.x SDK pins in those generated
-packages and the matching greeting app CLI pin. It leaves Effect versions
-and project checks intact. The 0.28 migration does the same for exact
-stable 0.27.x pins. [Adopt verified workspace checks](#review-a-manual-change-or-adopt-the-check)
+The 0.27, 0.28 and 0.29 migrations each advance exact stable Habitat pins
+from the preceding minor release. For example, upgrading from 0.28.2 to
+0.29.0 updates the SDK in those generated packages and the matching CLI
+in the greeting app. It preserves your Nx and Effect versions and project
+checks. [Adopt verified workspace checks](#review-a-manual-change-or-adopt-the-check)
 separately after updating the packages.
 
 These dependency updates preserve your own Effect checks and the selected
@@ -583,7 +584,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.28.2.** Installed-package acceptance runs on
+**Windows is not supported in 0.29.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -817,7 +818,20 @@ package's tests. Point the pattern at `"./src/*"` if that whole subtree
 is public, or list the individual modules. A `null` entry contributes no
 file, but blocking one spelling can still leave the same file reachable
 through an encoded name. Habitat checks all source files matched by the
-declared target. Verify compiled output separately.
+declared target.
+
+For a package built directly with `tsc`, an export can expose a private
+source through its compiled path. For example, with `rootDir: "."` and
+`outDir: "dist"`, a browser condition that names `./dist/test/proof.js`
+can publish `test/proof.ts`. Remove the browser entry or point it to a
+production module. You can keep compiling the test.
+
+Habitat uses the explicit local compiler layout to identify the source
+address, including a separate `declarationDir`. If several files could emit
+the same entry and none is eligible, the message lists the candidates.
+An empty or stale `dist/` makes no difference. Run the native build and
+check the installed package to verify the actual source, output and any
+bundler renames.
 
 ### Fix a production import
 
@@ -853,9 +867,10 @@ value import may still load a later implementation. Keep both in production.
 Restore linked or ignored configurations as ordinary Git-visible files.
 
 Keep Nx dependency checks and typechecking enabled. Placement uses the
-workspace's local configurations with Habitat's bundler settings. It does
-not load configuration packages or check custom loaders, alternate build
-configurations, external packages, computed paths or generated output.
+workspace's local configurations with Habitat's bundler settings. Import
+resolution does not load configuration packages or check custom loaders,
+alternate build configurations, external packages, computed paths or
+generated output.
 
 ### Require a local task
 
@@ -934,8 +949,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.28.2
-bun add --exact @habitat-ai/sdk@0.28.2
+bun add --dev --exact @habitat-ai/cli@0.29.0
+bun add --exact @habitat-ai/sdk@0.29.0
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -1016,7 +1031,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.28.2/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.29.0/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the

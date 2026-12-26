@@ -166,7 +166,10 @@ export function migrateGeneratedDependencyPins(tree: Tree): boolean {
 }
 
 /** Advance the selected release line without revisiting Effect or project checks. */
-export function migrateGeneratedHabitatPins(tree: Tree, previous: "0.26" | "0.27"): boolean {
+export function migrateGeneratedHabitatPins(
+  tree: Tree,
+  previous: "0.26" | "0.27" | "0.28"
+): boolean {
   const { cliVersion } = installedGeneratorVersions();
   let changed = false;
 
