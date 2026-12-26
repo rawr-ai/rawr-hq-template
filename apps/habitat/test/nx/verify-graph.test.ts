@@ -19,7 +19,7 @@ const policy = {
   parallelism: false,
 };
 const owners = new Map([["service", { root: "services/example", policy, boundaries: true }]]);
-function fixture() {
+function fixture(shape: "id" | "object" = "object") {
   const targets: Record<string, TargetConfiguration> = {
     check: { executor: "nx:noop" },
     "check:policy": { ...policy, inputs: [...policy.inputs, "extra"] },
@@ -50,13 +50,14 @@ function fixture() {
       cache: false,
     };
   });
+  const edge = (id: string) => (shape === "id" ? id : { id });
   const dependencies = {
-    "habitat:check": [{ id: "habitat:lint" }],
+    "habitat:check": [edge("habitat:lint")],
     "service:check": [
-      { id: "habitat:lint" },
-      { id: "service:check:policy" },
-      { id: "service:verify" },
-      { id: "service:check:boundaries" },
+      edge("habitat:lint"),
+      edge("service:check:policy"),
+      edge("service:verify"),
+      edge("service:check:boundaries"),
     ],
   };
   const context = {
@@ -128,7 +129,7 @@ it("rejects narrowed named inputs and disconnected declared checks", () => {
   targets["diagnostics:effect"] = effectTarget;
   targets.typecheck = { executor: "nx:noop" };
   dependencies["service:check"] = dependencies["service:check"].filter(
-    (edge) => edge.id !== "service:verify"
+    (edge) => (typeof edge === "string" ? edge : edge.id) !== "service:verify"
   );
   const errors = verifyGraph(context, owners).join("\n");
   for (const reason of [
@@ -139,13 +140,20 @@ it("rejects narrowed named inputs and disconnected declared checks", () => {
   ])
     expect(errors).toContain(reason);
 });
-it("detects a moved edge with identical task IDs", () => {
-  const { context, dependencies } = fixture();
-  dependencies["habitat:check"].push(...dependencies["service:check"].splice(-1));
-  expect(verifyGraph(context, owners)).toEqual([
-    expect.stringContaining("service:check:boundaries"),
-  ]);
-});
+it.each(["id", "object"] as const)(
+  "checks %s dependencies even when the scheduled task IDs stay the same",
+  (shape) => {
+    const { context, dependencies } = fixture(shape);
+    const verify = () => verifyGraph(context, owners);
+    expect(verify()).toEqual([]);
+    const lint = dependencies["habitat:check"].splice(0);
+    expect(verify()).toEqual([expect.stringContaining("Restore habitat:lint.")]);
+    dependencies["habitat:check"].push(...lint);
+    expect(verify()).toEqual([]);
+    dependencies["habitat:check"].push(...dependencies["service:check"].splice(-1));
+    expect(verify()).toEqual([expect.stringContaining("service:check:boundaries")]);
+  }
+);
 it("rejects the selected configuration even with an intact base command", () => {
   const { context, targets } = fixture();
   targets["check:boundaries"].configurations = { green: { command: "true" } };

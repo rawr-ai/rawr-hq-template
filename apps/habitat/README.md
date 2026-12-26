@@ -944,7 +944,9 @@ setup. Repeating setup never approves a changed selection.
 1. Declare your installed Bun version in `packageManager`. Keep Nx,
    `@nx/eslint`, ESLint and Biome in the root dependencies. For the
    supplied flat config, also install `@nx/eslint-plugin` and
-   `@typescript-eslint/parser`. Match the Nx versions.
+   `@typescript-eslint/parser`. Match the Nx versions. If you still use
+   Nx 23.1.1, keep your version 1 `bun.lock` until you upgrade Nx.
+   Nx 23.1.1 cannot read newer Bun lockfile formats.
 2. In `package.json`, list the root scripts Nx should expose in
    `nx.includedScripts`. Leave out `check` so Nx cannot invoke its
    own scheduler. Use `[]` if there are none. Move independent work

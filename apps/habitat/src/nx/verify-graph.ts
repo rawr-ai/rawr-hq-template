@@ -144,7 +144,9 @@ export function verifyGraph(
     // Only local, finite no-ops can group an authored check. The Set also bounds cycles.
     const pending = new Set([check.id]);
     for (const parent of pending) {
-      for (const { id } of dependencies[parent] ?? []) {
+      // Nx 23 supplies the task ID directly. Nx 24 wraps it in an edge.
+      for (const edge of dependencies[parent] ?? []) {
+        const id = typeof edge === "string" ? edge : edge.id;
         if (id === dependency.id) return;
         if (!allowGroups) continue;
         const task = tasks[id];
