@@ -82,7 +82,8 @@ async function runInstalledCommand(
 
   // The original rejected French. Try the extension straight from the installed guide.
   const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
-  expect(guide.split(/\s+/u)).toContain(`--preset=@habitat-ai/cli@${version}`);
+  const presets = guide.split(/\s+/u).filter((arg) => arg.startsWith("--preset="));
+  expect(new Set(presets)).toEqual(new Set([`--preset=@habitat-ai/cli@${version}`]));
   const section = guide.split(/^### Add French\r?$/mu)[1]?.split(/^#/mu)[0];
   const snippet = section?.match(/^```ts\r?\n([\s\S]+?)\r?\n```\r?$/mu)?.[1];
   if (!snippet) throw new Error("Expected a French dictionary example in the installed CLI guide.");

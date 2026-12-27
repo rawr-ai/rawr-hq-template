@@ -12,8 +12,10 @@ install or a separate server.
 
 ### Create a repository
 
-Use this command if you trust the pinned Habitat preset to run in the new
-directory. It skips Nx Cloud, GitHub push and optional agent setup.
+Continue only if you trust the pinned Habitat preset. Both routes skip Nx
+Cloud, GitHub push and optional agent setup. Run `pwd` to check the path.
+
+**If the path has no spaces**, let Nx create the workspace and initialize Git.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
@@ -23,14 +25,25 @@ bunx --bun create-nx-workspace@24.2.1 my-workspace \
 cd my-workspace
 ```
 
-Nx initializes Git after the preset runs. Use `bun pm untrusted` to locate
-`@getgrit/cli` if Bun blocked its install hook. Review the
-[Grit install hook](#run-policy-checks-offline) before continuing. The
-initializer trusts `@getgrit/cli` in this project, installs the policy
-executable and activates the Git and Codex hooks.
+**If the path contains spaces**, use this command instead. It installs the
+CLI and leaves Git initialization to you. If Nx already reported
+`PRESET_FAILED`, [recover the workspace](#if-a-step-fails) before continuing.
 
 ```sh
-bunx nx generate @habitat-ai/cli:init --no-interactive
+bunx --package @nx/workspace@24.2.1 nx new \
+  --nxWorkspaceRoot="$PWD" --name=my-workspace \
+  --preset=@habitat-ai/cli@0.32.0 --packageManager=bun \
+  --nxCloud=skip --interactive=false --aiAgents=none --skipGitHubPush=true &&
+  cd my-workspace && git init
+```
+
+**For either route**, run `bun pm untrusted` to locate `@getgrit/cli` if Bun
+blocked its install hook. Review the [Grit install hook](#run-policy-checks-offline)
+before continuing. The local initializer trusts `@getgrit/cli` in this project,
+installs the policy executable and activates the Git and Codex hooks.
+
+```sh
+bunx --no-install nx generate @habitat-ai/cli:init --no-interactive
 ```
 
 ### Run a first command
@@ -85,6 +98,14 @@ It must exit with an invalid language error before it prints a greeting.
 
 ### If a step fails
 
+- **`PRESET_FAILED` after workspace creation** — Nx 24.2.1 can report
+  `Cannot find project` followed by part of a path containing spaces. Keep
+  `my-workspace` and skip both creation commands. In that directory, check
+  for `nx.json` and use `bun pm ls` to confirm the installed `nx` and
+  `@habitat-ai/cli` versions match the [creation commands](#create-a-repository).
+  If they match, run `git init` only if this workspace has no Git repository.
+  Resume at the Grit review. If you have edited the workspace, preview
+  `init` with `--dry-run` and review the changes before applying them.
 - **Occupied destination or project name** — Keep your files. If the example
   already exists, rebuild it. Generation refuses conflicts before writing.
 - **Dependency mismatch** — Check the reported package in the workspace and
