@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
-  --preset=@habitat-ai/cli@0.29.1 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.30.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -495,7 +495,7 @@ Keep a specialized selection such as `plugin-cli-topic` when it applies.
 
 ### Align the workspace toolchain
 
-Habitat supports one toolchain before 1.0. For Habitat 0.29.1 use Bun
+Habitat supports one toolchain before 1.0. For Habitat 0.30.0 use Bun
 1.5.0 and Nx 24.2.1. Select `"packageManager": "bun@1.5.0"` at the root.
 If you declare `bun-types`, use `1.5.0` too. Run `bunx nx report` to
 check the installed versions. If Nx needs an upgrade, finish its
@@ -536,7 +536,7 @@ there. Use matching names even for the default table. Bun accepts
 Keep each default pin in just one table.
 
 ```sh
-bunx nx migrate @habitat-ai/cli@0.29.1
+bunx nx migrate @habitat-ai/cli@0.30.0
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -548,14 +548,14 @@ other direct oRPC pins on `2.0.0-beta.54`, and `typebox` on `1.4.9`. Use `4.2.2`
 for OpenTelemetry SDK 2. Use `elysia@1.4.34` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
 
-A patch upgrade can update the root CLI without scheduling a migration for
+An upgrade can update the root CLI without scheduling a migration for
 the generated packages. If all workspaces use exact Habitat registry pins
 and should move together, run [Bun's recursive update](https://bun.com/docs/pm/cli/update)
 from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.29.1 @habitat-ai/sdk@0.29.1 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.30.0 @habitat-ai/sdk@0.30.0 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -609,7 +609,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.29.1.** Installed-package acceptance runs on
+**Windows is not supported in 0.30.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -982,8 +982,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.29.1
-bun add --exact @habitat-ai/sdk@0.29.1
+bun add --dev --exact @habitat-ai/cli@0.30.0
+bun add --exact @habitat-ai/sdk@0.30.0
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -1068,7 +1068,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.29.1/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.30.0/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the
