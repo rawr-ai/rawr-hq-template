@@ -6,12 +6,12 @@ import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "@ha
 import { defineAgentToolPlugin } from "@habitat-ai/sdk/plugins/agent";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { requireResource } from "@habitat-ai/sdk/runtime/resources";
-import { Effect } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, type FileSystem } from "effect";
 import type { FilesystemResource } from "../../../contract";
 import { FilesystemRuntimeResource } from "../../../runtime";
 import { defineNodeFilesystemRuntimeProvider } from "../index";
 
-test("public SDK realm acquires the selected filesystem provider and performs native file work", async () => {
+async function withFilesystem(use: (value: FilesystemResource, root: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "habitat-filesystem-"));
   try {
     await writeFile(join(root, "evidence"), "native filesystem");
@@ -71,16 +71,59 @@ test("public SDK realm acquires the selected filesystem provider and performs na
       ],
     });
     try {
-      expect(value).toBeDefined();
-      expect(
-        await Effect.runPromise(
-          value!.fileSystem.readFileString(value!.path.join(root, "evidence"))
-        )
-      ).toBe("native filesystem");
+      if (!value) throw new Error("The selected filesystem provider was not mounted");
+      await use(value, root);
     } finally {
       await started.stop();
     }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+}
+
+test("the selected provider supplies a frozen pair for native file work", async () => {
+  await withFilesystem(async (value, root) => {
+    expect(Object.isFrozen(value)).toBe(true);
+    const { fileSystem, path } = value;
+    expect(await Effect.runPromise(fileSystem.readFileString(path.join(root, "evidence")))).toBe(
+      "native filesystem"
+    );
+  });
+});
+
+test("failure and cancellation close only the affected operation's handle", async () => {
+  await withFilesystem(async ({ fileSystem, path }, root) => {
+    const open = fileSystem.open(path.join(root, "evidence"));
+    const work = Effect.gen(function* () {
+      const retained = yield* open;
+      for (const outcome of ["failure", "cancellation"] as const) {
+        const ready = yield* Deferred.make<FileSystem.File>();
+        const operation = Effect.gen(function* () {
+          const file = yield* open;
+          expect((yield* file.stat).type).toBe("File");
+          yield* Deferred.succeed(ready, file);
+          if (outcome === "failure") return yield* fileSystem.readFile(path.join(root, "missing"));
+          return yield* Effect.never;
+        });
+        const fiber = yield* Effect.forkChild(Effect.scoped(operation));
+        const file = yield* Deferred.await(ready).pipe(Effect.timeout("3 seconds"));
+        if (outcome === "cancellation") yield* Fiber.interrupt(fiber);
+        const exit = yield* Fiber.await(fiber);
+        if (Exit.isSuccess(exit)) throw new Error("Expected the file operation to fail");
+        if (outcome === "failure") {
+          expect(Cause.findErrorOption(exit.cause)).toMatchObject({
+            _tag: "Some",
+            value: { reason: { _tag: "NotFound" } },
+          });
+        } else {
+          expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+        }
+        expect(yield* Effect.isFailure(file.stat)).toBe(true);
+        expect((yield* retained.stat).type).toBe("File");
+      }
+      return retained;
+    });
+    const closed = await Effect.runPromise(Effect.scoped(work));
+    expect(await Effect.runPromise(Effect.isFailure(closed.stat))).toBe(true);
+  });
 });
