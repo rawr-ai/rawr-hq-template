@@ -362,13 +362,19 @@ They may contain:
 - lower-level primitives;
 - generic persistence support such as SQL helpers, codecs, migration utilities, or repository primitives;
 - reusable support logic that does not itself define a first-class service boundary;
-- with [`package@2`](../../.habitat/blueprints/package/versions/2/skill.md), product rules and defaults that callers evaluate deterministically over supplied inputs.
+- with [`package@3`](../../.habitat/blueprints/package/versions/3/skill.md), product rules and defaults that callers evaluate deterministically over supplied inputs.
 
 A map recipe can set stage order and thresholds for both a preview and an
 offline game. Each host supplies settings, verifies the entry it loads and
 applies the result. Native package exports declare the supported entries.
 Static source ownership alone cannot establish which implementation a host
 resolves or whether a calculation is deterministic.
+
+A package may ship its own `README.md` beside its manifest. Verify the
+published archive separately from the source layout. A native host can
+reuse a package's file or archive helpers. The caller owns the operation
+and its authorized scope. A managed command or service must respect the
+selected resource bindings even when a helper implements the mechanics.
 
 `packages` support other kinds. They do not own semantic capability truth, resource capability contract truth, provider selection, or app-level composition authority.
 
@@ -1945,6 +1951,12 @@ commands and adjacent native Oclif contributions selected as one plugin.
 `defineCliTopicPlugin` snapshots the command list, service uses and resource
 requirements when called. The app can reuse that definition across processes.
 Each process gets its own bindings. Each command binds its caller at invocation.
+
+In [`plugin-cli-topic@3`](../../.habitat/blueprints/plugin-cli-topic/versions/3/skill.md),
+a group can consist entirely of subgroups. Every branch in the source
+inventory must lead to a `.ts` file. The topic author registers the descriptor.
+Authors can move a descriptor deeper without changing its explicit ID, the
+topic's command list or the app's source bundle.
 
 Oclif owns command dispatch semantics. The plugin owns projection. The service owns capability truth.
 

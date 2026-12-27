@@ -1,0 +1,28 @@
+schemaVersion = 2
+
+[[scopes]]
+name = "package-project"
+rootRole = "project"
+relativePath = "."
+kind = "directory"
+mode = "closed"
+required = [
+  "habitat.toml",
+  "package.json",
+  "project.json",
+  "src",
+  "tsconfig.json",
+]
+allowed = [
+  "AGENTS.md",
+  "README.md",
+  "test",
+]
+
+[[scopes]]
+name = "package-readme"
+rootRole = "project"
+relativePath = "README.md"
+kind = "file"
+mode = "closed"
+allowEmpty = true

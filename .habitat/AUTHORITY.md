@@ -51,6 +51,16 @@ host verifies the implementation it actually loads and owns its effects.
 A service checks current authority before accepting a result, even when
 a caller already evaluated the same calculation.
 
+`package@3` keeps that contract and admits one optional regular `README.md`
+beside the manifest. The package author verifies what the published archive
+contains. The project root remains closed to other undeclared siblings.
+
+`plugin-cli-topic@3` lets the command root and each nested group contain
+command files, groups or both. Each branch in the source inventory must
+lead to a regular `.ts` file with a valid name.
+The topic still registers the commands and their explicit IDs. Moving a
+file does not add a command, change an ID or select a different host.
+
 `resource` owns a provider-neutral runtime capability contract.
 `provider` owns one concrete realization. `service` owns a request-bound
 domain capability and its public client. `plugin` projects capabilities into

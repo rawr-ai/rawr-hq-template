@@ -80,6 +80,11 @@ describe("Habitat greeting example", () => {
       "@example/words",
       "provider-words-dictionary",
     ]);
+    const topic = policy.owners.find((row) => row.owner === "@example/greeting-topic");
+    expect(topic?.instance).toMatchObject({
+      blueprint: "plugin-cli-topic",
+      version: 3,
+    });
     const pins = cli.dependencies;
     expect(readJson(tree, "services/greeting/package.json").dependencies).toEqual({
       "@example/words": "workspace:*",

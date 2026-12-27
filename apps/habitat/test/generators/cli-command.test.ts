@@ -16,7 +16,7 @@ export const topic = defineCliTopicPlugin({
 });
 `;
 
-function fixture(): Tree {
+function fixture(topicVersion = 3): Tree {
   const tree = createTreeWithEmptyWorkspace();
   writeJson(tree, "package.json", { name: "habitat-workspace", private: true });
   addProjectConfiguration(tree, "@habitat-ai/cli", { root: "apps/habitat" });
@@ -35,7 +35,7 @@ project = "apps/habitat"
     `${root}/habitat.toml`,
     `ownerProject = "@habitat-ai/plugin-foundation"
 blueprint = "plugin-cli-topic"
-blueprintVersion = 2
+blueprintVersion = ${topicVersion}
 [roots]
 project = "${root}"
 `
@@ -276,30 +276,31 @@ describe("official CLI command generator", () => {
     }
   });
 
-  it("requires the direct declaration and its blueprint together", () => {
-    const tree = fixture();
-    const path = `${root}/habitat.toml`;
-    tree.write(
-      path,
-      tree.read(path, "utf8")!.replace("blueprintVersion = 2", "blueprintVersion = 1")
-    );
+  it.each([1, 2, 4])("refuses topic version %i without changing its selection", (version) => {
+    const tree = fixture(version);
     const before = snapshot(tree);
     expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
-      "plugin-cli-topic@2"
+      /plugin-cli-topic@3.*blueprintVersion = 3.*foundation\/habitat\.toml.*bunx nx run @habitat-ai\/plugin-foundation:check/
     );
     expect(snapshot(tree)).toEqual(before);
   });
 
   it.each(["resolveCommand", "resolveCommand,"])(
-    "preserves existing membership with %s",
+    "extends a topic whose only command is grouped and preserves membership with %s",
     (members) => {
       const tree = fixture();
+      const grouped = `${root}/src/commands/jobs/resolve.ts`;
+      const source = `import { createOclifCommand } from "@habitat-ai/sdk/plugins/cli/oclif";
+export const resolveCommand = createOclifCommand({ id: "foundation:jobs:resolve" });
+`;
+      tree.write(grouped, source);
       tree.write(
         `${root}/src/index.ts`,
-        'import { resolveCommand } from "./commands/resolve.js";\n' +
+        'import { resolveCommand } from "./commands/jobs/resolve.js";\n' +
           index.replace("commands: []", `commands: [${members}]`)
       );
       createCliCommand(tree, { topic: "foundation", name: "echo" });
+      expect(tree.read(grouped, "utf8")).toBe(source);
       expect(tree.read(`${root}/src/index.ts`, "utf8")).toContain("resolveCommand, echoCommand");
     }
   );
@@ -438,7 +439,7 @@ ${index.replace("commands: []", `commands: [], ${replacement}`)}`
   ])("refuses an actual aliased SDK command ID from %s", (imports, callee) => {
     const tree = fixture();
     tree.write(
-      `${root}/src/commands/other.ts`,
+      `${root}/src/commands/jobs/other.ts`,
       `${imports}\nexport const other = ${callee}({ "id": "foundation:echo" });\n`
     );
     const before = snapshot(tree);

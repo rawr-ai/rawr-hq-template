@@ -59,9 +59,9 @@ export default function createCliCommand(tree: Tree, options: CliCommandGenerato
   ) {
     throw new Error("Topic package, project, and Habitat selection must agree.");
   }
-  if (selection.blueprintVersion !== 2) {
+  if (selection.blueprintVersion !== 3) {
     throw new Error(
-      "Automatic command registration requires plugin-cli-topic@2. Migrate the topic declaration and selection together before generating."
+      `Automatic command registration requires plugin-cli-topic@3. Review the topic declaration, set blueprintVersion = 3 in ${root}/habitat.toml and run bunx nx run ${projectName}:check before generating.`
     );
   }
   const indexPath = `${root}/src/index.ts`;

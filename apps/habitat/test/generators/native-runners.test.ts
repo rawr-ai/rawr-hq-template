@@ -92,7 +92,7 @@ function habitatFixture(): string {
   write(
     root,
     `${topicRoot}/habitat.toml`,
-    `ownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 2\n[roots]\nproject = "${topicRoot}"\n`
+    `ownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 3\n[roots]\nproject = "${topicRoot}"\n`
   );
   write(
     root,

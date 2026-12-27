@@ -10,7 +10,7 @@
     },
     {
       "id": "package",
-      "versions": [1, 2],
+      "versions": [1, 2, 3],
       "placement": {
         "roots": ["packages/*"]
       }
@@ -39,7 +39,7 @@
     },
     {
       "id": "plugin-cli-topic",
-      "versions": [1, 2],
+      "versions": [1, 2, 3],
       "placement": {
         "roots": ["plugins/cli/topics/*"]
       }

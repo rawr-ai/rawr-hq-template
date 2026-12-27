@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -13,6 +13,8 @@ export async function assertNativeRuntimeImportLaw(input: {
   rule: string;
   allowed: Readonly<Record<string, string>>;
   forbidden: Readonly<Record<string, string>>;
+  forbiddenDirectories?: readonly string[];
+  forbiddenLinks?: Readonly<Record<string, string>>;
 }): Promise<void> {
   const root = await mkdtemp(path.join(tmpdir(), "habitat-runtime-law-"));
   async function files(entries: Readonly<Record<string, string>>): Promise<void> {
@@ -89,12 +91,24 @@ export async function assertNativeRuntimeImportLaw(input: {
     expect(positive.report.applications).toHaveLength(1);
     expect(positive.report.applications[0].findings).toEqual([]);
     await files(input.forbidden);
+    const directories = input.forbiddenDirectories ?? [];
+    const links = input.forbiddenLinks ?? {};
+    // Keep each empty directory visible to Git through its deleted, tracked child.
+    for (const name of directories) {
+      const child = path.join(name, "tracked.ts");
+      await files({ [child]: "export {};" });
+      execFileSync("git", ["add", "--", child], { cwd: root });
+      await unlink(path.join(root, child));
+    }
+    for (const [name, target] of Object.entries(links)) {
+      await symlink(target, path.join(root, name));
+    }
     const negative = await check();
     expect(negative.report.ok).toBe(false);
     expect(negative.report.applications[0].status).toBe("fail");
     expect(
       [...new Set(negative.report.applications[0].findings.map((finding) => finding.path))].sort()
-    ).toEqual(Object.keys(input.forbidden).sort());
+    ).toEqual([...Object.keys(input.forbidden), ...directories, ...Object.keys(links)].sort());
   } finally {
     await rm(root, { recursive: true, force: true });
   }
