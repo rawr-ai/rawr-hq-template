@@ -1371,13 +1371,56 @@ The [transport fixture](https://github.com/rawr-ai/rawr-hq-template/blob/main/pa
 covers local stdio and loopback HTTP. Qualify other clients, additional
 protocol revisions and live connectors separately.
 
-To test the attachment locally, use the official client's
-[`dev proxy`](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/development.md#mcp-tunnel-proxy-test-patterns)
-with `--mcp-command "bun stdio.ts"` or `--mcp-server-url <private-url>`
-and `--print-json`. Connect a test client to the returned `mcp_url`. Check a
-permitted call, a denied call on guarded HTTP and independent HTTP operation
-after removing the proxy. The local proxy accepts POST only. Verify session
-termination directly against the HTTP server.
+### Test a private HTTP server through a local proxy
+
+Import `@habitat-ai/sdk/testing/mcp` from a test using an SDK build that
+exports it. Supply the absolute path of a trusted full OpenAI
+[`tunnel-client`](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/development.md#mcp-tunnel-proxy-test-patterns)
+and the running listener’s `URL`. Use plain HTTP on `127.0.0.1` with a
+nonzero port and a simple path. Omit credentials, query strings, fragments
+and commas. Keep tokens in your test requests. The helper never installs a
+binary or signs in.
+
+```ts
+import { withOpenAiMcpProxy } from "@habitat-ai/sdk/testing/mcp";
+
+// check uses the same requests and application assertions on both routes.
+async function compare(executable: string, endpoint: URL, check: (url: URL) => Promise<void>) {
+  await check(endpoint);
+  await withOpenAiMcpProxy({ executable, endpoint }, check);
+  await check(endpoint);
+}
+```
+
+The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/mcp-proxy.ts)
+uses a Habitat HTTP harness and disables redirects. It checks discovery,
+the exact tool list, a 401 without dispatch and a successful call before,
+during and after the proxy scope. Run it from the repository after the SDK
+build with `bun packages/core/sdk/test/fixtures/mcp-proxy.ts /absolute/path/to/tunnel-client`.
+The native client can make anonymous probes during startup. Count dispatches
+around the specific refusal. Keep the original OAuth audience, grants and
+server lifetime in your application. Only the transport URL changes.
+The local proof covers POST via `dev proxy` with v0.0.23. Verify session
+termination directly and qualify live authentication and hosted connectors
+separately.
+
+The helper starts the proxy with a private home, temporary directory and
+environment. It reads up to 16 KiB of multiline `--print-json` output
+without a connection file and checks the distinct loopback port and
+per-run tunnel path. Set `startupTimeoutMs` to override the 15-second
+startup deadline. Success requires a clean exit after the callback. The
+helper preserves a callback failure even if shutdown fails. Passing a
+`signal` stops the proxy on abort. Pass it to your own requests as well,
+since an outstanding callback can keep running after cancellation.
+
+For a supervised test runner, supply `launch(argv, options)`. Forward the
+arguments and isolated options unchanged. The launcher owns stdin and must
+forward SIGTERM, escalate if needed and resolve `exited` only after reaping
+its child. The callback’s second argument is the launcher PID. The default
+launcher stops its direct child and escalates after five seconds. If the
+runner itself can be killed abruptly, use an external supervisor with a
+parent-death lease and arrange outer cleanup of the scratch directory.
+SIGKILL prevents JavaScript cleanup from running.
 
 A caller can stop waiting while the service continues. An explicit
 [command deadline](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/protocol.md#response-timeout)

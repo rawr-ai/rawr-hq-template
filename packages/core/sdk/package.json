@@ -216,6 +216,11 @@
       "import": "./dist/telemetry.js",
       "default": "./dist/telemetry.js"
     },
+    "./testing/mcp": {
+      "types": "./dist/testing/mcp.d.ts",
+      "import": "./dist/testing/mcp.js",
+      "default": "./dist/testing/mcp.js"
+    },
     "./habitat-pack.json": "./habitat-pack.json",
     "./blueprints/*": "./dist/blueprints/*",
     "./package.json": "./package.json"

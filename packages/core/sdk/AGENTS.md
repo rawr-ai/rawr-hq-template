@@ -275,6 +275,7 @@
 - Public cold Elysia companion: `@habitat-ai/sdk/runtime/harnesses/elysia`.
 - Public cold Inngest companion: `@habitat-ai/sdk/runtime/harnesses/inngest`.
 - Public cold local companion: `@habitat-ai/sdk/runtime/harnesses/local`.
+- Opt-in local proxy test helper: `@habitat-ai/sdk/testing/mcp`. Only tests own the proxy lifetime.
 - Public cold MCP companion: `@habitat-ai/sdk/runtime/harnesses/mcp`.
 - Public cold Bun web companion: `@habitat-ai/sdk/runtime/harnesses/web`.
 - Public type-only read models: `@habitat-ai/sdk/runtime/observation`.

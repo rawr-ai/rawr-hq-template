@@ -372,6 +372,7 @@ async function verifyServerBundleIsolation(buildRoot: string): Promise<void> {
     );
 
     const code = await result.outputs[0].text();
+    assert(!code.includes("--mcp-server-url"), `${name} bundled the local test proxy`);
     const expectsInngest = name === "async-harness";
     const emitsInngest = Object.entries(output.inputs).some(
       ([path, input]) =>
