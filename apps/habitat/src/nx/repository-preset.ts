@@ -1011,7 +1011,7 @@ function assertCanonicalTextFoundation(tree: Tree, biomeConfig: string): void {
     if (tree.read(path, "utf8") !== canonical) {
       const repair =
         path === "biome.json"
-          ? ` Restore the generated file or keep your own rules, pin @biomejs/biome@${biomeVersion}, run bunx biome migrate --write and use @habitat-ai/cli:init --checks-only.`
+          ? ` Restore the generated file or keep your own rules and pin @biomejs/biome@${biomeVersion}. Preview with bunx --no-install biome migrate. Review all paths, including nested configurations, before adding --write. Then run bunx --no-install nx generate @habitat-ai/cli:init --checks-only --dry-run.`
           : "";
       throw new Error(
         `Habitat repository preset found incompatible foundation file '${path}'.${repair}`
