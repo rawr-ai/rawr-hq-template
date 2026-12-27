@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
-  --preset=@habitat-ai/cli@0.30.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.31.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -495,7 +495,7 @@ Keep a specialized selection such as `plugin-cli-topic` when it applies.
 
 ### Align the workspace toolchain
 
-Habitat supports one toolchain before 1.0. For Habitat 0.30.0 use Bun
+Habitat supports one toolchain before 1.0. For Habitat 0.31.0 use Bun
 1.5.0 and Nx 24.2.1. Select `"packageManager": "bun@1.5.0"` at the root.
 If you declare `bun-types`, use `1.5.0` too. Run `bunx nx report` to
 check the installed versions. If Nx needs an upgrade, finish its
@@ -536,7 +536,7 @@ there. Use matching names even for the default table. Bun accepts
 Keep each default pin in just one table.
 
 ```sh
-bunx nx migrate @habitat-ai/cli@0.30.0
+bunx nx migrate @habitat-ai/cli@0.31.0
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -555,7 +555,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.30.0 @habitat-ai/sdk@0.30.0 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.31.0 @habitat-ai/sdk@0.31.0 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -611,7 +611,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.30.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.31.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -814,6 +814,19 @@ establish its source.
 
 If the source inventory fails, restore Git access and rerun the full check
 before relying on its result.
+
+### Add a local rule
+
+Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.31.0/docs/product/extend-policy.md)
+to give a tool its own blueprint or add an overlay to a service. Keep the
+SDK rules intact. Use `structure.toml` for file layout and Grit for a
+relationship visible in the selected source.
+
+Give a new rule two passing examples with different local names.
+Change only the relationship in a third example and make sure the rule
+rejects it. Run the rule with the [installed CLI](#run-policy-checks-offline)
+and confirm that it evaluated the intended file. Check resolved imports
+and types with Nx and TypeScript. Use tests for behavior.
 
 ### Declare a repository tool or test
 
@@ -1114,8 +1127,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.30.0
-bun add --exact @habitat-ai/sdk@0.30.0
+bun add --dev --exact @habitat-ai/cli@0.31.0
+bun add --exact @habitat-ai/sdk@0.31.0
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -1204,7 +1217,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.30.0/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.31.0/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the
