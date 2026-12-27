@@ -28,14 +28,38 @@ export function bunSource(address: string, exists: (file: string) => boolean) {
   }
 }
 
+// Bun 1.5 tries extensions on the whole local name, even for a dotted stem.
+const importExtensions = [".tsx", ".jsx", ".mts", ".ts", ".mjs", ".js", ".cts", ".cjs", ".json"];
+const requireExtensions = [".tsx", ".ts", ".jsx", ".cts", ".cjs", ".js", ".mjs", ".mts", ".json"];
+
+export function bunRelativeSource(
+  address: string,
+  exists: (file: string) => boolean,
+  commonJS: boolean
+) {
+  const extensions = commonJS ? requireExtensions : importExtensions;
+  function lookup(stem: string) {
+    for (const extension of extensions) {
+      const candidate = stem + extension;
+      if (exists(candidate)) return candidate;
+    }
+  }
+  if (address.endsWith("/")) return lookup(address + "index");
+  if (exists(address)) return;
+  return lookup(address) ?? bunSource(address, exists) ?? lookup(address + "/index");
+}
+
 /** Invert a package target against live files without evaluating consumer code. */
-export function exportPattern(parts: readonly string[], files: ReadonlySet<string>, key: string) {
+export function exportPattern(
+  parts: readonly string[],
+  exists: (file: string) => boolean,
+  key: string
+) {
   const literal = parts.join("");
   // Bun accepts an empty capture on trailing stars, including "./doc/" for "./doc/*".
   const empty = key.endsWith("*") ? literal.replace(/\/{2,}/gu, "/") : undefined;
   const prefix = parts[0];
   const directory = prefix.slice(0, prefix.lastIndexOf("/") + 1);
-  const exists = (path: string) => files.has(path);
   function matches(address: string) {
     if (address === empty) return true;
     const size = (address.length - literal.length) / (parts.length - 1);
@@ -49,7 +73,7 @@ export function exportPattern(parts: readonly string[], files: ReadonlySet<strin
     const dot = file.lastIndexOf(".");
     const stem = file.slice(0, dot);
     // Bun probes extensionless pattern targets. Import and require can pick different siblings.
-    if (!stem.includes(".", stem.lastIndexOf("/") + 1) && matches(stem) && !files.has(stem))
+    if (!stem.includes(".", stem.lastIndexOf("/") + 1) && matches(stem) && !exists(stem))
       return true;
     const suffix = file.slice(dot);
     for (const [extension, candidates] of substitutions) {

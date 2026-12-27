@@ -834,8 +834,8 @@ or remove the leftover file. The check covers Git-visible modules in
 catalog discovery, including new files before staging. Discovery skips
 directories such as `build`, `dist`, `generated` and `vendor`, even if
 Git tracks their contents. [Relative references](#fix-a-production-import)
-and package entries have their own checks. A compiled file alone cannot
-establish its source.
+and [package entries](#check-a-package-entry) have their own checks.
+A compiled file alone cannot establish its source.
 
 If the source inventory fails, restore Git access and rerun the full check
 before relying on its result.
@@ -1016,6 +1016,21 @@ checks concrete JavaScript and TypeScript source files named in `exports`
 `browser`, `types` and `typings` fields. It inspects declarations even when
 the current host skips a condition.
 
+For example, a root `package.json` with
+`"exports": { "./proof": "./vendor/marker.mjs" }` makes the file importable
+even if no app uses it. Habitat reports `authority-package-entry` for
+`exports[./proof]`. Remove the export to leave the file unused, or move
+the implementation into a selected production project and point the entry
+at its public module. Run `bun run check` again with the existing cache.
+
+Discovery skips `vendor/`. An import or re-export from production can
+still trigger `authority-source-reference` for a file in `src/vendor/`.
+For example, `export * from "./vendor/marker"` can load `marker.js` even
+when TypeScript finds `marker.d.ts`. Move the implementation and its
+declaration together. Habitat checks concrete paths even when Git ignores
+the file or the path crosses a symbolic link. Export patterns match live
+Git-visible files.
+
 Keep export patterns narrow. For example, `"./*": "./*"` can expose the
 package's tests. Point the pattern at `"./src/*"` if that whole subtree
 is public, or list the individual modules. A `null` entry contributes no
@@ -1032,9 +1047,11 @@ production module. You can keep compiling the test.
 Habitat uses the explicit local compiler layout to identify the source
 address, including a separate `declarationDir`. If several files could emit
 the same entry and none is eligible, the message lists the candidates.
-An empty or stale `dist/` makes no difference. Run the native build and
-check the installed package to verify the actual source, output and any
-bundler renames.
+An empty or stale `dist/` makes no difference. This mapping applies to
+package entries. A direct import of a live file under `vendor/` still
+needs an owner. Import the public package entry instead. Run the native
+build and check the installed package to verify the actual source, output
+and any bundler renames.
 
 ### Fix a production import
 
@@ -1072,8 +1089,8 @@ Restore linked or ignored configurations as ordinary Git-visible files.
 Keep Nx dependency checks and typechecking enabled. Placement uses the
 workspace's local configurations with Habitat's bundler settings. Import
 resolution does not load configuration packages or check custom loaders,
-alternate build configurations, external packages, computed paths or
-generated output.
+alternate build configurations, external packages or computed paths.
+Habitat does not trace imports through a build pipeline.
 
 ### Require a local task
 

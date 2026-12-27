@@ -1,10 +1,10 @@
 import ts from "typescript";
 import type { CatalogIssue } from "../dto/catalog.js";
 import { compilerPaths, mappedTargets } from "./compiler-paths.js";
-import { bunSource, decodeModulePath } from "./module-address.js";
+import { bunRelativeSource, bunSource, decodeModulePath } from "./module-address.js";
 import { type Placement, sourceOwnerFailure } from "./placement.js";
 import { erasedImport, privatePackage, privateTargets } from "./private-imports.js";
-import { isSourceModule } from "./repository-paths.js";
+import { isSourceModule, isVendorAddress } from "./repository-paths.js";
 
 const settings: ts.CompilerOptions = {
   allowImportingTsExtensions: true,
@@ -25,7 +25,6 @@ function relative(name: string) {
 
 type SourceObservation = {
   readonly root: string;
-  readonly files: ReadonlySet<string>;
   readonly origins: ReadonlyMap<string, string>;
   readonly metadata: ReadonlyMap<string, string>;
   readonly configBySource: ReadonlyMap<string, string>;
@@ -33,17 +32,26 @@ type SourceObservation = {
 };
 
 /** All local references share the same closed view of workspace source. */
-export function sourceReferenceIssues(
-  projects: Placement,
-  observation: SourceObservation
-): CatalogIssue[] {
-  const { root, files, origins, metadata, configBySource, configTexts } = observation;
-  const issues: CatalogIssue[] = [];
+export function sourceReferences(projects: Placement, observation: SourceObservation) {
+  const { root, configBySource, configTexts } = observation;
   const lookup = compilerPaths(root, configBySource, configTexts, settings);
-  const exists = (name: string) => name.startsWith(root) && files.has(name.slice(root.length));
+  const sources = new Map<string, ts.SourceFile>();
+  return (has: (file: string, runtime?: boolean) => boolean) =>
+    sourceReferenceIssues(projects, observation, lookup, sources, has);
+}
+
+function sourceReferenceIssues(
+  projects: Placement,
+  { root, origins, metadata }: SourceObservation,
+  lookup: ReturnType<typeof compilerPaths>,
+  sources: Map<string, ts.SourceFile>,
+  has: (file: string, runtime?: boolean) => boolean
+): CatalogIssue[] {
+  const issues: CatalogIssue[] = [];
+  const exists = (name: string) => name.startsWith(root) && has(name.slice(root.length));
 
   function check(from: string, reference: string, name: string) {
-    if (!exists(name) || !isSourceModule(name)) return;
+    if (!isSourceModule(name) || !exists(name)) return;
     const target = name.slice(root.length);
     const owner = projects.privateOwners.get(target);
     if (owner && projects.privateOwners.get(from.slice(root.length)) !== owner) {
@@ -94,7 +102,9 @@ export function sourceReferenceIssues(
       if (!name.startsWith(root)) return;
       const text = origins.get(name.slice(root.length));
       if (text === undefined) return;
-      const source = ts.createSourceFile(name, text, languageVersion);
+      // A second lookup may change resolution, never the compiler input.
+      const source = sources.get(name) ?? ts.createSourceFile(name, text, languageVersion);
+      sources.set(name, source);
       for (const { fileName } of source.referencedFiles) {
         const path = ts.resolveTripleslashReference(fileName, name);
         if (!path.startsWith(root)) continue;
@@ -155,7 +165,23 @@ export function sourceReferenceIssues(
             targets.add(address);
             targets.add(resolve(request).resolvedModule?.resolvedFileName);
           }
-          targets.add(bunSource(address, exists));
+          if (
+            local &&
+            !erased &&
+            address.startsWith(root) &&
+            isVendorAddress(address.slice(root.length))
+          ) {
+            const parent = node.parent;
+            const commonJS =
+              ts.isExternalModuleReference(parent) ||
+              (ts.isCallExpression(parent) &&
+                parent.expression.kind !== ts.SyntaxKind.ImportKeyword);
+            targets.add(
+              bunRelativeSource(address, (file) => has(file.slice(root.length), true), commonJS)
+            );
+          } else {
+            targets.add(bunSource(address, exists));
+          }
           const pathname = decodeModulePath(request.split("#", 1)[0]);
           if (pathname !== request) {
             const decoded = ts.resolveTripleslashReference(pathname, base);

@@ -1,15 +1,21 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
-import { Effect, type FileSystem, type Path } from "effect";
+import { Effect, type FileSystem, type Path, type PlatformError } from "effect";
 import type { CatalogIssue, HabitatCatalog } from "../model/dto/catalog.js";
 import {
   commandIssue,
   compiledEntryIssues,
+  type Entry,
   type PackageBuild,
   packageEntries,
 } from "../model/policy/package-entries.js";
 import { projectPlacement, sourceOwnerFailure } from "../model/policy/placement.js";
 import { privateSourceEvidence } from "../model/policy/private-sources.js";
-import { isSourceModule, workspaceCheckPath } from "../model/policy/repository-paths.js";
+import {
+  isSourceModule,
+  isVendorAddress,
+  isVendorModule,
+  workspaceCheckPath,
+} from "../model/policy/repository-paths.js";
 import type { PrivateScope } from "../model/policy/structure.js";
 
 /** Entries and references share one inventory and the same nearest project decision. */
@@ -49,6 +55,43 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
     if (result._tag === "Success") return result.success;
   });
   const issues: CatalogIssue[] = [];
+  // Discovery supplies source and metadata. Only an addressed vendor name can
+  // request an extra file observation, and its contents never enter either set.
+  const vendorNames = inventory.paths.filter(isVendorModule);
+  const probed = new Set<string>();
+  const liveVendor = new Set<string>();
+  const destinations = Effect.fnUntraced(function* <T>(
+    resolve: (exists: (target: string, runtime?: boolean) => boolean) => T
+  ) {
+    const pending = new Set<string>();
+    const exists = (target: string, runtime = false) => {
+      if (files.has(target)) return true;
+      // Extensionless files and JSON can shadow a module without supplying source.
+      if (!runtime && !isSourceModule(target)) return false;
+      if (liveVendor.has(target)) return true;
+      if (!probed.has(target) && isVendorAddress(target)) pending.add(target);
+      return false;
+    };
+    const result = resolve(exists);
+    const count = liveVendor.size;
+    for (const target of pending) {
+      probed.add(target);
+      if (path.isAbsolute(target) || target.includes("\0") || target.split(/[\\/]/u).includes(".."))
+        continue;
+      const stat = yield* Effect.result(fileSystem.stat(path.join(root, target)));
+      if (stat._tag === "Success") {
+        if (stat.success.type === "File") liveVendor.add(target);
+      } else if (!missing(stat.failure)) {
+        issues.push({
+          code: "authority-filesystem-failed",
+          path: target,
+          message:
+            "Cannot inspect this module destination. Restore access and rerun the full check.",
+        });
+      }
+    }
+    return liveVendor.size === count ? result : resolve(exists);
+  });
   // A missing or linked member needs repair, not a second declaration.
   const declared = new Set(repositorySources);
   declared.delete(workspaceCheckPath);
@@ -109,6 +152,7 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
     if (!projects.privateOwners.has(member)) origins.delete(member);
   }
   const builds: PackageBuild[] = [];
+  const registrations = new Map<string, Entry[]>();
   for (const registration of projects.manifests) {
     const manifest = registration.path;
     const contents = metadata.get(manifest);
@@ -121,7 +165,10 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
       );
       continue;
     }
-    const parsed = packageEntries(registration, contents, files, path);
+    const parsed = yield* destinations((exists) =>
+      packageEntries(registration, contents, files, path, vendorNames, exists)
+    );
+    registrations.set(manifest, parsed.entries);
     issues.push(...parsed.issues);
     if (parsed.project && parsed.outputs.length) {
       const project = path.join(path.dirname(manifest), parsed.project).split(path.sep).join("/");
@@ -129,33 +176,6 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
         ? project
         : path.join(project, "tsconfig.json").split(path.sep).join("/");
       if (files.has(config)) builds.push({ manifest, config, outputs: parsed.outputs });
-    }
-    for (const entry of parsed.entries) {
-      const { name, target } = entry;
-      if (entry.kind === "module" && !files.has(target)) {
-        // A case variant or directory link can reach a file under an unlisted name.
-        // A genuinely absent address may instead rely on extension substitution.
-        const present = yield* Effect.result(fileSystem.exists(path.join(root, target)));
-        if (present._tag === "Success" && !present.success) continue;
-      }
-      const reason =
-        sourceOwnerFailure(target, projects, entry.kind) ??
-        ((yield* canonical(target)) ? undefined : "the file is missing, ignored or aliased");
-      if (!reason) continue;
-      if (entry.kind === "command") {
-        issues.push(
-          commandIssue(
-            manifest,
-            `Command ${name} targets ${target} but ${reason}. Point it to a selected SDK app's bin/ or src/ launcher, or remove the registration.`
-          )
-        );
-      } else {
-        issues.push({
-          code: "authority-package-entry",
-          path: manifest,
-          message: `${name} targets ${target} but ${reason}. Point it to a public module of a selected production project or remove the entry.`,
-        });
-      }
     }
   }
 
@@ -186,6 +206,7 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
     }
     origins.set(relative, contents.success);
   }
+  const projections = new Set<Entry>();
   if (origins.size || builds.length) {
     const directory = root.split(path.sep).join("/") + "/";
     const { localConfig, sourceConfigs, outputSources } = yield* Effect.promise(
@@ -219,20 +240,64 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
     }
     for (const build of builds) {
       const addresses = outputSources(directory, configTexts, directory + build.config, files);
-      if (addresses) issues.push(...compiledEntryIssues(build, addresses, projects, origins));
+      if (!addresses) continue;
+      for (const entry of registrations.get(build.manifest) ?? []) {
+        const { name, target } = entry;
+        if (!liveVendor.has(target) || !addresses.has(target)) continue;
+        if (build.outputs.some((output) => output.name === name && output.matches(target))) {
+          projections.add(entry);
+        }
+      }
+      issues.push(...compiledEntryIssues(build, addresses, projects, origins));
     }
-    const { sourceReferenceIssues } = yield* Effect.promise(
+    const { sourceReferences } = yield* Effect.promise(
       () => import("../model/policy/source-references.js")
     );
-    const references = sourceReferenceIssues(projects, {
+    const references = sourceReferences(projects, {
       root: directory,
-      files,
       origins,
       metadata,
       configBySource,
       configTexts,
     });
-    for (const issue of references) issues.push(issue);
+    const referenceIssues = yield* destinations(references);
+    for (const issue of referenceIssues) issues.push(issue);
+  }
+  for (const [manifest, entries] of registrations) {
+    for (const entry of entries) {
+      const { name, target } = entry;
+      if (entry.kind === "module" && projections.has(entry)) continue;
+      if (entry.kind === "module" && !files.has(target) && !liveVendor.has(target)) {
+        // A case variant or directory link can reach a file under an unlisted name.
+        // A genuinely absent address may instead rely on extension substitution.
+        const present = yield* Effect.result(fileSystem.exists(path.join(root, target)));
+        if (present._tag === "Success" && !present.success) continue;
+      }
+      const reason =
+        sourceOwnerFailure(target, projects, entry.kind) ??
+        ((yield* canonical(target)) ? undefined : "the file is missing, ignored or aliased");
+      if (!reason) continue;
+      if (entry.kind === "command") {
+        issues.push(
+          commandIssue(
+            manifest,
+            `Command ${name} targets ${target} but ${reason}. Point it to a selected SDK app's bin/ or src/ launcher, or remove the registration.`
+          )
+        );
+      } else {
+        issues.push({
+          code: "authority-package-entry",
+          path: manifest,
+          message: `${name} targets ${target} but ${reason}. Point it to a public module of a selected production project or remove the entry.`,
+        });
+      }
+    }
   }
   return { issues, privateSources };
 });
+
+function missing(error: PlatformError.PlatformError) {
+  if (error.reason._tag === "NotFound") return true;
+  const cause = error.reason.cause;
+  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ENOTDIR";
+}
