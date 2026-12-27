@@ -318,10 +318,12 @@ async function expectPlacementFailures(
 
 // Test root package registrations before there are application projects to rebuild.
 async function checkPackageEntries(input: InstalledExampleInput, env: NodeJS.ProcessEnv) {
-  const { root } = input;
+  const { root, run } = input;
   const manifest = path.join(root, "package.json");
   const before = await readFile(manifest, "utf8");
   const target = "scripts/habitat/check.mjs";
+  const vendor = path.join(root, "vendor");
+  await mkdir(vendor);
   try {
     await writeFile(
       manifest,
@@ -348,8 +350,42 @@ async function checkPackageEntries(input: InstalledExampleInput, env: NodeJS.Pro
         message: expect.stringContaining(`exports[./tools/*] targets ${target}`),
       },
     ]);
+
+    // Expose just the vendor file. The workspace has no application caller.
+    await writeFile(path.join(vendor, "marker.mjs"), 'console.log("vendor marker");\n');
+    await writeFile(
+      manifest,
+      JSON.stringify({ ...JSON.parse(before), exports: { "./proof": "./vendor/marker.mjs" } })
+    );
+    const options = { cwd: root, env, timeoutMs: 60_000 };
+    const loaded = await run("bun", ["-e", 'import "example-consumer/proof"'], options);
+    expect(loaded, output(loaded)).toMatchObject({ exitCode: 0, stdout: "vendor marker\n" });
+    const issue = {
+      code: "authority-package-entry",
+      path: "package.json",
+      message:
+        "exports[./proof] targets vendor/marker.mjs but vendor files have no production owner. Point it to a public module of a selected production project or remove the entry.",
+    };
+    const resolved = await run(
+      "bun",
+      ["node_modules/@habitat-ai/cli/bin/run.js", "resolve", "--placement"],
+      options
+    );
+    expect(resolved, output(resolved)).toMatchObject({
+      exitCode: 1,
+      stdout: `${issue.path} [${issue.code}] ${issue.message}\n`,
+    });
+    const diagnostics = await expectPlacementFailures(input, env, [issue]);
+    expect(diagnostics).toContain(`${issue.path}: ${issue.message}`);
+
+    // Removing only the export must repair the warm check with the file still present.
+    await writeFile(manifest, before);
+    const repaired = await run("bun", ["run", "check"], options);
+    expect(repaired.exitCode, output(repaired)).toBe(0);
+    expect(repaired.stdout).toContain("Habitat verified the check graph for 0 reviewed owners.");
   } finally {
     await writeFile(manifest, before);
+    await rm(vendor, { recursive: true });
   }
 }
 

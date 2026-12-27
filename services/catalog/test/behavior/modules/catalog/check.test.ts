@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
 import { NodeServices } from "@effect/platform-node";
 import type {
   RuleEvaluationFinding,
@@ -1823,6 +1824,223 @@ required = ["render.mjs", "format.mjs"]
         placementIssues: result.placementIssues,
       });
       expect(result.applications.every((application) => application.status === "pass")).toBe(true);
+    });
+  });
+
+  test("a root export alone exposes a vendor module until the entry is removed", async () => {
+    const fixture = commandFixture({
+      "package.json": "{}",
+      "vendor/marker.mjs": "export const marker = true;",
+      "vendor/package.json": "invalid JSON",
+    });
+    await withFixture(fixture, async (client, recording, root) => {
+      const check = async () => {
+        expect(await client.catalog.check({})).toMatchObject({ _tag: "Completed", ok: true });
+        expect(await client.catalog.resolve({ placement: true })).not.toHaveProperty(
+          "placementIssues"
+        );
+      };
+      await check();
+      const originalSubjects = recording.calls.map(({ subjectPaths }) => subjectPaths);
+      await writeFile(
+        root + "/package.json",
+        JSON.stringify({ exports: { "./proof": "./vendor/marker.mjs" } })
+      );
+      expect(await failedPlacement(client)).toEqual([
+        {
+          code: "authority-package-entry",
+          path: "package.json",
+          message: expect.stringMatching(
+            /exports\[\.\/proof\].*vendor\/marker\.mjs.*remove the entry/u
+          ),
+        },
+      ]);
+      expect(
+        recording.calls.slice(originalSubjects.length).map(({ subjectPaths }) => subjectPaths)
+      ).toEqual(originalSubjects);
+      await writeFile(root + "/package.json", "{}");
+      await check();
+      expect(recording.inventory.calls).toHaveLength(6);
+    });
+  });
+
+  test("vendor export patterns use live Git-visible files and concrete alternatives reach ignored files and links", async () => {
+    const fixture = commandFixture({
+      "package.json": JSON.stringify({
+        exports: {
+          "./modules/*": "./vendor/*.mjs",
+          "./gone": "./vendor/deleted.mjs",
+          "./proof": { default: "./vendor/ignored.mjs", browser: "./vendor/linked.js" },
+        },
+      }),
+      "vendor/visible.mjs": "",
+      "vendor/ignored.mjs": "",
+    });
+    // Model the provider's visible names. A deleted index entry survives, an ignored file does not.
+    const inventory = defaultInventory(fixture);
+    const paths = [
+      ...inventory.paths.filter((path) => path !== "vendor/ignored.mjs"),
+      "vendor/deleted.mjs",
+    ].sort(textOrder);
+    await withFixture(
+      {
+        ...fixture,
+        symlinks: [{ path: "vendor/linked.js", target: "file", targetPath: "vendor/real.js" }],
+      },
+      async (client, recording) => {
+        const issues = await failedPlacement(client);
+        expect(recording.inventory.calls).toHaveLength(2);
+        expect(issues).toHaveLength(3);
+        for (const message of [
+          /exports\[\.\/modules\/\*\].*vendor\/visible\.mjs/u,
+          /exports\[\.\/proof\]\[default\].*vendor\/ignored\.mjs/u,
+          /exports\[\.\/proof\]\[browser\].*vendor\/linked\.js/u,
+        ]) {
+          expect(issues).toContainEqual({
+            code: "authority-package-entry",
+            path: "package.json",
+            message: expect.stringMatching(message),
+          });
+        }
+      },
+      undefined,
+      () => Effect.succeed({ ...inventory, paths })
+    );
+  });
+
+  test("a vendor implementation beside a declaration cannot inherit its app's production role", async () => {
+    const caller = "apps/demo/src/index.ts";
+    const fixture = commandFixture({
+      [caller]: 'export * from "./vendor/marker.mjs";',
+      "apps/demo/src/vendor/marker.d.mts": "export declare const marker: boolean;",
+      "apps/demo/src/vendor/marker.mjs": "export const marker = true;",
+    });
+    await withFixture(fixture, async (client, recording, root) => {
+      expect(await failedPlacement(client)).toContainEqual({
+        code: "authority-source-reference",
+        path: caller,
+        message: expect.stringMatching(
+          /\.\/vendor\/marker\.mjs.*apps\/demo\/src\/vendor\/marker\.mjs.*selected production project/u
+        ),
+      });
+      await writeFile(root + "/" + caller, "export {};");
+      expect(await client.catalog.check({})).toMatchObject({ _tag: "Completed", ok: true });
+      expect(recording.inventory.calls).toHaveLength(3);
+    });
+  });
+
+  test("relative vendor references reach runtime files even beside a declaration", async () => {
+    const caller = "apps/demo/src/index.ts";
+    const types = "apps/demo/src/types.ts";
+    const fixture = commandFixture({
+      [caller]: [
+        'export * from "./vendor/probe";',
+        'import "./vendor/nested";',
+        'import "./vendor/nested/";',
+        'import "./vendor/proof.min";',
+        'import "./vendor/helper.js";',
+        'export { marker } from "./vendor/marker";',
+      ].join("\n"),
+      [types]: 'import type { Marker } from "./vendor/marker";',
+      "apps/demo/src/vendor/probe.mjs": "export const probe = true;",
+      "apps/demo/src/vendor/nested/index.mjs": "export {};",
+      "apps/demo/src/vendor/proof.min.mjs": "export {};",
+      "apps/demo/src/vendor/helper.js.mjs": "export {};",
+      "apps/demo/src/vendor/marker.js": "export const marker = true;",
+      "apps/demo/src/vendor/marker.d.ts":
+        "export type Marker = boolean; export declare const marker: Marker;",
+    });
+    await withFixture(fixture, async (client) => {
+      const issues = await failedPlacement(client);
+      for (const [reference, target] of [
+        ["probe", "probe.mjs"],
+        ["nested", "nested/index.mjs"],
+        ["nested/", "nested/index.mjs"],
+        ["proof.min", "proof.min.mjs"],
+        ["helper.js", "helper.js.mjs"],
+        ["marker", "marker.js"],
+      ]) {
+        expect(issues).toContainEqual({
+          code: "authority-source-reference",
+          path: caller,
+          message: expect.stringContaining(
+            `./vendor/${reference} resolves to apps/demo/src/vendor/${target}`
+          ),
+        });
+      }
+      expect(issues.filter(({ path }) => path === types)).toEqual([
+        {
+          code: "authority-source-reference",
+          path: types,
+          message: expect.stringContaining(
+            "./vendor/marker resolves to apps/demo/src/vendor/marker.d.ts"
+          ),
+        },
+      ]);
+    });
+  });
+
+  test("an owned Vendor directory and a link to vendor have different placement", async () => {
+    const caller = "apps/demo/src/index.ts";
+    const fixture = commandFixture({
+      [caller]: 'import "./Vendor/probe.mjs";',
+      "apps/demo/vendor/probe.mjs": "export {};",
+    });
+    const owned = await checkFixture(
+      {
+        ...fixture,
+        files: { ...fixture.files, "apps/demo/src/Vendor/probe.mjs": "export {};" },
+      },
+      {}
+    );
+    expect(owned.result).toMatchObject({ _tag: "Completed", ok: true });
+
+    await withFixture(
+      {
+        ...fixture,
+        symlinks: [
+          { path: "apps/demo/src/Vendor", target: "directory", targetPath: "apps/demo/vendor" },
+        ],
+      },
+      async (client) => {
+        expect(await failedPlacement(client)).toContainEqual({
+          code: "authority-source-reference",
+          path: caller,
+          message: expect.stringMatching(
+            /\.\/Vendor\/probe\.mjs.*apps\/demo\/(?:src\/Vendor|vendor)\/probe\.mjs/u
+          ),
+        });
+      }
+    );
+  });
+
+  test("a warm vendor output keeps the decision for its explicit TypeScript producer", async () => {
+    const manifest = "resources/mail/package.json";
+    const fixture = commandFixture({
+      [manifest]: JSON.stringify({
+        scripts: { build: "tsc -p tsconfig.json" },
+        exports: { "./contract": "./vendor/contract.js", "./proof": "./vendor/test/proof.js" },
+      }),
+      "resources/mail/tsconfig.json": JSON.stringify({
+        compilerOptions: { rootDir: ".", outDir: "vendor" },
+        include: ["contract.ts", "test/proof.ts"],
+      }),
+      "resources/mail/contract.ts": "export const contract = true;",
+      "resources/mail/test/proof.ts": "export const proof = true;",
+      "resources/mail/vendor/contract.js": "export const contract = true;",
+      "resources/mail/vendor/test/proof.js": "export const proof = true;",
+    });
+    await withFixture(fixture, async (client, recording) => {
+      expect(await failedPlacement(client)).toEqual([
+        {
+          code: "authority-package-entry",
+          path: manifest,
+          message: expect.stringMatching(
+            /vendor\/test\/proof\.js.*resources\/mail\/test\/proof\.ts/u
+          ),
+        },
+      ]);
+      expect(recording.inventory.calls).toHaveLength(2);
     });
   });
 
@@ -5460,7 +5678,7 @@ async function checkFixture(
 
 async function withFixture<T>(
   fixture: Fixture,
-  use: (client: Client, recording: RecordingRuleEvaluation) => Promise<T>,
+  use: (client: Client, recording: RecordingRuleEvaluation, workspaceRoot: string) => Promise<T>,
   handler: EvaluationHandler = (input) => Effect.succeed(evaluationResults(input, () => [])),
   inventoryHandler: InventoryHandler = () => Effect.succeed(defaultInventory(fixture))
 ): Promise<T> {
@@ -5537,7 +5755,7 @@ async function withFixture<T>(
             },
           },
         });
-        return yield* Effect.promise(() => use(client, recording));
+        return yield* Effect.promise(() => use(client, recording, workspaceRoot));
       })
     ).pipe(Effect.provide(NodeServices.layer))
   );

@@ -5,7 +5,12 @@ import type {
   PolicyPackBlueprintGroup,
   PrivateSource,
 } from "../dto/catalog.js";
-import { excludedTarget, isSourceModule, workspaceCheckPath } from "./repository-paths.js";
+import {
+  excludedTarget,
+  isSourceModule,
+  isVendorModule,
+  workspaceCheckPath,
+} from "./repository-paths.js";
 
 type Location = {
   readonly id: string;
@@ -294,6 +299,7 @@ export function sourceOwnerFailure(
   if (kind === "command" && excludedTarget(target)) {
     return "generated or excluded output has no verified source owner";
   }
+  if (isVendorModule(target)) return "vendor files have no production owner";
   const parts = target.split("/");
   for (let i = parts.length - 1; i > 0; i--) {
     const root = parts.slice(0, i).join("/");

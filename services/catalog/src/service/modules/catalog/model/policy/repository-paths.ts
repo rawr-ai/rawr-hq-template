@@ -25,3 +25,15 @@ export function excludedTarget(target: string) {
     .slice(0, -1)
     .some((part) => excludedRepositoryDirectorySegments.has(part));
 }
+
+/** Probe a missing spelling even when the filesystem folds the case of a directory. */
+export function isVendorAddress(target: string) {
+  if (!/(?:^|\/)vendor(?:\/|$)/iu.test(target)) return false;
+  const segments = target.toLowerCase().split("/");
+  return segments.find((part) => excludedRepositoryDirectorySegments.has(part)) === "vendor";
+}
+
+/** Only the canonical exclusion prevents an enclosing project from owning a file. */
+export function isVendorModule(target: string) {
+  return isSourceModule(target) && /(?:^|\/)vendor\//u.test(target) && isVendorAddress(target);
+}

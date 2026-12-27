@@ -2,9 +2,9 @@ import type { Path } from "effect";
 import type { CatalogIssue } from "../dto/catalog.js";
 import { bunSource, decodeModulePath, exportPattern } from "./module-address.js";
 import { type Placement, sourceOwnerFailure } from "./placement.js";
-import { excludedTarget, isSourceModule } from "./repository-paths.js";
+import { excludedTarget, isSourceModule, isVendorModule } from "./repository-paths.js";
 
-type Entry = {
+export type Entry = {
   readonly kind: "command" | "module";
   readonly name: string;
   readonly target: string;
@@ -72,7 +72,9 @@ export function packageEntries(
   { path: manifest, checkEntries }: Placement["manifests"][number],
   contents: string,
   files: ReadonlySet<string>,
-  path: Path.Path
+  path: Path.Path,
+  vendorNames: readonly string[],
+  exists: (target: string) => boolean
 ) {
   const entries: Entry[] = [];
   const issues: CatalogIssue[] = [];
@@ -137,12 +139,15 @@ export function packageEntries(
     for (const [name, source] of declaredModules(pkg)) {
       if (typeof source !== "string") {
         const [first, ...rest] = source.parts;
-        const matches = exportPattern([base + first.slice(2), ...rest], files, source.key);
+        const matches = exportPattern([base + first.slice(2), ...rest], exists, source.key);
         if (project) outputs.push({ name, matches });
         for (const target of files) {
           if (isSourceModule(target) && matches(target) && !excludedTarget(target)) {
             entries.push({ kind: "module", name, target });
           }
+        }
+        for (const target of vendorNames) {
+          if (matches(target) && exists(target)) entries.push({ kind: "module", name, target });
         }
         continue;
       }
@@ -158,9 +163,14 @@ export function packageEntries(
       }
       if (project) outputs.push({ name, matches: (output) => output === target });
       // Warm build directories cannot supply evidence of their own source.
-      if (excludedTarget(target)) continue;
-      entries.push({ kind: "module", name, target });
-      const implementation = bunSource(target, (file) => files.has(file));
+      if (isVendorModule(target)) {
+        if (exists(target)) entries.push({ kind: "module", name, target });
+      } else if (!excludedTarget(target)) {
+        entries.push({ kind: "module", name, target });
+      } else {
+        continue;
+      }
+      const implementation = bunSource(target, exists);
       if (implementation) entries.push({ kind: "module", name, target: implementation });
     }
   }
