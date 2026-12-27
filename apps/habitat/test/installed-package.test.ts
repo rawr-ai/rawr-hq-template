@@ -2110,27 +2110,9 @@ describe("installed Habitat products", () => {
       stdout: ".husky/_\n",
     });
 
-    const projects = await runPresetStage("list Nx projects", nx, ["show", "projects", "--json"], {
-      cwd: root,
-      env: { PATH: fixturePath },
-      timeoutMs: 60_000,
-    });
-    expect(projects, projects.stderr || projects.stdout).toMatchObject({ exitCode: 0 });
-    expect([...(JSON.parse(projects.stdout) as readonly string[])].sort()).toEqual(
-      [presetPackage.name, "habitat"].sort()
-    );
-    const rootProject = await runPresetStage(
-      "inspect Nx root project",
-      nx,
-      ["show", "project", presetPackage.name, "--json"],
-      { cwd: root, env: { PATH: fixturePath }, timeoutMs: 60_000 }
-    );
-    expect(rootProject, rootProject.stderr || rootProject.stdout).toMatchObject({ exitCode: 0 });
-    const rootTargets = (
-      JSON.parse(rootProject.stdout) as {
-        readonly targets?: Readonly<Record<string, unknown>>;
-      }
-    ).targets;
+    const projects = await installedProjects(nx, root, { PATH: fixturePath }, 60_000);
+    expect(Object.keys(projects).sort()).toEqual([presetPackage.name, "habitat"].sort());
+    const rootTargets = projects[presetPackage.name]?.data.targets;
     for (const target of [
       "build",
       "check",
@@ -2511,8 +2493,21 @@ describe("installed Habitat products", () => {
     await rm(rulePath);
     await host("restore the missing overlay rules for scripts/habitat");
     await writeFile(rulePath, JSON.stringify(rule));
-    await rm(packageFile);
-    await host(`${app}/package.json`);
+    // Catalog reads each manifest before the host compares declarations with live Nx nodes.
+    const removeManifest = async (file: string) => {
+      await rm(file);
+      const result = await cli("resolve", "--placement");
+      expect(result.exitCode, result.stderr + result.stdout).toBe(1);
+      const report = JSON.parse(result.stdout);
+      expect(report).not.toHaveProperty("privateSources");
+      expect(report.placementIssues).toContainEqual(
+        expect.objectContaining({
+          code: "authority-project-placement",
+          path: `${app}/${path.basename(file)}`,
+        })
+      );
+    };
+    await removeManifest(packageFile);
     await writeFile(packageFile, JSON.stringify({ ...pkg, main: "./dist/command.js" }));
     await host(`${app}/package.json`);
     const focused = await cli("check", "--rule", "fixture_sources");
@@ -2522,8 +2517,7 @@ describe("installed Habitat products", () => {
       applications: [{ ruleId: "fixture_sources", status: "pass" }],
     });
     await writeFile(packageFile, JSON.stringify(pkg));
-    await rm(projectFile);
-    await host(`${app}/project.json`);
+    await removeManifest(projectFile);
     await writeFile(projectFile, JSON.stringify({ ...application, projectType: "library" }));
     await host(`${app}/project.json`);
     await writeFile(projectFile, JSON.stringify(application));
@@ -8353,12 +8347,13 @@ async function assertBunLockVersion(root: string): Promise<void> {
 async function installedProjects(
   nx: string,
   cwd: string,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  timeoutMs = 120_000
 ): Promise<ProjectGraph["nodes"]> {
   const result = await run(nx, ["graph", "--file=stdout"], {
     cwd,
     ...(env ? { env } : {}),
-    timeoutMs: 120_000,
+    timeoutMs,
   });
   expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 0, stderr: "" });
   const { graph }: { graph: ProjectGraph } = JSON.parse(result.stdout);
