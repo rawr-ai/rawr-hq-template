@@ -667,12 +667,10 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/baseline.json",
       "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/pattern.md",
-      "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json",
       "{workspaceRoot}/.habitat/index.json",
-      "{workspaceRoot}/services/a",
-      "{workspaceRoot}/services/a/**/*",
-      "{workspaceRoot}/services/a/package.json",
-      "{workspaceRoot}/services/a/src/**/*.ts",
+      { fileset: "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json" },
+      { fileset: "{workspaceRoot}/services/a" },
+      { fileset: "{workspaceRoot}/services/a/**/*" },
     ]);
     expect(gritTargets?.["check:policy"]).toMatchObject({
       command: "habitat check --owner service-a",
@@ -768,15 +766,13 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/baseline.json",
       "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/pattern.md",
-      "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json",
       "{workspaceRoot}/.habitat/blueprints/service/source-law/pattern.md",
       "{workspaceRoot}/.habitat/index.json",
-      "{workspaceRoot}/services/a",
-      "{workspaceRoot}/services/a/**/*",
-      "{workspaceRoot}/services/a/package.json",
       "{workspaceRoot}/services/a/src",
       "{workspaceRoot}/services/a/src/**/*",
-      "{workspaceRoot}/services/a/src/**/*.ts",
+      { fileset: "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json" },
+      { fileset: "{workspaceRoot}/services/a" },
+      { fileset: "{workspaceRoot}/services/a/**/*" },
     ]);
   });
 
@@ -821,15 +817,25 @@ describe("Habitat Nx projection", () => {
     expect(ownerInputs).toEqual(focusedInputs);
   });
 
-  it("keeps non-workspace compatibility directories recursively admitted", async () => {
+  it("keeps coverage when one of several acquisition roots is the workspace", async () => {
+    if (gritCompatibilityRule.runner.name !== "grit") throw new Error("Expected Grit.");
+    const rule: CompatibilityRule = {
+      ...gritCompatibilityRule,
+      runner: {
+        ...gritCompatibilityRule.runner,
+        acquisition: {
+          kind: "check",
+          entries: [
+            { kind: "directory", path: "services/a" },
+            { kind: "directory", path: "." },
+          ],
+        },
+      },
+    };
     const createNodes = createHandler(() => ({
       catalog: {
         resolve: async () =>
-          resolvedCatalog(
-            [],
-            [],
-            compatibilityCatalog([gritCompatibilityRule], { "service-a": "services/a" })
-          ),
+          resolvedCatalog([], [], compatibilityCatalog([rule], { "service-a": "services/a" })),
       },
     }));
 
@@ -842,6 +848,58 @@ describe("Habitat Nx projection", () => {
 
     expect(inputs).toContain("{workspaceRoot}/services/a");
     expect(inputs).toContain("{workspaceRoot}/services/a/**/*");
+    expect(inputs).toContain("{workspaceRoot}/services/a/src/**/*.ts");
+    expect(inputs).not.toContain("{workspaceRoot}/**/*");
+  });
+
+  it("escapes literal roots and unions shared acquisition filesets once per owner", async () => {
+    if (gritCompatibilityRule.runner.name !== "grit") throw new Error("Expected Grit.");
+    const selector = "apps/(?![^/]+/src/excluded/)*/src/**/*.{ts,tsx}";
+    const rule: CompatibilityRule = {
+      ...gritCompatibilityRule,
+      coveragePatterns: [selector],
+      runner: {
+        ...gritCompatibilityRule.runner,
+        acquisition: {
+          kind: "check",
+          entries: [
+            { kind: "file", path: "apps/b/src/(entry).tsx" },
+            { kind: "directory", path: "apps/(a)" },
+          ],
+        },
+      },
+    };
+    const sibling = { ...rule, ruleId: "second", manifestPath: ".habitat/second/rule.json" };
+    const createNodes = createHandler(() => ({
+      catalog: {
+        resolve: async () => resolvedCatalog([], [], compatibilityCatalog([rule, sibling])),
+      },
+    }));
+    const result = await createNodes(
+      [...compatibilityConfigFiles, sibling.manifestPath],
+      undefined,
+      {
+        workspaceRoot: "/workspace",
+        nxJsonConfiguration: {},
+      }
+    );
+    const targets = projectMap(result)["services/a"]?.targets;
+    for (const name of ["habitat:rule:source-compat", "habitat:rule:second", "check:policy"]) {
+      const inputs = targets?.[name]?.inputs;
+      expect(inputs).not.toContain(`{workspaceRoot}/${selector}`);
+      expect(
+        inputs?.filter(
+          (input) =>
+            typeof input === "object" &&
+            "fileset" in input &&
+            input.fileset.startsWith("{workspaceRoot}/apps/")
+        )
+      ).toEqual([
+        { fileset: "{workspaceRoot}/apps/\\(a\\)" },
+        { fileset: "{workspaceRoot}/apps/\\(a\\)/**/*" },
+        { fileset: "{workspaceRoot}/apps/b/src/\\(entry\\).tsx" },
+      ]);
+    }
   });
 
   it("rejects an owner identity that cannot be one portable command argument", async () => {

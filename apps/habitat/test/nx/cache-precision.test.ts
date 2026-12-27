@@ -105,9 +105,17 @@ describe("Habitat native Nx cache precision", () => {
     expectCalls(await runNx(fixture, allTargets), [], fixture.root);
 
     await writeFixtureFile(fixture.root, "unrelated/notes.txt", "outside the policy union\n");
+    await writeFixtureFile(fixture.root, "subject/c/covered.ts", "export const c = 1;\n");
     expectCalls(await runNx(fixture, [...allTargets, "test:outside"]), ["sentinel"], fixture.root);
 
     await writeFixtureFile(fixture.root, "subject/b/covered.ts", "export const b = 2;\n");
+    expectCalls(
+      await runNx(fixture, allTargets),
+      ["check --owner fixture", "check --rule rule-b"],
+      fixture.root
+    );
+
+    await writeRuleManifest(fixture.root, "rule-b", "subject/b/**/*.tsx", "initial manifest");
     expectCalls(
       await runNx(fixture, allTargets),
       ["check --owner fixture", "check --rule rule-b"],
@@ -204,6 +212,15 @@ async function createFixture(): Promise<NxFixture> {
         $schema: path.join(repositoryRoot, "node_modules/nx/schemas/nx-schema.json"),
         neverConnectToCloud: true,
         plugins: [habitatNxPlugin],
+        // Bare strings can resolve to named inputs. Neither a source edit
+        // nor a selector-only edit may be hidden by a name collision.
+        namedInputs: {
+          "{workspaceRoot}/subject/b": ["{workspaceRoot}/package.json"],
+          "{workspaceRoot}/subject/b/**/*": ["{workspaceRoot}/package.json"],
+          "{workspaceRoot}/.habitat/**": ["{workspaceRoot}/package.json"],
+          "{workspaceRoot}/.habitat/**/rule.json": ["{workspaceRoot}/package.json"],
+          "{workspaceRoot}/.habitat/rules/rule-b/rule.json": ["{workspaceRoot}/package.json"],
+        },
       },
       null,
       2
@@ -215,7 +232,7 @@ async function createFixture(): Promise<NxFixture> {
     `${JSON.stringify({ schemaVersion: 2, ownerRoots: { fixture: "." } }, null, 2)}\n`
   );
   await writeRule(root, "rule-a", "subject/a/**/*.ts", "initial manifest");
-  await writeRule(root, "rule-b", "subject/b/**/*.ts", "initial manifest");
+  await writeRule(root, "rule-b", "subject/(?![^/]+/excluded/)*/**/*.{ts,tsx}", "initial manifest");
   await writeFixtureFile(root, "subject/a/covered.ts", "export const a = 1;\n");
   await writeFixtureFile(root, "subject/a/changed.ts", "export const changed = 1;\n");
   await writeFixtureFile(root, "subject/a/deleted.ts", "export const deleted = true;\n");
@@ -308,7 +325,7 @@ async function writeRuleManifest(
       name: "grit",
       files: { pattern: `${ruleRoot}/pattern.md` },
       patternName: id.replace("-", "_"),
-      acquisition: { kind: "check", roots: ["."] },
+      acquisition: { kind: "check", roots: id === "rule-b" ? ["subject/b"] : ["."] },
     },
   };
 
