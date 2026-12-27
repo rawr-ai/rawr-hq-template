@@ -10,7 +10,7 @@
     },
     {
       "id": "package",
-      "versions": [1],
+      "versions": [1, 2],
       "placement": {
         "roots": ["packages/*"]
       }

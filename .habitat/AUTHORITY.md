@@ -39,11 +39,23 @@ is recreated in ESLint or a phase script.
 
 ## Kind Boundaries
 
-`package` owns a closed product-free support shell. `resource` owns a
-provider-neutral runtime capability contract. `provider` owns one concrete
-realization. `service` owns a request-bound domain capability and its public
-client. `plugin` projects capabilities into a runtime surface. `app` selects
-and composes one product. Narrower kinds add only their own role law.
+`package@1` retains its product-free support contract. `package@2` owns the
+same closed shell for reusable support and independently usable product
+calculations. A calculation may define its own rules and defaults and
+evaluate them deterministically over supplied inputs. Publishing it grants
+no authority to admit a request, commit a result or acquire a resource.
+
+The package declares its public entries in `package.json` through `exports`.
+Habitat checks the selected structure and static source ownership. Each
+host verifies the implementation it actually loads and owns its effects.
+A service checks current authority before accepting a result, even when
+a caller already evaluated the same calculation.
+
+`resource` owns a provider-neutral runtime capability contract.
+`provider` owns one concrete realization. `service` owns a request-bound
+domain capability and its public client. `plugin` projects capabilities into
+a runtime surface. `app` selects and composes one product. Narrower kinds
+add only their own role law.
 
 Capabilities are additive facets across admitted kinds. Niches are governed
 communities of admitted instances. Reserved blueprint relations may later
