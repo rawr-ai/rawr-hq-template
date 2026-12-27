@@ -686,16 +686,24 @@ locations. The third evaluates the rules and locations together.
 
 ```sh
 bunx --no-install habitat resolve --json
-bunx --no-install habitat resolve --placement --json
+bunx --no-install habitat resolve --placement
 bunx --no-install habitat check --json
 ```
 
 With a protocol-2 pack, the last two commands exit nonzero on a misplaced
-project and list the path and remedy in `placementIssues`. The catalog can
-still resolve, and a local rule can still pass. The uncached verifier
-requests the same decision once during `bun run check`, including on a
-warm workspace. A check filtered by owner, instance, rule or runner
-evaluates only the requested rules.
+project. `habitat resolve --placement` prints the path, code and remedy for
+each finding. Scripts that need the full catalog and `placementIssues`
+array must use `habitat resolve --placement --json`. Plain `habitat resolve`
+still prints the catalog as JSON without checking placement.
+
+Both placement reports list up to 100 distinct findings in order by path,
+code and message. When more remain, the plain report and `bun run check`
+print the omitted count. JSON reports include `placementTruncation.omittedCount`
+only in that case. Fix the listed findings and rerun the same command.
+
+The uncached verifier checks placement once during `bun run check`, even
+on a warm workspace. A check filtered by owner, instance, rule or runner
+evaluates only the requested rules and can pass while placement fails.
 
 For example, if you see `resources/words/providers/dictionary` in the
 findings, check both manifests. The resource selects a shipped `resource`

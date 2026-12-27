@@ -367,7 +367,7 @@ export const check = module.check.effect(function* ({ context, input }) {
     }
     completedReports.push(report);
   }
-  return completedCheck(completedReports, sources?.placementIssues);
+  return completedCheck(completedReports, sources?.placement);
 });
 
 function catalogRejected(issues: readonly CatalogIssue[]): CheckCatalogResult {

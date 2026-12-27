@@ -26,7 +26,7 @@ export async function resolveCatalogForWorkspace(
   input: Omit<ExecuteHabitatOptions, "args">,
   { placement = false } = {}
 ): Promise<Awaited<ReturnType<Client["catalog"]["resolve"]>>> {
-  const value = await invoke(input, placement ? ["resolve", "--placement"] : ["resolve"]);
+  const value = await invoke(input, placement ? ["resolve", "--placement", "--json"] : ["resolve"]);
   const schemas = contract.catalog.resolve["~orpc"].outputSchemas;
   if (schemas?.length !== 1 || schemas[0] === undefined)
     throw new TypeError("Catalog resolve must declare its output schema.");

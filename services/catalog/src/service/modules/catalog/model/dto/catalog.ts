@@ -1,6 +1,6 @@
 import { type Static, Type } from "typebox";
 
-/** Maximum stable issues returned by one rejected resolution. */
+/** Maximum distinct issues returned in a rejection or placement report. */
 export const MAX_CATALOG_ISSUES = 100;
 
 /** Maximum root-role pattern declarations admitted by one Grit rule. */
@@ -837,13 +837,36 @@ export const CatalogIssueSchema = Type.Object(
 );
 
 /** Findings from a full placement check. Discovery does not request this observation. */
-export const PlacementIssuesSchema = Type.Optional(
-  Type.Array(CatalogIssueSchema, {
-    minItems: 1,
-    maxItems: MAX_CATALOG_ISSUES,
-    description: "Project locations, package entries or production references that need repair.",
-  })
-);
+export const PlacementReportSchema = Type.Object({
+  placementIssues: Type.Optional(
+    Type.Array(CatalogIssueSchema, {
+      minItems: 1,
+      maxItems: MAX_CATALOG_ISSUES,
+      description: "Project locations, package entries or production references that need repair.",
+    })
+  ),
+  placementTruncation: Type.Optional(
+    Type.Object(
+      {
+        omittedCount: Type.Integer({
+          minimum: 1,
+          description: "Distinct findings beyond the limit.",
+        }),
+        message: Type.String({
+          minLength: 1,
+          description: "How to reveal the remaining findings.",
+        }),
+      },
+      {
+        additionalProperties: false,
+        description: "Present only when placement findings were omitted.",
+      }
+    )
+  ),
+});
+
+/** Bounded findings and any omission notice shared by resolve and check. */
+export type PlacementReport = Static<typeof PlacementReportSchema>;
 
 /** Closed resolved/rejected result union for catalog resolution. */
 export const ResolveCatalogResultSchema = Type.Union(
@@ -852,7 +875,7 @@ export const ResolveCatalogResultSchema = Type.Union(
       {
         _tag: Type.Literal("Resolved", { description: "Successful resolution discriminant." }),
         catalog: HabitatCatalogSchema,
-        placementIssues: PlacementIssuesSchema,
+        ...PlacementReportSchema.properties,
       },
       { additionalProperties: false, description: "Successfully resolved catalog result." }
     ),

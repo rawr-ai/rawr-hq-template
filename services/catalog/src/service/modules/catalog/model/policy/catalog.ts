@@ -18,6 +18,7 @@ import {
   type HabitatInstanceManifest,
   HabitatInstanceManifestSchema,
   MAX_CATALOG_ISSUES,
+  type PlacementReport,
   type PolicyPackBlueprintGroup,
   type PolicyPackManifest,
   PolicyPackManifestSchema,
@@ -697,7 +698,7 @@ export function resolveCatalog(
 export function rejected(
   issues: readonly CatalogIssue[]
 ): Extract<ResolveCatalogResult, { _tag: "Rejected" }> {
-  const stable = stableIssues(issues);
+  const { issues: stable } = stableIssues(issues);
   return {
     _tag: "Rejected",
     issues:
@@ -1704,8 +1705,21 @@ function toRepositoryPath(value: string, path: Path.Path): string {
   return path.sep === "/" ? value : value.split(path.sep).join("/");
 }
 
-/** Bounds, deduplicates and orders diagnostics for a catalog rejection. */
-export function stableIssues(issues: readonly CatalogIssue[]): CatalogIssue[] {
+/** Count only findings that survive the same deduplication as the displayed list. */
+export function placementReport(issues: readonly CatalogIssue[]): PlacementReport {
+  if (issues.length === 0) return {};
+  const { issues: placementIssues, omittedCount } = stableIssues(issues);
+  if (!omittedCount) return { placementIssues };
+  return {
+    placementTruncation: {
+      omittedCount,
+      message: `${omittedCount} more placement ${omittedCount === 1 ? "finding" : "findings"} omitted. Fix the listed findings and rerun the same command.`,
+    },
+    placementIssues,
+  };
+}
+
+function stableIssues(issues: readonly CatalogIssue[]) {
   const unique = new Map<string, CatalogIssue>();
   for (const candidate of issues) {
     const bounded = {
@@ -1715,7 +1729,7 @@ export function stableIssues(issues: readonly CatalogIssue[]): CatalogIssue[] {
     };
     unique.set(`${bounded.code}\0${bounded.path}\0${bounded.message}`, bounded);
   }
-  return [...unique.values()]
+  const listed = [...unique.values()]
     .sort(
       (left, right) =>
         textOrder(left.path, right.path) ||
@@ -1723,6 +1737,7 @@ export function stableIssues(issues: readonly CatalogIssue[]): CatalogIssue[] {
         textOrder(left.message, right.message)
     )
     .slice(0, MAX_CATALOG_ISSUES);
+  return { issues: listed, omittedCount: unique.size - listed.length };
 }
 
 function issue(code: CatalogIssue["code"], path: string, message: string): CatalogIssue {

@@ -839,6 +839,51 @@ describe("Habitat catalog check", () => {
     });
   });
 
+  test("counts only distinct placement findings beyond the first 100", async () => {
+    const caller = "apps/demo/src/check.ts";
+    const references = Array.from({ length: 113 }, (_, i) => `${1000 + i}.ts`);
+    for (const count of [100, 101, 113]) {
+      const selected = references.slice(0, count);
+      // The same caller reports every reference twice, in different orders.
+      const imports = [...selected].reverse().concat(selected);
+      const fixture = commandFixture({
+        [caller]: imports.map((name) => `import "../test/${name}";`).join("\n"),
+        ...Object.fromEntries(selected.map((name) => [`apps/demo/test/${name}`, ""])),
+      });
+      await withFixture(fixture, async (client) => {
+        const checked = await client.catalog.check({});
+        const resolved = await client.catalog.resolve({ placement: true });
+        expect(checked).toMatchObject({ _tag: "Completed", ok: false });
+        expect(resolved._tag).toBe("Resolved");
+        if (checked._tag !== "Completed" || resolved._tag !== "Resolved") return;
+        expect(checked.placementIssues).toHaveLength(100);
+        expect(checked.placementIssues).toMatchObject(
+          references.slice(0, 100).map((name) => ({
+            path: caller,
+            code: "authority-source-reference",
+            message: expect.stringContaining(`../test/${name} resolves to`),
+          }))
+        );
+        expect(resolved.placementIssues).toEqual(checked.placementIssues);
+        for (const report of [checked, resolved]) {
+          if (count === 100) expect(report).not.toHaveProperty("placementTruncation");
+          else
+            expect(report).toMatchObject({
+              placementTruncation: {
+                omittedCount: count - 100,
+                message: expect.stringContaining("rerun the same command"),
+              },
+            });
+        }
+        const scoped = await client.catalog.check({ selectors: { owner: "apps-demo" } });
+        expect(scoped).toMatchObject({ _tag: "Completed", ok: true });
+        expect(scoped).not.toHaveProperty("placementIssues");
+        expect(scoped).not.toHaveProperty("placementTruncation");
+        expect(await client.catalog.resolve({})).not.toHaveProperty("placementTruncation");
+      });
+    }
+  });
+
   test("repository scopes admit only named files and leave detached workers visible", async () => {
     const orphans = [
       "detached/worker.ts",
