@@ -1,5 +1,10 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
-import type { CatalogIssue, HabitatCatalog, PolicyPackBlueprintGroup } from "../dto/catalog.js";
+import type {
+  CatalogIssue,
+  HabitatCatalog,
+  PolicyPackBlueprintGroup,
+  PrivateSource,
+} from "../dto/catalog.js";
 import { excludedTarget, isSourceModule, workspaceCheckPath } from "./repository-paths.js";
 
 type Location = {
@@ -62,7 +67,8 @@ export function projectPlacement(
   catalog: HabitatCatalog,
   inventory: SourceInventoryResult,
   liveFiles: ReadonlySet<string>,
-  repositorySources: ReadonlySet<string>
+  repositorySources: ReadonlySet<string>,
+  privateSources: readonly PrivateSource[]
 ) {
   const allowed = locations(catalog.policyPack.blueprints);
   const mounted = allowed.filter((location) => location.parent);
@@ -91,14 +97,16 @@ export function projectPlacement(
       .join(" or ");
   const required = new Map<string, Location>();
   // A repository rule can identify a nested owner without any blueprint instance.
+  const projectRoots = new Map(Object.entries(catalog.compatibility.ownerRoots));
   const owners = new Map<string, { name: string; productionKind?: string }>(
-    Object.entries(catalog.compatibility.ownerRoots).map(([name, root]) => [root, { name }])
+    [...projectRoots].map(([name, root]) => [root, { name }])
   );
   const namespaces = new Set<string>();
   const tooling = new Set<string>();
   const slotFor = (parts: string[]) =>
     allowed.find((entry) => entry.segments.length === parts.length && matches(entry, parts));
   for (const [root, instance] of selected) {
+    projectRoots.set(instance.ownerProject, root);
     owners.set(root, { name: `${instance.blueprint}@${instance.blueprintVersion}` });
     const parts = root.split("/");
     const slot = slotFor(parts);
@@ -135,6 +143,39 @@ export function projectPlacement(
     }
   }
 
+  const privateOwners = new Map<string, string>();
+  for (const { root, name, members } of privateSources) {
+    const parts = root.split("/");
+    const conflict = members.find((member) => repositorySources.has(member));
+    const prior = projectRoots.get(name);
+    if (
+      parts[0] === "src" ||
+      excludedTarget(root + "/src") ||
+      allowed.some((slot) => parts.length >= slot.segments.length && matches(slot, parts)) ||
+      [...selected.keys()].some(
+        (owner) => owner !== "." && (root === owner || root.startsWith(owner + "/"))
+      )
+    ) {
+      report(
+        root + "/src",
+        "Move private source outside workspace src/, excluded trees and selected or reserved project locations."
+      );
+    } else if (conflict) {
+      report(
+        conflict,
+        "Remove the conflicting repository role before declaring this private application source."
+      );
+    } else if (prior && prior !== root) {
+      report(
+        root + "/project.json",
+        `Project ${name} already owns ${prior}. Give the private application a distinct Nx identity.`
+      );
+    } else {
+      projectRoots.set(name, root);
+      for (const member of members) privateOwners.set(member, root);
+    }
+  }
+
   const unclaimed = new Map<string, { file: string; kind: string }>();
   // Git can retain deleted files. Discovery has already observed each live file.
   // A helper directly beside mounted directories does not occupy a directory.
@@ -157,7 +198,7 @@ export function projectPlacement(
     if (!expected) {
       // Repository use never grants a production owner or fills a missing production slot.
       const reserved = parts[0] === "src";
-      if (!reserved && repositorySources.has(path)) continue;
+      if (!reserved && (repositorySources.has(path) || privateOwners.has(path))) continue;
       if (!reserved && path !== workspaceCheckPath && tooling.size) {
         const owner = parts.slice(0, -1);
         while (owner.length && !selected.has(owner.join("/"))) owner.pop();
@@ -237,7 +278,7 @@ export function projectPlacement(
       if (owners.has(root) || reserved) manifests.push({ path, checkEntries: reserved });
     }
   }
-  return { issues: [...issues.values()], manifests, owners };
+  return { issues: [...issues.values()], manifests, owners, privateOwners };
 }
 
 export type Placement = ReturnType<typeof projectPlacement>;
@@ -248,6 +289,8 @@ export function sourceOwnerFailure(
   projects: Placement,
   kind: "module" | "command" = "module"
 ): string | undefined {
+  const privateRoot = projects.privateOwners.get(target);
+  if (privateRoot) return `this source is private to ${privateRoot}`;
   if (kind === "command" && excludedTarget(target)) {
     return "generated or excluded output has no verified source owner";
   }

@@ -8,12 +8,15 @@ import {
   packageEntries,
 } from "../model/policy/package-entries.js";
 import { projectPlacement, sourceOwnerFailure } from "../model/policy/placement.js";
+import { privateSourceEvidence } from "../model/policy/private-sources.js";
 import { isSourceModule, workspaceCheckPath } from "../model/policy/repository-paths.js";
+import type { PrivateScope } from "../model/policy/structure.js";
 
 /** Entries and references share one inventory and the same nearest project decision. */
-export const sourcePlacementIssues = Effect.fnUntraced(function* ({
+export const observeSourcePlacement = Effect.fnUntraced(function* ({
   catalog,
   repositorySources,
+  privateScopes,
   workspaceCheckCaller,
   inventory,
   files,
@@ -23,6 +26,7 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
 }: {
   catalog: HabitatCatalog;
   repositorySources: ReadonlySet<string>;
+  privateScopes: readonly PrivateScope[];
   workspaceCheckCaller: string | undefined;
   inventory: SourceInventoryResult;
   files: ReadonlySet<string>;
@@ -74,8 +78,6 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
       if (inputs?.eslint && (yield* canonical(eslint))) declared.add(eslint);
     }
   }
-  const projects = projectPlacement(catalog, inventory, files, declared);
-  issues.push(...projects.issues);
 
   // A directory import may use package.json even when that directory isn't a project.
   const metadata = new Map<string, string>();
@@ -83,6 +85,28 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
     if (name !== "package.json" && !name.endsWith("/package.json")) continue;
     const contents = yield* read(name);
     if (contents !== undefined) metadata.set(name, contents);
+  }
+  const origins = new Map<string, string>();
+  for (const scope of privateScopes) {
+    const project = scope.root + "/project.json";
+    const contents = yield* read(project);
+    if (contents !== undefined) metadata.set(project, contents);
+    for (const member of scope.members) {
+      const text = yield* read(member);
+      if (text !== undefined) origins.set(member, text);
+    }
+  }
+  const { candidates: privateSources, issues: evidenceIssues } = privateSourceEvidence(
+    privateScopes,
+    metadata,
+    files,
+    sources,
+    origins
+  );
+  const projects = projectPlacement(catalog, inventory, files, declared, privateSources);
+  issues.push(...evidenceIssues, ...projects.issues);
+  for (const member of origins.keys()) {
+    if (!projects.privateOwners.has(member)) origins.delete(member);
   }
   const builds: PackageBuild[] = [];
   for (const registration of projects.manifests) {
@@ -135,9 +159,9 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
     }
   }
 
-  const origins = new Map<string, string>();
   for (const relative of sources) {
     if (
+      origins.has(relative) ||
       !files.has(relative) ||
       !isSourceModule(relative) ||
       sourceOwnerFailure(relative, projects)
@@ -210,5 +234,5 @@ export const sourcePlacementIssues = Effect.fnUntraced(function* ({
     });
     for (const issue of references) issues.push(issue);
   }
-  return issues;
+  return { issues, privateSources };
 });

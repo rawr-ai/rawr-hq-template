@@ -923,6 +923,395 @@ describe("Habitat catalog check", () => {
     expect(result).toMatchObject({ _tag: "Completed", ok: true });
   });
 
+  describe("private source", () => {
+    test("only explicit placement projects reviewed members, including an unused fourth file", async () => {
+      for (const fourth of [false, true]) {
+        const fixture = fourth
+          ? privateFixture({
+              scope: privateScope.replace('"usage.ts"', '"usage.ts", "sweep.ts"'),
+              files: { "extensions/command/src/sweep.ts": "export {};" },
+            })
+          : privateFixture();
+        await withFixture(fixture, async (client, recording) => {
+          const discovery = await client.catalog.resolve({});
+          expect(discovery._tag).toBe("Resolved");
+          expect(discovery).not.toHaveProperty("privateSources");
+          expect(recording.inventory.calls).toHaveLength(0);
+          const result = await client.catalog.check({});
+          expect(result).toMatchObject({
+            _tag: "Completed",
+            ok: true,
+            applications: expect.arrayContaining([
+              expect.objectContaining({ ruleId: "docs_structure", ownerProject: "habitat" }),
+            ]),
+          });
+          expect(result).not.toHaveProperty("privateSources");
+          const placement = await client.catalog.resolve({ placement: true });
+          expect(placement).not.toHaveProperty("placementIssues");
+          expect(placement).toHaveProperty("privateSources", [
+            {
+              name: "command",
+              root: "extensions/command",
+              members: [
+                "extensions/command/src/accounts.ts",
+                ...(fourth ? ["extensions/command/src/sweep.ts"] : []),
+                "extensions/command/src/switch.tsx",
+                "extensions/command/src/usage.ts",
+              ],
+            },
+          ]);
+          expect(recording.inventory.calls).toHaveLength(2);
+        });
+      }
+    });
+
+    test("truncated placement withholds an otherwise valid private declaration", async () => {
+      const files = Object.fromEntries(
+        Array.from({ length: 101 }, (_, i) => [`detached/worker-${i}.ts`, "export {};"])
+      );
+      await withFixture(privateFixture({ files }), async (client) => {
+        const result = await client.catalog.resolve({ placement: true });
+        expect(result).toMatchObject({
+          _tag: "Resolved",
+          placementTruncation: { omittedCount: 1 },
+        });
+        expect(result).not.toHaveProperty("privateSources");
+      });
+    });
+
+    test("an unknown role, an unmarked scope and coverage alone grant no private role", async () => {
+      await withFixture(repositoryFixture({}), async (client) => {
+        expect(await client.catalog.resolve({ placement: true })).not.toHaveProperty(
+          "privateSources"
+        );
+      });
+      for (const fixture of [
+        privateFixture({ scope: privateScope.replace('"private"', '"other"') }),
+        privateFixture({ scope: privateScope.replace('sourceRole = "private"', "") }),
+        privateFixture({ scope: "" }),
+      ]) {
+        const issues = await withFixture(fixture, failedPlacement);
+        expect(issues).toContainEqual(
+          expect.objectContaining({
+            code: "authority-unowned-source",
+            path: "extensions/command/src/accounts.ts",
+          })
+        );
+      }
+    });
+
+    test("only an enforced local rule can grant membership", async () => {
+      const fixture = privateFixture();
+      const path = ".habitat/overlays/repository/rules/docs_structure/rule.json";
+      const files = { ...fixture.files };
+      files[path] = JSON.stringify({ ...JSON.parse(files[path]), lane: "advisory" });
+      await withFixture({ ...fixture, files }, async (client) => {
+        expect((await client.catalog.resolve({ placement: true }))._tag).toBe("Rejected");
+        expect((await client.catalog.check({}))._tag).toBe("CatalogRejected");
+      });
+      delete files[path];
+      await withFixture({ ...fixture, files }, failedPlacement);
+    });
+
+    test("rejects open, patterned, duplicate and non-source membership", async () => {
+      for (const scope of [
+        privateScope.replace("closed", "open"),
+        privateScope.replace("command/src", "*/src"),
+        privateScope.replace("usage.ts", "*.ts"),
+        privateScope.replace("usage.ts", "accounts.ts"),
+        privateScope.replace("usage.ts", "nested/usage.ts"),
+        privateScope.replace("usage.ts", "README.md"),
+        privateScope.replace(/required = .+/u, "required = []"),
+        privateScope + 'allowed = ["*"]',
+        privateScope + 'forbidden = ["*.js"]',
+      ]) {
+        const issues = await withFixture(privateFixture({ scope }), failedPlacement);
+        expect(issues).toContainEqual(
+          expect.objectContaining({
+            code: "authority-unowned-source",
+            path: "extensions/command/src/accounts.ts",
+          })
+        );
+      }
+    });
+
+    test("rejects overlapping scopes and claims on selected, reserved or excluded trees", async () => {
+      for (const role of ["repository", "private"]) {
+        const duplicate = privateScope.replace("command_source", "other").replace("private", role);
+        await withFixture(privateFixture({ scope: privateScope + duplicate }), failedPlacement);
+      }
+      for (const root of [
+        "",
+        "dist/command",
+        "apps/demo",
+        "apps/unselected",
+        "resources/mail/providers/disk",
+        "tools/review/child",
+      ]) {
+        const issues = await withFixture(privateFixture({ root }), failedPlacement);
+        if (root === "apps/unselected") {
+          expect(issues).toContainEqual(
+            expect.objectContaining({
+              code: "authority-project-placement",
+              message: expect.stringContaining("apps/*"),
+            })
+          );
+        }
+      }
+    });
+
+    test.each(["project.json", "package.json", "src/usage.ts"])(
+      "requires live, canonical and Git-visible %s on every observation",
+      async (relative) => {
+        const fixture = privateFixture({
+          files: {
+            "extensions/project.json": '{"name":"ancestor","projectType":"application"}',
+            "extensions/package.json": '{"name":"@demo/ancestor","private":true}',
+          },
+        });
+        const path = "extensions/command/" + relative;
+        const files = { ...fixture.files };
+        delete files[path];
+        const inventory = defaultInventory(fixture);
+        for (const symlinks of [
+          [],
+          [{ path, target: "file" as const, contents: fixture.files[path] }],
+        ]) {
+          const issues = await withFixture(
+            { ...fixture, files, symlinks },
+            failedPlacement,
+            undefined,
+            () => Effect.succeed(inventory)
+          );
+          expect(issues).toContainEqual(expect.objectContaining({ path }));
+        }
+        let ignored = false;
+        await withFixture(
+          fixture,
+          async (client) => {
+            expect(await client.catalog.check({})).toMatchObject({ ok: true });
+            ignored = true;
+            expect(await failedPlacement(client)).toContainEqual(expect.objectContaining({ path }));
+            ignored = false;
+            expect(await client.catalog.resolve({ placement: true })).toHaveProperty(
+              "privateSources"
+            );
+          },
+          undefined,
+          () => Effect.succeed(ignored ? defaultInventory({ files }) : inventory)
+        );
+      }
+    );
+
+    test("requires a named application and private package at the immediate parent", async () => {
+      for (const [path, invalid] of [
+        [
+          "extensions/command/project.json",
+          ["{", '{"projectType":"application"}', '{"name":"command","projectType":"library"}'],
+        ],
+        [
+          "extensions/command/package.json",
+          ["{", '{"private":true}', '{"name":"command","private":false}'],
+        ],
+      ] as const) {
+        for (const contents of invalid) {
+          const issues = await withFixture(
+            privateFixture({ files: { [path]: contents } }),
+            failedPlacement
+          );
+          expect(issues).toContainEqual(expect.objectContaining({ path }));
+        }
+      }
+    });
+
+    test("placement rejects an undeclared child even outside the local rule coverage", async () => {
+      const path = "extensions/command/src/extra.json";
+      const fixture = privateFixture({ files: { [path]: "{}" } });
+      const manifest = ".habitat/overlays/repository/rules/docs_structure/rule.json";
+      const files = { ...fixture.files };
+      files[manifest] = JSON.stringify({
+        ...JSON.parse(files[manifest]),
+        pathCoverage: [{ kind: "exact-path", patterns: ["tools/doc/**"] }],
+      });
+      expect(await withFixture({ ...fixture, files }, failedPlacement)).toContainEqual(
+        expect.objectContaining({ path })
+      );
+    });
+
+    test("a private application cannot reuse a selected project’s Nx identity", async () => {
+      const path = "extensions/command/project.json";
+      const fixture = privateFixture({
+        files: { [path]: '{"name":"apps-demo","projectType":"application"}' },
+      });
+      expect(await withFixture(fixture, failedPlacement)).toContainEqual(
+        expect.objectContaining({ path, message: expect.stringContaining("apps/demo") })
+      );
+    });
+
+    test("separate applications cannot share an identity or each other's private helpers", async () => {
+      const peer = "extensions/peer/src/task.ts";
+      const scope =
+        privateScope +
+        privateScope
+          .replace("command_source", "peer_source")
+          .replace("command/src", "peer/src")
+          .replace(/required = .+/u, 'required = ["task.ts"]');
+      const fixture = (name: string, contents: string) =>
+        privateFixture({
+          scope,
+          files: {
+            "extensions/peer/project.json": JSON.stringify({ name, projectType: "application" }),
+            "extensions/peer/package.json": JSON.stringify({ name: "@demo/peer", private: true }),
+            [peer]: contents,
+          },
+        });
+      expect((await checkFixture(fixture("peer", ""), {})).result).toMatchObject({ ok: true });
+      const duplicate = await withFixture(fixture("command", ""), failedPlacement);
+      expect(duplicate).toContainEqual(
+        expect.objectContaining({ path: "extensions/peer/project.json" })
+      );
+      const foreign = await withFixture(
+        fixture("peer", 'import "../../command/src/accounts";'),
+        failedPlacement
+      );
+      expect(foreign).toMatchObject([{ path: peer, code: "authority-source-reference" }]);
+    });
+
+    test("checks private destinations before accepting another compiler input", async () => {
+      const path = "apps/demo/src/main.ts";
+      const target = "extensions/command/src/accounts.ts";
+      const references = [
+        "../../../extensions/command/src/accounts.js?raw",
+        "#accounts",
+        "@accounts",
+      ];
+      const fixture = privateFixture({
+        files: {
+          [path]: [
+            `import("${references[0]}");`,
+            'import "#accounts";',
+            'import type { accounts } from "@accounts";',
+            'import "@demo/command";',
+          ].join("\n"),
+          "package.json": JSON.stringify({ imports: { "#accounts": "./" + target } }),
+          "tsconfig.json": JSON.stringify({
+            compilerOptions: { paths: { "@accounts": ["./" + target] } },
+          }),
+        },
+      });
+      const issues = await withFixture(fixture, failedPlacement);
+      expect(issues).toHaveLength(references.length);
+      for (const reference of references) {
+        expect(issues).toContainEqual({
+          code: "authority-source-reference",
+          path,
+          message: expect.stringContaining(reference),
+        });
+      }
+      for (const issue of issues) expect(issue.message).toContain(target);
+    });
+
+    test("private production callers may use siblings but cannot import tools or test support", async () => {
+      const path = "extensions/command/src/usage.ts";
+      const tool = "tools/doc/render.mjs";
+      const support = "apps/demo/test/helper.ts";
+      const fixture = privateFixture({
+        files: {
+          [path]: 'import "./accounts"; import "@render"; import "@test";',
+          [support]: 'import "../../../extensions/command/src/usage";',
+          "tsconfig.json": JSON.stringify({
+            compilerOptions: { paths: { "@render": ["./" + tool], "@test": ["./" + support] } },
+          }),
+        },
+      });
+      const issues = await withFixture(fixture, failedPlacement);
+      expect(issues).toHaveLength(2);
+      for (const destination of [tool, support]) {
+        expect(issues).toContainEqual({
+          code: "authority-source-reference",
+          path,
+          message: expect.stringContaining(destination),
+        });
+      }
+    });
+
+    test("checked package commands and module entries cannot expose private files", async () => {
+      const target = "extensions/command/src/accounts.ts";
+      const fixture = privateFixture({
+        files: {
+          "package.json": JSON.stringify({
+            bin: { accounts: "./" + target },
+            exports: "./" + target,
+          }),
+          "apps/demo/package.json": JSON.stringify({ main: "../../" + target }),
+          "packages/unselected/package.json": JSON.stringify({ types: "../../" + target }),
+        },
+      });
+      const issues = await withFixture(fixture, failedPlacement);
+      expect(issues).toContainEqual(
+        expect.objectContaining({ path: "package.json", code: "authority-package-command" })
+      );
+      for (const path of [
+        "package.json",
+        "apps/demo/package.json",
+        "packages/unselected/package.json",
+      ]) {
+        expect(issues).toContainEqual({
+          path,
+          code: "authority-package-entry",
+          message: expect.stringContaining(target),
+        });
+      }
+    });
+
+    test.each([true, false])(
+      "refuses private parent entries even without build outputs (compatibility owner %s)",
+      async (registered) => {
+        const manifest = "extensions/command/package.json";
+        const files: Fixture["files"] = registered
+          ? {
+              ".habitat/index.json": JSON.stringify({
+                schemaVersion: 2,
+                ownerRoots: { habitat: "scripts/habitat", command: "extensions/command" },
+              }),
+            }
+          : {};
+        expect((await checkFixture(privateFixture({ files }), {})).result).toMatchObject({
+          ok: true,
+        });
+        for (const key of [
+          "exports",
+          "main",
+          "module",
+          "browser",
+          "types",
+          "typings",
+          "bin",
+          "directories",
+        ]) {
+          const face = key === "directories" ? { bin: "./dist" } : "./dist/index.js";
+          const pkg = JSON.stringify({ name: "@demo/command", private: true, [key]: face });
+          const fixture = privateFixture({ files: { ...files, [manifest]: pkg } });
+          const issues = await withFixture(fixture, failedPlacement);
+          expect(issues).toContainEqual(
+            expect.objectContaining({
+              path: manifest,
+              code: "authority-project-placement",
+              message: expect.stringContaining(key),
+            })
+          );
+        }
+        for (const entry of ["index.json", "index.js", "index.node", "index.d.ts"]) {
+          const index = "extensions/command/" + entry;
+          const fixture = privateFixture({ files: { ...files, [index]: "{}" } });
+          expect(await withFixture(fixture, failedPlacement)).toContainEqual(
+            expect.objectContaining({ path: index, code: "authority-project-placement" })
+          );
+        }
+      }
+    );
+  });
+
   test("placement notices a missing member even when the local rule's coverage omits it", async () => {
     const missing = "tools/doc/format.mjs";
     const fixture = repositoryFixture({});
@@ -5417,6 +5806,64 @@ sourceRole = "repository"
     "eslint.config.mjs": "",
     ...files,
   });
+}
+
+const privateScope = `
+[[scopes]]
+name = "command_source"
+root = "extensions/command/src"
+kind = "directory"
+mode = "closed"
+sourceRole = "private"
+required = ["switch.tsx", "usage.ts", "accounts.ts"]
+`;
+
+function privateFixture({
+  root = "extensions/command",
+  scope = privateScope,
+  files = {},
+}: {
+  root?: string;
+  scope?: string;
+  files?: Fixture["files"];
+} = {}): Fixture {
+  const base = repositoryFixture({});
+  const structure = base.files[".habitat/overlays/repository/rules/docs_structure/structure.toml"];
+  const prefix = root ? root + "/" : "";
+  return {
+    ...base,
+    files: {
+      ...base.files,
+      ...repositoryRule(structure + scope.replace("extensions/command/", prefix), [
+        "tools/doc/**",
+        "eslint.config.mjs",
+        prefix + "src/**",
+        prefix + "package.json",
+        prefix + "project.json",
+        "extensions/peer/**",
+      ]),
+      [prefix + "project.json"]: JSON.stringify({
+        name: "command",
+        projectType: "application",
+      }),
+      [prefix + "package.json"]: JSON.stringify({ name: "@demo/command", private: true }),
+      [prefix + "src/accounts.ts"]: "export const accounts = [];",
+      [prefix + "src/switch.tsx"]: 'import { accounts } from "./accounts.js";',
+      [prefix + "src/usage.ts"]: "export {};",
+      ...files,
+    },
+  };
+}
+
+async function failedPlacement(client: Client) {
+  const checked = await client.catalog.check({});
+  expect(checked).toMatchObject({ _tag: "Completed", ok: false });
+  if (checked._tag !== "Completed" || !checked.placementIssues?.length)
+    throw new Error("Expected a placement issue on the full check");
+  const resolved = await client.catalog.resolve({ placement: true });
+  expect(resolved).toMatchObject({ _tag: "Resolved", placementIssues: checked.placementIssues });
+  expect(resolved).not.toHaveProperty("privateSources");
+  return checked.placementIssues;
 }
 
 function compatibilityFixture(

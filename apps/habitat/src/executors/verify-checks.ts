@@ -5,7 +5,7 @@ import { confirmWorkspaceCheck, isWorkspaceCheck } from "../nx/check-run.js";
 import { projectCatalogOwners, requireCatalog } from "../nx/projection.js";
 import { comparePolicy, policyFile, readPolicy, resolvedPolicy } from "../nx/required-policy.js";
 import { verifyBoundaries } from "../nx/verify-boundaries.js";
-import { type ExpectedOwner, verifyGraph } from "../nx/verify-graph.js";
+import { type ExpectedOwner, verifyGraph, verifyPrivateProjects } from "../nx/verify-graph.js";
 import { readCatalog, runtimeInputs } from "../nx/workspace.js";
 
 export default async function verifyChecks(_options: unknown, context: ExecutorContext) {
@@ -50,6 +50,8 @@ export default async function verifyChecks(_options: unknown, context: ExecutorC
     errors.push(...verifyGraph(context, expected, required.requiredTargets));
   }
   if (result._tag === "Resolved") {
+    if (result.privateSources)
+      errors.push(...verifyPrivateProjects(projectGraph, result.privateSources));
     for (const issue of result.placementIssues ?? [])
       errors.push(`${issue.path}: ${issue.message}`);
     if (result.placementTruncation) errors.push(result.placementTruncation.message);

@@ -48,11 +48,15 @@ type BoundStructureScope = {
   readonly bindingPath: string;
 };
 
+/** Exact candidates still requiring evidence from the parent project and live inventory. */
+export type PrivateScope = { readonly root: string; readonly members: readonly string[] };
+
 /** Structure- and policy-admitted application with inapplicable unbound scopes removed. */
 export type AdmittedStructureApplication = {
   readonly application: HabitatStructureApplication;
   readonly scopes: readonly BoundStructureScope[];
   readonly repositorySources?: readonly string[];
+  readonly privateScopes?: readonly PrivateScope[];
 };
 
 /** Inventory-derived source universe shared by every application in one invocation. */
@@ -108,6 +112,7 @@ export function admitStructureDocument(
     const semanticIssue = compatibilityStructureSemanticIssue(value);
     if (semanticIssue !== undefined) return { ok: false, detail: semanticIssue };
     const repositorySources: string[] = [];
+    const privateScopes: PrivateScope[] = [];
     if (value.schemaVersion === 3) {
       const packet = application.manifestPath;
       if (
@@ -117,12 +122,11 @@ export function admitStructureDocument(
       ) {
         return {
           ok: false,
-          detail:
-            "Use a qualified local overlay and its adjacent structure.toml for repository sources.",
+          detail: "Use a qualified local overlay and its adjacent structure.toml for source roles.",
         };
       }
       for (const scope of value.scopes) {
-        if (scope.sourceRole !== "repository") continue;
+        if (!scope.sourceRole) continue;
         const required = scope.required ?? [];
         const members =
           scope.kind === "file"
@@ -138,10 +142,27 @@ export function admitStructureDocument(
         ) {
           return {
             ok: false,
-            detail: `Scope "${scope.name}" needs a closed, literal file or exact required source files outside root src/. Globs cannot grant repository roles.`,
+            detail: `Scope "${scope.name}" needs a closed, literal file or exact required source files outside root src/. Globs cannot grant source roles.`,
           };
         }
-        repositorySources.push(...members);
+        if (scope.sourceRole === "repository") {
+          repositorySources.push(...members);
+          continue;
+        }
+        if (
+          scope.kind !== "directory" ||
+          !scope.root.endsWith("/src") ||
+          scope.allowed?.length ||
+          scope.forbidden?.length ||
+          members.length !== required.length ||
+          members.some((name) => name.length > 4_096)
+        ) {
+          return {
+            ok: false,
+            detail: `Scope "${scope.name}" needs a closed <project>/src directory with only exact required source files.`,
+          };
+        }
+        privateScopes.push({ root: scope.root.slice(0, -"/src".length), members });
       }
     }
     return {
@@ -149,6 +170,7 @@ export function admitStructureDocument(
       admitted: {
         application,
         repositorySources,
+        privateScopes,
         scopes: value.scopes.map((scope) => ({
           name: scope.name,
           relativePath: scope.root,

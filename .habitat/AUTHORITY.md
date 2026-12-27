@@ -94,6 +94,13 @@ names an exact file or the required direct files of a closed directory.
 It grants no production location, package entry or application dependency.
 An import, coverage pattern or Grit selection cannot add members.
 
+A [private application scope](../apps/habitat/README.md#declare-private-application-source)
+in a version-three local structure document binds exact direct source files
+to a declared native application outside selected and reserved locations.
+It grants no shared package face or activation. The full workspace verifier
+checks the project against the existing Nx graph. The host verifies its
+selected artifacts.
+
 ## Current Realization
 
 `runtime-process-runtime@1` closes the private package-less owner for consumer
