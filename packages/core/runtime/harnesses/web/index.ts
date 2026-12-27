@@ -1,4 +1,4 @@
-import type { HTMLBundle } from "bun";
+import type { HTMLBundle, Server } from "bun";
 import type { WebHostPayload } from "../../process-runtime/src/adapters/web";
 import type { MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
 import type {
@@ -74,15 +74,21 @@ export function createBunWebHarness(
           throw new TypeError("Bun web received an unsupported route payload.");
         });
       });
-      const routes: Record<string, HTMLBundle | ((request: Request) => Promise<Response>)> = {};
+      const routes: Record<
+        string,
+        HTMLBundle | ((request: Request, server: Server<undefined>) => Promise<Response>)
+      > = {};
       let closing = false;
       for (const route of selected) {
         const value =
           route.load === undefined
-            ? (request: Request) =>
+            ? (request: Request, server: Server<undefined>) =>
                 closing
                   ? Promise.resolve(new Response("Unavailable", { status: 503 }))
-                  : route.handle(request)
+                  : route.handle(request, (seconds) => {
+                      server.timeout(request, seconds);
+                      return true;
+                    })
             : htmlBundle(await route.load());
         Object.defineProperty(routes, route.path, { value, enumerable: true });
       }
@@ -90,6 +96,11 @@ export function createBunWebHarness(
         hostname,
         port,
         development: false,
+        // Bun shares idle timeouts across HTTP/2 streams. Never offer a
+        // request-local binding on a multiplexed or mixed listener.
+        http1: true,
+        http2: false,
+        http3: false,
         routes,
         fetch: () => new Response("Not found", { status: 404 }),
         // Bun's default route rejection reporter also marks the process as failed.

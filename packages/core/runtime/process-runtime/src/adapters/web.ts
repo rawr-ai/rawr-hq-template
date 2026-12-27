@@ -1,6 +1,6 @@
 import type { CompiledSurfacePlan } from "../../../compiler/src/compiled-process-plan";
 import { readExecutionProjection } from "../../../definition/src/execution";
-import type { RuntimeResourceMap } from "../../../definition/src/provider";
+import type { WebEffectExecutionContext } from "../../../definition/src/web";
 import type { ExecutionDescriptorRef } from "../../../derivation/src/execution-descriptor-ref";
 import type { WebRouteModuleRef } from "../../../derivation/src/web-route-module-table";
 import type { SurfaceAdapter } from "../surface-adapter";
@@ -18,6 +18,14 @@ export interface WebEffectRoute {
   readonly id: string;
   readonly path: string;
   readonly ref: Extract<ExecutionDescriptorRef, { readonly boundary: "plugin.web-surface" }>;
+  /**
+   * Bind only on an isolated HTTP/1.1 listener. Use the original request and
+   * return true only after native success. Omit the binding on other hosts.
+   */
+  handle(
+    request: Request,
+    trySetIdleTimeoutSeconds: (seconds: number) => boolean
+  ): Promise<Response>;
   handle(request: Request): Promise<Response>;
 }
 
@@ -39,7 +47,6 @@ export function createWebAdapter(input: {
         throw new TypeError(
           "Web lowering requires its selected plan and process execution runtime."
         );
-      const context = Object.freeze({ resources });
       const routes: (WebModuleRoute | WebEffectRoute)[] = plan.webRouteModuleRefs.map((ref) => {
         if (webRouteModuleTable === undefined)
           throw new TypeError("Selected web modules require their route-module table.");
@@ -56,7 +63,7 @@ export function createWebAdapter(input: {
           Request,
           Response,
           unknown,
-          { readonly resources: RuntimeResourceMap }
+          WebEffectExecutionContext["context"]
         >(ref);
         const projection = readExecutionProjection(boundary.descriptor);
         if (ref.boundary !== "plugin.web-surface" || projection?.kind !== "web.route")
@@ -67,7 +74,12 @@ export function createWebAdapter(input: {
             id: ref.surfaceId,
             path: projection.path,
             ref,
-            handle(request: Request) {
+            handle(request: Request, binding?: (seconds: number) => boolean) {
+              // Direct Bun route mounting passes the server as argument two.
+              const context = {
+                resources,
+                trySetIdleTimeoutSeconds: typeof binding === "function" ? binding : () => false,
+              };
               return executionRuntime.execute({
                 boundary,
                 invocation: { input: request, context, signal: request.signal },

@@ -8,7 +8,7 @@ import {
   type WebEffectExecutionContext,
 } from "@habitat-ai/sdk/plugins/web/effect";
 import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";
-import { createBunWebHarness } from "@habitat-ai/sdk/runtime/harnesses/web";
+import { createBunWebHarness, type WebHostPayload } from "@habitat-ai/sdk/runtime/harnesses/web";
 import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
@@ -120,10 +120,23 @@ const cancellable = defineWebEffect({
       )
     ),
 });
+let slowStarts = 0;
+function detail(fallback: "refuse" | "cache") {
+  return defineWebEffect({
+    *effect({ context }) {
+      if (!context.trySetIdleTimeoutSeconds(70)) {
+        return fallback === "refuse" ? new Response(null, { status: 503 }) : new Response("cached");
+      }
+      slowStarts++;
+      return new Response("fresh");
+    },
+  });
+}
 const stream = defineWebEffect({
   effect: (context) =>
     Effect.sync(() => {
       captured = context;
+      assert.equal(context.context.trySetIdleTimeoutSeconds(70), true);
       let initial = true;
       return new Response(
         new ReadableStream<Uint8Array>({
@@ -148,6 +161,7 @@ const stream = defineWebEffect({
           },
           async cancel() {
             live(context);
+            assert.equal(context.context.trySetIdleTimeoutSeconds(20), false);
             events.push("cancel-entered");
             cancelEntered.resolve();
             await cancelGate.promise;
@@ -176,6 +190,8 @@ const plugin = defineWebAppPlugin.factory()({
     { id: "request", path: "/request/:id", effect: request },
     { id: "failure", path: "/failure", effect: failure },
     { id: "cancel", path: "/cancel", effect: cancellable },
+    { id: "refuse", path: "/refuse", effect: detail("refuse") },
+    { id: "cache", path: "/cache", effect: detail("cache") },
     { id: "stream", path: "/stream", effect: stream },
   ],
 })();
@@ -202,6 +218,7 @@ const entrypoint = defineEntrypoint({
 deriveRuntimeArtifacts({ entrypoint, profileId: profile.id });
 assert.deepEqual([loaderCalls, bodyCalls, acquired], [0, 0, 0]);
 const harness = createBunWebHarness({ id: "web-native", hostname: "127.0.0.1", port });
+let routes: WebHostPayload["routes"] = [];
 const started = await startApp(entrypoint, {
   sources: { appRoot: process.cwd() },
   finalization: { policy: "waitForNativeStop", deadlineMs: 50 },
@@ -212,6 +229,7 @@ const started = await startApp(entrypoint, {
         ...harness,
         async mount(input) {
           assert.equal(input.launchIdentity, entrypoint.identity);
+          routes = input.mountReadyPayloads.flatMap((record) => record.payload.routes);
           const native = await harness.mount(input);
           events.push("mounted");
           return {
@@ -233,6 +251,17 @@ try {
   assert.deepEqual([loaderCalls, bodyCalls, acquired], [1, 0, 1]);
   assert.equal((await started.health("readiness")).status, "passing");
   assert.equal((await started.health("liveness")).status, "passing");
+  // The same one-argument host can serve two different application fallbacks.
+  for (const path of ["/refuse", "/cache"]) {
+    const route = routes.find((candidate) => candidate.path === path);
+    assert(route?.kind === "web.effect");
+    const result = await route.handle(new Request(base + path));
+    assert.equal(result.status, path === "/refuse" ? 503 : 200);
+    assert.equal(await result.text(), path === "/refuse" ? "" : "cached");
+  }
+  assert.equal(slowStarts, 0);
+  assert.equal(await (await fetch(base + "/refuse")).text(), "fresh");
+  assert.equal(slowStarts, 1);
   const html = await (await fetch(base)).text();
   assert(html.includes("Habitat native web"));
   const assetPaths = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]!);
@@ -292,6 +321,7 @@ try {
   assert.equal(released, 0);
   assert(captured);
   live(captured);
+  assert.equal(captured.context.trySetIdleTimeoutSeconds(20), false);
   cancelGate.resolve();
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(settled, false, "source cancellation still owns its pending pull cleanup");

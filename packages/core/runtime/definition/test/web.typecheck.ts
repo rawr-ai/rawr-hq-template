@@ -34,6 +34,8 @@ const descriptor = defineWebEffect({
       catch: () => failure,
     });
     context.resources.has(requirement);
+    const granted: boolean = context.trySetIdleTimeoutSeconds(70);
+    if (!granted) return new SpecificResponse(null, { status: 503 });
     yield* telemetry.event("web.request");
     return new SpecificResponse(value);
   },
@@ -80,7 +82,9 @@ export type WebTypeOracles = readonly [
   Assert<Equal<typeof plugin.resourceRequirements, readonly [typeof requirement]>>,
   Assert<Equal<typeof configured.resourceRequirements, readonly [typeof requirement]>>,
   Assert<Equal<keyof WebEffectExecutionContext, "input" | "context" | "execution" | "telemetry">>,
-  Assert<Equal<keyof WebEffectExecutionContext["context"], "resources">>,
+  Assert<
+    Equal<keyof WebEffectExecutionContext["context"], "resources" | "trySetIdleTimeoutSeconds">
+  >,
   Assert<Equal<keyof typeof descriptor, "kind" | "policy" | "effect">>,
   Assert<Equal<keyof typeof plugin.services, never>>,
   Assert<Equal<WebAppPluginDefinition["routes"][number] extends never ? true : false, false>>,

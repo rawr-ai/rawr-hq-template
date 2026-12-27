@@ -141,6 +141,65 @@ instance named `terrain`, run
 `bunx habitat check --instance terrain` to check the shell. Verify the
 actual import in each target host.
 
+## Allow quiet work on one web request
+
+A handler can ask the Bun web host for more idle time after checking the caller
+and method. Set the duration in application policy. Never take it from a request
+header or query string.
+
+```ts
+import { defineWebEffect } from "@habitat-ai/sdk/plugins/web/effect";
+import { Effect } from "effect";
+
+export function detailRoute(
+  admit: (request: Request) => Promise<boolean>,
+  readDetail: (signal: AbortSignal) => Promise<string>
+) {
+  return defineWebEffect({
+    *effect({ input, context }) {
+      if (!(yield* Effect.promise(() => admit(input)))) {
+        return new Response(null, { status: 403 });
+      }
+      if (input.method !== "GET" && input.method !== "HEAD") {
+        return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
+      }
+      if (!context.trySetIdleTimeoutSeconds(70)) {
+        return new Response(null, { status: 503 });
+      }
+      const detail = yield* Effect.promise((signal) => readDetail(signal));
+      return new Response(input.method === "HEAD" ? null : detail);
+    },
+  });
+}
+```
+
+The setter accepts whole seconds from 1 through 255. It replaces the idle
+allowance for this request. A true result confirms that the host applied the
+setting. Pass the signal from `Effect.promise` to the read so that both
+client cancellation and an earlier application deadline can stop the work.
+Invalid values, unsupported hosts, native failures and expired calls return
+false. The example returns 503 before starting the read. A handler with a
+cached result could serve that immediately instead.
+
+The setter expires on abort or when the handler settles. A streaming body
+keeps the applied allowance, but cannot use a saved setter to change it.
+When constructing a test context by hand, supply
+`trySetIdleTimeoutSeconds: () => false` to model a declining host.
+
+A custom web host can call `route.handle(request)` to decline. Only a host
+that can isolate HTTP/1.1 requests should supply the second argument. For
+example, inside an HTTP/1.1-only Bun route, use the original native request.
+
+```ts
+return route.handle(request, (seconds) => {
+  server.timeout(request, seconds);
+  return true;
+});
+```
+
+Direct mounting of `route.handle` also declines. On mixed or multiplexed
+listeners omit the binding. [Bun shares HTTP/2 idle settings across streams](https://bun.com/docs/runtime/http/server#servertimeoutrequest-seconds).
+
 ## Check a plugin package
 
 If your plugin has its own Bun package and no more specific blueprint,

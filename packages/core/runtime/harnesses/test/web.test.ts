@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { connect } from "node:net";
 import type {
   WebEffectRoute,
   WebHostPayload,
@@ -105,6 +106,38 @@ test("the cold native factory captures host options and validates before listeni
   expect(descriptor.surfaces).toEqual(["web/app"]);
   for (const port of [-1, 65536, 1.5, Number.NaN])
     expect(() => createBunWebHarness(config(port))).toThrow(TypeError);
+});
+
+test("the stock web listener rejects an HTTP/2 preface before dispatch", async () => {
+  const port = await freePort();
+  let calls = 0;
+  const host = await createBunWebHarness(config(port)).mount(
+    input([
+      effect("/*", async () => {
+        calls++;
+        return new Response();
+      }),
+    ])
+  );
+  const socket = connect(port, "127.0.0.1");
+  try {
+    const first = await new Promise<string>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.once("data", (chunk) => resolve(chunk.toString("latin1")));
+      // Prior-knowledge preface and an empty SETTINGS frame.
+      socket.write(
+        Buffer.concat([
+          Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+          Buffer.from([0, 0, 0, 4, 0, 0, 0, 0, 0]),
+        ])
+      );
+    });
+    expect(first).toStartWith("HTTP/1.1 400");
+    expect(calls).toBe(0);
+  } finally {
+    socket.destroy();
+    await host.stop();
+  }
 });
 
 test("real lazy TS-to-HTML modules and native Request routes share Bun's actual path map", async () => {

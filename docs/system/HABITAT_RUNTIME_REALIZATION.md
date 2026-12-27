@@ -3956,6 +3956,23 @@ native cancellation may close reads while a hidden `pull` Promise remains
 pending. The invocation tracker does not infer or wait for that abandoned work
 outside the source's native cancellation contract.
 
+After checking the caller and method, a web handler can call
+`context.trySetIdleTimeoutSeconds(seconds)` before starting quiet work. Use
+an application-selected integer from 1 through 255. The stock Bun harness
+pins HTTP/1.1 and calls `server.timeout` on the original request. A true
+result confirms the host applied that inactivity limit. Application deadlines
+and cancellation still apply. An invalid value, unavailable host, native
+failure or expired call returns false. The handler chooses its fallback, such
+as an immediate 503 or a cached 200.
+
+A custom host can pass a synchronous request-bound function as the second
+argument of `route.handle` only when it can isolate the request. Omit it on
+mixed, multiplexed or unknown transports. Headers cannot establish transport
+isolation. Direct Bun mounts and one-argument calls decline the operation.
+Abort or handler settlement revokes the function, including on failure or
+timeout. Lazy body reads retain the applied allowance and their resource lease
+but cannot change that allowance. See the [SDK example](../../packages/core/sdk/README.md#allow-quiet-work-on-one-web-request).
+
 The preserved `module` loader is not an Effect executable body. Complete
 runtime derivation assigns it a `WebRouteModuleRef` and retains the loader in a
 distinct non-portable `WebRouteModuleTable`. Derivation does not invoke the
