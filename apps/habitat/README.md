@@ -19,7 +19,7 @@ Cloud, GitHub push and optional agent setup. Run `pwd` to check the path.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
-  --preset=@habitat-ai/cli@0.33.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.34.0 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -32,7 +32,7 @@ CLI and leaves Git initialization to you. If Nx already reported
 ```sh
 bunx --package @nx/workspace@24.2.1 nx new \
   --nxWorkspaceRoot="$PWD" --name=my-workspace \
-  --preset=@habitat-ai/cli@0.33.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.34.0 --packageManager=bun \
   --nxCloud=skip --interactive=false --aiAgents=none --skipGitHubPush=true &&
   cd my-workspace && git init
 ```
@@ -516,7 +516,7 @@ Keep a specialized selection such as `plugin-cli-topic` when it applies.
 
 ### Align the workspace toolchain
 
-Habitat supports one toolchain before 1.0. For Habitat 0.33.0 use Bun
+Habitat supports one toolchain before 1.0. For Habitat 0.34.0 use Bun
 1.5.0 and Nx 24.2.1. Select `"packageManager": "bun@1.5.0"` at the root.
 If you declare `bun-types`, use `1.5.0` too. Run `bunx nx report` to
 check the installed versions. Before generating a new plan, move any
@@ -554,8 +554,16 @@ Test each process's tool list, command help and allowed operations
 before rollout. If a process has a restricted inventory, also verify that a
 direct call to an excluded operation fails.
 
-Run `bun run check` after upgrading. A package entry or production import
-that reaches a local module under `vendor/` now needs a production owner.
+Run `bun run check` after upgrading. If it flags caching or missing inputs
+on `habitat:lint`, [refresh workspace lint](#refresh-workspace-lint).
+The diagnostic includes a preview for workspaces with custom CI.
+
+For a [private application](#declare-private-application-source) with
+nested modules, list their exact paths in `members`. A flat command can
+keep its existing `required` list. The framework still selects the routes.
+
+A package entry or production import that reaches a local module under
+`vendor/` needs a production owner.
 If the entry is unused, remove it. Otherwise move the module under a
 selected project and update the [entry or import](#check-a-package-entry).
 Unreferenced vendor files need no changes.
@@ -563,7 +571,7 @@ Unreferenced vendor files need no changes.
 If a test builds a web handler context by hand, add
 `trySetIdleTimeoutSeconds: () => false` beside `resources` to model a host
 that declines the request. Habitat supplies the method at runtime. See
-[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.33.0/packages/core/sdk/README.md#allow-quiet-work-on-one-web-request)
+[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.34.0/packages/core/sdk/README.md#allow-quiet-work-on-one-web-request)
 for the supported hosts and cancellation behavior.
 
 If you use a [Bun catalog](https://bun.com/docs/pm/catalogs), keep the
@@ -580,7 +588,7 @@ This works without `npm` on `PATH`. On its own, `bunx --no-install` still
 lets Nx try to fetch `nx@latest`.
 
 ```sh
-NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.33.0
+NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.34.0
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -599,7 +607,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.33.0 @habitat-ai/sdk@0.33.0 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.34.0 @habitat-ai/sdk@0.34.0 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -655,7 +663,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.33.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.34.0.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -880,7 +888,7 @@ before relying on its result.
 
 ### Add a local rule
 
-Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.33.0/docs/product/extend-policy.md)
+Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.34.0/docs/product/extend-policy.md)
 to give a tool its own blueprint or add an overlay to a service. Keep the
 SDK rules intact. Use `structure.toml` for file layout and Grit for a
 relationship visible in the selected source.
@@ -1241,8 +1249,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.33.0
-bun add --exact @habitat-ai/sdk@0.33.0
+bun add --dev --exact @habitat-ai/cli@0.34.0
+bun add --exact @habitat-ai/sdk@0.34.0
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -1331,7 +1339,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.33.0/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.34.0/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the
