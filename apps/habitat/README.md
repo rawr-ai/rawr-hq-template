@@ -659,9 +659,8 @@ Effect services use only the SDK facade in `src/service/impl.ts`.
 
 ### Refresh workspace lint
 
-After upgrading to a CLI that selects Biome 2.6.12, choose the path that
-matches who maintains your configuration. The released 0.29.1 preset
-still selects 2.5.15.
+When moving from the Biome 2.5.15 preset to 2.6.12, choose the path
+that matches who maintains your configuration.
 
 **Generated configuration.** Preview the preset again. For an unchanged
 2.5.15 foundation it updates the direct tool pin, `biome.json` and
@@ -693,8 +692,7 @@ so `folder.md/real.ts` still runs. Checks-only adoption leaves your
 `biome.json` untouched.
 
 Run `bun run check` after either path. Nx runs workspace lint once per
-full check, even on a warm cache. A tracked file listed in `.nxignore`
-can still be visible to Biome, so affected selection alone can miss it.
+full check, even on a warm cache.
 
 ## Verify the workspace checks
 
@@ -718,6 +716,32 @@ The service and greeting generators record the owners they create, each
 new package's typecheck and any preset Effect diagnostics they enable.
 The resource package checks its nested provider. Commit the file with
 the manifests so Habitat can detect deleted owners and tasks.
+
+### Choose what to check on pull requests
+
+Use `bun run ci` to verify the full reviewed graph, including workspace
+lint. For faster feedback, `bun run ci:affected` asks Nx for affected
+`build`, `check` and `test` tasks. It can succeed with zero tasks and
+doesn't verify the full graph.
+
+By default, [Nx 24 selects tasks by their inputs](https://nx.dev/docs/features/ci-features/affected).
+For example, a root TypeScript file outside any project can be an input
+to `habitat:lint` alone. The dependency on lint doesn't make `check`
+affected, so Nx can skip both tasks. Workspaces with `affected.legacy`
+set to `true` in `nx.json` select whole projects instead. Both modes can
+skip tracked paths that match `.gitignore` or `.nxignore`.
+
+If your pull requests require workspace lint alongside affected tasks,
+run both commands from the workspace root.
+
+```sh
+bun run ci:affected
+bun run lint
+```
+
+The second command runs the shared target even if the first already ran
+it. Biome decides which files to read. The generated configuration honors
+`.gitignore`. A file listed only in `.nxignore` can still need linting.
 
 ### Check production project locations
 
