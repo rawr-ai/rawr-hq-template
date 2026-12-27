@@ -146,6 +146,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
     "@habitat-ai/sdk/runtime/derivation",
     "@habitat-ai/sdk/runtime/schema",
     "@habitat-ai/sdk/telemetry",
+    "@habitat-ai/sdk/testing/mcp",
   ],
 } as const satisfies Readonly<Record<PublicProduct["name"], readonly string[]>>;
 // Expected independently of the producer manifest and the copy step.
@@ -3552,6 +3553,8 @@ describe("installed Habitat products", () => {
         'if (localDescriptor.id !== "cold-local" || localDescriptor.roles.join() !== "server" || localDescriptor.surfaces.join() !== "server/local") throw new Error("Cold local descriptor failed");',
         'const mcpPlugins = await import("@habitat-ai/sdk/plugins/server/mcp");',
         'if (Object.keys(mcpPlugins).sort().join() !== "defineServerMcpPlugin,mcpHttpCaller,useService") throw new Error("MCP declaration export drift");',
+        'const proxy = await import("@habitat-ai/sdk/testing/mcp");',
+        'if (Object.keys(proxy).join() !== "withOpenAiMcpProxy") throw new Error("MCP test export drift");',
         'const mcp = await import("@habitat-ai/sdk/runtime/harnesses/mcp");',
         'if (Object.keys(mcp).join() !== "createMcpHarness") throw new Error("MCP companion export drift");',
         'const asyncClient = resources.defineRuntimeResource({ id: "cold.client", title: "Client", purpose: "Cold native client" });',
@@ -5653,6 +5656,8 @@ async function assertInstalledOptionalHostIsolation(callerRoot: string): Promise
         'import { defineWebAppPlugin, type WebAppPluginDefinition, type WebRouteProjection } from "@habitat-ai/sdk/plugins/web";',
         'import { defineWebEffect, type WebEffectDescriptor, type WebEffectExecutionContext } from "@habitat-ai/sdk/plugins/web/effect";',
         'import { createBunWebHarness, type BunWebHarnessConfig, type WebHostPayload } from "@habitat-ai/sdk/runtime/harnesses/web";',
+        'import { withOpenAiMcpProxy } from "@habitat-ai/sdk/testing/mcp";',
+        "export const checkProxy = (executable: string, endpoint: URL): Promise<string> => withOpenAiMcpProxy({ executable, endpoint }, async (remote, pid) => remote.href + pid.toFixed());",
         'import { createMcpHarness, type McpHarnessConfig, type McpMountPayload, type McpMountRecord } from "@habitat-ai/sdk/runtime/harnesses/mcp";',
         'import { Context, Effect } from "effect";',
         'import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";',

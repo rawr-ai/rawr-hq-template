@@ -49,6 +49,7 @@ export default defineConfig({
     "runtime/observation/index": "src/runtime/observation/index.ts",
     "runtime/schema": "src/runtime/schema.ts",
     telemetry: "src/telemetry.ts",
+    "testing/mcp": "src/testing/mcp.ts",
   },
   outDir: "dist",
   format: "esm",
