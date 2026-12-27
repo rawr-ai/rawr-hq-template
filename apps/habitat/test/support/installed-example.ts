@@ -67,14 +67,19 @@ async function runInstalledCommand(
   environment: NodeJS.ProcessEnv
 ) {
   const { root, run, version } = input;
-  const hello = (language?: string) =>
-    run("bun", [`${app}/dist/src/index.js`, "hello"], {
+  const hello = (language?: string, ...args: string[]) =>
+    run("bun", [`${app}/dist/src/index.js`, "hello", ...args], {
       cwd: root,
       env: { ...environment, GREETING_LANGUAGE: language },
       timeoutMs: 30_000,
     });
   // Exercise the artifacts produced by the consumer's own CI, before rebuilding anything.
   await checkRuntime(root, hello);
+  const rejected = await hello("en", "--json");
+  expect(rejected.exitCode, output(rejected)).toBe(2);
+  expect(rejected.stderr).toContain("Nonexistent flag: --json");
+  // Oclif prints a blank line with usage. The command must not print a greeting.
+  expect(rejected.stdout.trim()).toBe("");
 
   // The original rejected French. Try the extension straight from the installed guide.
   const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
@@ -91,6 +96,10 @@ async function runInstalledCommand(
     profile,
     source.replace(selection, () => snippet + "\n\n")
   );
+  // Opt in through the installed SDK declaration and keep the generated human presenter.
+  const command = path.join(root, topic, "src/commands/hello.ts");
+  const plain = await readFile(command, "utf8");
+  await writeFile(command, plain.replace('id: "hello",', 'id: "hello",\n  enableJsonFlag: true,'));
   const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
   expect(built.exitCode, output(built)).toBe(0);
   for (const [language, greeting] of Object.entries({ en: "Hello", ro: "Bună", fr: "Bonjour" })) {
@@ -101,6 +110,9 @@ async function runInstalledCommand(
       stderr: "",
     });
   }
+  const json = await hello("fr", "--json");
+  expect(json, output(json)).toMatchObject({ exitCode: 0, stderr: "" });
+  expect(JSON.parse(json.stdout)).toEqual({ message: "Bonjour" });
   const invalid = await hello("zz");
   expect(invalid.exitCode, output(invalid)).not.toBe(0);
   expect(invalid.stderr).toContain("Invalid GREETING_LANGUAGE");

@@ -144,10 +144,8 @@ const flags = {
   confirm: Flags.boolean(),
   input: stdinPayload(),
 };
-const command = createOclifCommand({
-  id: "probe",
-  summary: "Exercise one selected native command",
-  aliases: ["native-probe"],
+export const primaryFailure = new Errors.CLIError("PRIMARY_COMMAND_FAILURE", { exit: 2 });
+const probe = {
   args,
   flags,
   effect(context: OclifCommandContext<typeof args, typeof flags>) {
@@ -156,7 +154,7 @@ const command = createOclifCommand({
       bodyEntered = true;
       record("body");
       if (context.args.mode === "failure") {
-        return yield* Effect.fail(new Errors.CLIError("PRIMARY_COMMAND_FAILURE", { exit: 2 }));
+        return yield* Effect.fail(primaryFailure);
       }
       if (context.args.mode === "wait") {
         yield* Effect.sleep("1 minute").pipe(
@@ -177,16 +175,33 @@ const command = createOclifCommand({
       };
     });
   },
+};
+const command = createOclifCommand({
+  ...probe,
+  id: "probe",
+  summary: "Exercise one selected native command",
+  aliases: ["native-probe"],
   async present(value) {
     record("present");
     await writeJsonResult(value);
+  },
+});
+const jsonCommand = createOclifCommand({
+  ...probe,
+  id: "json-probe",
+  summary: "Exercise native JSON output",
+  aliases: ["native-json-probe"],
+  enableJsonFlag: true,
+  present(value, command) {
+    record("present");
+    command.log(`Result: ${value.mode}`);
   },
 });
 const plugin = defineCliTopicPlugin({
   capability: "native-fixture",
   services: {},
   resourceRequirements: [required],
-  commands: [command],
+  commands: [command, jsonCommand],
 });
 const app = defineApp({ id: "native-oclif-fixture", plugins: [plugin] });
 const profile = defineRuntimeProfile({
@@ -224,6 +239,7 @@ export const FINALLY_HOOK: Hook.Finally = async function (options) {
   record(leaseOpen ? "finally.lease-open" : "finally.no-lease");
   await nativeFinally.call(this, options);
   if (process.env.HABITAT_FIXTURE_FINALLY_FAIL === "1") {
+    record("finally.failure");
     throw new Errors.CLIError("SECONDARY_FINALLY_FAILURE", { exit: 7 });
   }
 };

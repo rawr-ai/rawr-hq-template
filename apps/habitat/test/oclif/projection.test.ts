@@ -61,6 +61,7 @@ describe("Habitat native Oclif projection", () => {
   it("retains the selected topic inventory and the closed app-native command set", async () => {
     const config = await loadProjection({
       presentation: false,
+      onJsonError() {},
       onFinally() {},
       invoke: async () => resolved,
     });
@@ -134,10 +135,20 @@ describe("Habitat native Oclif projection", () => {
     await expect(config.runCommand("resolve")).resolves.toEqual(resolved);
   });
 
+  it("keeps the self-hosted JSON flags explicit and their output topic-owned", () => {
+    for (const id of ["check", "hook", "cli:command:create", "cli:extension:create"]) {
+      const command = sourceBundle.COMMANDS[id];
+      expect(command.baseFlags?.json).toBeUndefined();
+      expect(command.flags.json).toMatchObject({ type: "boolean" });
+      expect(command.enableJsonFlag).toBe(false);
+    }
+  });
+
   it("uses native argument and repeated-flag parsing with exact source/ref dispatch", async () => {
     const calls: Parameters<OclifRuntimeBinding["invoke"]>[] = [];
     const config = await loadProjection({
       presentation: false,
+      onJsonError() {},
       onFinally() {},
       invoke: async (...input) => {
         calls.push(input);
@@ -184,6 +195,7 @@ describe("Habitat native Oclif projection", () => {
     try {
       const config = await loadProjection({
         presentation: true,
+        onJsonError() {},
         onFinally() {},
         invoke: async () => rejected,
       });
@@ -192,6 +204,7 @@ describe("Habitat native Oclif projection", () => {
 
       const clean = await loadProjection({
         presentation: true,
+        onJsonError() {},
         onFinally() {},
         invoke: async () => resolved,
       });

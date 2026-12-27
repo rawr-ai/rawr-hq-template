@@ -6,6 +6,7 @@ import type { AuthoringOptions } from "../options.js";
 
 const args = { id: Args.string({ required: true }) };
 const flags = {
+  json: Flags.boolean({ description: "Output machine-readable JSON" }),
   destination: Flags.string({ required: true }),
   "dry-run": Flags.boolean({ default: false }),
 };

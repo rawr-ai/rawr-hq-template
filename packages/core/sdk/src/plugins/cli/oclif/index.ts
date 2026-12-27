@@ -32,6 +32,7 @@ type NativeMetadata = Pick<
   typeof Command,
   | "aliases"
   | "description"
+  | "enableJsonFlag"
   | "examples"
   | "hidden"
   | "hiddenAliases"
@@ -89,6 +90,7 @@ export function createOclifCommand<
   for (const key of [
     "aliases",
     "description",
+    "enableJsonFlag",
     "examples",
     "hidden",
     "hiddenAliases",

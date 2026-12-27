@@ -9,7 +9,7 @@ import "@orpc/effect/extensions/effect";
 import { createRouterClient, implement } from "@orpc/server";
 import { Effect } from "effect";
 import { Type } from "typebox";
-import { expect, test } from "vitest";
+import { expect, expectTypeOf, test } from "vitest";
 import { defineApp, defineEntrypoint, defineProcessCatalog, startApp } from "../src/app/index";
 import { type CommandExecutionContext, defineCommand } from "../src/plugins/cli/effect/index";
 import { defineCliTopicPlugin } from "../src/plugins/cli/index";
@@ -206,10 +206,45 @@ test("native authoring retains metadata without parsing or evaluating the body",
   expect(command.kind).toBe("cli.command");
   const source = readOclifCommandSource(command.source);
   expect(source.flags).toBe(flags);
+  expect(source.flags).not.toHaveProperty("json");
+  expect(source.metadata).not.toHaveProperty("enableJsonFlag");
   expect(Object.isFrozen(source.metadata)).toBe(true);
   expect(command.inputSchema.decode({ args: {}, flags: {} }).success).toBe(true);
   expect(command.inputSchema.decode({ args: {}, flags: {}, extra: true }).success).toBe(false);
   expect(called).toBe(false);
+});
+
+test("native JSON output and a topic-owned json flag are independent", () => {
+  const native = createOclifCommand({
+    id: "native",
+    args: {},
+    flags: {},
+    enableJsonFlag: true,
+    effect({ flags }) {
+      expectTypeOf(flags.json).toEqualTypeOf<boolean | undefined>();
+      return Effect.succeed("ready");
+    },
+    present(_value, _command, { flags }) {
+      expectTypeOf(flags.json).toEqualTypeOf<boolean | undefined>();
+    },
+  });
+  const nativeSource = readOclifCommandSource(native.source);
+  expect(nativeSource.metadata.enableJsonFlag).toBe(true);
+  expect(nativeSource.flags).toEqual({});
+
+  const json = Flags.boolean({ description: "Print the topic receipt", default: false });
+  const custom = createOclifCommand({
+    id: "custom",
+    args: {},
+    flags: { json },
+    effect({ flags }) {
+      expectTypeOf(flags.json).toEqualTypeOf<boolean>();
+      return Effect.succeed(flags.json);
+    },
+  });
+  const customSource = readOclifCommandSource(custom.source);
+  expect(customSource.flags.json).toBe(json);
+  expect(customSource.metadata).not.toHaveProperty("enableJsonFlag");
 });
 
 test("a topic snapshots membership and preserves the caller's command descriptors", () => {

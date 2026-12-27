@@ -316,6 +316,11 @@ value directly in the app. When upgrading from 0.22, update the SDK and CLI
 together and migrate the topic to `plugin-cli-topic` version 2. The SDK README
 covers fixed, shared and configured declarations.
 
+Each command declares its own JSON support. For native Oclif output, set
+`enableJsonFlag: true` and return an object. If a presenter already formats
+JSON, declare `json: Flags.boolean()` in the command's `flags` instead.
+Without either declaration, standard parsing rejects `--json` before startup.
+
 In the Habitat repository, preview an edit with
 `habitat cli command create <topic> <name> --dry-run`. The generator edits one
 exported, inferred `const` initialized by a direct SDK call with an explicit

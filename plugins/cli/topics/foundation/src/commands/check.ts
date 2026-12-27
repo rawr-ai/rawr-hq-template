@@ -4,6 +4,7 @@ import { writeJsonResult } from "../output.js";
 import type { services } from "../services.js";
 
 const checkFlags = {
+  json: Flags.boolean({ description: "Output machine-readable JSON" }),
   instance: Flags.string({ description: "Exact Habitat instance identity" }),
   owner: Flags.string({ description: "Repository project whose applications enter the check" }),
   rule: Flags.string({

@@ -1,8 +1,7 @@
 import { type OclifCommandSource, readOclifCommandSource } from "@habitat-ai/sdk/plugins/cli/oclif";
 import type { RuntimeDerivationResult } from "@habitat-ai/sdk/runtime/derivation";
-import type { Command } from "@oclif/core";
+import { Command, type Interfaces } from "@oclif/core";
 
-import { HabitatCommand } from "../../command.js";
 import { type CliExecutionRef, readOclifBinding } from "./binding.js";
 
 const bundleIdentity = Symbol("habitat.oclif-source-bundle");
@@ -35,10 +34,23 @@ export function createOclifSourceBundle(derivation: RuntimeDerivationResult): Oc
     const { ref, source } = entry;
     if (Object.hasOwn(commands, ref.commandId))
       throw new TypeError("Selected CLI command IDs collide.");
-    class SelectedCommand extends HabitatCommand {
+    class SelectedCommand extends Command {
       static override id = ref.commandId;
       static override args = source.args;
       static override flags = source.flags;
+
+      protected override logJson(value: unknown): void {
+        if (readOclifBinding(this.config).presentation) super.logJson(value);
+      }
+
+      protected override async catch(error: Interfaces.CommandError): Promise<void> {
+        if (!("habitatRuntime" in this.config.options)) throw error;
+        const binding = readOclifBinding(this.config);
+        if (!binding.presentation) throw error;
+        // Native catch rethrows ordinary errors and returns only after rendering JSON.
+        await super.catch(error);
+        binding.onJsonError(error, Number(process.exitCode));
+      }
 
       async run(): Promise<unknown> {
         const parsed = await this.parse(this.ctor);
