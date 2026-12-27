@@ -82,7 +82,9 @@ behavior. Do not create package-specific synonyms for these targets.
 
 `lint` is intentionally workspace-owned rather than repeated per project. The
 root routes directly to `habitat:lint`; project checks share that one task
-through `nx.json#targetDefaults`.
+through `nx.json#targetDefaults`. Biome chooses the files to process. A tracked
+file in `.nxignore` can be invisible to both the Nx cache and affected selection.
+Run `bun run ci` for the full graph, including one uncached lint run.
 
 Shared dependencies, cache inputs, and outputs belong in
 `nx.json#targetDefaults`. Keep an explicit project target only when it declares
@@ -110,8 +112,7 @@ From the repository root, run `bunx nx run habitat:diagnostics:effect`. The
 first run builds the workspace declarations used by SDK consumers. A missing
 declaration can hide a discarded Effect even when the compiler lists the
 consumer file. Nx restores or rebuilds those outputs before the check. Every
-project's `check` shares this one task. This includes pre-push, affected CI and
-full CI.
+project's `check` shares this one task. This includes pre-push and CI.
 
 Only the diagnostics command sets `--checkers 1`. This pins the
 [type-checking order](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)

@@ -602,7 +602,9 @@ When the migration changes only child manifests, refresh the workspace
 lock with `bun install` and verify it with `bun install --frozen-lockfile`.
 Verify every participating package resolves the selected CLI or SDK before building.
 
-For a package-only upgrade Nx may generate no migration file. Run
+For a package-only upgrade Nx may generate no migration file. When the
+new preset changes the Biome pin, [refresh workspace lint](#refresh-workspace-lint)
+before you run the checks. Run
 `bun run check`, build the participating services and exercise an operation
 through the host. Confirm the service and the SDK facade resolve the same
 `@orpc/server` and, for Effect handlers, the same extension and Effect runtime.
@@ -654,6 +656,43 @@ A pass on the older rule does not cover the renamed bridge. Align any
 direct native dependencies with the selected SDK; a single physical oRPC
 and Effect installation is required. Plain handlers need no bootstrap;
 Effect services use only the SDK facade in `src/service/impl.ts`.
+
+### Refresh workspace lint
+
+After upgrading to a CLI that selects Biome 2.6.12, choose the path that
+matches who maintains your configuration. The released 0.29.1 preset
+still selects 2.5.15.
+
+**Generated configuration.** Preview the preset again. For an unchanged
+2.5.15 foundation it updates the direct tool pin, `biome.json` and
+`scripts/habitat/project.json`. Review the diff before applying it.
+
+```sh
+bunx --no-install nx generate @habitat-ai/cli:preset --packageManager=bun --dry-run
+bunx --no-install nx generate @habitat-ai/cli:preset --packageManager=bun
+bun install --frozen-lockfile
+```
+
+**Your configuration.** Keep your own file selection, rules and hooks.
+For a direct dev dependency, use the following commands. If you use a
+catalog or override, update its selection too.
+
+```sh
+bun add --dev --exact @biomejs/biome@2.6.12
+bunx --no-install biome migrate --write
+bunx --no-install biome lint --verbose .
+```
+
+Compare the processed paths with your previous run. Biome 2.6 recognizes
+more files, including Markdown. Keep your existing coverage when
+[adopting the checks](#adopt-the-check-while-keeping-your-own-tools).
+The generated configuration disables the new file types with overrides
+so `folder.md/real.ts` still runs. Checks-only adoption leaves your
+`biome.json` untouched.
+
+Run `bun run check` after either path. Nx runs workspace lint once per
+full check, even on a warm cache. A tracked file listed in `.nxignore`
+can still be visible to Biome, so affected selection alone can miss it.
 
 ## Verify the workspace checks
 
@@ -1050,7 +1089,11 @@ setup. Repeating setup never approves a changed selection.
 2. In `package.json`, list the root scripts Nx should expose in
    `nx.includedScripts`. Leave out `check` so Nx cannot invoke its
    own scheduler. Use `[]` if there are none. Move independent work
-   from a custom `check` script to its owner's `verify` target.
+   from a custom `check` script to its owner's `verify` target. For example,
+   rename the original script to `product:check` and let `host:verify` run
+   `bun run product:check` from the workspace root. Keep any existing
+   verification steps. Calling `bun run check` inside `verify` would start
+   the scheduler again.
 3. Check every selected project and every project receiving native
    work, even if it has no Habitat selection. Where `check` is missing,
    add `"check": { "executor": "nx:noop" }` inside `targets`. Nx applies

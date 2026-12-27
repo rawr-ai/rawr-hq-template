@@ -151,7 +151,7 @@ describe("check-only adoption", () => {
       devDependencies: {
         eslint: "10.17.0",
         "@typescript-eslint/parser": "8.76.0",
-        "@biomejs/biome": "2.5.15",
+        "@biomejs/biome": "2.6.12",
         ...Object.fromEntries(
           ["nx", "@nx/workspace", "@nx/eslint", "@nx/eslint-plugin"].map((name) => [name, "24.2.1"])
         ),
@@ -188,6 +188,21 @@ describe("check-only adoption", () => {
     );
     expect(write).not.toHaveBeenCalled();
   });
+
+  it.each(["2.5.3", "2.5.15", "2.6.11"])(
+    "requires the author to align Biome %s before adopting checks",
+    (version) => {
+      const tree = nativeWorkspace();
+      updateJson(tree, "package.json", (manifest) => {
+        manifest.devDependencies["@biomejs/biome"] = version;
+        return manifest;
+      });
+      tree.write("biome.json", JSON.stringify({ formatter: { indentStyle: "tab" } }));
+      const write = vi.spyOn(tree, "write");
+      expect(() => adopt(tree)).toThrow("Pin @biomejs/biome@2.6.12 in devDependencies");
+      expect(write).not.toHaveBeenCalled();
+    }
+  );
 
   it("keeps author-owned compilers and a custom flat config during check adoption", () => {
     const tree = nativeWorkspace();
@@ -623,7 +638,7 @@ describe("Habitat Bun repository preset", () => {
         typecheck: "nx run-many -t typecheck",
       },
       devDependencies: {
-        "@biomejs/biome": "2.5.15",
+        "@biomejs/biome": "2.6.12",
         "@effect/tsgo": "0.79.0",
         "@nx/eslint": "24.2.1",
         "@nx/eslint-plugin": "24.2.1",
@@ -675,12 +690,21 @@ describe("Habitat Bun repository preset", () => {
       targets: {
         check: { executor: "@habitat-ai/cli:verify-checks" },
         format: { executor: "nx:run-commands" },
-        lint: { executor: "nx:run-commands" },
+        lint: { executor: "nx:run-commands", cache: false, inputs: ["{workspaceRoot}/**/*"] },
       },
     });
     expect(readJson(tree, "scripts/habitat/project.json")).not.toHaveProperty("projectType");
     expect(readJson(tree, "biome.json")).toMatchObject({
+      $schema: "https://biomejs.dev/schemas/2.6.12/schema.json",
       files: { includes: expect.arrayContaining(["!**/.venv/**"]) },
+      overrides: [
+        {
+          includes: expect.arrayContaining(["**/*.{m,M}{d,D}"]),
+          formatter: { enabled: false },
+          linter: { enabled: false },
+          assist: { enabled: false },
+        },
+      ],
     });
     expect(tree.read("eslint.config.mjs", "utf8")).toContain('{ ignores: ["**/dist/**"] }');
     expect(tree.read("eslint.config.mjs", "utf8")).toContain('...nxPlugin.configs["flat/base"]');
@@ -1283,7 +1307,7 @@ describe("Habitat Bun repository preset", () => {
       label: "Biome override conflicts with the declared version",
       tree: () =>
         bunRepository({
-          devDependencies: { "@biomejs/biome": "2.5.15" },
+          devDependencies: { "@biomejs/biome": "2.6.12" },
           overrides: { "@biomejs/biome": "2.5.3" },
         }),
       options: { packageManager: "bun" },
@@ -1295,8 +1319,8 @@ describe("Habitat Bun repository preset", () => {
         const baseline = bunRepository();
         initializeHabitatBunRepository(baseline, habitatConsumerBinding, { packageManager: "bun" });
         return bunRepository({
-          biome: baseline.read("biome.json", "utf8")?.replace("2.5.15", "2.5.3"),
-          devDependencies: { "@biomejs/biome": "2.5.15" },
+          biome: baseline.read("biome.json", "utf8")?.replace("2.6.12", "2.5.3"),
+          devDependencies: { "@biomejs/biome": "2.6.12" },
         });
       },
       options: { packageManager: "bun" },

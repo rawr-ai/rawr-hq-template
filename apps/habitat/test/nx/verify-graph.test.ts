@@ -85,6 +85,20 @@ it("accepts the empty foundation and an inherited check with additive inputs and
   context.nxJsonConfiguration.plugins = [];
   expect(verifyGraph(context, new Map())).toHaveLength(2);
 });
+it("rejects cached workspace lint and a narrowed input even in the empty foundation", () => {
+  const { context } = fixture();
+  const lint = context.projectGraph!.nodes.habitat.data.targets!.lint;
+  lint.cache = true;
+  lint.inputs = ["{workspaceRoot}/**/*.ts"];
+  expect(verifyGraph(context, new Map())).toEqual([
+    "Disable caching for habitat:lint.",
+    "Restore the required inputs for habitat:lint.",
+  ]);
+  lint.cache = false;
+  lint.inputs = ["{workspaceRoot}/**/*"];
+  context.taskGraph!.tasks["habitat:lint"].cache = true;
+  expect(verifyGraph(context, new Map())).toEqual(["Disable caching for habitat:lint."]);
+});
 it("accepts Nx 24.2's always-hashed ESLint file only at the required scope", () => {
   const { context, targets } = fixture();
   const fileset = "{workspaceRoot}/eslint.config.mjs";

@@ -787,7 +787,7 @@ describe("installed Habitat products", () => {
         prepare: "husky",
       },
       devDependencies: {
-        "@biomejs/biome": "2.5.15",
+        "@biomejs/biome": "2.6.12",
         "@habitat-ai/cli": CANDIDATE_VERSION,
         "@nx/eslint": "24.2.1",
         "@nx/eslint-plugin": "24.2.1",
@@ -800,7 +800,7 @@ describe("installed Habitat products", () => {
       },
       trustedDependencies: ["@getgrit/cli"],
     });
-    await assertInstalledVersions(consumerRoot, { "@biomejs/biome": "2.5.15", nx: "24.2.1" });
+    await assertInstalledVersions(consumerRoot, { "@biomejs/biome": "2.6.12", nx: "24.2.1" });
     const hookConfig = await run("git", ["config", "--local", "--get", "core.hooksPath"], {
       cwd: consumerRoot,
     });
@@ -2026,7 +2026,7 @@ describe("installed Habitat products", () => {
         lint: "nx run habitat:lint",
       },
       devDependencies: {
-        "@biomejs/biome": "2.5.15",
+        "@biomejs/biome": "2.6.12",
         "@nx/eslint": "24.2.1",
         "@nx/eslint-plugin": "24.2.1",
         "@typescript-eslint/parser": "8.76.0",
@@ -2083,7 +2083,7 @@ describe("installed Habitat products", () => {
       }
     );
     expect(biome, biome.stderr || biome.stdout).toMatchObject({ exitCode: 0 });
-    expect(biome.stdout).toMatch(/\b2\.5\.15\b/u);
+    expect(biome.stdout).toMatch(/\b2\.6\.12\b/u);
     const initialized = await runPresetStage(
       "initialize workspace",
       nx,
@@ -2149,24 +2149,36 @@ describe("installed Habitat products", () => {
         timeoutMs: 60_000,
       });
     const mixedCaseSource = path.join(root, "UPPER.Ts");
-    await writeFile(mixedCaseSource, "export const mixedCase = true;\n", { flag: "wx" });
+    const nestedSource = path.join(root, "folder.md/real.ts");
+    const ignoredSource = path.join(root, "covered.ts");
+    const nxIgnore = path.join(root, ".nxignore");
+    const sources = [mixedCaseSource, nestedSource, ignoredSource];
+    await mkdir(path.dirname(nestedSource));
+    await writeFile(nxIgnore, "covered.ts\n", { flag: "wx" });
+    for (const source of sources)
+      await writeFile(source, "export const value = true;\n", { flag: "wx" });
     try {
       const firstLint = await runWorkspaceLint("run workspace lint");
       expect(firstLint, firstLint.stderr || firstLint.stdout).toMatchObject({ exitCode: 0 });
-      const repeatedLint = await runWorkspaceLint("verify lint cache");
+      const repeatedLint = await runWorkspaceLint("repeat workspace lint");
       expect(repeatedLint, repeatedLint.stderr || repeatedLint.stdout).toMatchObject({
         exitCode: 0,
       });
-      expect(repeatedLint.stdout).toContain("existing outputs match the cache");
-
-      await writeFile(mixedCaseSource, "debugger;\n");
-      const editedLint = await runWorkspaceLint("invalidate mixed-case TypeScript lint cache");
-      const diagnostics = `${editedLint.stdout}\n${editedLint.stderr}`;
-      expect(editedLint.exitCode, diagnostics).not.toBe(0);
-      expect(diagnostics).toContain("UPPER.Ts");
-      expect(diagnostics).toContain("lint/suspicious/noDebugger");
+      expect(repeatedLint.stdout).not.toContain("existing outputs match the cache");
+      for (const source of [ignoredSource, mixedCaseSource, nestedSource]) {
+        await writeFile(source, "debugger;\n");
+        const editedLint = await runWorkspaceLint(`lint ${path.basename(source)} after a warm run`);
+        const diagnostics = `${editedLint.stdout}\n${editedLint.stderr}`;
+        expect(editedLint.exitCode, diagnostics).not.toBe(0);
+        expect(diagnostics).toContain(path.basename(source));
+        expect(diagnostics).toContain("lint/suspicious/noDebugger");
+        await writeFile(source, "export const value = true;\n");
+      }
     } finally {
+      await rm(nxIgnore);
       await rm(mixedCaseSource);
+      await rm(ignoredSource);
+      await rm(path.dirname(nestedSource), { recursive: true });
     }
 
     const boundaryRoot = await mkdtemp(path.join(root, "boundary-"));
@@ -2854,6 +2866,31 @@ describe("installed Habitat products", () => {
     expect(
       await realpath(path.dirname(serviceRequire.resolve("@habitat-ai/sdk/package.json")))
     ).toBe(cliSdk);
+    // Native package migrations leave the repository foundation alone. Reapply the
+    // preset once to upgrade its generated Biome configuration and shared Nx target.
+    await assertInstalledVersions(root, { "@biomejs/biome": "2.5.15" });
+    const refreshPreset = async () => {
+      const result = await run(
+        nx,
+        ["generate", "@habitat-ai/cli:preset", "--packageManager=bun", "--no-interactive"],
+        installOptions
+      );
+      expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 0 });
+    };
+    await refreshPreset();
+    await assertInstalledVersions(root, { "@biomejs/biome": "2.6.12" });
+    expect(
+      JSON.parse(await readFile(path.join(root, "scripts/habitat/project.json"), "utf8")).targets
+        .lint
+    ).toMatchObject({
+      cache: false,
+      inputs: ["{workspaceRoot}/**/*"],
+    });
+    const refreshedState = await sha256FileSet(root, stateFiles);
+    await refreshPreset();
+    const frozen = await run("bun", ["install", "--frozen-lockfile"], installOptions);
+    expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
+    expect(await sha256FileSet(root, stateFiles)).toBe(refreshedState);
     const checked = await run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], {
       cwd: root,
       env: guardEnvironment,

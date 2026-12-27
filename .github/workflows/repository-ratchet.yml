@@ -56,15 +56,8 @@ jobs:
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
-      - name: Verify affected repository gates
-        if: github.event_name == 'pull_request'
-        env:
-          NX_BASE: ${{ github.event.pull_request.base.sha }}
-          NX_HEAD: ${{ github.sha }}
-        run: bun run ci:affected
-
+      # Nx affected can omit tracked files that Biome reads under .nxignore.
       - name: Verify full repository gates
-        if: github.event_name != 'pull_request'
         run: bun run ci
 
       - name: Save Nx task results from main

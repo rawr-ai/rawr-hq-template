@@ -8,11 +8,10 @@ The repository root schedules foundational work but does not own foundational
 Nx targets. Its six public scripts are exact single-command schedulers. Every
 project check reaches ordinary lint through exactly one explicit
 `habitat:lint` dependency; package and project manifests cannot declare another
-lint owner, competing lint edges are closed, and the owner hashes exactly the
-positive filename classes recognized by Biome plus its root formatter
-configuration. Biome remains the path-exclusion owner. Unrelated root scripts,
-root metadata, Markdown, and non-lint check dependencies remain outside this
-rule.
+lint owner. The shared task runs uncached with a workspace-wide input.
+Biome selects the files to process, including files that Nx can ignore.
+Unrelated root scripts, root metadata and non-lint check dependencies
+remain outside this rule.
 
 ```grit
 language json
@@ -24,18 +23,11 @@ predicate is_workspace_check_dependencies($properties, $depends_on) {
   $check <: some pair(key=`"dependsOn"`, value=`[$depends_on]`)
 }
 
-// Biome 2.5.15 folds extension case but matches mcmod.info exactly.
-predicate has_exact_workspace_lint_inputs($properties) {
+predicate has_workspace_lint($properties) {
   $properties <: some pair(key=`"targets"`, value=`{ $targets }`),
   $targets <: some pair(key=`"lint"`, value=`{ $lint }`),
-  $lint <: some pair(
-    key=`"inputs"`,
-    value=`[
-      "{workspaceRoot}/**/*.{[jJ][sS],[mM][jJ][sS],[jJ][sS][xX],[cC][jJ][sS],[tT][sS],[mM][tT][sS],[cC][tT][sS],[tT][sS][xX],[jJ][sS][oO][nN],[jJ][sS][oO][nN][lL][dD],[wW][eE][bB][aA][pP][pP],[wW][eE][bB][mM][aA][nN][iI][fF][eE][sS][tT],[jJ][sS][oO][nN][cC],[cC][oO][dD][eE]-[sS][nN][iI][pP][pP][eE][tT][sS],[cC][oO][dD][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]-[bB][uU][iI][lL][dD],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][mM][aA][nN][dD][sS],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][pP][lL][eE][tT][iI][oO][nN][sS],[sS][uU][bB][lL][iI][mM][eE]-[kK][eE][yY][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[mM][aA][cC][rR][oO],[sS][uU][bB][lL][iI][mM][eE]-[mM][eE][nN][uU],[sS][uU][bB][lL][iI][mM][eE]-[mM][oO][uU][sS][eE][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[pP][rR][oO][jJ][eE][cC][tT],[sS][uU][bB][lL][iI][mM][eE]-[sS][eE][tT][tT][iI][nN][gG][sS],[sS][uU][bB][lL][iI][mM][eE]-[tT][hH][eE][mM][eE],[sS][uU][bB][lL][iI][mM][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]_[mM][eE][tT][rR][iI][cC][sS],[sS][uU][bB][lL][iI][mM][eE]_[sS][eE][sS][sS][iI][oO][nN],[cC][sS][sS],[gG][rR][aA][pP][hH][qQ][lL][sS],[gG][rR][aA][pP][hH][qQ][lL],[gG][qQ][lL],[hH][tT][mM][lL],[sS][vV][gG],[aA][sS][tT][rR][oO],[vV][uU][eE],[sS][vV][eE][lL][tT][eE],[gG][rR][iI][tT]}",
-      "{workspaceRoot}/**/mcmod.info",
-      "{workspaceRoot}/.editorconfig"
-    ]`
-  )
+  $lint <: some pair(key=`"cache"`, value=`false`),
+  $lint <: some pair(key=`"inputs"`, value=`["{workspaceRoot}/**/*"]`)
 }
 
 or {
@@ -113,7 +105,7 @@ or {
   document(value=$root) where {
     $filename <: r".*scripts/habitat/project\.json$",
     $root <: `{ $properties }`,
-    not { has_exact_workspace_lint_inputs($properties) }
+    not { has_workspace_lint($properties) }
   },
   document(value=$root) where {
     $filename <: r".*nx\.json$",
@@ -297,7 +289,7 @@ or {
 }
 ```
 
-## Matches an imprecise shared lint input
+## Matches a cached workspace lint target
 
 ```json
 // @filename: scripts/habitat/project.json
@@ -306,7 +298,25 @@ or {
   "targets": {
     "lint": {
       "executor": "nx:run-commands",
+      "cache": true,
       "inputs": ["{workspaceRoot}/**/*"],
+      "options": { "command": "biome ci --diagnostic-level=error ." }
+    }
+  }
+}
+```
+
+## Matches a narrowed workspace lint input
+
+```json
+// @filename: scripts/habitat/project.json
+{
+  "name": "habitat",
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "inputs": ["{workspaceRoot}/**/*.ts"],
       "options": { "command": "biome ci --diagnostic-level=error ." }
     }
   }
@@ -367,11 +377,8 @@ or {
   "targets": {
     "lint": {
       "executor": "nx:run-commands",
-      "inputs": [
-        "{workspaceRoot}/**/*.{[jJ][sS],[mM][jJ][sS],[jJ][sS][xX],[cC][jJ][sS],[tT][sS],[mM][tT][sS],[cC][tT][sS],[tT][sS][xX],[jJ][sS][oO][nN],[jJ][sS][oO][nN][lL][dD],[wW][eE][bB][aA][pP][pP],[wW][eE][bB][mM][aA][nN][iI][fF][eE][sS][tT],[jJ][sS][oO][nN][cC],[cC][oO][dD][eE]-[sS][nN][iI][pP][pP][eE][tT][sS],[cC][oO][dD][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]-[bB][uU][iI][lL][dD],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][mM][aA][nN][dD][sS],[sS][uU][bB][lL][iI][mM][eE]-[cC][oO][mM][pP][lL][eE][tT][iI][oO][nN][sS],[sS][uU][bB][lL][iI][mM][eE]-[kK][eE][yY][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[mM][aA][cC][rR][oO],[sS][uU][bB][lL][iI][mM][eE]-[mM][eE][nN][uU],[sS][uU][bB][lL][iI][mM][eE]-[mM][oO][uU][sS][eE][mM][aA][pP],[sS][uU][bB][lL][iI][mM][eE]-[pP][rR][oO][jJ][eE][cC][tT],[sS][uU][bB][lL][iI][mM][eE]-[sS][eE][tT][tT][iI][nN][gG][sS],[sS][uU][bB][lL][iI][mM][eE]-[tT][hH][eE][mM][eE],[sS][uU][bB][lL][iI][mM][eE]-[wW][oO][rR][kK][sS][pP][aA][cC][eE],[sS][uU][bB][lL][iI][mM][eE]_[mM][eE][tT][rR][iI][cC][sS],[sS][uU][bB][lL][iI][mM][eE]_[sS][eE][sS][sS][iI][oO][nN],[cC][sS][sS],[gG][rR][aA][pP][hH][qQ][lL][sS],[gG][rR][aA][pP][hH][qQ][lL],[gG][qQ][lL],[hH][tT][mM][lL],[sS][vV][gG],[aA][sS][tT][rR][oO],[vV][uU][eE],[sS][vV][eE][lL][tT][eE],[gG][rR][iI][tT]}",
-        "{workspaceRoot}/**/mcmod.info",
-        "{workspaceRoot}/.editorconfig"
-      ],
+      "cache": false,
+      "inputs": ["{workspaceRoot}/**/*"],
       "options": { "command": "biome ci --diagnostic-level=error ." }
     }
   }
