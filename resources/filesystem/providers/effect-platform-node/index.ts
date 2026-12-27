@@ -1,7 +1,8 @@
-import { NodeServices } from "@effect/platform-node";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
-import { Context, Effect, FileSystem, Layer, Path } from "effect";
+import { Effect, FileSystem, Layer, Path } from "effect";
 import { FilesystemRuntimeResource } from "../../runtime.js";
 /** Declares stateless Node filesystem capabilities; individual operations own their handles. */
 export function defineNodeFilesystemRuntimeProvider() {
@@ -12,14 +13,9 @@ export function defineNodeFilesystemRuntimeProvider() {
     requires: [],
     build: () =>
       providerFx.acquireRelease({
-        acquire: Effect.scoped(
-          Effect.gen(function* () {
-            const context = yield* Layer.build(NodeServices.layer);
-            return Object.freeze({
-              fileSystem: Context.get(context, FileSystem.FileSystem),
-              path: Context.get(context, Path.Path),
-            });
-          })
+        acquire: Effect.all({ fileSystem: FileSystem.FileSystem, path: Path.Path }).pipe(
+          Effect.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)),
+          Effect.map((pair) => Object.freeze(pair))
         ),
         // Capability construction owns no handles; each operation owns its scope.
         release: () => Effect.void,
