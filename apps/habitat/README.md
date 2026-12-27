@@ -966,22 +966,25 @@ Put a custom wrapper in a separate declared tool.
 
 ### Declare private application source
 
-Use this role for a native application outside Habitat’s reserved locations
-whose source is private to that application. For example, a host builds a
-command from `extensions/command/src`. At `extensions/command`, keep the
-named Nx application in `project.json` and a named package with
-`"private": true` in `package.json`. The names may differ. Remove public
-entries, package commands and any implicit package index. Keep the host’s
-own command declaration and build scripts.
+Use this role for source private to a native application outside Habitat’s
+reserved locations. For example, the app can select its own routes through
+React Router. If a Habitat web plugin controls a route, keep it in that plugin.
 
-[Upgrade the CLI and SDK](#upgrade-the-cli-and-sdk) together, then verify
-the private source with the placement command below.
+[Upgrade the CLI and SDK](#upgrade-the-cli-and-sdk) together. At each app
+root, declare a named Nx application in `project.json` and a named package
+with `"private": true` in `package.json`. The names may differ. Remove public
+entries, package commands and any implicit package index. Keep the host’s
+own declarations and build scripts.
 
 Use the [local structure rule above](#declare-a-repository-tool-or-test).
-Keep its existing checker and repository scopes. Add
+Keep its checker and repository scopes. Append one scope per app to its
+version 3 `structure.toml`.
+
+**A command with a flat source directory.** Add
 `extensions/command/src/**`, `extensions/command/project.json` and
 `extensions/command/package.json` to the rule’s exact-path coverage.
-Append this scope to the existing version 3 `structure.toml`.
+List every direct file in `required`. This directory can contain only
+the listed source files.
 
 ```toml
 [[scopes]]
@@ -993,25 +996,56 @@ sourceRole = "private"
 required = ["command.ts", "helper.ts"]
 ```
 
-List every direct source file in `required`. A glob, a nested directory or
-a missing role grants no private membership. To add a helper, edit this
+**A native app with nested modules and assets.** Add `native/guest/src/**`,
+`native/guest/project.json` and `native/guest/package.json` to the same
+rule’s coverage. Here the route imports a card from a sibling directory
+and a stylesheet from `styles/guest.css`.
+
+```toml
+[[scopes]]
+name = "guest_source"
+root = "native/guest/src"
+kind = "directory"
+mode = "open"
+sourceRole = "private"
+members = ["routes/guest.$id.tsx", "features/guest/card.tsx", "vite-env.d.ts"]
+```
+
+List every Git-visible JavaScript and TypeScript module relative to
+`native/guest/src`, including declarations and files nobody imports.
+Keep each path under this root and within the same project and package.
+`$id`, `[id]` and parentheses are literal in `members`.
+Wildcards such as `*` and `?` are invalid. Leave CSS and `AGENTS.md` out of
+`members`. To constrain direct children with `required`, `allowed` or
+`forbidden`, use a separate scope without `sourceRole`.
+
+**Verify a change.** When you add a helper or route, update the app’s
 list and [review the overlay change](#review-a-manual-change-or-adopt-the-check).
-Leave the checker and project declarations alone.
-Production imports into this set must come from the same set. Keep
-private modules out of checked package entries and keep tools and tests
+Production imports of private modules must come from the same app.
+Keep private modules out of checked package entries. Keep tools and tests
 out of runtime imports.
 
-Run `bunx --no-install habitat resolve --placement --json`. Require exit
-code zero and exactly one row in `privateSources` whose `root` equals
-`extensions/command`. Its `name` is the Nx project name and its `members`
-are sorted workspace-relative paths. Fail the selected command check if
-that row is missing, even when removing both source and scope makes
-placement pass. Run `bun run check` to confirm the live Nx identity.
+1. In `bunx --no-install habitat resolve --json`, find the overlay by
+   `ruleId` and `ownerProject` in `catalog.compatibility.rules`.
+   `catalog.applications` lists blueprint applications.
+2. Run `bunx --no-install habitat resolve --placement --json`. Require exit
+   code zero and exactly one top-level `privateSources` row per expected
+   app root, such as `native/guest`. Its `name` is the Nx project name and
+   its `members` are sorted workspace-relative paths. Fail the selected
+   app’s check if its row is missing, even when removing both source and
+   scope makes placement pass.
+3. In `bunx --no-install habitat check --json`, find the rule’s result in
+   the top-level `applications` array. Run `bun run check` to confirm the
+   live Nx project and the closest owner of each member.
 
-Placement cannot show what a host ran. When the command is selected,
-compare the union of the verified build inputs with `members` from the
-same revision. Keep independent per-command expectations, byte checks
-and load tests. An unused declared helper must fail that comparison.
+Use the app’s native checks to verify route selection, assets and build
+outputs. Check declaration files with the type checker. They can be absent
+from the bundle.
+
+When the host selects the flat command above, compare the union of the
+verified build inputs with `members` from the same revision. Keep independent
+per-command expectations, byte checks and load tests. An unused declared
+helper must fail that comparison.
 A host that excludes the command can verify placement without building
 it. Use native checks for test and tool callers and for imports that
 require installed resolution.

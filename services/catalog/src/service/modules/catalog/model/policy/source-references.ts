@@ -4,7 +4,7 @@ import { compilerPaths, mappedTargets } from "./compiler-paths.js";
 import { bunRelativeSource, bunSource, decodeModulePath } from "./module-address.js";
 import { type Placement, sourceOwnerFailure } from "./placement.js";
 import { erasedImport, privatePackage, privateTargets } from "./private-imports.js";
-import { isSourceModule, isVendorAddress } from "./repository-paths.js";
+import { isSourceModule } from "./repository-paths.js";
 
 const settings: ts.CompilerOptions = {
   allowImportingTsExtensions: true,
@@ -165,20 +165,26 @@ function sourceReferenceIssues(
             targets.add(address);
             targets.add(resolve(request).resolvedModule?.resolvedFileName);
           }
-          if (
-            local &&
-            !erased &&
-            address.startsWith(root) &&
-            isVendorAddress(address.slice(root.length))
-          ) {
+          if (local && !erased && address.startsWith(root)) {
             const parent = node.parent;
             const commonJS =
               ts.isExternalModuleReference(parent) ||
               (ts.isCallExpression(parent) &&
                 parent.expression.kind !== ts.SyntaxKind.ImportKeyword);
-            targets.add(
-              bunRelativeSource(address, (file) => has(file.slice(root.length), true), commonJS)
+            const runtime = bunRelativeSource(
+              address,
+              (file) => has(file.slice(root.length), true),
+              commonJS ? "require" : "import"
             );
+            // A manifest can redirect the directory index, never a file beside the directory.
+            if (runtime) {
+              const directory = address.endsWith("/") ? address : address + "/";
+              if (
+                !runtime.startsWith(directory) ||
+                !metadata.has(directory.slice(root.length) + "package.json")
+              )
+                targets.add(runtime);
+            }
           } else {
             targets.add(bunSource(address, exists));
           }

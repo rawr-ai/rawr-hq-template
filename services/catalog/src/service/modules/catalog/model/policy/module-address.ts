@@ -31,13 +31,16 @@ export function bunSource(address: string, exists: (file: string) => boolean) {
 // Bun 1.5 tries extensions on the whole local name, even for a dotted stem.
 const importExtensions = [".tsx", ".jsx", ".mts", ".ts", ".mjs", ".js", ".cts", ".cjs", ".json"];
 const requireExtensions = [".tsx", ".ts", ".jsx", ".cts", ".cjs", ".js", ".mjs", ".mts", ".json"];
+// Package main uses Node's .js preference even when an adjacent TypeScript file exists.
+const mainExtensions = [".js", ".cjs", ".cts", ".tsx", ".ts", ".jsx", ".json"];
 
 export function bunRelativeSource(
   address: string,
   exists: (file: string) => boolean,
-  commonJS: boolean
+  kind: "import" | "require" | "main"
 ) {
-  const extensions = commonJS ? requireExtensions : importExtensions;
+  const extensions =
+    kind === "main" ? mainExtensions : kind === "require" ? requireExtensions : importExtensions;
   function lookup(stem: string) {
     for (const extension of extensions) {
       const candidate = stem + extension;

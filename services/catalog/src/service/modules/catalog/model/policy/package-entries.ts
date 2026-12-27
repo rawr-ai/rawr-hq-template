@@ -1,6 +1,6 @@
 import type { Path } from "effect";
 import type { CatalogIssue } from "../dto/catalog.js";
-import { bunSource, decodeModulePath, exportPattern } from "./module-address.js";
+import { bunRelativeSource, bunSource, decodeModulePath, exportPattern } from "./module-address.js";
 import { type Placement, sourceOwnerFailure } from "./placement.js";
 import { excludedTarget, isSourceModule, isVendorModule } from "./repository-paths.js";
 
@@ -151,7 +151,8 @@ export function packageEntries(
         }
         continue;
       }
-      if (!isSourceModule(source)) continue;
+      const module = isSourceModule(source);
+      if (!module && name !== "main" && name !== "module") continue;
       const target = path.join(base, source).split(path.sep).join("/");
       if (path.isAbsolute(source) || target.startsWith("../") || source.includes("\0")) {
         issues.push({
@@ -159,6 +160,16 @@ export function packageEntries(
           path: manifest,
           message: `${name} targets ${source}. Use a relative entry inside the workspace owned by a production project.`,
         });
+        continue;
+      }
+      if (!module) {
+        // A native package entry may address a directory. Exports require an exact file.
+        const kinds = name === "main" ? (["main"] as const) : (["import", "require"] as const);
+        const resolved = new Set(kinds.map((kind) => bunRelativeSource(target, exists, kind)));
+        for (const file of resolved) {
+          if (file && isSourceModule(file) && (!excludedTarget(file) || isVendorModule(file)))
+            entries.push({ kind: "module", name, target: file });
+        }
         continue;
       }
       if (project) outputs.push({ name, matches: (output) => output === target });

@@ -6,10 +6,11 @@ import type { StructureCheckFinding } from "../dto/check.js";
 import {
   type CompatibilityStructureDocument,
   CompatibilityStructureDocumentSchema,
+  type LocalStructureScope,
   type StructureDocument,
   StructureDocumentSchema,
 } from "../dto/structure.js";
-import { isSourceModule } from "./repository-paths.js";
+import { excludedTarget, isSourceModule } from "./repository-paths.js";
 
 const STRUCTURE_PICOMATCH_OPTIONS: Readonly<picomatch.PicomatchOptions> = Object.freeze({
   contains: false,
@@ -48,7 +49,11 @@ type BoundStructureScope = {
 };
 
 /** Exact candidates still requiring evidence from the parent project and live inventory. */
-export type PrivateScope = { readonly root: string; readonly members: readonly string[] };
+export type PrivateScope = {
+  readonly root: string;
+  readonly mode: "open" | "closed";
+  readonly members: readonly string[];
+};
 
 /** Structure- and policy-admitted application with inapplicable unbound scopes removed. */
 export type AdmittedStructureApplication = {
@@ -125,7 +130,19 @@ export function admitStructureDocument(
         };
       }
       for (const scope of value.scopes) {
-        if (!scope.sourceRole) continue;
+        if (scope.sourceRole === "private") {
+          const candidate = privateScope(scope);
+          if (typeof candidate === "string") return { ok: false, detail: candidate };
+          privateScopes.push(candidate);
+          continue;
+        }
+        if (scope.members !== undefined) {
+          return {
+            ok: false,
+            detail: `Remove members from scope "${scope.name}". Only open private directories can list members.`,
+          };
+        }
+        if (scope.sourceRole !== "repository") continue;
         const required = scope.required ?? [];
         const members =
           scope.kind === "file"
@@ -144,24 +161,7 @@ export function admitStructureDocument(
             detail: `Scope "${scope.name}" needs a closed, literal file or exact required source files outside root src/. Globs cannot grant source roles.`,
           };
         }
-        if (scope.sourceRole === "repository") {
-          repositorySources.push(...members);
-          continue;
-        }
-        if (
-          scope.kind !== "directory" ||
-          !scope.root.endsWith("/src") ||
-          scope.allowed?.length ||
-          scope.forbidden?.length ||
-          members.length !== required.length ||
-          members.some((name) => name.length > 4_096)
-        ) {
-          return {
-            ok: false,
-            detail: `Scope "${scope.name}" needs a closed <project>/src directory with only exact required source files.`,
-          };
-        }
-        privateScopes.push({ root: scope.root.slice(0, -"/src".length), members });
+        repositorySources.push(...members);
       }
     }
     return {
@@ -240,6 +240,61 @@ export function admitStructureDocument(
   return { ok: true, admitted: { application, scopes } };
 }
 
+function privateScope(scope: LocalStructureScope): PrivateScope | string {
+  const { name, root, mode } = scope;
+  if (
+    scope.kind !== "directory" ||
+    !root.endsWith("/src") ||
+    root.startsWith("src/") ||
+    !literal(root)
+  ) {
+    return `Scope "${name}" needs a literal <project>/src directory. Replace "${root}" with the application's source root.`;
+  }
+  const project = root.slice(0, -"/src".length);
+  if (mode === "closed") {
+    const required = scope.required ?? [];
+    const members = required.map((file) => appendPath(root, file));
+    if (
+      scope.members !== undefined ||
+      scope.allowEmpty ||
+      scope.allowed?.length ||
+      scope.forbidden?.length ||
+      !required.length ||
+      !required.every(literal) ||
+      members.some((file) => !isSourceModule(file) || file.length > 4_096)
+    ) {
+      return `Scope "${name}" needs a closed <project>/src directory with only exact required source files.`;
+    }
+    return { root: project, mode, members };
+  }
+
+  if (
+    !scope.members ||
+    scope.allowEmpty ||
+    scope.required !== undefined ||
+    scope.allowed !== undefined ||
+    scope.forbidden !== undefined
+  ) {
+    return `Scope "${name}" at ${root} needs a nonempty list of unique source paths in members. Remove other selectors and keep the root required.`;
+  }
+  const members: string[] = [];
+  for (const member of scope.members) {
+    const file = appendPath(root, member);
+    // Route names such as (public)/[id].tsx are literal paths, never glob patterns.
+    if (
+      !isSafeRootRelativePath(member) ||
+      /^[A-Za-z]:|[*?]/u.test(member) ||
+      !isSourceModule(member) ||
+      excludedTarget(file) ||
+      file.length > 4_096
+    ) {
+      return `Scope "${name}" has an invalid member "${member}". Use a literal source path relative to ${root} outside excluded directories.`;
+    }
+    members.push(file);
+  }
+  return { root: project, mode, members };
+}
+
 type StructurePatternScope = {
   readonly name: string;
   readonly required?: readonly string[];
@@ -291,8 +346,10 @@ function scopeSemanticIssue<Scope extends StructurePatternScope>(
 }
 
 function isSafeRootRelativePattern(value: string): boolean {
-  if (!isValidGlob(value)) return false;
-  if (value === ".") return true;
+  return isValidGlob(value) && (value === "." || isSafeRootRelativePath(value));
+}
+
+function isSafeRootRelativePath(value: string): boolean {
   return (
     !value.startsWith("/") &&
     !value.endsWith("/") &&
@@ -334,11 +391,16 @@ function isCompatibilityStructureApplication(
   return "baseline" in application;
 }
 
+/** Git can report a tracked link and a descendant of its live replacement together. */
+export function trackedNonFileAncestor(path: string, trackedNonFilePaths: ReadonlySet<string>) {
+  return ancestors(path).find((ancestor) => trackedNonFilePaths.has(ancestor));
+}
+
 /** Derives ancestors and direct children while pruning tracked non-file descendants. */
 export function makeStructureUniverse(inventory: SourceInventoryResult): StructureUniverse {
   const trackedNonFilePaths = new Set(inventory.trackedNonFilePaths);
   const visiblePaths = inventory.paths.filter(
-    (candidate) => !ancestors(candidate).some((ancestor) => trackedNonFilePaths.has(ancestor))
+    (candidate) => trackedNonFileAncestor(candidate, trackedNonFilePaths) === undefined
   );
   const allPaths = new Set<string>([""]);
   for (const visiblePath of visiblePaths) {

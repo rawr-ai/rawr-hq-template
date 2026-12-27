@@ -1,6 +1,6 @@
 import type { CatalogIssue, PrivateSource } from "../dto/catalog.js";
 import { isSourceModule } from "./repository-paths.js";
-import type { PrivateScope } from "./structure.js";
+import { type PrivateScope, trackedNonFileAncestor } from "./structure.js";
 
 function manifest(contents: string | undefined): Record<string, unknown> | undefined {
   if (contents === undefined) return;
@@ -28,33 +28,40 @@ function implicitPackageIndex(file: string): boolean {
 
 const faces = ["exports", "main", "module", "browser", "types", "typings", "bin"];
 
+type PrivateObservation = {
+  readonly metadata: ReadonlyMap<string, string>;
+  readonly files: ReadonlySet<string>;
+  readonly sources: ReadonlySet<string>;
+  readonly trackedNonFilePaths: ReadonlySet<string>;
+  readonly origins: ReadonlyMap<string, string>;
+};
+
 /** Validate the parent even when ordinary package registration skips its entries. */
 export function privateSourceEvidence(
   scopes: readonly PrivateScope[],
-  metadata: ReadonlyMap<string, string>,
-  files: ReadonlySet<string>,
-  sources: ReadonlySet<string>,
-  origins: ReadonlyMap<string, string>
+  observation: PrivateObservation
 ) {
+  const { metadata, files, sources, trackedNonFilePaths, origins } = observation;
   const issues: CatalogIssue[] = [];
   const candidates: PrivateSource[] = [];
+  const checked = new Set<string>();
+  if (!scopes.length) return { candidates, issues, checked };
   const report = (path: string, message: string) => {
     issues.push({ code: "authority-project-placement", path, message });
   };
-  const membersByRoot = new Map<string, ReadonlySet<string>>();
+  const byRoot = new Map<string, { mode: PrivateScope["mode"]; members: ReadonlySet<string> }>();
   const invalid = new Set<string>();
-  for (const { root, members } of scopes) {
-    if (membersByRoot.has(root)) {
+  for (const { root, mode, members } of scopes) {
+    if (byRoot.has(root)) {
       report(root + "/src", "Keep exactly one reviewed private source scope for this application.");
       invalid.add(root);
     }
-    membersByRoot.set(root, new Set(members));
+    byRoot.set(root, { mode, members: new Set(members) });
   }
-  if (!scopes.length) return { candidates, issues };
   for (const file of files) {
     const slash = file.lastIndexOf("/");
     const parent = file.slice(0, slash);
-    if (membersByRoot.has(parent) && implicitPackageIndex(file.slice(slash + 1))) {
+    if (byRoot.has(parent) && implicitPackageIndex(file.slice(slash + 1))) {
       report(file, "Remove the implicit package index from the private application root.");
       invalid.add(parent);
     }
@@ -66,20 +73,30 @@ export function privateSourceEvidence(
       boundary = file.indexOf("/src/", boundary + 4)
     ) {
       const root = file.slice(0, boundary);
-      const members = membersByRoot.get(root);
-      if (members && !members.has(file)) {
-        report(
-          file,
-          "Remove the unexpected private source child or review the exact membership in structure.toml."
-        );
-        invalid.add(root);
-      }
+      const scope = byRoot.get(root);
+      if (!scope || scope.members.has(file)) continue;
+      if (scope.mode === "open" && !isSourceModule(file)) continue;
+      checked.add(file);
+      report(
+        file,
+        scope.mode === "open"
+          ? `Remove this unlisted source or review and add "${file.slice(boundary + "/src/".length)}" to members in structure.toml.`
+          : "Remove the unexpected private source child or review the exact membership in structure.toml."
+      );
+      invalid.add(root);
     }
   }
   for (const { root, members } of scopes) {
     const before = issues.length;
     for (const member of members) {
-      if (!origins.has(member)) {
+      checked.add(member);
+      const ancestor = trackedNonFileAncestor(member, trackedNonFilePaths);
+      if (ancestor) {
+        report(
+          member,
+          `Git tracks ${ancestor} as a link or submodule. Restore a regular directory in Git or move this member and update structure.toml.`
+        );
+      } else if (!origins.has(member)) {
         report(
           member,
           "Restore this private source as a readable, canonical Git-visible file or review the revised membership."
@@ -124,5 +141,7 @@ export function privateSourceEvidence(
       candidates.push({ root, name, members: [...members].sort() });
     }
   }
-  return { candidates, issues };
+  return { candidates, issues, checked };
 }
+
+export type PrivateSourceEvidence = ReturnType<typeof privateSourceEvidence>;

@@ -41,7 +41,8 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
   path: Path.Path;
 }) {
   const sources = new Set(inventory.paths);
-  for (const path of inventory.trackedNonFilePaths) sources.delete(path);
+  const trackedNonFilePaths = new Set(inventory.trackedNonFilePaths);
+  for (const path of trackedNonFilePaths) sources.delete(path);
   const canonical = Effect.fnUntraced(function* (relative: string) {
     if (!files.has(relative) || !sources.has(relative)) return false;
     const absolute = path.join(root, relative);
@@ -139,15 +140,15 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
       if (text !== undefined) origins.set(member, text);
     }
   }
-  const { candidates: privateSources, issues: evidenceIssues } = privateSourceEvidence(
-    privateScopes,
+  const evidence = privateSourceEvidence(privateScopes, {
     metadata,
     files,
     sources,
-    origins
-  );
-  const projects = projectPlacement(catalog, inventory, files, declared, privateSources);
-  issues.push(...evidenceIssues, ...projects.issues);
+    trackedNonFilePaths,
+    origins,
+  });
+  const projects = projectPlacement(catalog, inventory, files, declared, evidence);
+  issues.push(...evidence.issues, ...projects.issues);
   for (const member of origins.keys()) {
     if (!projects.privateOwners.has(member)) origins.delete(member);
   }
@@ -293,7 +294,7 @@ export const observeSourcePlacement = Effect.fnUntraced(function* ({
       }
     }
   }
-  return { issues, privateSources };
+  return { issues, privateSources: evidence.candidates };
 });
 
 function missing(error: PlatformError.PlatformError) {
