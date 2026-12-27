@@ -12,5 +12,5 @@
 
 ## 3. Consumer qualification evidence
 
-- [ ] 3.1 Obtain CIM’s separate evidence for local unit-test imports, rejected script and foreign-test aliases, and zero Raycast tasks in the host-only lane. Include a redirect through an installed package subpath and an unrelated same-name target as native resolution controls.
+- [ ] 3.1 Obtain CIM’s separate evidence for local unit-test imports, rejected script and foreign-test aliases, and zero Raycast tasks in the host-only lane. For an ambiguous redirect, verify that CIM either establishes the actual destination or refuses the unresolved case. A matching name alone must never establish a private import.
 - [ ] 3.2 Confirm selected native checks reject missing or ineffective builds and verifiers. Require the declared but unused fourth file to fail while the original map still satisfies its independent expectation. Restore the three files and repeat.
