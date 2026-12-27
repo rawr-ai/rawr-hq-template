@@ -13,7 +13,7 @@ import { isSourceModule, workspaceCheckPath } from "../model/policy/repository-p
 import type { PrivateScope } from "../model/policy/structure.js";
 
 /** Entries and references share one inventory and the same nearest project decision. */
-export const sourcePlacementIssues = Effect.fnUntraced(function* ({
+export const observeSourcePlacement = Effect.fnUntraced(function* ({
   catalog,
   repositorySources,
   privateScopes,

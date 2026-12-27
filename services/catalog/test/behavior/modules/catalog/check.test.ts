@@ -965,6 +965,20 @@ describe("Habitat catalog check", () => {
       }
     });
 
+    test("truncated placement withholds an otherwise valid private declaration", async () => {
+      const files = Object.fromEntries(
+        Array.from({ length: 101 }, (_, i) => [`detached/worker-${i}.ts`, "export {};"])
+      );
+      await withFixture(privateFixture({ files }), async (client) => {
+        const result = await client.catalog.resolve({ placement: true });
+        expect(result).toMatchObject({
+          _tag: "Resolved",
+          placementTruncation: { omittedCount: 1 },
+        });
+        expect(result).not.toHaveProperty("privateSources");
+      });
+    });
+
     test("version three, an unmarked scope and coverage alone grant no private role", async () => {
       await withFixture(repositoryFixture({}), async (client) => {
         expect(await client.catalog.resolve({ placement: true })).not.toHaveProperty(

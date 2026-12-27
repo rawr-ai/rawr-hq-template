@@ -29,7 +29,7 @@ import {
 } from "../model/policy/catalog.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
 import { isHabitatStructureApplication, type PrivateScope } from "../model/policy/structure.js";
-import { sourcePlacementIssues } from "./source-placement.js";
+import { observeSourcePlacement } from "./source-placement.js";
 import { structureReader } from "./structure.js";
 
 const authorityGlobs = [
@@ -719,7 +719,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
             for (const candidate of scope.value.privateScopes ?? []) privateScopes.push(candidate);
           }
         }
-        const sourceIssues = yield* sourcePlacementIssues({
+        const observation = yield* observeSourcePlacement({
           catalog: result.catalog,
           repositorySources,
           privateScopes,
@@ -730,8 +730,8 @@ export const middleware = base.middleware(async ({ context, next }) => {
           fileSystem,
           path,
         });
-        placementIssues = sourceIssues.issues;
-        privateSources = sourceIssues.privateSources;
+        placementIssues = observation.issues;
+        privateSources = observation.privateSources;
       }
       return {
         kind: "ready" as const,
