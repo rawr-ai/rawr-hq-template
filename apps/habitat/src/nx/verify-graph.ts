@@ -8,6 +8,7 @@ import {
   type TargetConfiguration,
   type Task,
 } from "@nx/devkit";
+import { createProjectRootMappings, findProjectForPath } from "@nx/devkit/internal";
 
 import {
   coversCheckInput,
@@ -58,15 +59,20 @@ function executable(declaration: TargetConfiguration, task: Task, directory: str
 /** Project identity survives task exclusion. A private source declaration schedules nothing. */
 export function verifyPrivateProjects(
   graph: ProjectGraph,
-  declarations: readonly { readonly name: string; readonly root: string }[]
+  declarations: readonly {
+    readonly name: string;
+    readonly root: string;
+    readonly members: readonly string[];
+  }[]
 ): string[] {
   if (!declarations.length) return [];
+  const roots = createProjectRootMappings(graph.nodes);
   const counts = new Map<string, number>();
   for (const { data } of Object.values(graph.nodes)) {
     counts.set(data.root, (counts.get(data.root) ?? 0) + 1);
   }
   const errors: string[] = [];
-  for (const { name, root } of declarations) {
+  for (const { name, root, members } of declarations) {
     const node = graph.nodes[name];
     if (
       counts.get(root) !== 1 ||
@@ -78,6 +84,16 @@ export function verifyPrivateProjects(
       errors.push(
         `Restore exactly one Nx application named ${name} at ${root} for its private source.`
       );
+      continue;
+    }
+    for (const member of members) {
+      const owner = findProjectForPath(member, roots);
+      if (owner !== name) {
+        errors.push(
+          `Nx assigns ${member} to ${owner ?? "no project"}. Move it under ${name} or correct the project roots and review the private source list.`
+        );
+        break;
+      }
     }
   }
   return errors;

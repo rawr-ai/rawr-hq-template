@@ -1,10 +1,6 @@
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
-import type {
-  CatalogIssue,
-  HabitatCatalog,
-  PolicyPackBlueprintGroup,
-  PrivateSource,
-} from "../dto/catalog.js";
+import type { CatalogIssue, HabitatCatalog, PolicyPackBlueprintGroup } from "../dto/catalog.js";
+import type { PrivateSourceEvidence } from "./private-sources.js";
 import {
   excludedTarget,
   isSourceModule,
@@ -67,13 +63,34 @@ function matches(location: Location, parts: readonly string[]): boolean {
   return location.segments.every((part, i) => part === "*" || part === parts[i]);
 }
 
+/** Only an owner or a live manifest on this member's path can interrupt private ownership. */
+function privateBoundary(
+  members: readonly string[],
+  root: string,
+  owners: ReadonlyMap<string, { name: string }>,
+  liveFiles: ReadonlySet<string>
+) {
+  for (const member of members) {
+    let directory = member.slice(0, member.lastIndexOf("/"));
+    while (directory.length > root.length) {
+      const owner = owners.get(directory);
+      if (owner) return { member, boundary: `${owner.name} at ${directory}` };
+      const project = directory + "/project.json";
+      if (liveFiles.has(project)) return { member, boundary: project };
+      const pkg = directory + "/package.json";
+      if (liveFiles.has(pkg)) return { member, boundary: pkg };
+      directory = directory.slice(0, directory.lastIndexOf("/"));
+    }
+  }
+}
+
 /** Check both directions. A path demands a selection but can never supply one. */
 export function projectPlacement(
   catalog: HabitatCatalog,
   inventory: SourceInventoryResult,
   liveFiles: ReadonlySet<string>,
   repositorySources: ReadonlySet<string>,
-  privateSources: readonly PrivateSource[]
+  privateSources: PrivateSourceEvidence
 ) {
   const allowed = locations(catalog.policyPack.blueprints);
   const mounted = allowed.filter((location) => location.parent);
@@ -149,7 +166,7 @@ export function projectPlacement(
   }
 
   const privateOwners = new Map<string, string>();
-  for (const { root, name, members } of privateSources) {
+  for (const { root, name, members } of privateSources.candidates) {
     const parts = root.split("/");
     const conflict = members.find((member) => repositorySources.has(member));
     const prior = projectRoots.get(name);
@@ -176,6 +193,14 @@ export function projectPlacement(
         `Project ${name} already owns ${prior}. Give the private application a distinct Nx identity.`
       );
     } else {
+      const nested = privateBoundary(members, root, owners, liveFiles);
+      if (nested) {
+        report(
+          nested.member,
+          `Private source crosses ${nested.boundary}. Move the member under ${root}/src outside that boundary and update structure.toml.`
+        );
+        continue;
+      }
       projectRoots.set(name, root);
       for (const member of members) privateOwners.set(member, root);
     }
@@ -203,7 +228,8 @@ export function projectPlacement(
     if (!expected) {
       // Repository use never grants a production owner or fills a missing production slot.
       const reserved = parts[0] === "src";
-      if (!reserved && (repositorySources.has(path) || privateOwners.has(path))) continue;
+      // A failed application already has a specific repair. Only privateOwners grants access.
+      if (!reserved && (repositorySources.has(path) || privateSources.checked.has(path))) continue;
       if (!reserved && path !== workspaceCheckPath && tooling.size) {
         const owner = parts.slice(0, -1);
         while (owner.length && !selected.has(owner.join("/"))) owner.pop();

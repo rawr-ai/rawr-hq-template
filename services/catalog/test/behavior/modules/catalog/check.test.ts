@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import { unlink, writeFile } from "node:fs/promises";
 import { NodeServices } from "@effect/platform-node";
 import type {
   RuleEvaluationFinding,
@@ -966,6 +966,255 @@ describe("Habitat catalog check", () => {
       }
     });
 
+    test("lists exact nested modules across sibling directories and rechecks new source beside CSS", async () => {
+      const fixture = privateFixture(nestedApplication);
+      const extra = "extensions/command/src/assets/unused.ts";
+      let inventory = defaultInventory(fixture);
+      await withFixture(
+        fixture,
+        async (client, _, root) => {
+          const expectReviewed = async () => {
+            expect(await client.catalog.check({})).toMatchObject({ ok: true });
+            expect(await client.catalog.resolve({ placement: true })).toHaveProperty(
+              "privateSources",
+              [
+                {
+                  name: "command",
+                  root: "extensions/command",
+                  members: [
+                    "extensions/command/src/app/(guest)/[id].tsx",
+                    "extensions/command/src/ui/Card.tsx",
+                    "extensions/command/src/ui/format.js",
+                    "extensions/command/src/vite-env.d.ts",
+                  ],
+                },
+              ]
+            );
+          };
+          expect(await client.catalog.resolve({})).not.toHaveProperty("privateSources");
+          await expectReviewed();
+
+          await writeFile(root + "/" + extra, "export {};");
+          inventory = defaultInventory({ files: { ...fixture.files, [extra]: "" } });
+          expect(await failedPlacement(client)).toEqual([
+            expect.objectContaining({
+              code: "authority-project-placement",
+              path: extra,
+              message: expect.stringContaining('add "assets/unused.ts" to members'),
+            }),
+          ]);
+          await unlink(root + "/" + extra);
+          inventory = defaultInventory(fixture);
+          await expectReviewed();
+        },
+        undefined,
+        () => Effect.succeed(inventory)
+      );
+    });
+
+    test("route brackets name one file and member spelling must match the inventory", async () => {
+      const neighbor = "extensions/command/src/app/(guest)/i.tsx";
+      const { scope } = nestedApplication;
+      for (const [path, fixture] of [
+        [neighbor, privateFixture({ ...nestedApplication, files: { [neighbor]: "export {};" } })],
+        [
+          "extensions/command/src/ui/card.tsx",
+          privateFixture({
+            ...nestedApplication,
+            scope: scope.replace("ui/Card.tsx", "ui/card.tsx"),
+          }),
+        ],
+      ] as const) {
+        const issues = await withFixture(fixture, failedPlacement);
+        expect(issues).toContainEqual(expect.objectContaining({ path }));
+      }
+    });
+
+    test("only open private directories admit a distinct list of safe module paths", async () => {
+      const { scope } = nestedApplication;
+      for (const invalid of [
+        scope.replace("open", "closed"),
+        scope.replace('sourceRole = "private"', ""),
+        scope.replace('"private"', '"repository"'),
+        scope.replace(/members = .+/u, "members = []"),
+        scope + 'required = ["ui"]',
+        scope + 'allowed = ["*"]',
+        scope + 'forbidden = ["*.map"]',
+        scope + "allowEmpty = true",
+        ...[
+          "ui/*.tsx",
+          "ui/?.tsx",
+          "../Card.tsx",
+          "/ui/Card.tsx",
+          "ui//Card.tsx",
+          "ui/format.js",
+          "assets/theme.css",
+          "dist/Card.tsx",
+        ].map((path) => scope.replace("ui/Card.tsx", path)),
+      ]) {
+        const fixture = privateFixture({ ...nestedApplication, scope: invalid });
+        expect(await withFixture(fixture, failedPlacement)).toContainEqual(
+          expect.objectContaining({
+            code: "authority-unowned-source",
+            path: "extensions/command/src/app/(guest)/[id].tsx",
+          })
+        );
+      }
+    });
+
+    test("an ordinary scope still checks direct asset children alongside private members", async () => {
+      const path = "extensions/command/src/assets/theme.css.map";
+      const scope =
+        nestedApplication.scope +
+        "allowEmpty = false\n" +
+        `
+[[scopes]]
+name = "assets"
+root = "extensions/command/src/assets"
+kind = "directory"
+mode = "closed"
+required = ["*.css"]
+allowed = ["*.png"]
+forbidden = ["*.map"]
+`;
+      const fixture = privateFixture({ ...nestedApplication, scope, files: { [path]: "{}" } });
+      const { result } = await checkFixture(fixture, {});
+      expect(result).not.toHaveProperty("placementIssues");
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        applications: expect.arrayContaining([
+          expect.objectContaining({
+            ruleId: "docs_structure",
+            findings: [expect.objectContaining({ code: "forbidden-child", path })],
+          }),
+        ]),
+      });
+    });
+
+    test("a nested member cannot cross a package, project or tracked non-file ancestor", async () => {
+      const directory = "extensions/command/src/ui";
+      const path = directory + "/Card.tsx";
+      for (const [manifest, contents] of [
+        ["package.json", '{"name":"@demo/ui","private":true}'],
+        ["project.json", '{"name":"ui","projectType":"library"}'],
+      ]) {
+        const fixture = privateFixture({
+          ...nestedApplication,
+          files: { [directory + "/" + manifest]: contents },
+        });
+        expect(await withFixture(fixture, failedPlacement)).toContainEqual(
+          expect.objectContaining({ path, message: expect.stringContaining(manifest) })
+        );
+      }
+      const fixture = privateFixture(nestedApplication);
+      const inventory = defaultInventory(fixture);
+      const issues = await withFixture(fixture, failedPlacement, undefined, () =>
+        Effect.succeed({
+          paths: [...inventory.paths, directory].sort(textOrder),
+          trackedNonFilePaths: [directory],
+        })
+      );
+      expect(issues).toContainEqual(
+        expect.objectContaining({ path, message: expect.stringContaining(directory) })
+      );
+    });
+
+    test("a linked directory cannot supply a nested member", async () => {
+      const fixture = privateFixture(nestedApplication);
+      const directory = "extensions/command/src/app/(guest)";
+      const path = directory + "/[id].tsx";
+      const { [path]: route, ...remaining } = fixture.files;
+      const issues = await withFixture(
+        {
+          ...fixture,
+          files: { ...remaining, "outside/[id].tsx": route },
+          symlinks: [{ path: directory, target: "directory", targetPath: "outside" }],
+        },
+        failedPlacement,
+        undefined,
+        () => Effect.succeed(defaultInventory(fixture))
+      );
+      expect(issues).toContainEqual(expect.objectContaining({ path }));
+    });
+
+    test("nested members stay private to their application and cannot import repository tools", async () => {
+      const caller = "apps/demo/src/main.ts";
+      const target = "extensions/command/src/ui/Card.tsx";
+      const tool = "tools/doc/render.mjs";
+      const fixture = privateFixture({
+        ...nestedApplication,
+        files: {
+          [caller]: 'import "../../../extensions/command/src/ui/Card.js";',
+          [target]: 'import "../../../../tools/doc/render.mjs";',
+          "package.json": JSON.stringify({ exports: "./" + target }),
+        },
+      });
+      const issues = await withFixture(fixture, failedPlacement);
+      for (const [path, code, destination] of [
+        [caller, "authority-source-reference", target],
+        [target, "authority-source-reference", tool],
+        ["package.json", "authority-package-entry", target],
+      ] as const) {
+        expect(issues).toContainEqual({
+          path,
+          code,
+          message: expect.stringContaining(destination),
+        });
+      }
+    });
+
+    test("a runtime import cannot expose a private index or a file beside a package", async () => {
+      const caller = "apps/demo/src/main.ts";
+      const fixture = privateFixture({
+        ...nestedApplication,
+        scope: nestedApplication.scope.replace(
+          '"ui/Card.tsx"',
+          '"ui/Card.tsx", "ui/index.mjs", "fixtures.mjs"'
+        ),
+        files: {
+          [caller]: [
+            'import "../../../extensions/command/src/ui";',
+            'import "../../../extensions/command/src/fixtures";',
+          ].join("\n"),
+          "extensions/command/src/ui/index.mjs": 'export { format } from "./format.js";',
+          "extensions/command/src/fixtures.mjs": 'export * from "./ui";',
+        },
+      });
+      const issues = await withFixture(fixture, failedPlacement);
+      expect(issues).toHaveLength(2);
+      for (const target of ["ui/index.mjs", "fixtures.mjs"]) {
+        expect(issues).toContainEqual({
+          path: caller,
+          code: "authority-source-reference",
+          message: expect.stringContaining("extensions/command/src/" + target),
+        });
+      }
+    });
+
+    test("a directory-valued package entry cannot publish a private index", async () => {
+      for (const [field, entry, file] of [
+        ["main", "./extensions/command/src/ui", "index.js"],
+        ["main", "./extensions/command/src/ui/", "index.ts"],
+        ["module", "./extensions/command/src/ui", "index.mjs"],
+      ]) {
+        const target = "extensions/command/src/ui/" + file;
+        const fixture = privateFixture({
+          ...nestedApplication,
+          scope: nestedApplication.scope.replace('"ui/Card.tsx"', `"ui/Card.tsx", "ui/${file}"`),
+          files: {
+            [target]: 'export { format } from "./format.js";',
+            "package.json": JSON.stringify({ [field]: entry }),
+          },
+        });
+        expect(await withFixture(fixture, failedPlacement)).toContainEqual({
+          path: "package.json",
+          code: "authority-package-entry",
+          message: expect.stringContaining(target),
+        });
+      }
+    });
+
     test("truncated placement withholds an otherwise valid private declaration", async () => {
       const files = Object.fromEntries(
         Array.from({ length: 101 }, (_, i) => [`detached/worker-${i}.ts`, "export {};"])
@@ -1061,10 +1310,11 @@ describe("Habitat catalog check", () => {
       }
     });
 
-    test.each(["project.json", "package.json", "src/usage.ts"])(
+    test.each(["project.json", "package.json", "src/usage.ts", "src/ui/Card.tsx"])(
       "requires live, canonical and Git-visible %s on every observation",
       async (relative) => {
         const fixture = privateFixture({
+          ...(relative === "src/ui/Card.tsx" ? nestedApplication : {}),
           files: {
             "extensions/project.json": '{"name":"ancestor","projectType":"application"}',
             "extensions/package.json": '{"name":"@demo/ancestor","private":true}',
@@ -6036,13 +6286,45 @@ sourceRole = "private"
 required = ["switch.tsx", "usage.ts", "accounts.ts"]
 `;
 
+const nestedApplication = {
+  scope: `
+[[scopes]]
+name = "command_source"
+root = "extensions/command/src"
+kind = "directory"
+mode = "open"
+sourceRole = "private"
+members = ["vite-env.d.ts", "ui/Card.tsx", "app/(guest)/[id].tsx", "ui/format.js"]
+`,
+  sources: {
+    "app/(guest)/[id].tsx": [
+      'import "../../assets/theme.css";',
+      'import { Card } from "../../ui/Card.js";',
+      "export default Card;",
+    ].join("\n"),
+    "ui/Card.tsx": 'import { format } from "./format.js"; export const Card = format;',
+    "ui/format.js": "export const format = () => null;",
+    "vite-env.d.ts": "declare const version: string;",
+    "assets/theme.css": "body {}",
+    "AGENTS.md": "# Application",
+    "fixtures/project.json": '{"name":"fixture","projectType":"library"}',
+    "fixtures/package.json": '{"name":"@demo/fixture","private":true}',
+  },
+};
+
 function privateFixture({
   root = "extensions/command",
   scope = privateScope,
+  sources = {
+    "accounts.ts": "export const accounts = [];",
+    "switch.tsx": 'import { accounts } from "./accounts.js";',
+    "usage.ts": "export {};",
+  },
   files = {},
 }: {
   root?: string;
   scope?: string;
+  sources?: Fixture["files"];
   files?: Fixture["files"];
 } = {}): Fixture {
   const base = repositoryFixture({});
@@ -6065,9 +6347,9 @@ function privateFixture({
         projectType: "application",
       }),
       [prefix + "package.json"]: JSON.stringify({ name: "@demo/command", private: true }),
-      [prefix + "src/accounts.ts"]: "export const accounts = [];",
-      [prefix + "src/switch.tsx"]: 'import { accounts } from "./accounts.js";',
-      [prefix + "src/usage.ts"]: "export {};",
+      ...Object.fromEntries(
+        Object.entries(sources).map(([name, text]) => [prefix + "src/" + name, text])
+      ),
       ...files,
     },
   };

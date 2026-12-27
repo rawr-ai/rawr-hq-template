@@ -114,6 +114,13 @@ export const StructureDocumentSchema = Type.Object(
 const LocalStructureScopeSchema = Type.Object(
   {
     ...CompatibilityStructureScopeSchema.properties,
+    members: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 4_096 }), {
+        minItems: 1,
+        uniqueItems: true,
+        description: "Exact source paths relative to an open private directory.",
+      })
+    ),
     sourceRole: Type.Optional(
       Type.Union([
         Type.Literal("repository", { description: "Exact repository-only source membership." }),
@@ -123,6 +130,9 @@ const LocalStructureScopeSchema = Type.Object(
   },
   { additionalProperties: false, description: "One local structure scope." }
 );
+
+/** One version-three local scope, including its optional source role. */
+export type LocalStructureScope = Static<typeof LocalStructureScopeSchema>;
 
 const LegacyStructureDocumentSchema = Type.Object(
   {

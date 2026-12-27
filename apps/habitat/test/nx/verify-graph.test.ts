@@ -417,7 +417,8 @@ it("binds private applications to the live graph without requiring a scheduled t
   const graph = context.projectGraph!;
   const name = "command";
   const root = "extensions/command";
-  const verify = () => verifyPrivateProjects(graph, [{ name, root }]);
+  const member = `${root}/src/routes/food.tsx`;
+  const verify = () => verifyPrivateProjects(graph, [{ name, root, members: [member] }]);
   const application = {
     name,
     type: "app" as const,
@@ -428,6 +429,15 @@ it("binds private applications to the live graph without requiring a scheduled t
   graph.nodes[name] = application;
   expect(verify()).toEqual([]);
   expect(verifyGraph(context, owners)).toEqual([]);
+  graph.nodes.nested = {
+    ...application,
+    name: "nested",
+    data: { ...application.data, root: `${root}/src/routes` },
+  };
+  expect(verify()).toEqual([expect.stringContaining(member)]);
+  graph.nodes.nested.data.root = `${root}/src/route`;
+  expect(verify()).toEqual([]);
+  delete graph.nodes.nested;
   graph.nodes.other = { ...application, name: "other" };
   expect(verify()).toEqual(missing);
   delete graph.nodes.other;

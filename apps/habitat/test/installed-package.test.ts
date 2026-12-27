@@ -2520,27 +2520,35 @@ describe("installed Habitat products", () => {
     options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number },
     review: () => Promise<string>
   ) {
-    // Add a private application without registering it as another policy owner.
+    // Both native applications share the existing repository checker.
     const app = "extensions/command";
     const directory = path.join(root, app);
+    const guest = "native/guest";
+    const guestDirectory = path.join(root, guest);
+    const source = path.join(guestDirectory, "src");
     const packet = path.join(root, ".habitat/overlays/repository/rules/fixture_sources");
     const rulePath = path.join(packet, "rule.json");
     const structurePath = path.join(packet, "structure.toml");
     const existing = await readFile(structurePath, "utf8");
     const rule = JSON.parse(await readFile(rulePath, "utf8"));
-    rule.pathCoverage[0].patterns.push(
-      `${app}/src/**`,
-      `${app}/package.json`,
-      `${app}/project.json`
-    );
+    for (const project of [app, guest]) {
+      rule.pathCoverage[0].patterns.push(
+        `${project}/src/**`,
+        `${project}/package.json`,
+        `${project}/project.json`
+      );
+    }
     await writeFile(rulePath, JSON.stringify(rule));
     const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
-    const example = guide
-      .split("### Declare private application source")[1]
-      ?.split("```toml")[1]
-      ?.split("```")[0];
-    if (!example) throw new Error("Missing private source example in the installed guide.");
-    await writeFile(structurePath, existing + example);
+    const section = guide.split("### Declare private application source")[1];
+    if (!section) throw new Error("Missing private source section in the installed guide.");
+    const examples = section
+      .split("\n### ")[0]
+      .split("```toml")
+      .slice(1)
+      .map((block) => block.split("```")[0]);
+    expect(examples).toHaveLength(2);
+    await writeFile(structurePath, existing + examples.join("\n"));
     const application = {
       name: "native-command",
       projectType: "application",
@@ -2554,18 +2562,57 @@ describe("installed Habitat products", () => {
     await writeFile(packageFile, JSON.stringify(pkg));
     await writeFile(path.join(directory, "src/command.ts"), 'import "./helper";\n');
     await writeFile(path.join(directory, "src/helper.ts"), "export {};\n");
+    for (const folder of ["routes", "features/guest", "styles"]) {
+      await mkdir(path.join(source, folder), { recursive: true });
+    }
+    await writeFile(
+      path.join(guestDirectory, "project.json"),
+      JSON.stringify({
+        name: "native-guest",
+        projectType: "application",
+        targets: { check: { executor: "nx:noop" } },
+      })
+    );
+    await writeFile(
+      path.join(guestDirectory, "package.json"),
+      JSON.stringify({ name: "guest-package", private: true })
+    );
+    await writeFile(
+      path.join(source, "routes/guest.$id.tsx"),
+      'import "../styles/guest.css";\nexport { default } from "../features/guest/card";\n'
+    );
+    await writeFile(
+      path.join(source, "features/guest/card.tsx"),
+      'export default function GuestCard() { return "Guest"; }\n'
+    );
+    await writeFile(path.join(source, "vite-env.d.ts"), 'declare module "*.css";\n');
+    await writeFile(path.join(source, "styles/guest.css"), ".guest { display: block; }\n");
+    await writeFile(path.join(source, "AGENTS.md"), "# Guest app\n");
     await review();
     const cli = (...args: string[]) =>
       run("bun", ["node_modules/@habitat-ai/cli/bin/run.js", ...args, "--json"], options);
     const placement = await cli("resolve", "--placement");
     expect(placement.exitCode, placement.stderr + placement.stdout).toBe(0);
-    expect(JSON.parse(placement.stdout).privateSources).toEqual([
-      {
-        root: app,
-        name: application.name,
-        members: [`${app}/src/command.ts`, `${app}/src/helper.ts`],
-      },
-    ]);
+    const { privateSources } = JSON.parse(placement.stdout);
+    expect(privateSources).toHaveLength(2);
+    expect(privateSources).toEqual(
+      expect.arrayContaining([
+        {
+          root: app,
+          name: application.name,
+          members: [`${app}/src/command.ts`, `${app}/src/helper.ts`],
+        },
+        {
+          root: guest,
+          name: "native-guest",
+          members: [
+            `${guest}/src/features/guest/card.tsx`,
+            `${guest}/src/routes/guest.$id.tsx`,
+            `${guest}/src/vite-env.d.ts`,
+          ],
+        },
+      ])
+    );
     const host = async (failure?: string) => {
       const result = await run(
         "bun",
@@ -2580,14 +2627,18 @@ describe("installed Habitat products", () => {
       if (failure) expect(log).not.toContain("Habitat verified the check graph");
     };
     await host();
+    // A warm check must catch an unimported module in a directory that held only CSS.
+    const unused = `${guest}/src/styles/unused.ts`;
+    await writeFile(path.join(root, unused), "export {};\n");
+    await host(unused);
+    await rm(path.join(root, unused));
+    await host();
     // Nx alone loses the application. Static placement still has both canonical manifests.
     const ignore = path.join(root, ".nxignore");
     await writeFile(ignore, app + "/\n", { flag: "wx" });
     const declared = await cli("resolve", "--placement");
     expect(declared.exitCode, declared.stderr).toBe(0);
-    expect(JSON.parse(declared.stdout).privateSources).toEqual(
-      JSON.parse(placement.stdout).privateSources
-    );
+    expect(JSON.parse(declared.stdout).privateSources).toEqual(privateSources);
     await host("Restore exactly one Nx application named native-command");
     await rm(ignore);
     await rm(rulePath);
@@ -2626,10 +2677,15 @@ describe("installed Habitat products", () => {
     await host("sweep.ts");
     const discovery = await cli("resolve");
     expect(discovery.exitCode, discovery.stderr).toBe(0);
-    expect(JSON.parse(discovery.stdout)).not.toHaveProperty("privateSources");
+    const resolved = JSON.parse(discovery.stdout);
+    expect(resolved).not.toHaveProperty("privateSources");
+    expect(resolved.catalog.compatibility.rules).toContainEqual(
+      expect.objectContaining({ ruleId: "fixture_sources", ownerProject: "habitat" })
+    );
     await rm(extra);
     await host();
     await rm(directory, { recursive: true });
+    await rm(guestDirectory, { recursive: true });
   }
 
   it("migrates the 0.28.2 foundation with a Bun catalog and exact generated pins idempotently", async () => {
