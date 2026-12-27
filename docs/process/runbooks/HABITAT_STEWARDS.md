@@ -1,10 +1,16 @@
 # Habitat stewards
 
-The Director can give one peer a question, a design problem or an entire
-outcome. Choose the peer by the decision that matters most to the consumer.
-The peer can work directly with the others and remains responsible through
-verification and handoff. The Director sets priorities, resolves material
-trade-offs across domains and owns platform integration and release decisions.
+## Decide who owns the outcome
+
+Start with [Work with standing stewards](https://github.com/rawr-ai/rawr-hq/blob/main/plugins/agents/habitat/skills/steward-design/SKILL.md#work-with-standing-stewards)
+in `habitat:steward-design`. Choose the [Habitat peer](#standing-team)
+who owns the decision that matters most to the consumer.
+
+**A cached policy check misses a violation.** Give Author Experience the
+installed CLI repair. Ask Architecture & Design to test whether force-adding
+an ignored file without changing its bytes invalidates both the focused
+rule and its owner’s check. For acceptance, the Director verifies that
+`bun run check` reports the violation and passes after repair.
 
 ## Standing team
 
