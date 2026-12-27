@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { Client } from "@habitat-ai/catalog-service/client";
-import type { CreateNodes, CreateNodesResultArray, TargetConfiguration } from "@nx/devkit";
+import {
+  type CreateNodes,
+  type CreateNodesResultArray,
+  escapeGlob,
+  type TargetConfiguration,
+} from "@nx/devkit";
 import { ownerOptions } from "./owner-check.js";
 import { policyFile, type RequiredPolicy, readPolicy } from "./required-policy.js";
 
@@ -397,13 +402,24 @@ function ownerInputs(
 ): TargetConfiguration["inputs"] {
   const ownerRuntimeInputs = new Set<TargetInput>(runtimeInputs);
   const corpusInputs = new Set<string>();
+  const explicit = new Set<string>();
   for (const target of Object.values(targets)) {
     for (const input of target.inputs ?? []) {
-      if (typeof input !== "string") ownerRuntimeInputs.add(input);
-      else if (!ownerRuntimeInputs.has(input)) corpusInputs.add(input);
+      if (ownerRuntimeInputs.has(input)) continue;
+      if (typeof input === "string") corpusInputs.add(input);
+      else if ("fileset" in input && Object.keys(input).length === 1) explicit.add(input.fileset);
+      else ownerRuntimeInputs.add(input);
     }
   }
-  return [...ownerRuntimeInputs, ...[...corpusInputs].sort(compareText)];
+  return [...ownerRuntimeInputs, ...[...corpusInputs].sort(compareText), ...filesets(explicit)];
+}
+
+function filesets(paths: ReadonlySet<string>) {
+  return [...paths].sort(compareText).map((fileset) => ({ fileset }));
+}
+
+function literalPath(path: string): string {
+  return `{workspaceRoot}/${escapeGlob(normalizeWorkspacePath(path))}`;
 }
 
 function applicationInputs(
@@ -440,21 +456,38 @@ function compatibilityInputs(
   const files = new Set<string>(HABITAT_CATALOG_PATHS.map(workspaceInput));
   const inputs: TargetInput[] = [...runtimeInputs];
   files.add(workspaceInput(".habitat/**"));
-  files.add(workspaceInput(rule.manifestPath));
   addLocalAssetInput(files, rule.baseline);
-  for (const pattern of rule.coveragePatterns) files.add(workspaceInput(pattern));
+  const entries = rule.runner.name === "grit" ? rule.runner.acquisition.entries : [];
+  const bounded = entries.length > 0 && entries.every((entry) => entry.path !== ".");
+  const explicit = new Set<string>();
+  // A named input can redirect a bare string. Pin both the bounded roots
+  // and the manifest that determines which of their files Catalog selects.
+  if (bounded) explicit.add(literalPath(rule.manifestPath));
+  else files.add(workspaceInput(rule.manifestPath));
+  // Catalog intersects coverage with acquisition. Only structure and workspace
+  // rules need the selector itself as an Nx input. Keep validating every path.
+  for (const pattern of rule.coveragePatterns) {
+    const input = workspaceInput(pattern);
+    if (!bounded) files.add(input);
+  }
   if (rule.runner.name === "grit") {
     inputs.push(GRIT_INPUT);
     addLocalAssetInput(files, rule.runner.pattern);
-    for (const entry of rule.runner.acquisition.entries) {
+    for (const entry of entries) {
       if (entry.kind === "directory" && entry.path === ".") continue;
-      addSubjectInputs(files, entry.path, entry.kind);
+      if (!bounded) {
+        addSubjectInputs(files, entry.path, entry.kind);
+        continue;
+      }
+      const root = literalPath(entry.path);
+      explicit.add(root);
+      if (entry.kind === "directory") explicit.add(`${root}/**/*`);
     }
   } else {
     addLocalAssetInput(files, rule.runner.structure);
   }
 
-  return [...inputs, ...[...files].sort(compareText)];
+  return [...inputs, ...[...files].sort(compareText), ...filesets(explicit)];
 }
 
 function addLocalAssetInput(target: Set<string>, asset: ResolvedRuleAsset): void {
