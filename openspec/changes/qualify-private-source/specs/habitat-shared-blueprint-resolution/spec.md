@@ -30,13 +30,14 @@ Full placement SHALL grant private production membership only through an enforce
 
 ### Requirement: Private source keeps its boundary across observed addresses
 
-Full placement SHALL check private members as production callers. It MUST authorize each observed private destination only for production members of the same scope. It SHALL reject production references to repository support and keep private files ineligible as package entries. The check SHALL retain existing resolution of literal, substituted, type and runtime addresses.
+Full placement SHALL check private members as production callers. It MUST authorize each observed private destination only for production members of the same scope. It SHALL reject production references to repository support and keep private files ineligible as targets of checked package entries. The check SHALL retain existing resolution of literal, substituted, type and runtime addresses.
 
 #### Scenario: A private module is also a compiler input
 
 - **WHEN** a sibling and a foreign production caller reach the same private helper
 - **THEN** the sibling succeeds and the foreign caller fails even if the helper is already a compiler input
-- **AND** relative paths, query variants, applicable package imports, TypeScript paths and private package subpaths cannot change this result
+- **AND** relative paths, query variants, local package imports and TypeScript paths resolving to that destination give the same result
+- **AND** a bare name alone cannot establish a crossing when the destination lies outside the observation
 
 #### Scenario: A runtime module uses test support
 
@@ -48,11 +49,11 @@ Full placement SHALL check private members as production callers. It MUST author
 
 - **WHEN** the private parent adds exports, main, module, browser, types, typings, bin, directories.bin or an implicit root index module
 - **THEN** both placement surfaces reject the face even outside reserved roots, with or without a compatibility owner and even for absent build outputs
-- **AND** a workspace entry or command targeting a private source also fails
+- **AND** an observed module entry or command from the workspace root or a selected or reserved production package targeting private source also fails
 
 ### Requirement: The full workspace verifier confirms private project identity
 
-Explicit placement resolution SHALL carry the derived private project names and roots to the existing full workspace verifier. The verifier MUST compare them with the current Nx project graph independently of task selection before issuing its receipt. It MUST NOT launch a second scheduler or require activation.
+Successful explicit placement resolution SHALL expose the derived private project names, roots and exact sorted workspace-relative members when present. Ordinary discovery MUST omit this observation. The existing full workspace verifier MUST compare names and roots with the current Nx project graph independently of task selection before issuing its receipt. It MUST NOT launch a second scheduler or require activation.
 
 #### Scenario: A declared owner is missing from the graph
 
