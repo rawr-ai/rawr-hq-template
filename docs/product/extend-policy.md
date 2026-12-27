@@ -31,11 +31,11 @@ overlay adds a separate rule to the service owner.
 | `services/greeting` | `service@6` |
 | `resources/words` | `resource@3` |
 | `resources/words/providers/dictionary` | `provider@1` |
-| `plugins/cli/topics/greeting` | `plugin-cli-topic@2` |
+| `plugins/cli/topics/greeting` | `plugin-cli-topic@3` |
 
-The generated topic calls `defineCliTopicPlugin` directly. Version 1 still
-resolves, but its rule expects a factory and rejects the generated declaration.
-Use version 2 for this source.
+The generated topic calls `defineCliTopicPlugin` directly. Version 3 accepts
+the generated flat layout and groups with commands only in descendant
+directories. Keep the generated topic selection for this example.
 
 ## Give a tool its own blueprint
 

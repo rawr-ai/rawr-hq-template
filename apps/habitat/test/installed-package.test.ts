@@ -153,7 +153,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
 // Expected independently of the producer manifest and the copy step.
 const EXPECTED_PACK_GROUPS = [
   { id: "app", versions: [1, 2], placement: { roots: ["apps/*"] } },
-  { id: "package", versions: [1, 2], placement: { roots: ["packages/*"] } },
+  { id: "package", versions: [1, 2, 3], placement: { roots: ["packages/*"] } },
   {
     id: "plugin",
     versions: [1, 2],
@@ -176,7 +176,7 @@ const EXPECTED_PACK_GROUPS = [
       ],
     },
   },
-  { id: "plugin-cli-topic", versions: [1, 2], placement: { roots: ["plugins/cli/topics/*"] } },
+  { id: "plugin-cli-topic", versions: [1, 2, 3], placement: { roots: ["plugins/cli/topics/*"] } },
   { id: "plugin-nx", versions: [1], placement: "tooling" },
   { id: "provider", versions: [1], placement: { parent: "resource", roots: ["providers/*"] } },
   { id: "resource", versions: [1, 2, 3], placement: { roots: ["resources/*"] } },
@@ -1469,7 +1469,7 @@ describe("installed Habitat products", () => {
     120_000
   );
 
-  it("upgrades a helper to package@2 and exports a calculation from the same project", async ({
+  it("upgrades a helper to package@2 for calculations and package@3 for an optional packed README", async ({
     onTestFinished,
   }) => {
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
@@ -1478,6 +1478,7 @@ describe("installed Habitat products", () => {
     const packagePath = path.join(root, "package.json");
     const calculation = path.join(root, "src/terrain.ts");
     const stray = path.join(root, "terrain.ts");
+    const readme = path.join(root, "README.md");
     const original = await readFile(manifest, "utf8");
     const metadata = await readFile(packagePath, "utf8");
     const helper = JSON.parse(metadata) as { readonly exports: Record<string, string> };
@@ -1486,9 +1487,10 @@ describe("installed Habitat products", () => {
       await writeFile(packagePath, metadata);
       await rm(calculation, { force: true });
       await rm(stray, { force: true });
+      await rm(readme, { force: true });
     });
 
-    async function check(version: 1 | 2, unexpectedChild = false) {
+    async function check(version: 1 | 2 | 3, unexpectedChild = false) {
       const result = await run(habitat, ["check", "--instance", "installed-package"], {
         cwd: consumerRoot,
       });
@@ -1547,6 +1549,27 @@ describe("installed Habitat products", () => {
     await check(2, true);
     await rm(stray);
     await check(2);
+
+    await writeFile(manifest, original.replace("blueprintVersion = 1", "blueprintVersion = 3"));
+    await check(3);
+    const documentation = "# Fixture library\n";
+    await writeFile(readme, documentation);
+    await check(3);
+
+    const destination = await mkdtemp(path.join(acceptanceRoot, "package-readme-"));
+    onTestFinished(() => rm(destination, { recursive: true, force: true }));
+    const packed = await run(
+      "bun",
+      ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", destination],
+      { cwd: root }
+    );
+    expect(packed, packed.stderr || packed.stdout).toMatchObject({ exitCode: 0 });
+    const archive = path.join(destination, "fixture-package-0.0.0.tgz");
+    const extracted = await run("tar", ["-xOzf", archive, "package/README.md"], { cwd: root });
+    expect(extracted, extracted.stderr).toMatchObject({ exitCode: 0, stdout: documentation });
+
+    await writeFile(stray, "export {};\n");
+    await check(3, true);
   }, 60_000);
 
   it("enforces the selected installed plugin package shell independently of version 1", async ({
@@ -4089,7 +4112,9 @@ describe("installed Habitat products", () => {
     expect(nestedStructureFiles).toEqual([
       "app/versions/2/structure.toml",
       "package/versions/2/structure.toml",
+      "package/versions/3/structure.toml",
       "plugin-cli-topic/versions/2/structure.toml",
+      "plugin-cli-topic/versions/3/structure.toml",
       "plugin/versions/2/structure.toml",
       "resource/versions/2/structure.toml",
       "resource/versions/3/structure.toml",

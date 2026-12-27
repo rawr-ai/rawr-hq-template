@@ -146,11 +146,17 @@ builds the entry it uses and checks the result. Keep an algorithm private
 to a service when it only implements that service's operation. A preview
 cannot authorize a write. The service checks current permissions.
 
-Use [`package@2`](dist/blueprints/package/versions/2/skill.md) for both
+Use [`package@3`](dist/blueprints/package/versions/3/skill.md) for both
 helpers and calculations under `packages/*`. In `habitat.toml`, set
-`blueprint = "package"` and `blueprintVersion = 2`. To upgrade a version 1
-package, change only `blueprintVersion` to `2`. Keep the same layout and
-proof selections.
+`blueprint = "package"` and `blueprintVersion = 3`. Keep the same exports
+and proof selections when upgrading. You may place a regular `README.md`
+beside `package.json`. From that directory, run
+`bun pm pack --destination "$(mktemp -d)"` and inspect the README in the
+printed archive. Keeping the archive outside the package leaves its root clean.
+
+If the workspace tracks reviewed policy, preview the selection with
+`bunx nx generate @habitat-ai/cli:review-policy --dry-run`. Review the
+changes, repeat without `--dry-run` and run `bun run check`.
 
 Declare public entries in `package.json` through `exports`. For an
 instance named `terrain`, run
@@ -241,8 +247,15 @@ Use the Nx project name for `ownerProject`. Keep `package.json`,
 verify the layout. Bun resolves the package through the repository's
 workspaces. The app still selects which plugins run.
 
-Version 1 still excludes `package.json`. For a CLI topic, select
-`plugin-cli-topic` version 2 to check command ownership as well.
+Version 1 still excludes `package.json`.
+
+For a CLI topic, select
+[`plugin-cli-topic@3`](dist/blueprints/plugin-cli-topic/versions/3/skill.md).
+You can move a command under `src/commands/calendar/events/` without
+changing its ID. Update the imports and keep the descriptor in the topic's
+`commands` array. If the workspace records reviewed rules, preview the
+change with `bunx nx generate @habitat-ai/cli:review-policy --dry-run`.
+Inspect the selection, repeat without `--dry-run` and run `bun run check`.
 
 ## Pass a trace parent to a native invocation
 
@@ -689,7 +702,7 @@ service dependency needs no new startup hook.
 ### Upgrade CLI topics from 0.22
 
 Upgrade the CLI and SDK together. In each CLI topic's `habitat.toml`, select
-`blueprint = "plugin-cli-topic"` with `blueprintVersion = 2`. Update the
+`blueprint = "plugin-cli-topic"` with `blueprintVersion = 3`. Update the
 declaration in the same change, including builder aliases and test fixtures.
 An app that already selects the exported value keeps its selection.
 

@@ -128,7 +128,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       name: "@habitat-ai/plugin-foundation",
       tags: ["type:plugin", "role:cli"],
     }),
-    [`${topic}/habitat.toml`]: `schemaVersion = 1\nid = "plugin-foundation"\nownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 2\n[roots]\nproject = "${topic}"\n[selections]\n`,
+    [`${topic}/habitat.toml`]: `schemaVersion = 1\nid = "plugin-foundation"\nownerProject = "@habitat-ai/plugin-foundation"\nblueprint = "plugin-cli-topic"\nblueprintVersion = 3\n[roots]\nproject = "${topic}"\n[selections]\n`,
     [`${topic}/src/index.ts`]:
       'import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";\nimport { services } from "./services.js";\nexport const foundation = defineCliTopicPlugin({capability: "foundation", services, commands: []});\n',
     [`${topic}/src/services.ts`]: "export const services = {};\n",
@@ -162,6 +162,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     "apps/habitat/habitat.app.ts",
     "apps/habitat/runtime/processes.ts",
     "apps/habitat/runtime/profiles/local.ts",
+    `${topic}/habitat.toml`,
   ];
   const fixed = await Promise.all(
     fixedPaths.map((file) => readFile(path.join(root, file), "utf8"))

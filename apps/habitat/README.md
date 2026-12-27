@@ -312,9 +312,25 @@ overwrite edits. Use the Bun commands even if an older README lists npm.
 
 A CLI topic exports a fixed `defineCliTopicPlugin({ capability, services, commands })`
 value or a function that takes app options and returns that value. Select the
-value directly in the app. When upgrading from 0.22, update the SDK and CLI
-together and migrate the topic to `plugin-cli-topic` version 2. The SDK README
+value directly in the app. In the topic's `habitat.toml`, select
+`blueprint = "plugin-cli-topic"` and `blueprintVersion = 3`. The SDK README
 covers fixed, shared and configured declarations.
+
+For example, move `src/commands/hello.ts` to
+`src/commands/world/greetings/hello.ts`. Update the topic's import and any
+relative imports in the command. Keep the command ID and its registration.
+Each group can hold files, subgroups or both. Every branch must lead to a
+command file. The app still discovers `hello` through the same topic.
+
+Check names before upgrading. Group names and file stems start with a
+lowercase letter and use lowercase letters, digits and single hyphens.
+Rename `ListItems.ts` to `list-items.ts` and update its imports. Habitat
+checks the paths in the Git inventory. The topic author registers each
+descriptor and verifies it by running the command.
+
+When changing a reviewed selection, preview the update with
+`bunx nx generate @habitat-ai/cli:review-policy --dry-run`. Review the changes,
+repeat without `--dry-run` and run `bun run check`.
 
 Each command declares its own JSON support. For native Oclif output, set
 `enableJsonFlag: true` and return an object. If a presenter already formats

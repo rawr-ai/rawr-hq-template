@@ -96,12 +96,40 @@ async function runInstalledCommand(
     profile,
     source.replace(selection, () => snippet + "\n\n")
   );
-  // Opt in through the installed SDK declaration and keep the generated human presenter.
-  const command = path.join(root, topic, "src/commands/hello.ts");
+  // Move the only command below two groups. Its ID and the app's source bundle stay fixed.
+  const topicSource = path.join(root, topic, "src");
+  const command = path.join(topicSource, "commands/hello.ts");
+  const index = path.join(topicSource, "index.ts");
   const plain = await readFile(command, "utf8");
-  await writeFile(command, plain.replace('id: "hello",', 'id: "hello",\n  enableJsonFlag: true,'));
-  const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
+  const group = path.join(topicSource, "commands/world/greetings");
+  await mkdir(group, { recursive: true });
+  await writeFile(
+    path.join(group, "hello.ts"),
+    plain
+      .replace('"../services.js"', '"../../../services.js"')
+      .replace('id: "hello",', 'id: "hello",\n  enableJsonFlag: true,')
+  );
+  await rm(command);
+  await writeFile(
+    index,
+    (await readFile(index, "utf8")).replace(
+      "./commands/hello.js",
+      "./commands/world/greetings/hello.js"
+    )
+  );
+  const built = await nx([
+    "nx",
+    "run-many",
+    "-p",
+    "@example/greeting-topic",
+    "@example/greeting-app",
+    "-t",
+    "build",
+    "check:policy",
+    "--outputStyle=static",
+  ]);
   expect(built.exitCode, output(built)).toBe(0);
+  expect(built.stdout).toContain("plugin_cli_topic_v3_structure");
   for (const [language, greeting] of Object.entries({ en: "Hello", ro: "Bună", fr: "Bonjour" })) {
     const result = await hello(language);
     expect(result, output(result)).toMatchObject({
@@ -217,6 +245,12 @@ async function generateExample(
     ...packages,
     "provider-words-dictionary",
   ]);
+  expect(selection.owners).toContainEqual(
+    expect.objectContaining({
+      owner: "@example/greeting-topic",
+      instance: expect.objectContaining({ blueprint: "plugin-cli-topic", version: 3 }),
+    })
+  );
   const required = packages.flatMap((project) => [
     { project, target: "typecheck" },
     { project, preset: "diagnostics:effect" },
