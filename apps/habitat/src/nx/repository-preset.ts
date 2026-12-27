@@ -9,12 +9,14 @@ import {
   type NxJsonConfiguration,
   type PluginConfiguration,
   type ProjectGraphProjectNode,
+  parseJson,
   readJson,
   readNxJson,
   type Tree,
   updateNxJson,
   writeJson,
 } from "@nx/devkit";
+import { applyEdits, modify, stripComments } from "jsonc-parser";
 import { resolveApplicableTargetDefaults } from "nx/src/project-graph/utils/project-configuration/target-defaults.js";
 import semver from "semver";
 import { type Static, Type } from "typebox";
@@ -739,7 +741,7 @@ export function initializeHabitatBunRepository(
   );
   const nxJson = requireNxJson(tree);
   assertNxBunManager(nxJson);
-  const { projects, lintUpgrade } = assertHabitatProjectAuthority(tree);
+  const { projects, lintUpgrade, projectUpgrade } = planHabitatProject(tree);
   const upgradeBiome = !!lintUpgrade && tree.read("biome.json", "utf8") === previousBiomeConfig;
   const packageJson =
     upgradeBiome && original.devDependencies?.["@biomejs/biome"] === "2.5.15"
@@ -764,7 +766,7 @@ export function initializeHabitatBunRepository(
   const nxRegistration = planHabitatNxRegistration(nxJson, binding);
   const nextNx = planNxJson(nxRegistration.value, enableEffect);
   const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig, enableEffect);
-  const { files } = plannedTextFiles(tree, lintUpgrade, biomeConfig);
+  const { files } = plannedTextFiles(tree, projectUpgrade, biomeConfig);
   if (upgradeBiome) files.push({ path: "biome.json", contents: biomeConfig });
 
   if (!isDeepStrictEqual(original, nextPackage)) writeJson(tree, PACKAGE_PATH, nextPackage);
@@ -852,9 +854,9 @@ export function adoptWorkspaceChecks(tree: Tree, binding: HabitatConsumerBinding
     errors.push(
       "Set package.json nx.includedScripts to the root scripts Nx should run, excluding check. Use [] if there are none."
     );
-  const authority = inspect(() => assertHabitatProjectAuthority(tree, true));
+  const authority = inspect(() => planHabitatProject(tree, true));
   const projects = authority?.projects;
-  const plan = authority && inspect(() => plannedTextFiles(tree, authority.lintUpgrade));
+  const plan = authority && inspect(() => plannedTextFiles(tree, authority.projectUpgrade));
   const registered = inspect(() => planHabitatNxRegistration(nx, binding));
   const plugins = inspect(() => planNxEslintRegistration((registered?.value ?? nx).plugins));
   const boundary = inspect(() => planBoundaryDefaults(nx));
@@ -1177,9 +1179,7 @@ export function assertBunTools(
   }
 }
 
-type LintUpgrade = Omit<typeof presetLintTarget, "inputs"> & { inputs: readonly CheckInput[] };
-
-function assertHabitatProjectAuthority(tree: Tree, checksOnly = false) {
+function planHabitatProject(tree: Tree, checksOnly = false) {
   const emptyHabitatProject = isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
   const projects = getProjects(emptyHabitatProject ? withoutHabitatProject(tree) : tree);
   const project = projects.get("habitat");
@@ -1196,16 +1196,31 @@ function assertHabitatProjectAuthority(tree: Tree, checksOnly = false) {
       `Habitat repository preset found root 'scripts/habitat' owned by incompatible project '${conflictingRootOwner[0]}'.`
     );
   }
-  let lintUpgrade: LintUpgrade | undefined;
-  if (!tree.exists(HABITAT_PROJECT_PATH) || emptyHabitatProject) return { projects, lintUpgrade };
+  const original = tree.read(HABITAT_PROJECT_PATH, "utf8");
+  if (!original?.trim()) return { projects };
 
-  const input: unknown = readJson<Record<string, unknown>>(tree, HABITAT_PROJECT_PATH);
+  const input: unknown = parseJson(original);
   if (!habitatProjectValidator.Check(input)) {
     throw new Error(`${HABITAT_PROJECT_PATH} is not a compatible Habitat policy project.`);
   }
   if (Object.hasOwn(input, "projectType")) {
     throw new Error(`${HABITAT_PROJECT_PATH} must not declare projectType.`);
   }
+  let contents = original;
+  // Nx updateJson serializes the whole project. Edit only the validated values instead.
+  function replace(target: string, key: string, value: unknown) {
+    const edits = modify(contents, ["targets", target, key], value, {});
+    for (const { offset, length } of edits) {
+      const before = contents.slice(offset, offset + length);
+      if (stripComments(before) !== before) {
+        throw new Error(
+          `${HABITAT_PROJECT_PATH}: move comments inside targets.${target}.${key} just above the "${key}" key, then rerun the same generator. Keep all inputs in place.`
+        );
+      }
+    }
+    contents = applyEdits(contents, edits);
+  }
+  let lintUpgrade = false;
   for (const target of ["check", "format", "lint"] as const) {
     if (target === "format" && checksOnly) continue;
     if (target === "lint") {
@@ -1225,15 +1240,22 @@ function assertHabitatProjectAuthority(tree: Tree, checksOnly = false) {
           entry !== presetLintTarget.inputs[0] &&
           (typeof entry !== "string" || !previousLintTarget.inputs.includes(entry))
       );
-      lintUpgrade = { ...presetLintTarget, inputs: [...presetLintTarget.inputs, ...extra] };
+      replace("lint", "inputs", [...presetLintTarget.inputs, ...extra]);
+      replace("lint", "cache", presetLintTarget.cache);
+      lintUpgrade = true;
       continue;
     }
-    if (target === "check" && isDeepStrictEqual(input.targets.check, previousTarget)) continue;
+    if (target === "check" && isDeepStrictEqual(input.targets.check, previousTarget)) {
+      replace("check", "executor", habitatProjectDocument.targets.check.executor);
+      continue;
+    }
     if (!isDeepStrictEqual(input.targets[target], habitatProjectDocument.targets[target])) {
       throw new Error(`${HABITAT_PROJECT_PATH} has incompatible Habitat target '${target}'.`);
     }
   }
-  return { projects, lintUpgrade };
+  const projectUpgrade =
+    contents === original ? undefined : { path: HABITAT_PROJECT_PATH, contents };
+  return { projects, lintUpgrade, projectUpgrade };
 }
 
 function planWorkspaces(tree: Tree, manifest: RootPackage) {
@@ -1407,7 +1429,11 @@ function planTypeScriptConfig(
   };
 }
 
-function plannedTextFiles(tree: Tree, lintUpgrade: LintUpgrade | undefined, biomeConfig?: string) {
+function plannedTextFiles(
+  tree: Tree,
+  projectUpgrade: TextFilePlan | undefined,
+  biomeConfig?: string
+) {
   let policy = emptyPolicy;
   const files: TextFilePlan[] = [];
   const fresh = !tree.exists(HABITAT_PROJECT_PATH) || isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
@@ -1424,15 +1450,7 @@ function plannedTextFiles(tree: Tree, lintUpgrade: LintUpgrade | undefined, biom
       `Restore ${policyFile} from version control. For initial adoption, install the new Habitat pair, run ${reviewCommand}, review the owners, rerun without --dry-run and repeat initialization.`
     );
   }
-  if (!fresh) {
-    const project = readJson<Static<typeof HabitatProjectSchema>>(tree, HABITAT_PROJECT_PATH);
-    const upgradeCheck = isDeepStrictEqual(project.targets.check, previousTarget);
-    if (upgradeCheck) project.targets.check = habitatProjectDocument.targets.check;
-    if (lintUpgrade) project.targets.lint = lintUpgrade;
-    if (upgradeCheck || lintUpgrade) {
-      files.push({ path: HABITAT_PROJECT_PATH, contents: jsonDocument(project) });
-    }
-  }
+  if (projectUpgrade) files.push(projectUpgrade);
   if (tree.exists(callerPath) && tree.read(callerPath, "utf8") !== caller)
     throw new Error(`Resolve the incompatible check caller at ${callerPath}.`);
   if (tree.read("eslint.config.mjs", "utf8") === previousEslintConfig)

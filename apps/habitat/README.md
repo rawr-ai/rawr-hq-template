@@ -665,8 +665,10 @@ that matches who maintains your configuration.
 **Generated configuration.** Preview the preset again. For an unchanged
 2.5.15 foundation it updates the direct tool pin, `biome.json` and
 `scripts/habitat/project.json`. The preset retains any extra inputs on
-`habitat:lint`, such as an environment variable. Review the diff before
-applying it.
+`habitat:lint`, such as an environment variable. If the old
+`targets.lint.inputs` array contains comments, the preset stops before
+writing. Move those comments just above the `"inputs"` key, leave the
+entries in place and repeat the preview. Review the diff before applying it.
 
 ```sh
 bunx --no-install nx generate @habitat-ai/cli:preset --packageManager=bun --dry-run

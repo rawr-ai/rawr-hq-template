@@ -284,6 +284,7 @@ describe("check-only adoption", () => {
       "biome.json": JSON.stringify({
         files: { includes: ["**", "!generated/**"] },
         formatter: { indentStyle: "tab" },
+        linter: { rules: { suspicious: { noDebugger: "warn" } } },
       }),
     };
     for (const [path, contents] of Object.entries(local)) tree.write(path, contents);
@@ -301,6 +302,12 @@ describe("check-only adoption", () => {
       project.targets.lint.inputs.push("{workspaceRoot}/config/biome/**/*");
       return project;
     });
+    const commented = tree
+      .read(tooling, "utf8")!
+      .replace('"nx:noop"', '/* check the workspace */ "nx:noop"')
+      .replace('"lint":', '// Include the local rules\n    "lint":')
+      .replaceAll("\n", "\r\n");
+    tree.write(tooling, commented);
     const inputs = ["...", "{workspaceRoot}/local.mjs"];
     const test = { inputs: ["default", "{workspaceRoot}/test-data/**/*"] };
     updateJson(tree, "nx.json", (nx) => {
@@ -309,6 +316,9 @@ describe("check-only adoption", () => {
       return nx;
     });
     expect(adopt(tree)).toBeUndefined();
+    expect(tree.read(tooling, "utf8")).toBe(
+      commented.replace('"nx:noop"', '"@habitat-ai/cli:verify-checks"')
+    );
     expect(readJson(tree, "package.json")).toEqual({
       ...manifest,
       scripts: { ...manifest.scripts, check: "bun scripts/habitat/check.mjs" },

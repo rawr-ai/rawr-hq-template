@@ -2872,23 +2872,36 @@ describe("installed Habitat products", () => {
     const toolingPath = path.join(root, "scripts/habitat/project.json");
     const tooling = JSON.parse(await readFile(toolingPath, "utf8"));
     tooling.targets.lint.inputs.push({ env: "MY_GUARD" });
-    await writeFile(toolingPath, JSON.stringify(tooling));
-    const refreshPreset = async () => {
-      const result = await run(
+    const inputComment = "/* Keep MY_GUARD for local checks. */";
+    const withComment = () =>
+      JSON.stringify(tooling).replace('"inputs":', `${inputComment}"inputs":`);
+    await writeFile(
+      toolingPath,
+      JSON.stringify(tooling).replace('"inputs":[', `"inputs":[${inputComment}`)
+    );
+    const refreshPreset = () =>
+      run(
         nx,
         ["generate", "@habitat-ai/cli:preset", "--packageManager=bun", "--no-interactive"],
         installOptions
       );
-      expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 0 });
-    };
-    await refreshPreset();
-    await assertInstalledVersions(root, { "@biomejs/biome": "2.6.12" });
-    expect(JSON.parse(await readFile(toolingPath, "utf8")).targets.lint).toMatchObject({
-      cache: false,
-      inputs: ["{workspaceRoot}/**/*", { env: "MY_GUARD" }],
+    const beforeRefusal = await sha256FileSet(root, stateFiles);
+    const refused = await refreshPreset();
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr + refused.stdout).toContain("move comments inside targets.lint.inputs");
+    expect(await sha256FileSet(root, stateFiles)).toBe(beforeRefusal);
+    await writeFile(toolingPath, withComment());
+    const upgradedPreset = await refreshPreset();
+    expect(upgradedPreset, upgradedPreset.stderr || upgradedPreset.stdout).toMatchObject({
+      exitCode: 0,
     });
+    await assertInstalledVersions(root, { "@biomejs/biome": "2.6.12" });
+    tooling.targets.lint.cache = false;
+    tooling.targets.lint.inputs = ["{workspaceRoot}/**/*", { env: "MY_GUARD" }];
+    expect(await readFile(toolingPath, "utf8")).toBe(withComment());
     const refreshedState = await sha256FileSet(root, stateFiles);
-    await refreshPreset();
+    const repeated = await refreshPreset();
+    expect(repeated, repeated.stderr || repeated.stdout).toMatchObject({ exitCode: 0 });
     const frozen = await run("bun", ["install", "--frozen-lockfile"], installOptions);
     expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
     expect(await sha256FileSet(root, stateFiles)).toBe(refreshedState);
