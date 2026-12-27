@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFile,
   cp,
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -29,13 +31,14 @@ const schemaPath = "packages/core/runtime/schema";
 const nx = path.join(workspaceRoot, "node_modules/nx/dist/bin/nx.js");
 const temporaryParent = await realpath(tmpdir());
 
-test("restores an unchanged build and invalidates on project and root tool inputs", async () => {
+test("restores both builds and preserves schema outputs when definition rebuilds", async () => {
   const fixtureRoot = await createFixture();
   const ownerRoot = path.join(fixtureRoot, definitionPath);
   const configPath = path.join(ownerRoot, "tsdown.config.ts");
   const bunfigPath = path.join(fixtureRoot, "bunfig.toml");
   const packagePath = path.join(fixtureRoot, "package.json");
   const outputPath = path.join(ownerRoot, "dist/index.js");
+  const schemaDist = path.join(fixtureRoot, schemaPath, "dist");
 
   try {
     const originalConfig = await readFile(configPath, "utf8");
@@ -46,20 +49,25 @@ test("restores an unchanged build and invalidates on project and root tool input
     expect(cacheHit(first)).toBe(false);
     const expectedOutput = await readFile(outputPath);
 
+    await rm(schemaDist, { recursive: true, force: false });
     await rm(path.dirname(outputPath), { recursive: true, force: false });
     const restored = await runBuild(fixtureRoot);
     expect(restored, restored.stderr || restored.stdout).toMatchObject({
       exitCode: 0,
     });
     expect(cacheHit(restored), `${restored.stdout}\n${restored.stderr}`).toBe(true);
+    expect(cacheHit(restored, "runtime-schema")).toBe(true);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
+    const restoredSchema = await outputHashes(schemaDist);
 
     await writeFile(configPath, `${originalConfig}\n// Relevant Nx cache input.\n`);
     await rm(path.dirname(outputPath), { recursive: true, force: false });
     const invalidated = await runBuild(fixtureRoot);
     expect(invalidated, invalidated.stderr || invalidated.stdout).toMatchObject({ exitCode: 0 });
+    expect(cacheHit(invalidated, "runtime-schema")).toBe(true);
     expect(cacheHit(invalidated)).toBe(false);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
+    expect(await outputHashes(schemaDist)).toEqual(restoredSchema);
 
     await writeFile(packagePath, `${originalPackage}\n`);
     await rm(path.dirname(outputPath), { recursive: true, force: false });
@@ -81,10 +89,34 @@ test("restores an unchanged build and invalidates on project and root tool input
     });
     expect(cacheHit(bunfigInvalidated)).toBe(false);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
+
+    const schemaEntry = path.join(fixtureRoot, schemaPath, "src/index.ts");
+    await writeFile(
+      schemaEntry,
+      `${await readFile(schemaEntry, "utf8")}\nexport const cacheProbe = 1;\n`
+    );
+    const changed = await runBuild(fixtureRoot);
+    expect(changed, changed.stderr || changed.stdout).toMatchObject({ exitCode: 0 });
+    expect(cacheHit(changed, "runtime-schema")).toBe(false);
+    expect(cacheHit(changed)).toBe(false);
+    expect(await readFile(path.join(schemaDist, "index.js"), "utf8")).toContain("cacheProbe");
   } finally {
     await removeFixture(fixtureRoot);
   }
 }, 120_000);
+
+async function outputHashes(root: string) {
+  const hashes: Record<string, string> = {};
+  for (const relative of (await readdir(root, { recursive: true })).sort()) {
+    const file = path.join(root, relative);
+    if ((await lstat(file)).isFile()) {
+      hashes[relative] = createHash("sha256")
+        .update(await readFile(file))
+        .digest("hex");
+    }
+  }
+  return hashes;
+}
 
 async function createFixture(): Promise<string> {
   const fixtureRoot = await realpath(await mkdtemp(path.join(temporaryParent, FIXTURE_PREFIX)));
@@ -229,8 +261,11 @@ async function runBuild(fixtureRoot: string): Promise<CommandResult> {
   });
 }
 
-function cacheHit(result: CommandResult): boolean {
-  return /nx run runtime-definition:build\s+\[local cache\]/iu.test(
+function cacheHit(
+  result: CommandResult,
+  project: "runtime-schema" | "runtime-definition" = "runtime-definition"
+): boolean {
+  return new RegExp(`nx run ${project}:build\\s+\\[local cache\\]`, "iu").test(
     `${result.stdout}\n${result.stderr}`
   );
 }
