@@ -16,6 +16,16 @@ function named(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+/** Package lookup can select data, native bindings or declarations without an explicit entry. */
+function implicitPackageIndex(file: string): boolean {
+  return (
+    file === "index.json" ||
+    file === "index.node" ||
+    /^index\.d\.[cm]?ts$/u.test(file) ||
+    (file.slice(0, file.lastIndexOf(".")) === "index" && isSourceModule(file))
+  );
+}
+
 const faces = ["exports", "main", "module", "browser", "types", "typings", "bin"];
 
 /** Validate the parent even when ordinary package registration skips its entries. */
@@ -44,11 +54,7 @@ export function privateSourceEvidence(
   for (const file of files) {
     const slash = file.lastIndexOf("/");
     const parent = file.slice(0, slash);
-    if (
-      membersByRoot.has(parent) &&
-      isSourceModule(file) &&
-      file.slice(slash + 1, file.lastIndexOf(".")) === "index"
-    ) {
+    if (membersByRoot.has(parent) && implicitPackageIndex(file.slice(slash + 1))) {
       report(file, "Remove the implicit package index from the private application root.");
       invalid.add(parent);
     }

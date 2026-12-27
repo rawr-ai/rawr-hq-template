@@ -1244,7 +1244,6 @@ describe("Habitat catalog check", () => {
       "refuses private parent entries even without build outputs (compatibility owner %s)",
       async (registered) => {
         const manifest = "extensions/command/package.json";
-        const index = "extensions/command/index.js";
         const files: Fixture["files"] = registered
           ? {
               ".habitat/index.json": JSON.stringify({
@@ -1278,13 +1277,13 @@ describe("Habitat catalog check", () => {
             })
           );
         }
-        const fixture = privateFixture({ files: { ...files, [index]: "export {};" } });
-        expect(await withFixture(fixture, failedPlacement)).toContainEqual(
-          expect.objectContaining({
-            path: index,
-            code: "authority-project-placement",
-          })
-        );
+        for (const entry of ["index.json", "index.js", "index.node", "index.d.ts"]) {
+          const index = "extensions/command/" + entry;
+          const fixture = privateFixture({ files: { ...files, [index]: "{}" } });
+          expect(await withFixture(fixture, failedPlacement)).toContainEqual(
+            expect.objectContaining({ path: index, code: "authority-project-placement" })
+          );
+        }
       }
     );
   });
