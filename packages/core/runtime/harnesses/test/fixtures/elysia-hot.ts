@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { createElysiaHarness } from "../../elysia/index";
-import { config, freePort, input } from "./elysia-mount";
+import { config, input } from "./elysia-mount";
 
 async function exercise() {
-  const port = await freePort();
+  let port = 0;
   const mount = (label: string) =>
-    createElysiaHarness(config(port)).mount(
+    createElysiaHarness({
+      ...config(port),
+      onListening(url) {
+        if (port === 0) port = Number(url.port);
+        assert.equal(Number(url.port), port);
+      },
+    }).mount(
       input({
         kind: "server/internal",
         routeBase: "/internal",

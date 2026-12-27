@@ -39,16 +39,9 @@ const collector = Bun.serve({
     return Response.json({});
   },
 });
-const endpoint = `http://127.0.0.1:${collector.port}`;
+const endpoint = collector.url.origin;
 const secret = "server-fixture-input-secret";
 const observedTraceIds = new Set<string>();
-
-async function freePort() {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = server.port!;
-  await server.stop(true);
-  return port;
-}
 
 function telemetryConfiguration(enabled: boolean) {
   const processIdentity = {
@@ -259,18 +252,24 @@ async function run(enabled: boolean) {
       source: "native-server-fixture",
     },
   });
-  const port = await freePort();
-  const secondPort = await freePort();
+  let firstOrigin: string | undefined;
+  let secondOrigin: string | undefined;
   const firstNative = createElysiaHarness({
     id: "elysia",
     hostname: "127.0.0.1",
-    port,
+    port: 0,
+    onListening(listener) {
+      firstOrigin = listener.origin;
+    },
     publicDocument: { path: "/openapi.json", info: { title: "Native proof", version: "1" } },
   });
   const secondNative = createElysiaHarness({
     id: "second",
     hostname: "127.0.0.1",
-    port: secondPort,
+    port: 0,
+    onListening(listener) {
+      secondOrigin = listener.origin;
+    },
     publicDocument: { path: "/openapi.json", info: { title: "No public selection", version: "1" } },
   });
   let instrumentation: ReturnType<typeof getTracer>;
@@ -306,16 +305,15 @@ async function run(enabled: boolean) {
     ],
     finalization: { policy: "waitForNativeStop", deadlineMs: 20 },
   });
-  const url = `http://127.0.0.1:${port}`;
   try {
     assert.equal(Boolean(instrumentation), enabled);
     assert.equal(nativeMounts, 2);
+    assert(firstOrigin && secondOrigin, "Expected both API listeners");
+    assert.notEqual(firstOrigin, secondOrigin);
+    const url = firstOrigin;
     assert.equal(getTracer(), instrumentation);
-    assert.equal((await fetch(`http://127.0.0.1:${secondPort}/missing`)).status, 404);
-    assert.equal(
-      await fetch(`http://127.0.0.1:${secondPort}/api/effect`).then((r) => r.json()),
-      "file-live"
-    );
+    assert.equal((await fetch(`${secondOrigin}/missing`)).status, 404);
+    assert.equal(await fetch(`${secondOrigin}/api/effect`).then((r) => r.json()), "file-live");
     const document = (await fetch(`${url}/openapi.json`).then((r) => r.json())) as {
       paths: Record<
         string,

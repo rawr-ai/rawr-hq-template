@@ -870,6 +870,30 @@ the upgrade URL. A conflict with another socket, a matching HTTP route
 or the OpenAPI document prevents startup. Only `GET /api/name` appears
 in this example's document.
 
+For a local HTTP server, let the operating system choose an available port.
+Capture the bound URL in `onListening` and wait for `startApp` to succeed
+before calling the server.
+
+```ts
+let endpoint: URL | undefined;
+const localApi = createElysiaHarness({
+  id: "local-api",
+  hostname: "127.0.0.1",
+  port: 0,
+  publicDocument: { path: "/openapi.json", info: { title: "Counter", version: "1" } },
+  onListening(url) {
+    endpoint = new URL("/api/name", url);
+  },
+});
+```
+
+Habitat waits for the callback once per bound listener. Record the URL and
+return promptly. Waiting for `startApp` inside the callback would block
+startup. If the callback fails, Habitat closes the listener before the mount
+rejects. Other mounts can still fail. Use the URL only for the running
+instance and discard it on stop. Keep the public URL and allowed WebSocket
+origin explicit when serving through a proxy.
+
 ### Connect from the page
 
 After the browser signs in, import only the client type from the server.

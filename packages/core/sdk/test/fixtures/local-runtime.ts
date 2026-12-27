@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { setImmediate, setTimeout } from "node:timers/promises";
@@ -36,18 +35,6 @@ import { Type } from "typebox";
 type Mode = "first" | "read" | "drain" | "contend";
 type Actor = { actor: "local" | "interactive" };
 const sourceError = "local fixture source lost";
-
-async function freePort(): Promise<number> {
-  const socket = createServer();
-  await new Promise<void>((resolve, reject) => {
-    socket.once("error", reject);
-    socket.listen(0, "127.0.0.1", resolve);
-  });
-  const address = socket.address();
-  assert(address && typeof address === "object");
-  await new Promise<void>((resolve) => socket.close(() => resolve()));
-  return address.port;
-}
 
 async function makeFixture(
   options: {
@@ -289,7 +276,7 @@ async function makeFixture(
     const integrations: NativeIntegration[] = [];
     const localId = localFirst ? "first-local" : "second-local";
     const apiId = localFirst ? "second-api" : "first-api";
-    let port: number | undefined;
+    let url: string | undefined;
     if (selection !== "excluded") {
       const localHost = createLocalHarness({ id: localId });
       integrations.push({
@@ -309,11 +296,13 @@ async function makeFixture(
         harness: createLocalHarness({ id: "duplicate" }),
       });
     if (selection !== "standalone") {
-      port = await freePort();
       const apiHost = createElysiaHarness({
         id: apiId,
         hostname: "127.0.0.1",
-        port,
+        port: 0,
+        onListening(listener) {
+          url = new URL("/api", listener).href;
+        },
         publicDocument: { path: "/openapi.json", info: { title: "Local proof", version: "1" } },
       });
       integrations.push({
@@ -360,7 +349,7 @@ async function makeFixture(
         finalization: { policy: "waitForNativeStop", deadlineMs: options.heldPass ? 0 : 250 },
       }
     );
-    return { started, localId, apiId, url: `http://127.0.0.1:${port}/api` };
+    return { started, localId, apiId, url };
   }
 
   return {
@@ -413,6 +402,7 @@ async function testCohosted(localFirst: boolean, loseSource = false) {
   const { started, localId, apiId, url } = await fixture.start("cohosted", localFirst);
   let contender: Promise<unknown> | undefined;
   try {
+    assert(url, "Expected the cohosted API listener");
     await fixture.firstHeld.promise;
     assert.deepEqual(fixture.events.slice(0, 4), [
       "provider-acquired",
@@ -590,6 +580,7 @@ async function testPendingAndExcluded() {
   const excluded = await makeFixture();
   const selection = await excluded.start("excluded");
   try {
+    assert(selection.url, "Expected the selected API listener");
     assert.equal(await request(selection.url, "read", 200), "interactive");
     assert.deepEqual(excluded.events, ["provider-acquired", "mount:api", "interactive:read"]);
     assert.deepEqual(excluded.passes, []);

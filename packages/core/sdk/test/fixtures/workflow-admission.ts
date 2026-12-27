@@ -27,7 +27,7 @@ import { defineRuntimeProvider } from "../../src/runtime/providers/index";
 import { defineRuntimeResource, requireResource } from "../../src/runtime/resources/index";
 import { RuntimeSchema } from "../../src/runtime/schema";
 import { standard } from "../../src/service/schema";
-import { freePort, type NativeRun, startDevServer, until } from "./async-native/dev-server";
+import { type NativeRun, startDevServer, until } from "./async-native/dev-server";
 
 const root = await mkdtemp(join(tmpdir(), "habitat-workflow-admission-"));
 const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>([
@@ -364,11 +364,14 @@ try {
       source: "qualified-source",
     },
   });
-  const port = await freePort();
+  let apiOrigin: string | undefined;
   const native = createElysiaHarness({
     id: "admission-server",
     hostname: "127.0.0.1",
-    port,
+    port: 0,
+    onListening(listener) {
+      apiOrigin = listener.origin;
+    },
     publicDocument: {
       path: "/openapi.json",
       info: { title: "Workflow admission", version: "1" },
@@ -412,8 +415,9 @@ try {
   assert.equal(runtime.catalog().workflowDispatchers.length, 2);
   assert(!runtime.catalog().resources.some((resource) => resource.resourceId === executionOnly.id));
   assert.equal(executionBodies, 0);
+  assert(apiOrigin, "Expected the workflow admission listener");
   async function post(path: string, body?: unknown, signal?: AbortSignal) {
-    return fetch(`http://127.0.0.1:${port}/api/${path}`, {
+    return fetch(`${apiOrigin}/api/${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
