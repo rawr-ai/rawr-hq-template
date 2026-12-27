@@ -818,8 +818,8 @@ named Nx application in `project.json` and a named package with
 entries, package commands and any implicit package index. Keep the host’s
 own command declaration and build scripts.
 
-Use a CLI whose installed README includes this section. Earlier CLIs
-that accept only `repository` reject `private` in the same version 3 document.
+[Upgrade the CLI and SDK](#upgrade-the-cli-and-sdk) together, then verify
+the private source with the placement command below.
 
 Use the [local structure rule above](#declare-a-repository-tool-or-test).
 Keep its existing checker and repository scopes. Add
