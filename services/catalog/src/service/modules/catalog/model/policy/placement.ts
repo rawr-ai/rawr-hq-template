@@ -97,14 +97,16 @@ export function projectPlacement(
       .join(" or ");
   const required = new Map<string, Location>();
   // A repository rule can identify a nested owner without any blueprint instance.
+  const projectRoots = new Map(Object.entries(catalog.compatibility.ownerRoots));
   const owners = new Map<string, { name: string; productionKind?: string }>(
-    Object.entries(catalog.compatibility.ownerRoots).map(([name, root]) => [root, { name }])
+    [...projectRoots].map(([name, root]) => [root, { name }])
   );
   const namespaces = new Set<string>();
   const tooling = new Set<string>();
   const slotFor = (parts: string[]) =>
     allowed.find((entry) => entry.segments.length === parts.length && matches(entry, parts));
   for (const [root, instance] of selected) {
+    projectRoots.set(instance.ownerProject, root);
     owners.set(root, { name: `${instance.blueprint}@${instance.blueprintVersion}` });
     const parts = root.split("/");
     const slot = slotFor(parts);
@@ -142,7 +144,6 @@ export function projectPlacement(
   }
 
   const privateOwners = new Map<string, string>();
-  const projectRoots = new Map(Object.entries(catalog.compatibility.ownerRoots));
   for (const { root, name, members } of privateSources) {
     const parts = root.split("/");
     const conflict = members.find((member) => repositorySources.has(member));

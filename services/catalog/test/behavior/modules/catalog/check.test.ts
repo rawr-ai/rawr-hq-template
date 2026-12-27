@@ -1138,6 +1138,16 @@ describe("Habitat catalog check", () => {
       );
     });
 
+    test("a private application cannot reuse a selected project’s Nx identity", async () => {
+      const path = "extensions/command/project.json";
+      const fixture = privateFixture({
+        files: { [path]: '{"name":"apps-demo","projectType":"application"}' },
+      });
+      expect(await withFixture(fixture, failedPlacement)).toContainEqual(
+        expect.objectContaining({ path, message: expect.stringContaining("apps/demo") })
+      );
+    });
+
     test("separate applications cannot share an identity or each other's private helpers", async () => {
       const peer = "extensions/peer/src/task.ts";
       const scope =
