@@ -116,7 +116,7 @@ async function verifyPendingExit() {
       throw error;
     };
     await assert.rejects(
-      waitForServer(child, root, [43100, 43101, 43102, 43103], performance.now() + 3000, inspect),
+      waitForServer(child, root, [43100, 44103, 43102, 43103], performance.now() + 3000, inspect),
       (cause) =>
         expected === undefined
           ? cause === error
@@ -132,6 +132,16 @@ async function verifyPendingExit() {
     await check({ ...denied, path: "/proc/1235/fd" }, 1);
     await check({ ...denied, syscall: "readlink" }, 1);
     await check({ ...denied, code: "EIO" }, 1);
+
+    const gatewayApi =
+      "service connect-gateway errored: could not listen for connect gateway api: listen tcp :44103: bind: address already in use";
+    await writeFile(join(root, "dev-server.log"), gatewayApi);
+    await check(denied, 1, gatewayApi);
+    await check(denied, 2, "Dev Server exited 2: " + gatewayApi + "\nterminal marker");
+
+    const wrongPort = gatewayApi.replace("44103", "43102");
+    await writeFile(join(root, "dev-server.log"), wrongPort);
+    await check(denied, 1, "Dev Server exited 1: " + wrongPort + "\nterminal marker");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

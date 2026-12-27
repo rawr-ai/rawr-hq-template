@@ -192,11 +192,17 @@ export async function waitForServer(
     // Match the terminal service and its own selected port, before clipping.
     const api =
       "service api errored: listen tcp 127.0.0.1:" + ports[0] + ": bind: address already in use";
-    const gateway =
+    const gatewayApi =
+      "service connect-gateway errored: could not listen for connect gateway api: listen tcp :" +
+      ports[1] +
+      ": bind: address already in use";
+    const gatewayGrpc =
       "service connect-gateway errored: could not listen for connect gateway grpc: listen tcp :" +
       ports[2] +
       ": bind: address already in use";
-    const conflict = out.split(/\r?\n/).find((line) => line === api || line === gateway);
+    const conflict = out
+      .split(/\r?\n/)
+      .find((line) => line === api || line === gatewayApi || line === gatewayGrpc);
     if (conflict) throw new OccupiedPort(conflict);
   }
   const reason = running(child)
