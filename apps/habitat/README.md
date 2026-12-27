@@ -17,7 +17,7 @@ directory. It skips Nx Cloud, GitHub push and optional agent setup.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
-  --preset=@habitat-ai/cli@0.29.0 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.29.1 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -495,7 +495,7 @@ Keep a specialized selection such as `plugin-cli-topic` when it applies.
 
 ### Align the workspace toolchain
 
-Habitat supports one toolchain before 1.0. For Habitat 0.29.0 use Bun
+Habitat supports one toolchain before 1.0. For Habitat 0.29.1 use Bun
 1.5.0 and Nx 24.2.1. Select `"packageManager": "bun@1.5.0"` at the root.
 If you declare `bun-types`, use `1.5.0` too. Run `bunx nx report` to
 check the installed versions. If Nx needs an upgrade, finish its
@@ -527,8 +527,16 @@ Test each process's tool list, command help and allowed operations
 before rollout. If a process has a restricted inventory, also verify that a
 direct call to an excluded operation fails.
 
+If you use a [Bun catalog](https://bun.com/docs/pm/catalogs), keep the
+dependency references. In a workspace with an array of package patterns,
+use `catalog:` with the root `catalog` or `catalog:build` with
+`catalogs.build`. Nx updates the selected table. Check both Habitat pins
+there. Use matching names even for the default table. Bun accepts
+`catalog:default` for a pin in `catalog`, but Nx looks in `catalogs.default`.
+Keep each default pin in just one table.
+
 ```sh
-bunx nx migrate @habitat-ai/cli@0.29.0
+bunx nx migrate @habitat-ai/cli@0.29.1
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -547,7 +555,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.29.0 @habitat-ai/sdk@0.29.0 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.29.1 @habitat-ai/sdk@0.29.1 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -564,12 +572,19 @@ Verify the actual public origin, cookie admission and an HTTP response
 before routing browser traffic. To roll back, withdraw the socket client,
 drain the listener and restore the old app, manifest pair and lockfile.
 
-The 0.29.0 migration advances exact 0.28.2 SDK pins in recognized
+The `0-29-0-generated-pins` migration advances exact 0.28.2 SDK pins in recognized
 generated services and greeting packages, including the matching CLI in
 the greeting app. It leaves your service blueprint, Effect checks and
 project files in place. Review other package selections, custom ranges,
 catalogs and overrides yourself. [Adopt verified workspace checks](#review-a-manual-change-or-adopt-the-check)
 separately after updating the packages.
+
+If 0.29.0 rejected a valid `catalog:` reference, save the pending
+`migrations.json` before planning the patch upgrade. After installing
+the new CLI, run the saved plan with
+`bunx nx migrate --run-migrations=<saved-file> --agentic=false`.
+This finishes the generated package updates with the corrected CLI even
+when the patch plan adds no migrations.
 
 ```sh
 bun install
@@ -594,7 +609,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.29.0.** Installed-package acceptance runs on
+**Windows is not supported in 0.29.1.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -959,8 +974,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.29.0
-bun add --exact @habitat-ai/sdk@0.29.0
+bun add --dev --exact @habitat-ai/cli@0.29.1
+bun add --exact @habitat-ai/sdk@0.29.1
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -1045,7 +1060,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.29.0/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.29.1/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the

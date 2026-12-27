@@ -63,6 +63,7 @@ export default function migrateGeneratedPins(tree: Tree): string[] | undefined {
   // Native Nx has already upgraded its own tools and the root Habitat package group.
   assertHabitatBunConsumer(tree);
   assertBunTools(
+    tree,
     rootPackage,
     {
       ...currentToolchainPins,

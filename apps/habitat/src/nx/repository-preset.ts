@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  getDependencyVersionFromPackageJson,
   getProjects,
   joinPathFragments,
   logger,
@@ -80,6 +81,16 @@ const RootPackageSchema = Type.Object(
     scripts: Type.Optional(
       Type.Record(Type.String(), Type.String(), {
         description: "Root command faces delegated to the Nx scheduler.",
+      })
+    ),
+    catalog: Type.Optional(
+      Type.Record(Type.String(), Type.String(), {
+        description: "Bun default catalog at the workspace root.",
+      })
+    ),
+    catalogs: Type.Optional(
+      Type.Record(Type.String(), Type.Record(Type.String(), Type.String()), {
+        description: "Named Bun catalogs at the workspace root.",
       })
     ),
     devDependencies: Type.Optional(
@@ -529,7 +540,9 @@ export function assertExampleFoundation(
       "peerDependencies",
     ] as const) {
       const selector = root[field]?.[name];
-      if (selector !== undefined && !semver.satisfies(version, selector)) {
+      if (selector === undefined) continue;
+      const declared = declaredVersion(tree, root, field, name, selector, version);
+      if (!semver.satisfies(version, declared)) {
         throw new Error(
           `The greeting example requires ${name}@${version}. Align package.json ${field} entry '${name}@${selector}' and run bun install first.`
         );
@@ -694,7 +707,7 @@ export function initializeHabitatBunRepository(
   );
   const nxJson = requireNxJson(tree);
   assertNxBunManager(nxJson);
-  assertBunPackage(packageJson);
+  assertBunPackage(tree, packageJson);
   const biomeVersion = standardDevDependencies["@biomejs/biome"];
   const biomeConfig = jsonDocument({
     $schema: `https://biomejs.dev/schemas/${biomeVersion}/schema.json`,
@@ -708,7 +721,7 @@ export function initializeHabitatBunRepository(
   const tools = enableEffect
     ? { ...standardDevDependencies, ...effectTools }
     : standardDevDependencies;
-  if (enableEffect) assertBunTools(packageJson, effectTools);
+  if (enableEffect) assertBunTools(tree, packageJson, effectTools);
   if (owner)
     logger.warn(`Kept existing Effect tooling at ${owner}. Habitat did not add its Effect check.`);
   const nextPackage = planRootPackage(packageJson, packageManager, tools, workspaces);
@@ -780,6 +793,7 @@ export function adoptWorkspaceChecks(tree: Tree, binding: HabitatConsumerBinding
   );
   inspect(() =>
     assertBunTools(
+      tree,
       pkg,
       {
         ...currentToolchainPins,
@@ -1010,7 +1024,7 @@ function replacesDependency(
   });
 }
 
-function assertBunPackage(packageJson: RootPackage): void {
+function assertBunPackage(tree: Tree, packageJson: RootPackage): void {
   if (packageJson.private === false) {
     throw new Error("Habitat repository preset requires a private workspace root.");
   }
@@ -1038,11 +1052,39 @@ function assertBunPackage(packageJson: RootPackage): void {
       );
     }
   }
-  assertBunTools(packageJson, { ...currentToolchainPins, ...standardDevDependencies });
+  assertBunTools(tree, packageJson, { ...currentToolchainPins, ...standardDevDependencies });
+}
+
+function declaredVersion(
+  tree: Tree,
+  root: RootPackage,
+  bucket: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies",
+  name: string,
+  selector: string,
+  version: string
+): string {
+  if (!selector.startsWith("catalog:")) return selector;
+  const remedy = `Use catalog: with catalog or catalog:<name> with catalogs.<name> in package.json. Pin ${name}@${version} there or directly in ${bucket} and run bun install.`;
+  // Bun aliases both default tables, while Nx migrates each spelling separately.
+  if (
+    (selector === "catalog:" || selector === "catalog:default") &&
+    root.catalog?.[name] !== undefined &&
+    root.catalogs?.default?.[name] !== undefined
+  ) {
+    throw new Error(
+      `Ambiguous ${name}@${selector} in ${bucket}. Consolidate catalog and catalogs.default. ${remedy}`
+    );
+  }
+  const resolved = getDependencyVersionFromPackageJson(tree, name, PACKAGE_PATH, [bucket]);
+  if (typeof resolved !== "string" || !resolved) {
+    throw new Error(`Cannot resolve ${name}@${selector} in ${bucket}. ${remedy}`);
+  }
+  return resolved;
 }
 
 /** Validate existing declarations and Bun controls before staging a toolchain change. */
 export function assertBunTools(
+  tree: Tree,
   packageJson: RootPackage,
   toolDependencies: Readonly<Record<string, string>>,
   allowDependencies = false,
@@ -1062,7 +1104,9 @@ export function assertBunTools(
           `Habitat repository preset requires tool dependency '${name}' in devDependencies. Move it to devDependencies at ${version} and run bun install.`
         );
       }
-      if (existing !== version) {
+      const declared = declaredVersion(tree, packageJson, bucket, name, existing, version);
+      if (declared !== version) {
+        const resolution = declared === existing ? "" : ` Resolved to ${declared} in ${bucket}.`;
         const remedy =
           name === "nx"
             ? `Move any pending migrations.json aside. Run bunx nx migrate nx@${NX_VERSION}, review the package changes, run bun install and bunx nx migrate --run-migrations, then restore and run the saved plan if present. Retry with all Nx tools pinned to ${NX_VERSION}.`
@@ -1070,7 +1114,7 @@ export function assertBunTools(
               ? `Align ${name}@${version} with nx@${NX_VERSION} in ${bucket}. Move any pending migrations.json aside. Run bunx nx report to identify the lowest installed Nx version. Run bunx nx migrate --from=<lowest> --to=${NX_VERSION} with that version, review changes, run bun install and bunx nx migrate --run-migrations, then restore and run the saved plan if present.`
               : `Pin ${name}@${version} in ${bucket}, run bun install and retry.`;
         throw new Error(
-          `Habitat repository preset found incompatible tool dependency '${name}@${existing}'. ${remedy}`
+          `Habitat repository preset found incompatible tool dependency '${name}@${existing}'.${resolution} ${remedy}`
         );
       }
     }
@@ -1151,6 +1195,10 @@ function planRootPackage(
   toolDependencies: Readonly<Record<string, string>>,
   workspaces: string[]
 ): RootPackage {
+  const devDependencies = { ...packageJson.devDependencies };
+  for (const [name, version] of Object.entries(toolDependencies)) {
+    devDependencies[name] ??= version;
+  }
   return {
     ...packageJson,
     private: true,
@@ -1164,7 +1212,7 @@ function planRootPackage(
       ci: standardScripts.ci,
     },
     nx: { ...packageJson.nx, includedScripts: [...(packageJson.nx?.includedScripts ?? [])] },
-    devDependencies: { ...packageJson.devDependencies, ...toolDependencies },
+    devDependencies,
   };
 }
 
