@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { standard } from "@habitat-ai/sdk/service/schema";
+import { describe, expect, expectTypeOf, test } from "bun:test";
+import * as serviceSchema from "@habitat-ai/sdk/service/schema";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import {
@@ -25,6 +25,13 @@ const coverage: Coverage = {
 };
 
 describe("Habitat catalog schema projection", () => {
+  test("exposes only the public service schema adapter", () => {
+    expect(Object.keys(serviceSchema)).toEqual(["standard"]);
+    expectTypeOf<keyof typeof serviceSchema>().toEqualTypeOf<"standard">();
+    // @ts-expect-error RuntimeSchemaContract belongs to the runtime schema entry.
+    expectTypeOf<serviceSchema.RuntimeSchemaContract>();
+  });
+
   test("projects and admits exactly one compatibility path-coverage entry", () => {
     expect(
       [[], [coverage], [coverage, coverage]].map((pathCoverage) =>
@@ -225,7 +232,8 @@ function blueprintDefinition(
 }
 
 function project<const TypeSchema extends TSchema>(schema: TypeSchema) {
-  return standard(schema)["~standard"].jsonSchema.input({ target: "draft-2020-12" });
+  const adapted: serviceSchema.TypeBoxStandardSchema<TypeSchema> = serviceSchema.standard(schema);
+  return adapted["~standard"].jsonSchema.input({ target: "draft-2020-12" });
 }
 
 function containsRefinement(value: unknown): boolean {

@@ -3,6 +3,5 @@
   "compilerOptions": {
     "rootDir": "."
   },
-  "include": ["test/**/*.ts"],
-  "references": [{ "path": "../../packages/core/runtime/schema/tsconfig.json" }]
+  "include": ["test/**/*.ts"]
 }

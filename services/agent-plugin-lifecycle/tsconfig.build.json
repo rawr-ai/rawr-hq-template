@@ -1,5 +1,4 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["src"],
-  "references": [{ "path": "../../packages/core/runtime/schema/tsconfig.json" }]
+  "include": ["src"]
 }

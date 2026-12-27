@@ -8,8 +8,7 @@
     "skipLibCheck": true,
     "types": ["node"],
     "paths": {
-      "@habitat-internal/runtime-schema": ["./packages/core/runtime/schema/src/index.ts"],
-      "@habitat-ai/sdk/service/schema": ["./packages/core/runtime/schema/src/index.ts"]
+      "@habitat-internal/runtime-schema": ["./packages/core/runtime/schema/src/index.ts"]
     },
     "plugins": [
       {

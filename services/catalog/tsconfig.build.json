@@ -4,6 +4,5 @@
     "declaration": true,
     "rootDir": "src"
   },
-  "include": ["src"],
-  "references": [{ "path": "../../packages/core/runtime/schema/tsconfig.json" }]
+  "include": ["src"]
 }

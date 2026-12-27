@@ -5809,6 +5809,16 @@ async function assertInstalledProjectionTypes(callerRoot: string): Promise<void>
     await writeFile(
       file,
       [
+        'import { Type } from "typebox";',
+        'import { standard, type TypeBoxStandardSchema } from "@habitat-ai/sdk/service/schema";',
+        'import { RuntimeSchema, type RuntimeSchemaContract } from "@habitat-ai/sdk/runtime/schema";',
+        "const field = Type.String();",
+        "standard(field) satisfies TypeBoxStandardSchema<typeof field>;",
+        "RuntimeSchema.fromTypeBox(field) satisfies RuntimeSchemaContract<string>;",
+        "// @ts-expect-error Only runtime/schema exposes the runtime adapter.",
+        'import { RuntimeSchema as ServiceRuntimeSchema } from "@habitat-ai/sdk/service/schema";',
+        "// @ts-expect-error The runtime contract also stays on runtime/schema.",
+        'import type { RuntimeSchemaContract as ServiceRuntimeContract } from "@habitat-ai/sdk/service/schema";',
         'import { defineAgentToolPlugin } from "@habitat-ai/sdk/plugins/agent";',
         'import { defineTool, type ToolDescriptor } from "@habitat-ai/sdk/plugins/agent/effect";',
         'import { toolSchema } from "@habitat-ai/sdk/plugins/agent/schema";',
@@ -6392,6 +6402,7 @@ async function assertInstalledProviderAuthoring(callerRoot: string): Promise<voi
         "  providerFrozen: Object.isFrozen(provider),",
         "  providerIdentity: providers.defineRuntimeProvider === providersAgain.defineRuntimeProvider,",
         '  rootProviderExports: Object.keys(sdk).filter((name) => name === "defineRuntimeProvider" || name === "providerFx"),',
+        '  serviceSchemaExports: Object.keys(await import("@habitat-ai/sdk/service/schema")),',
         "}));",
       ].join("\n"),
       "utf8"
@@ -6417,6 +6428,7 @@ async function assertInstalledProviderAuthoring(callerRoot: string): Promise<voi
       providerFrozen: true,
       providerIdentity: true,
       rootProviderExports: [],
+      serviceSchemaExports: ["standard"],
     });
   } finally {
     await rm(entrypointPath, { force: true });
