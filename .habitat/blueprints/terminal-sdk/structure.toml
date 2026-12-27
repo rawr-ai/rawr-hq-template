@@ -43,7 +43,6 @@ required = [
   "runtime",
   "service",
   "telemetry.ts",
-  "testing",
 ]
 allowed = []
 

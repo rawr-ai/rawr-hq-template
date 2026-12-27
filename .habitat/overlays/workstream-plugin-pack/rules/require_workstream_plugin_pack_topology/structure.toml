@@ -1,4 +1,4 @@
-schemaVersion = 1
+schemaVersion = 3
 
 [[scopes]]
 name = "workstream-plugin-pack-root"
@@ -32,6 +32,7 @@ allowed = []
 
 [[scopes]]
 name = "workstream-plugin-pack-hooks"
+sourceRole = "repository"
 root = "tools/workstream-plugin-pack/hooks"
 kind = "directory"
 mode = "closed"
@@ -45,6 +46,7 @@ allowed = []
 
 [[scopes]]
 name = "workstream-plugin-pack-scripts"
+sourceRole = "repository"
 root = "tools/workstream-plugin-pack/scripts"
 kind = "directory"
 mode = "closed"
@@ -63,3 +65,10 @@ required = [
   "workstream-runner",
 ]
 allowed = []
+
+[[scopes]]
+name = "workstream-plugin-pack-installer-test"
+root = "tools/workstream-plugin-pack/test/install-local-codex-pack.test.ts"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"

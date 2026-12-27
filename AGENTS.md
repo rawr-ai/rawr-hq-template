@@ -114,8 +114,8 @@
 - `verify` is the optional owner-local extension for deterministic checks that
   do not reduce to lint, typecheck, or Habitat policy. It is not release,
   deployment, or acceptance authority and has no root aggregate.
-- `habitat:check` composes workspace lint, Effect diagnostics and the inferred
-  Habitat policy target. See [the editor and CI instructions](docs/process/NX_AGENT_WORKFLOW.md#run-effect-diagnostics-in-the-platform).
+- `habitat:check` verifies [production source placement](docs/process/NX_AGENT_WORKFLOW.md#verify-production-source-placement)
+  after workspace lint, Effect diagnostics and the inferred Habitat policy target.
   Codex Stop delegates to `habitat hook agent-stop`, which selects registered
   hook rules through the same policy package and repository selection records.
   It leaves lint, Effect diagnostics and the full graph to the repository check.

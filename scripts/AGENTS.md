@@ -95,8 +95,9 @@
 - `verify` is a narrow optional extension for deterministic required checks
   that do not reduce to lint, typecheck, or Habitat policy. It is owner-local,
   has no root aggregate, and grants no release or deployment authority.
-- `habitat:check` composes workspace lint, Effect diagnostics and the inferred
-  owner-local `check:policy` target. Habitat's Nx plugin derives rule selection, exact
+- `habitat:check` verifies production source placement after workspace lint,
+  Effect diagnostics and the inferred owner-local `check:policy` target.
+  Habitat's Nx plugin derives rule selection, exact
   inputs, caching, and dependencies from the registry. Candidate packets under
   `.habitat/staged/**` remain reviewable without registering unfinished laws in
   the admission graph.

@@ -458,9 +458,10 @@ operations. Stop on any mismatch.
 - Repository separation, Habitat topology and source law, and CLI Oclif parity
   remain qualified owner work. Habitat's inferred owner targets own only the
   registered laws selected by current conforming owners.
-- `habitat:check` composes workspace lint, [Effect diagnostics](NX_AGENT_WORKFLOW.md#run-effect-diagnostics-in-the-platform)
-  and the inferred `check:policy` target. The package-owned Nx plugin discovers the registry, exact inputs, and
-  owner graph.
+- `habitat:check` verifies [production source placement](NX_AGENT_WORKFLOW.md#verify-production-source-placement)
+  after workspace lint, [Effect diagnostics](NX_AGENT_WORKFLOW.md#run-effect-diagnostics-in-the-platform)
+  and the inferred `check:policy` target. The installed Nx plugin discovers
+  the registry, exact inputs and owner graph.
 - Habitat targets are cacheable only when their Nx inputs cover every
   Git-visible tree the rule inspects. Domain behavior tests remain explicit
   owner `test` targets and enter protected admission through the root `ci`
