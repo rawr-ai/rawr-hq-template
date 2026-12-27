@@ -34,20 +34,26 @@ const recordPaths = [declarationPath, provenancePath, lockPath, releaseInputPath
 it.skipIf(process.platform === "win32")(
   "authors the exact reviewed file and refreshes only after the pin advances",
   async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), "habitat-vendor-file-")));
+    const root = await realpath(await mkdtemp(join(tmpdir(), "habitat vendor file-")));
     const upstream = join(root, "upstream");
     const workspace = join(root, "content");
-    const upstreamUrl = pathToFileURL(upstream).href;
+    // Keep the declared locator independent of the encoded temporary path.
+    const upstreamUrl = "https://example.invalid/guide.git";
     const workspaceUrl = pathToFileURL(workspace).href;
     const env = {
       PATH: process.env.PATH,
       SYSTEMROOT: process.env.SYSTEMROOT,
       PATHEXT: process.env.PATHEXT,
       HOME: root,
+      TMPDIR: root,
       USERPROFILE: root,
       XDG_CONFIG_HOME: root,
       XDG_DATA_HOME: root,
       GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ALLOW_PROTOCOL: "file",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.${pathToFileURL(upstream).href}.insteadOf`,
+      GIT_CONFIG_VALUE_0: upstreamUrl,
       GIT_AUTHOR_NAME: "Fixture",
       GIT_AUTHOR_EMAIL: "fixture@example.invalid",
       GIT_COMMITTER_NAME: "Fixture",
