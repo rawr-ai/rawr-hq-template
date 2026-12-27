@@ -81,8 +81,16 @@ project has separately compiled test or tool sources. Use
 behavior. Do not create package-specific synonyms for these targets.
 
 `lint` is intentionally workspace-owned rather than repeated per project. The
-root routes directly to `habitat:lint`; project checks share that one task
-through `nx.json#targetDefaults`.
+root routes directly to `habitat:lint`. Project checks share that one uncached
+task through `nx.json#targetDefaults`.
+
+Pull requests run `bun run ci:affected` and then `bun run lint`. This workspace
+uses project-based selection (`affected.legacy` in `nx.json`). A selected check
+can already run lint, so the separate gate can repeat the scan. It also runs
+when Nx skips every task. For example, Nx ignores a tracked file matching
+`.gitignore`, while the platform's Biome configuration sets
+`vcs.useIgnoreFile` to `false`. Merge groups and pushes to `main` run
+`bun run ci`, which includes workspace lint once.
 
 Shared dependencies, cache inputs, and outputs belong in
 `nx.json#targetDefaults`. Keep an explicit project target only when it declares

@@ -948,8 +948,7 @@ interface ResilientConfigReadInput {
 }
 
 type ResilientConfigReadOutcome =
-  | Readonly<{ present: false }>
-  | Readonly<{ present: true; value: unknown }>;
+  Readonly<{ present: false }> | Readonly<{ present: true; value: unknown }>;
 
 function readResilientConfigFile(
   input: ResilientConfigReadInput

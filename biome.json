@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -92,5 +92,25 @@
         "organizeImports": "on"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "**/*.{m,M}{d,D}",
+        "**/*.{y,Y}{m,M}{l,L}",
+        "**/*.{y,Y}{a,A}{m,M}{l,L}",
+        "**/*.{g,G}{s,S}",
+        "**/*.{h,H}{t,T}{m,M}"
+      ],
+      "formatter": {
+        "enabled": false
+      },
+      "linter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      }
+    }
+  ]
 }

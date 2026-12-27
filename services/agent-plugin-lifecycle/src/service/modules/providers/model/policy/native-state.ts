@@ -119,8 +119,7 @@ export interface NativeUnavailableTargetAssessment extends NativeTargetAssessmen
 
 /** Effect-free Provider preflight result; live sessions remain procedure-local. */
 export type NativeTargetAssessment =
-  | NativeAvailableTargetAssessment
-  | NativeUnavailableTargetAssessment;
+  NativeAvailableTargetAssessment | NativeUnavailableTargetAssessment;
 
 function providerPluginSelector(member: SelectedContentMember, identity: string): string {
   return `${member.pluginId}@${identity}`;

@@ -51,11 +51,11 @@
 - Dependency installation activates the repository-owned Husky events.
 - Pre-push invokes `bun run check`, which schedules every admitted project's
   public check once through Nx.
-- Pull requests run `bun run ci:affected` against the exact checked-out merge
-  candidate, so Nx selects the complete affected `build`, `check`, and `test`
-  graph before `main` admits that candidate.
-- Merge-queue candidates, when used, and pushes to `main` run the full
-  `bun run ci` graph as repository-wide settlement.
+- Pull requests run `bun run ci:affected` against the checked-out merge
+  candidate, then `bun run lint`. The separate gate covers files Biome reads
+  even when Nx selects no tasks.
+- Merge-queue candidates and pushes to `main` run `bun run ci`. The full
+  graph already includes one uncached workspace lint run.
 
 ## Interfaces
 

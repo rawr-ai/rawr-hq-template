@@ -19,9 +19,7 @@ export type ExecutionBoundaryKind =
 export type ProviderEffectBoundaryKind = "provider.acquire" | "provider.release";
 
 export type RuntimeEffectBoundaryKind =
-  | ExecutionBoundaryKind
-  | ProviderEffectBoundaryKind
-  | "resource.operation";
+  ExecutionBoundaryKind | ProviderEffectBoundaryKind | "resource.operation";
 
 export interface EffectExecutionPolicy {
   readonly retry?: HabitatRetryPolicy;
@@ -103,8 +101,7 @@ export function readExecutionProjection<TInput, TOutput, TError, TContext, TRequ
 type AnyHabitatEffect = HabitatEffect<unknown, unknown, unknown>;
 
 export type AsyncStepEffectProgram =
-  | AnyHabitatEffect
-  | Generator<AnyHabitatEffect, unknown, unknown>;
+  AnyHabitatEffect | Generator<AnyHabitatEffect, unknown, unknown>;
 
 type AsyncStepProgramOutput<TProgram> =
   TProgram extends HabitatEffect<infer TOutput, unknown, unknown>

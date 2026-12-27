@@ -27,12 +27,7 @@ const appRootRelativePosixPath = Type.String({
 });
 
 export type NormalizedJsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly NormalizedJsonValue[]
-  | NormalizedJsonObject;
+  null | boolean | number | string | readonly NormalizedJsonValue[] | NormalizedJsonObject;
 export type NormalizedJsonObject = { readonly [key: string]: NormalizedJsonValue };
 
 const NormalizedJsonValueTypeBoxSchema = Type.Cyclic(

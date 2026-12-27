@@ -26,10 +26,7 @@ export interface PackageOutputPublicationRequest {
 }
 
 export type PackageOutputPublicationPoint =
-  | "AfterOutputObserved"
-  | "BeforeCommit"
-  | "AfterCommit"
-  | "BeforeFinalVerification";
+  "AfterOutputObserved" | "BeforeCommit" | "AfterCommit" | "BeforeFinalVerification";
 
 export interface PackageOutputPublicationEvent {
   readonly point: PackageOutputPublicationPoint;

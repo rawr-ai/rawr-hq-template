@@ -52,6 +52,7 @@ export default defineConfig({
       "@orpc/effect",
       "@orpc/server",
       "effect",
+      "jsonc-parser",
       "nx",
       "picomatch",
       "semver",

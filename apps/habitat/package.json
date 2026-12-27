@@ -87,6 +87,7 @@
     "@orpc/effect": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
     "effect": "4.2.2",
+    "jsonc-parser": "3.3.1",
     "nx": "24.2.1",
     "picomatch": "4.0.7",
     "semver": "7.8.6",

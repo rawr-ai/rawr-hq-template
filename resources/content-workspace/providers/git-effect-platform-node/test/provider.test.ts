@@ -23,8 +23,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import { makeContentWorkspaceResource, makeNodeContentWorkspaceResource } from "../index";
 
 type NodeContentWorkspaceResult<A> =
-  | Readonly<{ ok: true; value: A }>
-  | Readonly<{ ok: false; failure: ContentWorkspaceFailure }>;
+  Readonly<{ ok: true; value: A }> | Readonly<{ ok: false; failure: ContentWorkspaceFailure }>;
 
 function runNodeContentWorkspace<A>(
   operation: Effect.Effect<

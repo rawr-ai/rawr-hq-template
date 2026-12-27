@@ -164,7 +164,11 @@ export function verifyGraph(
         );
     }
     if (!preservesCheckInputs(required.inputs ?? [], declaration.inputs ?? [], named))
-      errors.push(`Restore the required inputs for ${id}.`);
+      errors.push(
+        id === "habitat:lint"
+          ? `Restore ${presetLintTarget.inputs[0]} in inputs for ${id} and remove exclusions.`
+          : `Restore the required inputs for ${id}.`
+      );
     return task;
   }
 

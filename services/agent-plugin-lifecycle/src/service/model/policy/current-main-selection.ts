@@ -54,8 +54,7 @@ const COMPILED_RELEASE_INPUT_PATH = requireRelativePath(
 const TRUNCATED_SELECTION_REASON_SUFFIX = "...[truncated]";
 
 export type CurrentMainDecision<T> =
-  | Readonly<{ ok: true; value: T }>
-  | Readonly<{ ok: false; result: CurrentMainSelectionFailure }>;
+  Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; result: CurrentMainSelectionFailure }>;
 
 /** Exact canonical-main observation admitted for the remaining selection phases. */
 export interface CurrentMainInspection {

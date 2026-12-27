@@ -64,7 +64,7 @@
     "inngest-cli"
   ],
   "overrides": {
-    "@biomejs/biome": "2.5.15"
+    "@biomejs/biome": "2.6.12"
   },
   "patchedDependencies": {
     "@catenarycloud/linteffect@0.0.6": "patches/@catenarycloud%2Flinteffect@0.0.6.patch"
@@ -84,7 +84,7 @@
     "typebox": "1.4.9"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
+    "@biomejs/biome": "2.6.12",
     "@catenarycloud/linteffect": "0.0.6",
     "@effect/platform-node": "4.2.2",
     "@effect/tsgo": "0.79.0",
@@ -123,6 +123,7 @@
     "husky": "9.1.7",
     "inngest": "4.28.0",
     "inngest-cli": "1.59.0",
+    "jsonc-parser": "3.3.1",
     "nx": "24.2.1",
     "oclif": "6.0.20",
     "picomatch": "4.0.7",

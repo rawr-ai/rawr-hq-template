@@ -602,7 +602,9 @@ When the migration changes only child manifests, refresh the workspace
 lock with `bun install` and verify it with `bun install --frozen-lockfile`.
 Verify every participating package resolves the selected CLI or SDK before building.
 
-For a package-only upgrade Nx may generate no migration file. Run
+For a package-only upgrade Nx may generate no migration file. When the
+new preset changes the Biome pin, [refresh workspace lint](#refresh-workspace-lint)
+before you run the checks. Run
 `bun run check`, build the participating services and exercise an operation
 through the host. Confirm the service and the SDK facade resolve the same
 `@orpc/server` and, for Effect handlers, the same extension and Effect runtime.
@@ -655,6 +657,48 @@ direct native dependencies with the selected SDK; a single physical oRPC
 and Effect installation is required. Plain handlers need no bootstrap;
 Effect services use only the SDK facade in `src/service/impl.ts`.
 
+### Refresh workspace lint
+
+When moving from the Biome 2.5.15 preset to 2.6.12, choose the path
+that matches who maintains your configuration.
+
+**Generated configuration.** Preview the preset again. For an unchanged
+2.5.15 foundation it updates the direct tool pin, `biome.json` and
+`scripts/habitat/project.json`. The preset retains any extra inputs on
+`habitat:lint`, such as an environment variable. If the old
+`targets.lint.inputs` array contains comments, the preset stops before
+writing. Move those comments just above the `"inputs"` key, leave the
+entries in place and repeat the preview. Review the diff before applying it.
+
+```sh
+bunx --no-install nx generate @habitat-ai/cli:preset --packageManager=bun --dry-run
+bunx --no-install nx generate @habitat-ai/cli:preset --packageManager=bun
+bun install --frozen-lockfile
+```
+
+**Your configuration.** Keep your own file selection, rules and hooks.
+If `biome.jsonc` governs your workspace, keep that file and move any empty
+`biome.json` aside before migration. The full preset stops before creating
+or filling a `biome.json` that would take precedence over `biome.jsonc`.
+For a direct dev dependency, use the following commands. If you use a
+catalog or override, update its selection too.
+
+```sh
+bun add --dev --exact @biomejs/biome@2.6.12
+bunx --no-install biome migrate --write
+bunx --no-install biome lint --verbose .
+```
+
+Compare the processed paths with your previous run. Biome 2.6 recognizes
+more files, including Markdown. Keep your existing coverage when
+[adopting the checks](#adopt-the-check-while-keeping-your-own-tools).
+The generated configuration disables the new file types with overrides
+so `folder.md/real.ts` still runs. Checks-only adoption leaves your
+Biome configuration untouched.
+
+Run `bun run check` after either path. Nx runs workspace lint once per
+full check, even on a warm cache.
+
 ## Verify the workspace checks
 
 Check the root `package.json` first. Earlier presets that still run
@@ -668,8 +712,8 @@ caller prints the count after Nx finishes successfully, even when Nx hides
 successful task logs. Use `bun run check --output-style=static` to see the
 individual rule results.
 
-The generated pre-push hook runs the same command. `bun run ci` adds
-builds and tests to that Nx run. Nx can reuse valid results.
+The generated pre-push hook runs the same command. The preset's `bun run ci`
+adds builds and tests to that Nx run. Nx can reuse valid results.
 Use `bun run check --skip-nx-cache` for a fresh evaluation.
 
 The preset starts with an empty `scripts/habitat/required-policy.json`.
@@ -677,6 +721,42 @@ The service and greeting generators record the owners they create, each
 new package's typecheck and any preset Effect diagnostics they enable.
 The resource package checks its nested provider. Commit the file with
 the manifests so Habitat can detect deleted owners and tasks.
+
+### Choose what to check on pull requests
+
+**Preset scripts.** Use `bun run ci` to verify the full reviewed graph,
+including workspace lint. For faster feedback, `bun run ci:affected`
+asks Nx for affected `build`, `check` and `test` tasks. It can succeed
+with zero tasks and doesn't verify the full graph.
+
+By default, [Nx 24 selects tasks by their inputs](https://nx.dev/docs/features/ci-features/affected).
+For example, a root TypeScript file outside any project can be an input
+to `habitat:lint` alone. The dependency on lint doesn't make `check`
+affected, so Nx can skip both tasks. Workspaces with `affected.legacy`
+set to `true` in `nx.json` select whole projects instead. Both modes can
+skip tracked paths that match `.gitignore` or `.nxignore`.
+
+For affected tasks plus workspace lint, run both preset scripts from
+the workspace root.
+
+```sh
+bun run ci:affected
+bun run lint
+```
+
+**Custom CI.** Checks-only adoption can leave you with your own `lint`
+and CI scripts or none at all. Keep your existing checks. After your
+affected run succeeds, invoke the shared target directly from the root.
+
+```sh
+bunx --no-install nx run habitat:lint
+```
+
+For the full reviewed graph, run `bun scripts/habitat/check.mjs --ci`.
+
+The separate lint step runs even if an affected task already ran lint.
+Biome decides which files to read. The generated configuration honors
+`.gitignore`. A file listed only in `.nxignore` can still need linting.
 
 ### Check production project locations
 
@@ -1050,7 +1130,11 @@ setup. Repeating setup never approves a changed selection.
 2. In `package.json`, list the root scripts Nx should expose in
    `nx.includedScripts`. Leave out `check` so Nx cannot invoke its
    own scheduler. Use `[]` if there are none. Move independent work
-   from a custom `check` script to its owner's `verify` target.
+   from a custom `check` script to its owner's `verify` target. For example,
+   rename the original script to `product:check` and let `host:verify` run
+   `bun run product:check` from the workspace root. Keep any existing
+   verification steps. Calling `bun run check` inside `verify` would start
+   the scheduler again.
 3. Check every selected project and every project receiving native
    work, even if it has no Habitat selection. Where `check` is missing,
    add `"check": { "executor": "nx:noop" }` inside `targets`. Nx applies

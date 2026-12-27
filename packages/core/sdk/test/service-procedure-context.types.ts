@@ -26,8 +26,7 @@ type ValidModuleProjection = {
 };
 
 type MixedModuleProjection =
-  | { readonly inventory: object }
-  | { readonly inventory: object; readonly scope: object };
+  { readonly inventory: object } | { readonly inventory: object; readonly scope: object };
 
 export type ServiceProcedureContextTypeOracle = readonly [
   Assert<

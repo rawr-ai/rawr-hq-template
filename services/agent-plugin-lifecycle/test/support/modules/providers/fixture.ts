@@ -2104,9 +2104,7 @@ class FakeAntigravityNativeSession
 }
 
 type FakeNativeSession =
-  | FakeCodexNativeSession
-  | FakeClaudeNativeSession
-  | FakeAntigravityNativeSession;
+  FakeCodexNativeSession | FakeClaudeNativeSession | FakeAntigravityNativeSession;
 
 /** Selects a provider-discriminated fake whose method surface matches the native contract. */
 export function fakeNativeSession(input: FakeNativeSessionInput): FakeNativeSession {

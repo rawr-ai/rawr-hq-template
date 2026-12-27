@@ -9,12 +9,14 @@ import {
   type NxJsonConfiguration,
   type PluginConfiguration,
   type ProjectGraphProjectNode,
+  parseJson,
   readJson,
   readNxJson,
   type Tree,
   updateNxJson,
   writeJson,
 } from "@nx/devkit";
+import { applyEdits, modify, stripComments } from "jsonc-parser";
 import { resolveApplicableTargetDefaults } from "nx/src/project-graph/utils/project-configuration/target-defaults.js";
 import semver from "semver";
 import { type Static, Type } from "typebox";
@@ -235,7 +237,7 @@ const standardScripts = {
 } as const;
 
 const standardDevDependencies = {
-  "@biomejs/biome": "2.5.15",
+  "@biomejs/biome": "2.6.12",
   "@nx/eslint": NX_VERSION,
   "@nx/eslint-plugin": NX_VERSION,
   "@typescript-eslint/parser": "8.76.0",
@@ -633,13 +635,26 @@ const biomeSettings = {
   },
 } as const;
 
-// Biome normalizes ASCII extensions. Nx hashes and selects matching paths case-sensitively.
-const biomeExtensions =
-  "js,mjs,jsx,cjs,ts,mts,cts,tsx,json,jsonld,webapp,webmanifest,jsonc,code-snippets,code-workspace,sublime-build,sublime-commands,sublime-completions,sublime-keymap,sublime-macro,sublime-menu,sublime-mousemap,sublime-project,sublime-settings,sublime-theme,sublime-workspace,sublime_metrics,sublime_session,css,graphqls,graphql,gql,html,svg,astro,vue,svelte,grit";
-const lintExtensions = biomeExtensions.replace(
-  /[a-z]/g,
-  (letter) => `[${letter}${letter.toUpperCase()}]`
-);
+const biomeVersion = standardDevDependencies["@biomejs/biome"];
+const biomeConfig = jsonDocument({
+  $schema: `https://biomejs.dev/schemas/${biomeVersion}/schema.json`,
+  ...biomeSettings,
+  // Disable only the new file types. A directory named folder.md can contain TypeScript.
+  overrides: [
+    {
+      includes: [
+        "**/*.{m,M}{d,D}",
+        "**/*.{y,Y}{m,M}{l,L}",
+        "**/*.{y,Y}{a,A}{m,M}{l,L}",
+        "**/*.{g,G}{s,S}",
+        "**/*.{h,H}{t,T}{m,M}",
+      ],
+      formatter: { enabled: false },
+      linter: { enabled: false },
+      assist: { enabled: false },
+    },
+  ],
+});
 
 const habitatProjectDocument = {
   $schema: "../../node_modules/nx/schemas/project-schema.json",
@@ -649,15 +664,9 @@ const habitatProjectDocument = {
   targets: {
     lint: {
       executor: "nx:run-commands",
-      cache: true,
-      inputs: [
-        `{workspaceRoot}/**/*.{${lintExtensions}}`,
-        "{workspaceRoot}/**/mcmod.info",
-        "{workspaceRoot}/.editorconfig",
-        "{workspaceRoot}/.gitignore",
-        "{workspaceRoot}/biome.json",
-        "bunToolchain",
-      ],
+      // Nx can ignore a tracked path that Biome reads.
+      cache: false,
+      inputs: ["{workspaceRoot}/**/*"],
       outputs: [],
       options: {
         command: "biome lint --diagnostic-level=error .",
@@ -680,6 +689,31 @@ const habitatProjectDocument = {
 
 /** Canonical workspace lint configuration checked against the resolved Nx target. */
 export const presetLintTarget = habitatProjectDocument.targets.lint;
+// Recognize the generated 2.5.15 foundation only while planning its one-way upgrade.
+const previousBiomeConfig = jsonDocument({
+  $schema: "https://biomejs.dev/schemas/2.5.15/schema.json",
+  ...biomeSettings,
+});
+const biomeExtensions =
+  "js,mjs,jsx,cjs,ts,mts,cts,tsx,json,jsonld,webapp,webmanifest,jsonc,code-snippets,code-workspace,sublime-build,sublime-commands,sublime-completions,sublime-keymap,sublime-macro,sublime-menu,sublime-mousemap,sublime-project,sublime-settings,sublime-theme,sublime-workspace,sublime_metrics,sublime_session,css,graphqls,graphql,gql,html,svg,astro,vue,svelte,grit";
+const lintExtensions = biomeExtensions.replace(
+  /[a-z]/g,
+  (letter) => `[${letter}${letter.toUpperCase()}]`
+);
+
+const previousLintTarget = {
+  ...presetLintTarget,
+  cache: true,
+  inputs: [
+    `{workspaceRoot}/**/*.{${lintExtensions}}`,
+    "{workspaceRoot}/**/mcmod.info",
+    "{workspaceRoot}/.editorconfig",
+    "{workspaceRoot}/.gitignore",
+    "{workspaceRoot}/biome.json",
+    "bunToolchain",
+  ],
+};
+
 const previousTarget = { executor: "nx:noop", cache: false, outputs: [] };
 
 type TextFilePlan = Readonly<{
@@ -700,22 +734,31 @@ export function initializeHabitatBunRepository(
 ): HabitatRepositoryPresetResult {
   assertBunManager(options.packageManager);
   assertBunRepositoryArtifacts(tree);
-  const packageJson = readRootPackage(tree);
+  const original = readRootPackage(tree);
   const packageManager = requireBunPackageManager(
-    packageJson.packageManager ?? BUN_MANAGER,
+    original.packageManager ?? BUN_MANAGER,
     "Habitat repository preset"
   );
   const nxJson = requireNxJson(tree);
   assertNxBunManager(nxJson);
+  const existingBiome = tree.read("biome.json", "utf8");
+  if (!existingBiome?.trim() && tree.isFile("biome.jsonc")) {
+    throw new Error(
+      "The full preset would write biome.json and override your biome.jsonc. Keep your configuration, review the workspace policy and run bunx --no-install nx generate @habitat-ai/cli:init --checks-only --dry-run."
+    );
+  }
+  const { projects, lintUpgrade, projectUpgrade } = planHabitatProject(tree);
+  const upgradeBiome = !!lintUpgrade && existingBiome === previousBiomeConfig;
+  const packageJson =
+    upgradeBiome && original.devDependencies?.["@biomejs/biome"] === "2.5.15"
+      ? {
+          ...original,
+          devDependencies: { ...original.devDependencies, "@biomejs/biome": biomeVersion },
+        }
+      : original;
   assertBunPackage(tree, packageJson);
-  const biomeVersion = standardDevDependencies["@biomejs/biome"];
-  const biomeConfig = jsonDocument({
-    $schema: `https://biomejs.dev/schemas/${biomeVersion}/schema.json`,
-    ...biomeSettings,
-  });
-  assertCanonicalTextFoundation(tree, biomeConfig);
+  assertCanonicalTextFoundation(tree, upgradeBiome ? previousBiomeConfig : biomeConfig);
   const workspaces = planWorkspaces(tree, packageJson);
-  const projects = assertHabitatProjectAuthority(tree);
   const owner = existingEffectOwner(tree, packageJson, projects);
   const enableEffect = owner === undefined;
   const tools = enableEffect
@@ -729,16 +772,17 @@ export function initializeHabitatBunRepository(
   const nxRegistration = planHabitatNxRegistration(nxJson, binding);
   const nextNx = planNxJson(nxRegistration.value, enableEffect);
   const nextTypeScriptConfig = planTypeScriptConfig(typescriptConfig, enableEffect);
-  const { files } = plannedTextFiles(tree, biomeConfig);
+  const { files } = plannedTextFiles(tree, projectUpgrade, biomeConfig);
+  if (upgradeBiome) files.push({ path: "biome.json", contents: biomeConfig });
 
-  if (!isDeepStrictEqual(packageJson, nextPackage)) writeJson(tree, PACKAGE_PATH, nextPackage);
+  if (!isDeepStrictEqual(original, nextPackage)) writeJson(tree, PACKAGE_PATH, nextPackage);
   if (!isDeepStrictEqual(nxJson, nextNx)) updateNxJson(tree, nextNx);
   if (!isDeepStrictEqual(typescriptConfig, nextTypeScriptConfig)) {
     writeJson(tree, TYPESCRIPT_CONFIG_PATH, nextTypeScriptConfig);
   }
   for (const file of files) tree.write(file.path, file.contents);
 
-  return { packageChanged: !isDeepStrictEqual(packageJson, nextPackage) };
+  return { packageChanged: !isDeepStrictEqual(original, nextPackage) };
 }
 
 /** Adopt the preset check after review, without taking over installation or activation. */
@@ -816,8 +860,9 @@ export function adoptWorkspaceChecks(tree: Tree, binding: HabitatConsumerBinding
     errors.push(
       "Set package.json nx.includedScripts to the root scripts Nx should run, excluding check. Use [] if there are none."
     );
-  const projects = inspect(() => assertHabitatProjectAuthority(tree, true));
-  const plan = projects && inspect(() => plannedTextFiles(tree));
+  const authority = inspect(() => planHabitatProject(tree, true));
+  const projects = authority?.projects;
+  const plan = authority && inspect(() => plannedTextFiles(tree, authority.projectUpgrade));
   const registered = inspect(() => planHabitatNxRegistration(nx, binding));
   const plugins = inspect(() => planNxEslintRegistration((registered?.value ?? nx).plugins));
   const boundary = inspect(() => planBoundaryDefaults(nx));
@@ -964,7 +1009,13 @@ function assertCanonicalTextFoundation(tree: Tree, biomeConfig: string): void {
   ] as const) {
     if (!tree.exists(path) || isEmptyTextFile(tree, path)) continue;
     if (tree.read(path, "utf8") !== canonical) {
-      throw new Error(`Habitat repository preset found incompatible foundation file '${path}'.`);
+      const repair =
+        path === "biome.json"
+          ? ` Restore the generated file or keep your own rules, pin @biomejs/biome@${biomeVersion}, run bunx biome migrate --write and use @habitat-ai/cli:init --checks-only.`
+          : "";
+      throw new Error(
+        `Habitat repository preset found incompatible foundation file '${path}'.${repair}`
+      );
     }
   }
 }
@@ -1134,7 +1185,7 @@ export function assertBunTools(
   }
 }
 
-function assertHabitatProjectAuthority(tree: Tree, checksOnly = false) {
+function planHabitatProject(tree: Tree, checksOnly = false) {
   const emptyHabitatProject = isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
   const projects = getProjects(emptyHabitatProject ? withoutHabitatProject(tree) : tree);
   const project = projects.get("habitat");
@@ -1151,35 +1202,72 @@ function assertHabitatProjectAuthority(tree: Tree, checksOnly = false) {
       `Habitat repository preset found root 'scripts/habitat' owned by incompatible project '${conflictingRootOwner[0]}'.`
     );
   }
-  if (!tree.exists(HABITAT_PROJECT_PATH) || emptyHabitatProject) return projects;
+  const original = tree.read(HABITAT_PROJECT_PATH, "utf8");
+  if (!original?.trim()) return { projects };
 
-  const input: unknown = readJson<Record<string, unknown>>(tree, HABITAT_PROJECT_PATH);
+  const input: unknown = parseJson(original);
   if (!habitatProjectValidator.Check(input)) {
     throw new Error(`${HABITAT_PROJECT_PATH} is not a compatible Habitat policy project.`);
   }
   if (Object.hasOwn(input, "projectType")) {
     throw new Error(`${HABITAT_PROJECT_PATH} must not declare projectType.`);
   }
+  let contents = original;
+  // Nx updateJson serializes the whole project. Edit only the validated values instead.
+  function replace(target: string, key: string, value: unknown) {
+    const edits = modify(contents, ["targets", target, key], value, {});
+    for (const { offset, length } of edits) {
+      const before = contents.slice(offset, offset + length);
+      if (stripComments(before) !== before) {
+        throw new Error(
+          `${HABITAT_PROJECT_PATH}: move comments inside targets.${target}.${key} just above the "${key}" key, then rerun the same generator. Keep all inputs in place.`
+        );
+      }
+    }
+    contents = applyEdits(contents, edits);
+    // With duplicate keys the editor finds the first value, while Nx reads the last.
+    if (!isDeepStrictEqual(parseJson(contents).targets[target][key], value)) {
+      throw new Error(
+        `${HABITAT_PROJECT_PATH}: resolve duplicate keys along targets.${target}.${key} and rerun the same generator.`
+      );
+    }
+  }
+  let lintUpgrade = false;
   for (const target of ["check", "format", "lint"] as const) {
     if (target === "format" && checksOnly) continue;
-    if (target === "lint" && checksOnly) {
-      const inputs = project?.targets?.lint?.inputs;
-      if (
-        inputs &&
-        isDeepStrictEqual(input.targets.lint, { ...presetLintTarget, inputs }) &&
-        preservesCheckInputs(presetLintTarget.inputs, inputs, {
-          ...readNxJson(tree)?.namedInputs,
-          ...project.namedInputs,
-        })
-      )
-        continue;
+    if (target === "lint") {
+      const inputs = project?.targets?.lint?.inputs ?? [];
+      const named = { ...readNxJson(tree)?.namedInputs, ...project?.namedInputs };
+      const matches = (expected: typeof presetLintTarget | typeof previousLintTarget) =>
+        isDeepStrictEqual(input.targets.lint, { ...expected, inputs }) &&
+        preservesCheckInputs(expected.inputs, inputs, named);
+      if (matches(presetLintTarget)) continue;
+      if (!matches(previousLintTarget)) {
+        throw new Error(
+          `${HABITAT_PROJECT_PATH} has incompatible Habitat target 'lint'. Restore the generated target from version control and retry. The current target requires cache: false and inputs: ${JSON.stringify(presetLintTarget.inputs)}. Keep extra inputs, remove exclusions and move independent commands to verify.`
+        );
+      }
+      const extra = inputs.filter(
+        (entry) =>
+          entry !== presetLintTarget.inputs[0] &&
+          (typeof entry !== "string" || !previousLintTarget.inputs.includes(entry))
+      );
+      replace("lint", "inputs", [...presetLintTarget.inputs, ...extra]);
+      replace("lint", "cache", presetLintTarget.cache);
+      lintUpgrade = true;
+      continue;
     }
-    if (target === "check" && isDeepStrictEqual(input.targets.check, previousTarget)) continue;
+    if (target === "check" && isDeepStrictEqual(input.targets.check, previousTarget)) {
+      replace("check", "executor", habitatProjectDocument.targets.check.executor);
+      continue;
+    }
     if (!isDeepStrictEqual(input.targets[target], habitatProjectDocument.targets[target])) {
       throw new Error(`${HABITAT_PROJECT_PATH} has incompatible Habitat target '${target}'.`);
     }
   }
-  return projects;
+  const projectUpgrade =
+    contents === original ? undefined : { path: HABITAT_PROJECT_PATH, contents };
+  return { projects, lintUpgrade, projectUpgrade };
 }
 
 function planWorkspaces(tree: Tree, manifest: RootPackage) {
@@ -1353,7 +1441,11 @@ function planTypeScriptConfig(
   };
 }
 
-function plannedTextFiles(tree: Tree, biomeConfig?: string) {
+function plannedTextFiles(
+  tree: Tree,
+  projectUpgrade: TextFilePlan | undefined,
+  biomeConfig?: string
+) {
   let policy = emptyPolicy;
   const files: TextFilePlan[] = [];
   const fresh = !tree.exists(HABITAT_PROJECT_PATH) || isEmptyTextFile(tree, HABITAT_PROJECT_PATH);
@@ -1370,14 +1462,7 @@ function plannedTextFiles(tree: Tree, biomeConfig?: string) {
       `Restore ${policyFile} from version control. For initial adoption, install the new Habitat pair, run ${reviewCommand}, review the owners, rerun without --dry-run and repeat initialization.`
     );
   }
-  if (!fresh) {
-    const project = readJson<Static<typeof HabitatProjectSchema>>(tree, HABITAT_PROJECT_PATH);
-    const upgradeCheck = isDeepStrictEqual(project.targets.check, previousTarget);
-    if (upgradeCheck) {
-      project.targets.check = habitatProjectDocument.targets.check;
-      files.push({ path: HABITAT_PROJECT_PATH, contents: jsonDocument(project) });
-    }
-  }
+  if (projectUpgrade) files.push(projectUpgrade);
   if (tree.exists(callerPath) && tree.read(callerPath, "utf8") !== caller)
     throw new Error(`Resolve the incompatible check caller at ${callerPath}.`);
   if (tree.read("eslint.config.mjs", "utf8") === previousEslintConfig)

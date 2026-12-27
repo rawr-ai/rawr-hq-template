@@ -94,9 +94,7 @@ const processSemaphores = new Map<string, Semaphore.Semaphore>();
 
 /** Effect Platform services required while a concrete Node provider acquires a ready session. */
 export type EffectPlatformNodeRequirements =
-  | ChildProcessSpawner.ChildProcessSpawner
-  | FileSystem.FileSystem
-  | Path.Path;
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path;
 
 type NativeCommandWrapper = Readonly<{
   executable: string;

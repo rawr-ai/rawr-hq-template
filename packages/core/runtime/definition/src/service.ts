@@ -30,9 +30,7 @@ export interface SemanticDependency {
 }
 
 export type ServiceDependencyDeclaration =
-  | ResourceDependency
-  | ServiceDependency
-  | SemanticDependency;
+  ResourceDependency | ServiceDependency | SemanticDependency;
 
 export const resourceDep = <const TResource extends RuntimeResource>(
   resource: TResource

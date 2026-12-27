@@ -63,6 +63,11 @@ jobs:
           NX_HEAD: ${{ github.sha }}
         run: bun run ci:affected
 
+      # Biome can read tracked files that Nx omits from affected selection.
+      - name: Lint the pull request workspace
+        if: github.event_name == 'pull_request'
+        run: bun run lint
+
       - name: Verify full repository gates
         if: github.event_name != 'pull_request'
         run: bun run ci
