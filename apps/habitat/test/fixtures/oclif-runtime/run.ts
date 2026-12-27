@@ -5,6 +5,7 @@ import {
   appRoot,
   dataPath,
   entrypoint,
+  primaryFailure,
   record,
   sourceBundle,
   startupFailure,
@@ -97,17 +98,14 @@ process.once("exit", () => {
   );
 });
 if (process.env.HABITAT_FIXTURE_CAPTURE === "1") {
-  const previousExitCode = process.exitCode;
-  try {
-    const result = await host.run(startup);
-    if (process.exitCode !== previousExitCode)
-      throw new Error("Capture changed native exit status.");
-    record(`captured:${JSON.stringify(result)}`);
-  } catch (error) {
-    if (process.exitCode !== previousExitCode)
-      throw new Error("Capture changed native exit status.");
-    record(`rejected:${error instanceof Error ? error.message : String(error)}`);
-  }
+  process.exitCode = 23;
+  await host.run(startup).then(
+    (result) => record(`captured:${JSON.stringify(result)}`),
+    (error) => {
+      if (error !== primaryFailure) throw error;
+      record(`rejected:${primaryFailure.message}`);
+    }
+  );
 } else {
   await host.execute(startup);
 }

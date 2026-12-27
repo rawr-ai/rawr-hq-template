@@ -49,6 +49,22 @@ When output depends on a flag, use the third argument of
 to the command and its presenter, so the command can return the same value
 for every output format.
 
+Choose how each command handles `--json`.
+
+- Leave it undeclared to let the standard parser reject it before startup.
+- Set [`enableJsonFlag: true`](https://oclif.io/docs/json/) for native Oclif output.
+  Return an object such as `{ date }` from the effect. Oclif parses returned
+  strings as JSON. Use `cli.log` for human output.
+  Oclif silences it in JSON mode and renders the result or error itself.
+  Before writing directly to stdout, check `cli.jsonEnabled()` so the CLI's
+  scoped `CONTENT_TYPE=json` setting works too.
+- For a custom format, declare `flags: { json: Flags.boolean() }` from
+  `@oclif/core` and branch on `flags.json` in `present`. Leave native JSON
+  output off so only your presenter writes the result.
+
+Programmatic callers using `host.run` receive the value or the original
+error without terminal presentation.
+
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
 trusted-internal server plugin builders, their native oRPC implementers
 and `useService(...)`. A public API can also
@@ -641,11 +657,14 @@ import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/pl
 const services = { today: useService(today) };
 const command = createOclifCommand({
   id: "today",
+  enableJsonFlag: true,
   args: {},
   flags: {},
-  effect: ({ clients }: OclifCommandContext<{}, {}, typeof services>) =>
-    clients.today.withInvocation({}).read(),
-  present: (value, cli) => cli.log(value),
+  effect: function* ({ clients }: OclifCommandContext<{}, {}, typeof services>) {
+    const date = yield* clients.today.withInvocation({}).read();
+    return { date };
+  },
+  present: (value, cli) => cli.log(value.date),
 });
 const topic = defineCliTopicPlugin({
   capability: "calendar",

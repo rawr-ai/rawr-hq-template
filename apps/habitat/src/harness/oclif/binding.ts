@@ -12,6 +12,8 @@ export interface OclifRuntimeBinding {
     source: OclifCommandSource,
     input: OclifParsedInput
   ): Promise<unknown>;
+  /** Native JSON catch renders and resolves before the root finally hook. */
+  onJsonError(error: Error, exitCode: number): void;
   onFinally(error: Error | undefined): void;
 }
 

@@ -1,5 +1,5 @@
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
-import { Args } from "@oclif/core";
+import { Args, Flags } from "@oclif/core";
 import { writeJsonResult } from "../output.js";
 import type { services } from "../services.js";
 
@@ -11,12 +11,16 @@ const args = {
   }),
 };
 
+const flags = {
+  json: Flags.boolean({ description: "Output machine-readable JSON" }),
+};
+
 export const hookCommand = createOclifCommand({
   id: "hook",
   description: "Run a Habitat local-hook entrypoint",
   args,
-  flags: {},
-  effect: function* ({ clients }: OclifCommandContext<typeof args, {}, typeof services>) {
+  flags,
+  effect: function* ({ clients }: OclifCommandContext<typeof args, typeof flags, typeof services>) {
     return yield* clients.catalog.withInvocation({ invocation: undefined }).catalog.check({
       selectors: { runner: "habitat" },
     });

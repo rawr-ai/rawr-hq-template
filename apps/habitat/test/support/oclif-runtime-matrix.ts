@@ -133,11 +133,16 @@ export async function buildNativeRuntimeFixture(input: {
   const manifest = JSON.parse(
     await readFile(join(input.outputRoot, "oclif.manifest.json"), "utf8")
   );
-  expect(Object.keys(manifest.commands)).toEqual(["probe"]);
+  expect(Object.keys(manifest.commands).sort()).toEqual(["json-probe", "probe"]);
   expect(manifest.commands.probe).toMatchObject({
     aliases: ["native-probe"],
     args: { mode: { required: true, options: ["success", "failure", "wait"] } },
     flags: { count: { type: "option" } },
+  });
+  expect(manifest.commands.probe.flags).not.toHaveProperty("json");
+  expect(manifest.commands["json-probe"]).toMatchObject({
+    aliases: ["native-json-probe"],
+    flags: { json: { type: "boolean", helpGroup: "GLOBAL" } },
   });
 }
 
@@ -145,6 +150,34 @@ const stdinText = ' \n{"message":"caf\u00e9"}\t\r\n ';
 
 export const nativeRuntimeScenarios = [
   { name: "native parsing, alias and large output", mode: "success", exit: 0 },
+  {
+    name: "plain commands reject --json before startup",
+    mode: "success",
+    argv: ["probe", "success", "--json"],
+    exit: 2,
+    admission: "refused",
+    expectedError: "Nonexistent flag: --json",
+  },
+  {
+    name: "native JSON alias presents once and emits one result",
+    mode: "success",
+    argv: ["native-json-probe", "success", "--count=3", "--json"],
+    exit: 0,
+  },
+  {
+    name: "native JSON reports a missing required argument before startup",
+    mode: "success",
+    argv: ["json-probe", "--json"],
+    exit: 2,
+    admission: "missing-arg",
+  },
+  {
+    name: "native JSON preserves the primary failure across a failing finally hook",
+    mode: "failure",
+    argv: ["json-probe", "failure", "--json"],
+    exit: 2,
+    finallyFails: true,
+  },
   { name: "declared native failure", mode: "failure", exit: 2 },
   {
     name: "original failure survives finally failure",
@@ -157,13 +190,27 @@ export const nativeRuntimeScenarios = [
   {
     name: "nonterminal successful capture",
     mode: "success",
-    exit: 0,
+    exit: 23,
     capture: true,
   },
   {
     name: "nonterminal original rejection",
     mode: "failure",
-    exit: 0,
+    exit: 23,
+    capture: true,
+  },
+  {
+    name: "embedded native JSON returns the exact value without terminal output",
+    mode: "success",
+    argv: ["json-probe", "success", "--count=3", "--json"],
+    exit: 23,
+    capture: true,
+  },
+  {
+    name: "embedded native JSON rejects the original error without terminal output",
+    mode: "failure",
+    argv: ["json-probe", "failure", "--json"],
+    exit: 23,
     capture: true,
   },
   {
@@ -264,6 +311,13 @@ export const nativeRuntimeScenarios = [
     admission: "help",
   },
   {
+    name: "native JSON help advertises --json without starting Habitat",
+    mode: "success",
+    argv: ["json-probe", "--help"],
+    exit: 0,
+    admission: "help",
+  },
+  {
     name: "external native command does not start Habitat",
     mode: "success",
     argv: ["outside"],
@@ -299,12 +353,20 @@ export interface NativeRuntimeScenario {
   readonly argv?: readonly string[];
   readonly stdin?: readonly number[];
   readonly stdinOpen?: boolean;
-  readonly admission?: "refused" | "help" | "external";
+  readonly admission?: "refused" | "missing-arg" | "help" | "external";
   readonly expectedError?: string;
   readonly gate?: "acquire" | "mount-failure";
   readonly finallyFails?: boolean;
   readonly capture?: boolean;
   readonly signal?: "SIGINT" | "SIGTERM";
+}
+
+function expectJsonFailure(result: { stdout: string; stderr: string }, message: string | RegExp) {
+  expect(result.stderr).toBe("");
+  const output = JSON.parse(result.stdout);
+  expect(Object.keys(output)).toEqual(["error"]);
+  expect(output.error).toMatchObject({ oclif: { exit: 2 } });
+  expect(output.error.message).toMatch(message);
 }
 
 export async function verifyNativeRuntimeScenario(input: {
@@ -327,7 +389,7 @@ export async function verifyNativeRuntimeScenario(input: {
   expect(JSON.parse(await readFile(join(input.dataRoot, "stdin-state.json"), "utf8"))).toEqual({
     cacheUnchanged: true,
   });
-  const parseCount = scenario.admission === "help" || scenario.admission === "external" ? 0 : 1;
+  const parseCount = scenario.admission === undefined || scenario.admission === "refused" ? 1 : 0;
   expect(result.events.filter((event) => event === "parse")).toHaveLength(parseCount);
   expect(result.events.filter((event) => event === "stdin.read")).toHaveLength(
     scenario.stdin === undefined ? 0 : 1
@@ -347,9 +409,14 @@ export async function verifyNativeRuntimeScenario(input: {
         ...(scenario.stdin === undefined ? [] : ["stdin.read"]),
         "finally.no-lease",
       ]);
+    } else if (scenario.admission === "missing-arg") {
+      expectJsonFailure(result, /Missing 1 required arg/);
+      expect(result.events).toEqual(["finally.no-lease"]);
     } else if (scenario.admission === "help") {
       expect(result.stderr).toBe("");
       expect(result.stdout).toContain("USAGE");
+      if (scenario.argv?.[0] === "probe") expect(result.stdout).not.toContain("--json");
+      if (scenario.argv?.[0] === "json-probe") expect(result.stdout).toContain("--json");
     } else {
       expect(result.stderr).toBe("");
       expect(JSON.parse(result.stdout)).toEqual({ source: "native-extension" });
@@ -411,17 +478,16 @@ export async function verifyNativeRuntimeScenario(input: {
     readonly catalog: RuntimeCatalog;
     readonly selectedExecutionIds: readonly string[];
   };
-  expect(selectedExecutionIds).toHaveLength(1);
+  expect(selectedExecutionIds).toHaveLength(2);
   expect(catalog.executionRegistry).toEqual({
     executionIds: selectedExecutionIds,
     status: "ready",
   });
-  expect(catalog.executionPlans).toEqual([
-    expect.objectContaining({
-      executionId: selectedExecutionIds[0],
-      boundary: "plugin.cli-command",
-    }),
-  ]);
+  expect(catalog.executionPlans).toEqual(
+    selectedExecutionIds.map((executionId) =>
+      expect.objectContaining({ executionId, boundary: "plugin.cli-command" })
+    )
+  );
   expect(catalog.surfaces).toEqual([
     expect.objectContaining({ surface: "cli/commands", executionIds: selectedExecutionIds }),
   ]);
@@ -453,6 +519,12 @@ export async function verifyNativeRuntimeScenario(input: {
     "build",
     "acquire",
   ];
+  const expectedValue = {
+    count: 3,
+    mode: "success",
+    operation: "inspect",
+    output: "x".repeat(70_000),
+  };
   if (scenario.capture) {
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
@@ -464,24 +536,24 @@ export async function verifyNativeRuntimeScenario(input: {
       "oclif.flush",
       "release",
     ]);
-    expect(
-      result.events.at(-1)?.startsWith(scenario.mode === "success" ? "captured:" : "rejected:")
-    ).toBe(true);
+    expect(result.events.at(-1)).toBe(
+      scenario.mode === "success"
+        ? `captured:${JSON.stringify(expectedValue)}`
+        : "rejected:PRIMARY_COMMAND_FAILURE"
+    );
     expect(result.events).not.toContain("present");
     expect(result.events).not.toContain("oclif.handle");
   } else if (scenario.mode === "success") {
     expect(result.stderr).toBe("");
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      count: 3,
-      mode: "success",
+    const output = JSON.parse(result.stdout);
+    expect(output).toEqual({
+      ...expectedValue,
+      operation: scenario.argv?.includes("--operation=apply") ? "apply" : "inspect",
+      ...(scenario.stdin === undefined ? {} : { input: expect.any(Object) }),
     });
-    expect(JSON.parse(result.stdout).output).toHaveLength(70_000);
-    expect(JSON.parse(result.stdout).operation).toBe(
-      scenario.argv?.includes("--operation=apply") ? "apply" : "inspect"
-    );
     if (scenario.stdin !== undefined) {
       const bytes = Buffer.from(scenario.stdin);
-      expect(JSON.parse(result.stdout).input).toEqual({
+      expect(output.input).toEqual({
         message: "caf\u00e9",
         byteLength: bytes.length,
         hex: bytes.toString("hex"),
@@ -498,14 +570,19 @@ export async function verifyNativeRuntimeScenario(input: {
       "release",
     ]);
   } else if (scenario.mode === "failure") {
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("PRIMARY_COMMAND_FAILURE");
-    expect(result.stderr).not.toContain("SECONDARY_FINALLY_FAILURE");
+    if (scenario.argv?.includes("--json")) {
+      expectJsonFailure(result, "PRIMARY_COMMAND_FAILURE");
+    } else {
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("PRIMARY_COMMAND_FAILURE");
+      expect(result.stderr).not.toContain("SECONDARY_FINALLY_FAILURE");
+    }
     expect(result.events).toEqual([
       ...admissionEvents,
       "body",
       "finally.lease-open",
       "oclif.finally",
+      ...(scenario.finallyFails ? ["finally.failure"] : []),
       "oclif.flush",
       "release",
       "oclif.handle",

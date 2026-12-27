@@ -45,7 +45,7 @@ export function createOclifHost(options: OclifHostOptions): OclifHost {
   let nativeStopping = false;
   let nativeStop: Promise<void> | undefined;
   let runSettlement: Promise<void> | undefined;
-  let primary: { readonly error: unknown } | undefined;
+  let primary: { readonly error: unknown; readonly renderedExit?: number } | undefined;
   let telemetry: RuntimeTelemetry | undefined;
   let startup: (() => Promise<StartedProcess>) | undefined;
   let startupPromise: Promise<StartedProcess> | undefined;
@@ -131,6 +131,9 @@ export function createOclifHost(options: OclifHostOptions): OclifHost {
       return context.with(trace.setSpan(context.active(), commandSpan), () =>
         command.invoke(parsed, { signal: controller.signal })
       );
+    },
+    onJsonError(error, renderedExit) {
+      primary ??= { error, renderedExit };
     },
     onFinally(error) {
       if (error !== undefined) primary ??= { error };
@@ -277,8 +280,12 @@ export function createOclifHost(options: OclifHostOptions): OclifHost {
     if (primary !== undefined) {
       if (terminal) {
         event("oclif.handle");
-        // Oclif owns presentation and exit classification of the original native failure.
-        await handle(primary.error as Parameters<typeof handle>[0]);
+        // An already rendered JSON failure needs only Oclif's silent exit after release.
+        const failure =
+          primary.renderedExit === undefined
+            ? primary.error
+            : new Errors.ExitError(primary.renderedExit);
+        await handle(failure as Parameters<typeof handle>[0]);
       }
       throw primary.error;
     }
