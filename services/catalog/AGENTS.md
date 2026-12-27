@@ -70,7 +70,9 @@
 ## Interfaces
 
 - `src/client.ts` is the sole public caller face. The private catalog contract
-  exposes `resolve` and `check`.
+  exposes `resolve`, `check` and `observe`. The last reuses check preparation
+  for one owner or focused rule and returns a digest of Git-derived subjects
+  or `null` when reuse is unsafe. It never runs a rule.
 - That face exposes the complete `serviceRuntimeExport` for managed composition.
   Its constructor receives filesystem, rule-evaluation and source-inventory
   resource values plus exact workspace scope/policy-pack config and the bounded

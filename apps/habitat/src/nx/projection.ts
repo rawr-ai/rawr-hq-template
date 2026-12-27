@@ -28,17 +28,21 @@ const GRIT_INPUT = {
   runtime: `bun --no-install --no-env-file -p "await require('./node_modules/@habitat-ai/cli/dist/grit-input.js').gritInput() || crypto.randomUUID()" || node -p "crypto.randomUUID()"`,
 } as const;
 
+type Selection = Parameters<Client["catalog"]["observe"]>[0];
+
+function subjectInput(selection: Selection) {
+  // Keep all repository-provided identities out of the shell syntax.
+  const token = Buffer.from(JSON.stringify(selection)).toString("base64url");
+  return {
+    runtime: `bun --no-install --no-env-file -p "const d=await require('./node_modules/@habitat-ai/cli/dist/subject-input.js').subjectInput('${token}'); typeof d==='string' && /^[a-f0-9]{64}$/.test(d) ? d : crypto.randomUUID()" || node -p "crypto.randomUUID()"`,
+  };
+}
+
 type ResolveCatalogResult = Awaited<ReturnType<Client["catalog"]["resolve"]>>;
 export type ResolvedCatalog = Extract<ResolveCatalogResult, { _tag: "Resolved" }>["catalog"];
 type ResolvedApplication = ResolvedCatalog["applications"][number];
 type ResolvedInstance = ResolvedCatalog["instances"][number];
 type CompatibilityRule = ResolvedCatalog["compatibility"]["rules"][number];
-type ResolvedRuleAsset =
-  | Extract<ResolvedApplication["runner"], { name: "grit" }>["pattern"]
-  | Extract<ResolvedApplication["runner"], { name: "habitat" }>["structure"]
-  | CompatibilityRule["baseline"]
-  | Extract<CompatibilityRule["runner"], { name: "grit" }>["pattern"]
-  | Extract<CompatibilityRule["runner"], { name: "habitat" }>["structure"];
 type TargetInput = NonNullable<TargetConfiguration["inputs"]>[number];
 
 type ProjectProjection = {
@@ -127,6 +131,7 @@ export function projectCatalogOwners(
   const rootsByOwner = new Map<string, string>();
   const ownersByRoot = new Map<string, string>();
   const projects = new Map<string, ProjectProjection>();
+  const selections = new Map<TargetConfiguration, Selection>();
 
   for (const [ownerProject, ownerRoot] of Object.entries(catalog.compatibility.ownerRoots).sort(
     ([left], [right]) => compareText(left, right)
@@ -151,7 +156,19 @@ export function projectCatalogOwners(
     project.applicationManifests.add(manifestPath);
 
     const targetName = applicationTargetName(application);
-    addLeafTarget(project, targetName, applicationTarget(application, runtimeInputs));
+    const target = applicationTarget(application, runtimeInputs);
+    addLeafTarget(project, targetName, target);
+    const entries =
+      application.runner.name === "grit" ? application.runner.acquisition.entries : [];
+    if (entries.some((entry) => entry.kind === "directory")) {
+      // Native Grit can descend into nested projects that ignored-inclusive Nx globs omit.
+      target.cache = false;
+    } else if (
+      application.runner.name === "habitat" ||
+      entries.some((entry) => entry.source.kind === "root-pattern")
+    ) {
+      selections.set(target, { instance: application.instanceId, rule: application.ruleId });
+    }
   }
 
   for (const rule of catalog.compatibility.rules) {
@@ -168,7 +185,9 @@ export function projectCatalogOwners(
     );
     const project = projectFor(projects, root, rule.ownerProject);
     project.compatibilityManifests.add(manifestPath);
-    addLeafTarget(project, compatibilityTargetName(rule), compatibilityTarget(rule, runtimeInputs));
+    const target = compatibilityTarget(rule, runtimeInputs);
+    addLeafTarget(project, compatibilityTargetName(rule), target);
+    selections.set(target, { rule: rule.ruleId });
   }
 
   for (const project of projects.values()) {
@@ -180,9 +199,21 @@ export function projectCatalogOwners(
           required.owners.find((row) => row.owner === owner)?.allowNoMatch ?? []
         )
       : undefined;
+    // Collect ordinary filesets before adding selection-specific runtime commands.
+    const inputs = ownerInputs(project.targets, runtimeInputs) ?? [];
+    const leaves = Object.values(project.targets);
+    const cache = leaves.every((target) => target.cache);
+    for (const target of leaves) {
+      const selection = selections.get(target);
+      if (!selection) continue;
+      target.inputs?.push(subjectInput(selection));
+    }
+    if (cache && leaves.some((target) => selections.has(target)))
+      inputs.push(subjectInput({ owner }));
     project.targets[DEFAULT_CHECK_TARGET] = ownerTarget(
       owner,
-      ownerInputs(project.targets, runtimeInputs),
+      inputs,
+      cache,
       project.compatibilityManifests.size > 0,
       options
     );
@@ -369,6 +400,7 @@ function compatibilityTarget(
 function ownerTarget(
   ownerProject: string,
   inputs: TargetConfiguration["inputs"],
+  cache: boolean,
   hasCompatibility: boolean,
   options?: ReturnType<typeof ownerOptions>
 ): TargetConfiguration {
@@ -384,7 +416,7 @@ function ownerTarget(
           command: `${HABITAT_EXECUTABLE} check --owner ${ownerProject}`,
           options: { cwd: "{workspaceRoot}" },
         }),
-    cache: true,
+    cache,
     parallelism: false,
     inputs,
     outputs: [],
@@ -403,15 +435,23 @@ function ownerInputs(
   const ownerRuntimeInputs = new Set<TargetInput>(runtimeInputs);
   const corpusInputs = new Set<string>();
   const explicit = new Set<string>();
+  const inclusive = new Set<string>();
   for (const target of Object.values(targets)) {
     for (const input of target.inputs ?? []) {
       if (ownerRuntimeInputs.has(input)) continue;
       if (typeof input === "string") corpusInputs.add(input);
-      else if ("fileset" in input && Object.keys(input).length === 1) explicit.add(input.fileset);
-      else ownerRuntimeInputs.add(input);
+      else if ("fileset" in input && !("dependencies" in input) && !input.always) {
+        if (input.includeIgnored) inclusive.add(input.fileset);
+        else explicit.add(input.fileset);
+      } else ownerRuntimeInputs.add(input);
     }
   }
-  return [...ownerRuntimeInputs, ...[...corpusInputs].sort(compareText), ...filesets(explicit)];
+  return [
+    ...ownerRuntimeInputs,
+    ...[...corpusInputs].sort(compareText),
+    ...filesets(explicit),
+    ...ignoredInclusiveFilesets(inclusive),
+  ];
 }
 
 function filesets(paths: ReadonlySet<string>) {
@@ -429,24 +469,25 @@ function applicationInputs(
   const files = new Set<string>(HABITAT_CATALOG_PATHS.map(workspaceInput));
   const inputs: TargetInput[] = [...runtimeInputs];
 
+  const exact = new Set<string>();
   if (application.runner.name === "grit") {
     inputs.push(GRIT_INPUT);
-    addLocalAssetInput(files, application.runner.pattern);
     for (const entry of application.runner.acquisition.entries) {
       if (entry.source.kind === "root-pattern") {
         files.add(workspaceInput(entry.path));
+      } else if (entry.kind === "file") {
+        exact.add(literalPath(entry.path));
       } else {
         addSubjectInputs(files, entry.path, entry.kind);
       }
     }
   } else {
-    addLocalAssetInput(files, application.runner.structure);
     for (const binding of application.runner.rootBindings) {
       if (binding.path !== undefined) addSubjectInputs(files, binding.path, binding.kind);
     }
   }
 
-  return [...inputs, ...[...files].sort()];
+  return [...inputs, ...[...files].sort(), ...localInputs(application, exact)];
 }
 
 function compatibilityInputs(
@@ -456,7 +497,6 @@ function compatibilityInputs(
   const files = new Set<string>(HABITAT_CATALOG_PATHS.map(workspaceInput));
   const inputs: TargetInput[] = [...runtimeInputs];
   files.add(workspaceInput(".habitat/**"));
-  addLocalAssetInput(files, rule.baseline);
   const entries = rule.runner.name === "grit" ? rule.runner.acquisition.entries : [];
   const bounded = entries.length > 0 && entries.every((entry) => entry.path !== ".");
   const explicit = new Set<string>();
@@ -472,7 +512,6 @@ function compatibilityInputs(
   }
   if (rule.runner.name === "grit") {
     inputs.push(GRIT_INPUT);
-    addLocalAssetInput(files, rule.runner.pattern);
     for (const entry of entries) {
       if (entry.kind === "directory" && entry.path === ".") continue;
       if (!bounded) {
@@ -483,15 +522,27 @@ function compatibilityInputs(
       explicit.add(root);
       if (entry.kind === "directory") explicit.add(`${root}/**/*`);
     }
-  } else {
-    addLocalAssetInput(files, rule.runner.structure);
   }
 
-  return [...inputs, ...[...files].sort(compareText), ...filesets(explicit)];
+  return [...inputs, ...[...files].sort(compareText), ...filesets(explicit), ...localInputs(rule)];
 }
 
-function addLocalAssetInput(target: Set<string>, asset: ResolvedRuleAsset): void {
-  if (asset.provenance.kind === "local") target.add(workspaceInput(asset.relativePath));
+function ignoredInclusiveFilesets(paths: ReadonlySet<string>) {
+  return [...paths].sort(compareText).map((fileset) => ({ fileset, includeIgnored: true }));
+}
+
+// Only exact local policy files and direct file subjects bypass ignores.
+function localInputs(rule: ResolvedApplication | CompatibilityRule, paths = new Set<string>()) {
+  const { runner } = rule;
+  const asset = runner.name === "grit" ? runner.pattern : runner.structure;
+  if (asset.provenance.kind === "local") paths.add(literalPath(asset.relativePath));
+  if ("baseline" in rule) {
+    if (rule.baseline.provenance.kind === "local")
+      paths.add(literalPath(rule.baseline.relativePath));
+  } else if (rule.provenance.kind === "local") {
+    paths.add(literalPath(rule.provenance.relativePath));
+  }
+  return ignoredInclusiveFilesets(paths);
 }
 
 function addSubjectInputs(target: Set<string>, path: string, kind: "directory" | "file"): void {

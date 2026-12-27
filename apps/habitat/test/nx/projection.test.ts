@@ -348,6 +348,14 @@ const runtimeInputs: HabitatNxBinding["runtimeInputs"] = [
   { env: "NX_WORKSPACE_ROOT_PATH" },
 ];
 const gritInput = { runtime: expect.stringContaining("@habitat-ai/cli/dist/grit-input.js") };
+function localFile(path: string) {
+  return { fileset: `{workspaceRoot}/${path}`, includeIgnored: true };
+}
+
+function subjectInput(selection: object) {
+  const token = Buffer.from(JSON.stringify(selection)).toString("base64url");
+  return { runtime: expect.stringContaining(`subjectInput('${token}')`) };
+}
 
 function createHandler(
   clientForWorkspace: FixtureClientForWorkspace
@@ -370,7 +378,7 @@ function projectMap(result: CreateNodesResultArray) {
 }
 
 describe("Habitat Nx projection", () => {
-  it("projects stable focused leaves and one cacheable native owner check", async () => {
+  it("limits fresh execution to direct Grit directories and their owners", async () => {
     const resolve = vi.fn(async () => resolvedCatalog());
     const clientForWorkspace = vi.fn(() => ({ catalog: { resolve } }));
     const createNodes = createHandler(clientForWorkspace);
@@ -405,7 +413,7 @@ describe("Habitat Nx projection", () => {
     const serviceLeaf = serviceTargets?.["habitat:application:service-a:source-law"];
     expect(serviceLeaf).toMatchObject({
       command: "habitat check --instance service-a --rule source-law",
-      cache: true,
+      cache: false,
       parallelism: false,
       outputs: [],
       options: { cwd: "{workspaceRoot}" },
@@ -422,17 +430,18 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/service/source-law/pattern.md",
       "{workspaceRoot}/.habitat/index.json",
       "{workspaceRoot}/services/a/src",
       "{workspaceRoot}/services/a/src/**/*",
+      localFile(".habitat/blueprints/service/blueprint.toml"),
+      localFile(".habitat/blueprints/service/source-law/pattern.md"),
     ]);
-    expect(serviceLeaf?.inputs).not.toContain(
-      "{workspaceRoot}/.habitat/blueprints/plugin/structure.toml"
+    expect(serviceLeaf?.inputs).not.toContainEqual(
+      localFile(".habitat/blueprints/plugin/structure.toml")
     );
     expect(serviceTargets?.["check:policy"]).toEqual({
       command: "habitat check --owner service-a",
-      cache: true,
+      cache: false,
       parallelism: false,
       inputs: serviceLeaf?.inputs,
       outputs: [],
@@ -452,13 +461,18 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/plugin/structure.toml",
       "{workspaceRoot}/.habitat/index.json",
       "{workspaceRoot}/plugins/b",
       "{workspaceRoot}/plugins/b/**/*",
       "{workspaceRoot}/plugins/b/habitat.toml",
+      localFile(".habitat/blueprints/plugin/blueprint.toml"),
+      localFile(".habitat/blueprints/plugin/structure.toml"),
+      subjectInput({ instance: "@scope/plugin-b", rule: "plugin-structure" }),
     ]);
-    expect(pluginTargets?.["check:policy"]?.inputs).toEqual(structureLeaf?.inputs);
+    expect(pluginTargets?.["check:policy"]).toMatchObject({
+      cache: true,
+      inputs: [...(structureLeaf?.inputs ?? []).slice(0, -1), subjectInput({ owner: "plugin-b" })],
+    });
   });
 
   it("hashes a successor definition locator and its exact local runner asset", async () => {
@@ -484,10 +498,11 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/service/versions/2/source-law/pattern.md",
       "{workspaceRoot}/.habitat/index.json",
       "{workspaceRoot}/services/v2/src",
       "{workspaceRoot}/services/v2/src/**/*",
+      localFile(".habitat/blueprints/service/versions/2/blueprint.toml"),
+      localFile(".habitat/blueprints/service/versions/2/source-law/pattern.md"),
     ]);
   });
 
@@ -519,8 +534,8 @@ describe("Habitat Nx projection", () => {
         "habitat:application:installed-package:package_v1_structure"
       ]?.inputs;
 
-    expect(localInputs).toContain(
-      "{workspaceRoot}/.habitat/blueprints/service/source-law/pattern.md"
+    expect(localInputs).toContainEqual(
+      localFile(".habitat/blueprints/service/source-law/pattern.md")
     );
     expect(packageInputs).toEqual([
       ...runtimeInputs,
@@ -531,8 +546,9 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/index.json",
       "{workspaceRoot}/packages/example",
       "{workspaceRoot}/packages/example/**/*",
+      subjectInput({ instance: "installed-package", rule: "package_v1_structure" }),
     ]);
-    expect(packageInputs).not.toContain("{workspaceRoot}/dist/blueprints/package/structure.toml");
+    expect(packageInputs).not.toContainEqual(localFile("dist/blueprints/package/structure.toml"));
     expect(JSON.stringify(projects["packages/example"])).not.toContain(
       policyPackProvenance.packageRoot
     );
@@ -565,21 +581,27 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/service/source-law/pattern.md",
       "{workspaceRoot}/.habitat/index.json",
       "{workspaceRoot}/services/a/package.json",
       "{workspaceRoot}/services/a/src/**/*.ts",
+      localFile(".habitat/blueprints/service/blueprint.toml"),
+      localFile(".habitat/blueprints/service/source-law/pattern.md"),
+      subjectInput({ instance: "service-a", rule: "root-pattern-law" }),
     ]);
     expect(leaf?.inputs).not.toContain("{workspaceRoot}/services/a");
     expect(leaf?.inputs).not.toContain("{workspaceRoot}/services/a/**/*");
     expect(leaf?.inputs).not.toContain("{workspaceRoot}/**/*");
-    expect(targets?.["check:policy"]?.inputs).toEqual(leaf?.inputs);
+    expect(targets?.["check:policy"]?.inputs).toEqual([
+      ...(leaf?.inputs ?? []).slice(0, -1),
+      subjectInput({ owner: "service-a" }),
+    ]);
     expect(targets?.["check:policy"]?.parallelism).toBe(false);
   });
 
   it.each([
     [
       "a direct file",
+      true,
       [
         {
           source: { kind: "root-role", id: "manifest" },
@@ -590,12 +612,13 @@ describe("Habitat Nx projection", () => {
     ],
     [
       "a root pattern alongside a direct directory",
+      false,
       [
         ...rootPatternApplication.runner.acquisition.entries,
         ...gritApplication.runner.acquisition.entries,
       ],
     ],
-  ] as const)("keys the rule and owner on Grit for %s", async (_case, entries) => {
+  ] as const)("keys the rule and owner on Grit for %s", async (_case, cache, entries) => {
     const application: ResolvedGritApplication = {
       ...gritApplication,
       runner: {
@@ -612,6 +635,9 @@ describe("Habitat Nx projection", () => {
     });
     const targets = projectMap(result)["services/a"]?.targets;
     for (const name of ["habitat:application:service-a:source-law", "check:policy"]) {
+      expect(targets?.[name]?.cache).toBe(cache);
+      if (cache)
+        expect(targets?.[name]?.inputs).toContainEqual(localFile("services/a/package.json"));
       expect(
         targets?.[name]?.inputs?.filter((input) => typeof input === "object" && "runtime" in input)
       ).toEqual([gritInput]);
@@ -665,18 +691,19 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/baseline.json",
-      "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/pattern.md",
       "{workspaceRoot}/.habitat/index.json",
       { fileset: "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json" },
       { fileset: "{workspaceRoot}/services/a" },
       { fileset: "{workspaceRoot}/services/a/**/*" },
+      localFile(".habitat/blueprints/legacy/source-compat/baseline.json"),
+      localFile(".habitat/blueprints/legacy/source-compat/pattern.md"),
+      subjectInput({ rule: "source-compat" }),
     ]);
     expect(gritTargets?.["check:policy"]).toMatchObject({
       command: "habitat check --owner service-a",
       cache: true,
       parallelism: false,
-      inputs: gritLeaf?.inputs,
+      inputs: [...(gritLeaf?.inputs ?? []).slice(0, -1), subjectInput({ owner: "service-a" })],
       outputs: [],
       options: { cwd: "{workspaceRoot}" },
     });
@@ -706,17 +733,18 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/legacy/plugin-compat/baseline.json",
       "{workspaceRoot}/.habitat/blueprints/legacy/plugin-compat/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/legacy/plugin-compat/structure.toml",
       "{workspaceRoot}/.habitat/index.json",
       "{workspaceRoot}/plugins/b/**/*.ts",
+      localFile(".habitat/blueprints/legacy/plugin-compat/baseline.json"),
+      localFile(".habitat/blueprints/legacy/plugin-compat/structure.toml"),
+      subjectInput({ rule: "plugin-compat" }),
     ]);
     expect(structureTargets?.["check:policy"]).toMatchObject({
       command: "habitat check --owner plugin-b",
       cache: true,
       parallelism: false,
-      inputs: structureLeaf?.inputs,
+      inputs: [...(structureLeaf?.inputs ?? []).slice(0, -1), subjectInput({ owner: "plugin-b" })],
       outputs: [],
       options: { cwd: "{workspaceRoot}" },
     });
@@ -751,7 +779,7 @@ describe("Habitat Nx projection", () => {
     const owner = service?.targets?.["check:policy"];
     expect(owner).toMatchObject({
       command: "habitat check --owner service-a",
-      cache: true,
+      cache: false,
       outputs: [],
       options: { cwd: "{workspaceRoot}" },
     });
@@ -764,15 +792,16 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/.habitat/**/rule.json",
       "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
       "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/baseline.json",
-      "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/pattern.md",
-      "{workspaceRoot}/.habitat/blueprints/service/source-law/pattern.md",
       "{workspaceRoot}/.habitat/index.json",
       "{workspaceRoot}/services/a/src",
       "{workspaceRoot}/services/a/src/**/*",
       { fileset: "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json" },
       { fileset: "{workspaceRoot}/services/a" },
       { fileset: "{workspaceRoot}/services/a/**/*" },
+      localFile(".habitat/blueprints/legacy/source-compat/baseline.json"),
+      localFile(".habitat/blueprints/legacy/source-compat/pattern.md"),
+      localFile(".habitat/blueprints/service/blueprint.toml"),
+      localFile(".habitat/blueprints/service/source-law/pattern.md"),
     ]);
   });
 
@@ -814,7 +843,10 @@ describe("Habitat Nx projection", () => {
     expect(focusedInputs).toContainEqual({ env: "NX_WORKSPACE_ROOT_PATH" });
     expect(focusedInputs).not.toContain("{workspaceRoot}/**/*");
     expect(focusedInputs).not.toContain("{workspaceRoot}");
-    expect(ownerInputs).toEqual(focusedInputs);
+    expect(ownerInputs).toEqual([
+      ...(focusedInputs ?? []).slice(0, -1),
+      subjectInput({ owner: "workspace" }),
+    ]);
   });
 
   it("keeps coverage when one of several acquisition roots is the workspace", async () => {
@@ -860,6 +892,10 @@ describe("Habitat Nx projection", () => {
       coveragePatterns: [selector],
       runner: {
         ...gritCompatibilityRule.runner,
+        pattern: {
+          ...gritCompatibilityRule.runner.pattern,
+          relativePath: ".habitat/rules/(entry).md",
+        },
         acquisition: {
           kind: "check",
           entries: [
@@ -887,6 +923,12 @@ describe("Habitat Nx projection", () => {
     for (const name of ["habitat:rule:source-compat", "habitat:rule:second", "check:policy"]) {
       const inputs = targets?.[name]?.inputs;
       expect(inputs).not.toContain(`{workspaceRoot}/${selector}`);
+      expect(
+        inputs?.filter((input) => typeof input === "object" && "includeIgnored" in input)
+      ).toEqual([
+        localFile(".habitat/blueprints/legacy/source-compat/baseline.json"),
+        localFile(".habitat/rules/\\(entry\\).md"),
+      ]);
       expect(
         inputs?.filter(
           (input) =>
@@ -973,7 +1015,7 @@ describe("Habitat Nx projection", () => {
     ).toBeDefined();
     expect(projects["services/a"]?.targets?.["check:policy"]).toMatchObject({
       command: "habitat check --owner service-a",
-      cache: true,
+      cache: false,
     });
     expect(projects["services/a"]?.targets?.["check:policy"]?.dependsOn).toBeUndefined();
   });

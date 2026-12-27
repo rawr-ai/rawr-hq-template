@@ -1,5 +1,6 @@
-import { type Client, contract } from "@habitat-ai/catalog-service/client";
+import { type Client, contract, createClient } from "@habitat-ai/catalog-service/client";
 import { runHabitatProcess } from "../cli.js";
+import { localCatalogDeps } from "../runtime/profiles/local.js";
 import { runtimeSources } from "../runtime/sources.js";
 import { sourceBundle } from "./oclif.js";
 
@@ -34,6 +35,20 @@ export async function resolveCatalogForWorkspace(
   if (result.issues !== undefined)
     throw new TypeError("Native catalog invocation returned an invalid result.");
   return result.value;
+}
+
+/** Nx asks for one digest without command discovery, presentation or managed startup. */
+export async function observeCatalogForWorkspace(
+  input: Pick<ExecuteHabitatOptions, "appRoot" | "workspaceRoot">,
+  selection: Parameters<Client["catalog"]["observe"]>[0]
+) {
+  const { memory } = runtimeSources(input.appRoot, input.workspaceRoot);
+  const client = createClient({
+    scope: memory["habitat.catalog.scope"],
+    config: memory["habitat.catalog.config"],
+    deps: await localCatalogDeps(memory),
+  });
+  return client.catalog.observe(selection);
 }
 
 /** The same catalog command as a focused check, without routing terminal output back into Nx. */

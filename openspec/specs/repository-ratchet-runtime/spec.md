@@ -33,10 +33,11 @@ native Nx behavior using one representative transition per distinct behavior
 class. The acceptance SHALL NOT repeat equivalent host-process transitions
 when exhaustive projection tests already prove the individual input members.
 
-#### Scenario: Unchanged acceptance is inert
-- **WHEN** the native owner check repeats without an authority, source, tool, or
-  environment change
-- **THEN** Nx replays the cached result without executing Habitat
+#### Scenario: An unchanged cacheable owner reuses a verified result
+- **GIVEN** Nx has a successful result for a cacheable owner
+- **WHEN** the check repeats with complete, unchanged inputs
+- **THEN** Nx replays the result without running the owner's evaluator
+- **AND** Catalog may still observe selected sources while Nx hashes inputs
 
 #### Scenario: Every behavior class remains covered
 - **WHEN** an unrelated file, covered file, rule authority input, installed tool
