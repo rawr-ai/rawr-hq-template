@@ -15,6 +15,7 @@ function context(input = new Request("http://localhost/web")): WebEffectExecutio
   return {
     input,
     context: {
+      trySetIdleTimeoutSeconds: () => false,
       resources: {
         has: () => false,
         get: () => {

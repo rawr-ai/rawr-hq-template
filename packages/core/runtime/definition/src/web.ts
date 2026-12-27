@@ -16,7 +16,15 @@ import type { RuntimeResourceMap } from "./provider";
 
 export type WebEffectExecutionContext = ProcedureExecutionContext<
   Request,
-  { readonly resources: RuntimeResourceMap }
+  {
+    readonly resources: RuntimeResourceMap;
+    /**
+     * Set this request's idle allowance after admission, before returning a Response.
+     * Only integer seconds 1–255 are valid. False means unavailable, invalid, failed
+     * or expired. True confirms the host call, never a response deadline.
+     */
+    readonly trySetIdleTimeoutSeconds: (seconds: number) => boolean;
+  }
 >;
 
 /** The route supplies occurrence identity; the body remains a cold reusable value. */

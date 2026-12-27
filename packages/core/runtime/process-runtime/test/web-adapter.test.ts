@@ -112,7 +112,7 @@ test("real cold tables lower exact loaders and operational refs before native Re
       calls++;
       return Effect.gen(function* () {
         request = context.input;
-        expect(Object.keys(context.context)).toEqual(["resources"]);
+        expect(Object.keys(context.context)).toEqual(["resources", "trySetIdleTimeoutSeconds"]);
         expect(context.context.resources.has(optional)).toBe(false);
         expect(context.context.resources.get(optional)).toBeUndefined();
         expect(() => context.context.resources.get(foreign)).toThrow(
@@ -201,20 +201,125 @@ test("missing table entries and copied or mismatched surfaces refuse without run
   }
 });
 
+test("only finite whole seconds reach the current host and only a successful grant counts", async () => {
+  const invalid = [0, -1, 1.5, 256, Number.NaN, Infinity, -Infinity];
+  const calls: number[] = [];
+  const proof = await fixture(
+    defineWebEffect({
+      *effect({ context }) {
+        const set = context.trySetIdleTimeoutSeconds;
+        return Response.json([...invalid, 1, 255, 30, 60].map(set));
+      },
+    })
+  );
+  const route = operation(
+    proof.runtime.lower(proof.surface, createWebAdapter({ harness: "web" })).payload.routes
+  );
+  try {
+    const result = await route.handle(new Request("http://web.test/operation/one"), (seconds) => {
+      calls.push(seconds);
+      if (seconds === 60) throw new Error("Native timeout unavailable");
+      return seconds !== 30;
+    });
+    expect(await result.json()).toEqual([...invalid.map(() => false), true, true, false, false]);
+    expect(calls).toEqual([1, 255, 30, 60]);
+    const next = await route.handle(new Request("http://web.test/operation/two"));
+    expect(await next.json()).toEqual(Array(invalid.length + 4).fill(false));
+    const aborted = new Request("http://web.test/operation/three", { signal: AbortSignal.abort() });
+    // A synchronous body can finish before interruption. It cannot get a grant.
+    const early = await route.handle(aborted, (seconds) => {
+      calls.push(seconds);
+      return true;
+    });
+    expect(await early.json()).toEqual(Array(invalid.length + 4).fill(false));
+    expect(calls).toEqual([1, 255, 30, 60]);
+  } finally {
+    await proof.runtime.stop();
+  }
+});
+
+test("a direct Bun mount declines even when Bun passes its server to the route", async () => {
+  const proof = await fixture(
+    defineWebEffect({
+      *effect({ context }) {
+        return Response.json(context.trySetIdleTimeoutSeconds(70));
+      },
+    })
+  );
+  const route = operation(
+    proof.runtime.lower(proof.surface, createWebAdapter({ harness: "web" })).payload.routes
+  );
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    development: false,
+    http2: true,
+    routes: { "/direct": route.handle },
+    fetch: route.handle,
+  });
+  try {
+    for (const path of ["/direct", "/fallback"]) {
+      const response = await fetch(new URL(path, server.url), {
+        headers: { "x-forwarded-proto": "HTTP/1.1" },
+      });
+      expect(await response.json()).toBe(false);
+    }
+  } finally {
+    await server.stop(true);
+    await proof.runtime.stop();
+  }
+});
+
+for (const outcome of ["failure", "deadline"] as const) {
+  test(`a saved web setter expires on ${outcome}`, async () => {
+    let saved: ((seconds: number) => boolean) | undefined;
+    const calls: number[] = [];
+    const proof = await fixture(
+      defineWebEffect({
+        policy: { timeout: { duration: 50 } },
+        effect({ context }) {
+          saved = context.trySetIdleTimeoutSeconds;
+          saved(70);
+          return outcome === "failure" ? Effect.fail("failed") : Effect.never;
+        },
+      })
+    );
+    const route = operation(
+      proof.runtime.lower(proof.surface, createWebAdapter({ harness: "web" })).payload.routes
+    );
+    try {
+      const result = route.handle(new Request("http://web.test/operation/one"), (seconds) => {
+        calls.push(seconds);
+        return true;
+      });
+      await expect(result).rejects.toBeDefined();
+      expect(saved?.(20)).toBe(false);
+      expect(calls).toEqual([70]);
+    } finally {
+      await proof.runtime.stop();
+    }
+  });
+}
+
 test("native Request abort interrupts the actual web Effect and awaits its finalizer", async () => {
   const entered = Promise.withResolvers<void>();
   let finalized = 0;
+  let saved: ((seconds: number) => boolean) | undefined;
+  const calls: number[] = [];
   let signal: AbortSignal | undefined;
   const proof = await fixture(
     defineWebEffect({
       effect(context) {
         signal = context.input.signal;
+        saved = context.context.trySetIdleTimeoutSeconds;
+        saved(70);
         return Effect.gen(function* () {
           entered.resolve();
           return yield* Effect.map(Effect.never, () => new Response("must not return"));
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
+              context.context.trySetIdleTimeoutSeconds(10);
               finalized++;
             })
           )
@@ -227,16 +332,23 @@ test("native Request abort interrupts the actual web Effect and awaits its final
   const effect = operation(
     proof.runtime.lower(proof.surface, createWebAdapter({ harness: "web" })).payload.routes
   );
-  const result = effect.handle(native).then(
-    () => "unexpected",
-    (error: unknown) => error
-  );
+  const result = effect
+    .handle(native, (seconds) => {
+      calls.push(seconds);
+      return true;
+    })
+    .then(
+      () => "unexpected",
+      (error: unknown) => error
+    );
   try {
     await entered.promise;
     expect(signal).toBe(native.signal);
     controller.abort();
+    expect(saved?.(20)).toBe(false);
     expect(await result).not.toBe("unexpected");
     expect(finalized).toBe(1);
+    expect(calls).toEqual([70]);
   } finally {
     controller.abort();
     await result;
@@ -248,15 +360,18 @@ test("lazy Response consumption retains its exact declared resource view through
   const release = Promise.withResolvers<void>();
   let resources: RuntimeResourceMap | undefined;
   let readAfterStop = false;
+  const calls: number[] = [];
   const proof = await fixture(
     defineWebEffect({
       effect(context) {
         resources = context.context.resources;
+        context.context.trySetIdleTimeoutSeconds(70);
         return Effect.succeed(
           new Response(
             new ReadableStream<Uint8Array>({
               async pull(controller) {
                 await release.promise;
+                expect(context.context.trySetIdleTimeoutSeconds(20)).toBe(false);
                 expect(context.context.resources.has(optional)).toBe(false);
                 readAfterStop = true;
                 controller.enqueue(new TextEncoder().encode("retained"));
@@ -271,7 +386,10 @@ test("lazy Response consumption retains its exact declared resource view through
   const route = operation(
     proof.runtime.lower(proof.surface, createWebAdapter({ harness: "web" })).payload.routes
   );
-  const response = await route.handle(new Request("http://web.test/operation/one"));
+  const response = await route.handle(new Request("http://web.test/operation/one"), (seconds) => {
+    calls.push(seconds);
+    return true;
+  });
   let stopped = false;
   const stop = proof.runtime.stop().then(() => {
     stopped = true;
@@ -287,6 +405,7 @@ test("lazy Response consumption retains its exact declared resource view through
     expect(await response.text()).toBe("retained");
     await stop;
     expect(readAfterStop).toBe(true);
+    expect(calls).toEqual([70]);
     expect(() => resources?.has(optional)).toThrow(TypeError);
   } finally {
     release.resolve();

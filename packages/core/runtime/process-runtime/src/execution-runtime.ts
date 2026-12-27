@@ -9,6 +9,7 @@ import type {
   EffectExecutionExit,
   ProcedureExecutionContext,
 } from "../../definition/src/execution-context";
+import type { WebEffectExecutionContext } from "../../definition/src/web";
 import { applyExecutionPolicy } from "../../substrate/effect/src/execution-policy";
 import type { ProvisionedResourceValues } from "../../substrate/effect/src/provider-lifecycle";
 import type { ProvisionedProcess } from "../../substrate/effect/src/provisioned-process";
@@ -95,6 +96,33 @@ const telemetry: BoundaryTelemetry = Object.freeze({
     }).pipe(Effect.ignoreCause),
 });
 
+// The setter expires with the handler. Response reads retain the resource
+// lease independently and must not reset a timeout already applied by the host.
+function webIdleAllowance(
+  binding: WebEffectExecutionContext["context"]["trySetIdleTimeoutSeconds"] | undefined,
+  signal: AbortSignal | undefined
+) {
+  function revoke() {
+    binding = undefined;
+  }
+  signal?.addEventListener("abort", revoke, { once: true });
+  return {
+    trySetIdleTimeoutSeconds(seconds: number) {
+      if (!binding || signal?.aborted || !Number.isInteger(seconds) || seconds < 1 || seconds > 255)
+        return false;
+      try {
+        return binding(seconds) === true;
+      } catch {
+        return false;
+      }
+    },
+    close() {
+      revoke();
+      signal?.removeEventListener("abort", revoke);
+    },
+  };
+}
+
 export function createProcessExecutionRuntime(input: {
   readonly compilation: RuntimeCompilationResult;
   readonly provisioned: ProvisionedProcess;
@@ -127,10 +155,20 @@ export function createProcessExecutionRuntime(input: {
     const { identity, profileId } = input.compilation.plan;
     const program = Effect.gen(function* () {
       const span = yield* Effect.orDie(Effect.currentSpan);
+      const idle =
+        boundary.ref.boundary === "plugin.web-surface"
+          ? webIdleAllowance(
+              (invocation.context as WebEffectExecutionContext["context"]).trySetIdleTimeoutSeconds,
+              invocation.signal
+            )
+          : undefined;
       const context: ProcedureExecutionContext<I, C> = {
         input: invocation.input,
-        context: (boundary.ref.boundary === "plugin.web-surface"
-          ? { resources: input.surfaceCapabilities(surface, continuation).resources }
+        context: (idle
+          ? {
+              resources: input.surfaceCapabilities(surface, continuation).resources,
+              trySetIdleTimeoutSeconds: idle.trySetIdleTimeoutSeconds,
+            }
           : boundary.ref.boundary === "plugin.agent-tool" ||
               boundary.ref.boundary === "plugin.desktop-background" ||
               boundary.ref.boundary === "plugin.server-local" ||
@@ -157,7 +195,8 @@ export function createProcessExecutionRuntime(input: {
       const body = boundary.descriptor.run(context);
       if (!Effect.isEffect(body))
         throw new TypeError("Execution descriptor returned a non-Effect value.");
-      const result = yield* applyExecutionPolicy(body, boundary.plan.policy);
+      const execution = applyExecutionPolicy(body, boundary.plan.policy);
+      const result = yield* idle ? Effect.ensuring(execution, Effect.sync(idle.close)) : execution;
       if (boundary.ref.boundary === "plugin.web-surface" && !(result instanceof Response))
         throw new TypeError("A web execution must return a native Response.");
       return result;
