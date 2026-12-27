@@ -677,6 +677,8 @@ bun install --frozen-lockfile
 ```
 
 **Your configuration.** Keep your own file selection, rules and hooks.
+If you use `biome.jsonc`, follow this path and keep that file. Applying
+the full preset can create a `biome.json` that takes precedence.
 For a direct dev dependency, use the following commands. If you use a
 catalog or override, update its selection too.
 
@@ -691,7 +693,7 @@ more files, including Markdown. Keep your existing coverage when
 [adopting the checks](#adopt-the-check-while-keeping-your-own-tools).
 The generated configuration disables the new file types with overrides
 so `folder.md/real.ts` still runs. Checks-only adoption leaves your
-`biome.json` untouched.
+Biome configuration untouched.
 
 Run `bun run check` after either path. Nx runs workspace lint once per
 full check, even on a warm cache.
@@ -709,8 +711,8 @@ caller prints the count after Nx finishes successfully, even when Nx hides
 successful task logs. Use `bun run check --output-style=static` to see the
 individual rule results.
 
-The generated pre-push hook runs the same command. `bun run ci` adds
-builds and tests to that Nx run. Nx can reuse valid results.
+The generated pre-push hook runs the same command. The preset's `bun run ci`
+adds builds and tests to that Nx run. Nx can reuse valid results.
 Use `bun run check --skip-nx-cache` for a fresh evaluation.
 
 The preset starts with an empty `scripts/habitat/required-policy.json`.
@@ -721,10 +723,10 @@ the manifests so Habitat can detect deleted owners and tasks.
 
 ### Choose what to check on pull requests
 
-Use `bun run ci` to verify the full reviewed graph, including workspace
-lint. For faster feedback, `bun run ci:affected` asks Nx for affected
-`build`, `check` and `test` tasks. It can succeed with zero tasks and
-doesn't verify the full graph.
+**Preset scripts.** Use `bun run ci` to verify the full reviewed graph,
+including workspace lint. For faster feedback, `bun run ci:affected`
+asks Nx for affected `build`, `check` and `test` tasks. It can succeed
+with zero tasks and doesn't verify the full graph.
 
 By default, [Nx 24 selects tasks by their inputs](https://nx.dev/docs/features/ci-features/affected).
 For example, a root TypeScript file outside any project can be an input
@@ -733,16 +735,26 @@ affected, so Nx can skip both tasks. Workspaces with `affected.legacy`
 set to `true` in `nx.json` select whole projects instead. Both modes can
 skip tracked paths that match `.gitignore` or `.nxignore`.
 
-If your pull requests require workspace lint alongside affected tasks,
-run both commands from the workspace root.
+For affected tasks plus workspace lint, run both preset scripts from
+the workspace root.
 
 ```sh
 bun run ci:affected
 bun run lint
 ```
 
-The second command runs the shared target even if the first already ran
-it. Biome decides which files to read. The generated configuration honors
+**Custom CI.** Checks-only adoption can leave you with your own `lint`
+and CI scripts or none at all. Keep your existing checks. After your
+affected run succeeds, invoke the shared target directly from the root.
+
+```sh
+bunx --no-install nx run habitat:lint
+```
+
+For the full reviewed graph, run `bun scripts/habitat/check.mjs --ci`.
+
+The separate lint step runs even if an affected task already ran lint.
+Biome decides which files to read. The generated configuration honors
 `.gitignore`. A file listed only in `.nxignore` can still need linting.
 
 ### Check production project locations
