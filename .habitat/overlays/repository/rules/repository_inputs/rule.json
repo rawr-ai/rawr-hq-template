@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 2,
+  "id": "repository_inputs",
+  "title": "Require repository tools, tests and archived evidence",
+  "placement": {
+    "niche": "repository",
+    "blueprint": "_self",
+    "category": "structure"
+  },
+  "operation": {
+    "kind": "check"
+  },
+  "ownerProject": "habitat",
+  "lane": "enforced",
+  "forbids": "a missing repository tool, test, fixture, test configuration or archived evidence file",
+  "why": "Habitat owns the agent renderer, Nx diagnostics, repository law tests, Vitest configuration and Semantica workbench. The archived Codex harnesses and hooks preserve the original experiments at their recorded paths.",
+  "remediate": "Restore the missing file at the reported path. For an intentional move or removal, review the affected caller or evidence reference and update the literal scope and pathCoverage together.",
+  "message": "A required repository input is missing at its declared path.",
+  "pathCoverage": [
+    {
+      "kind": "exact-path",
+      "patterns": [
+        ".claude/render-habitat-agents.test.ts",
+        ".claude/render-habitat-agents.ts",
+        "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T201420Z-app-server-child-lifecycle/harness/app-server-cold-resume-child-harness.mjs",
+        "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T201420Z-app-server-child-lifecycle/harness/app-server-same-process-harness.mjs",
+        "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T213000Z-app-server-explicit-child-resume/harness/app-server-cold-resume-explicit-child-resume-harness.mjs",
+        "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T235332Z-codex-hooks-proof/hooks/logic.ts",
+        "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T235332Z-codex-hooks-proof/hooks/pre_tool_use_source_guard.ts",
+        "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T235332Z-codex-hooks-proof/hooks/stop_validation_guard.ts",
+        "docs/_archive/hyperresearch-codex-service/spec/fixtures/hooks/logic.ts",
+        "docs/_archive/hyperresearch-codex-service/spec/fixtures/hooks/pre_tool_use_source_guard.ts",
+        "docs/_archive/hyperresearch-codex-service/spec/fixtures/hooks/stop_validation_guard.ts",
+        "scripts/dev/nx-doctor.mjs",
+        "scripts/habitat/app-topic-law.test.ts",
+        "scripts/habitat/effect-diagnostics.test.ts",
+        "scripts/habitat/product-separation-absence.test.ts",
+        "scripts/habitat/runtime-adapter-law.test.ts",
+        "scripts/habitat/runtime-harness-law.test.ts",
+        "scripts/habitat/runtime-law-fixture.ts",
+        "scripts/habitat/runtime-mounting-law.test.ts",
+        "scripts/habitat/runtime-observation-law.test.ts",
+        "tools/semantica-workbench/bin/workbench.mjs",
+        "tools/semantica-workbench/viewer/graph-viewer.js",
+        "vitest.config.ts"
+      ]
+    }
+  ],
+  "supportFiles": {
+    "baseline": ".habitat/overlays/repository/rules/repository_inputs/baseline.json"
+  },
+  "runner": {
+    "name": "habitat",
+    "mode": "structure",
+    "files": {
+      "structure": ".habitat/overlays/repository/rules/repository_inputs/structure.toml"
+    }
+  }
+}

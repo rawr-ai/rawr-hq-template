@@ -25,7 +25,7 @@ const output = ({ stdout, stderr }: Readonly<CommandResult>) => stdout + stderr;
 type RunNx = (args: readonly string[]) => Promise<Readonly<CommandResult>>;
 
 /** Exercise the published route in a Bun workspace that already has its own files. */
-export async function assertInstalledExample(input: InstalledExampleInput): Promise<void> {
+export async function prepareInstalledExample(input: InstalledExampleInput) {
   const { root, run, version } = input;
   // The outer release job is uncached. Only this consumer needs to exercise local cache hits.
   const environment = {
@@ -41,18 +41,43 @@ export async function assertInstalledExample(input: InstalledExampleInput): Prom
   await checkPackageEntries(input, environment);
   await generateExample(input, nx);
   await checkResolvedPackages(root, version);
-  await checkConsumerGates(input, nx, environment);
-  const build = async () => {
-    const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
-    expect(built.exitCode, output(built)).toBe(0);
+  const workspace = (command: "ci" | "check") =>
+    run("bun", ["run", command, "--parallel=2", "--outputStyle=static"], {
+      cwd: root,
+      env: environment,
+      timeoutMs: 120_000,
+    });
+  const cold = await workspace("ci");
+  expect(cold.exitCode, output(cold)).toBe(0);
+  for (const id of [
+    "@example/greeting-app",
+    "@example/greeting-topic",
+    "@example/greeting-service",
+    "@example/words",
+    "provider-words-dictionary",
+  ]) {
+    expect(cold.stdout, id).toContain(`"ownerProject": "${id}"`);
+  }
+  return {
+    checkPlacement: () => checkPlacementLimit(input, environment, () => workspace("check")),
+    checkGates: () => checkConsumerGates(input, nx, environment, workspace),
+    runCommand: () => runInstalledCommand(input, nx, environment),
   };
+}
+
+async function runInstalledCommand(
+  input: InstalledExampleInput,
+  nx: RunNx,
+  environment: NodeJS.ProcessEnv
+) {
+  const { root, run, version } = input;
   const hello = (language?: string) =>
     run("bun", [`${app}/dist/src/index.js`, "hello"], {
       cwd: root,
       env: { ...environment, GREETING_LANGUAGE: language },
       timeoutMs: 30_000,
     });
-  await build();
+  // Exercise the artifacts produced by the consumer's own CI, before rebuilding anything.
   await checkRuntime(root, hello);
 
   // The original rejected French. Try the extension straight from the installed guide.
@@ -69,7 +94,8 @@ export async function assertInstalledExample(input: InstalledExampleInput): Prom
     profile,
     source.replace(selection, () => snippet + "\n\n")
   );
-  await build();
+  const built = await nx(["nx", "run", "@example/greeting-app:build", "--outputStyle=static"]);
+  expect(built.exitCode, output(built)).toBe(0);
   for (const [language, greeting] of Object.entries({ en: "Hello", ro: "Bună", fr: "Bonjour" })) {
     const result = await hello(language);
     expect(result, output(result)).toMatchObject({
@@ -388,32 +414,13 @@ async function checkPlacementLimit(
   }
 }
 
-async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: NodeJS.ProcessEnv) {
+async function checkConsumerGates(
+  input: InstalledExampleInput,
+  nx: RunNx,
+  env: NodeJS.ProcessEnv,
+  workspace: (command: "ci" | "check") => Promise<Readonly<CommandResult>>
+) {
   const { root, run } = input;
-  const ci = () =>
-    run("bun", ["run", "ci", "--parallel=2", "--outputStyle=static"], {
-      cwd: root,
-      env,
-      timeoutMs: 120_000,
-    });
-  const fullCheck = () =>
-    run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], {
-      cwd: root,
-      env,
-      timeoutMs: 120_000,
-    });
-  const cold = await ci();
-  expect(cold.exitCode, output(cold)).toBe(0);
-  for (const id of [
-    "@example/greeting-app",
-    "@example/greeting-topic",
-    "@example/greeting-service",
-    "@example/words",
-    "provider-words-dictionary",
-  ]) {
-    expect(cold.stdout, id).toContain(`"ownerProject": "${id}"`);
-  }
-  await checkPlacementLimit(input, env, fullCheck);
 
   // None of these sources adds a graph node or changes the reviewed owners.
   const extra = "resources/words/providers/backup";
@@ -546,22 +553,18 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
     const config = JSON.parse(original);
     config.targets.check.dependsOn = ["check:boundaries"];
     await writeFile(tooling, JSON.stringify(config));
-    const disconnected = await fullCheck();
+    const disconnected = await workspace("check");
     expect(disconnected.exitCode, output(disconnected)).not.toBe(0);
     expect(output(disconnected)).toContain("Restore habitat:lint. Add");
     expect(output(disconnected)).toContain("to dependsOn for habitat:check.");
   } finally {
     await writeFile(tooling, original);
   }
-  const verified = await ci();
-  expect(verified.exitCode, output(verified)).toBe(0);
-  expect(verified.stdout).toContain("existing outputs match the cache");
-  expect(verified.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
   try {
     const config = JSON.parse(original);
     config.targets.check.executor = "nx:noop";
     await writeFile(tooling, JSON.stringify(config));
-    const lost = await fullCheck();
+    const lost = await workspace("check");
     expect(lost.exitCode, output(lost)).not.toBe(0);
     expect(output(lost)).toContain("Habitat did not receive workspace verification.");
   } finally {
@@ -578,16 +581,18 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
     "}",
     "",
   ].join("\n");
-  const check = () => nx(["nx", "run", "@example/greeting-topic:check", "--outputStyle=static"]);
   await mkdir(tests);
   try {
     await writeFile(probe, dropped);
-    const broken = await check();
+    const broken = await nx(["nx", "run", "@example/greeting-topic:check", "--outputStyle=static"]);
     expect(broken.exitCode, output(broken)).not.toBe(0);
     expect(output(broken)).toMatch(/discard\.test\.ts[^\n]*TS377001/u);
     await writeFile(probe, dropped.replace("  telemetry.", "  return telemetry."));
-    const repaired = await check();
+    // Warm CI includes the repaired topic check and requires the restored verifier.
+    const repaired = await workspace("ci");
     expect(repaired.exitCode, output(repaired)).toBe(0);
+    expect(repaired.stdout).toContain("existing outputs match the cache");
+    expect(repaired.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
   } finally {
     await rm(tests, { recursive: true });
   }

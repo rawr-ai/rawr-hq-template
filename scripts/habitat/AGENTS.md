@@ -45,8 +45,9 @@
 
 - Bun installs the pinned package and realizes its package-local Grit binary.
 - Nx derives rule and owner targets from `.habitat/**`.
-- Project `check` targets depend on their inferred policy target, while
-  protected CI remains merge authority.
+- Project `check` targets depend on their inferred policy target. The existing
+  `habitat:check` runs `habitat resolve --placement` once without caching so
+  it can catch new files outside those targets. Protected CI owns merge admission.
 
 ## Interfaces
 

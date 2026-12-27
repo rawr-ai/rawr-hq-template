@@ -41,7 +41,7 @@ import {
 } from "./support/dev-native-matrix.js";
 import { globalChildPath } from "./support/global-child-path.js";
 import { verifyInstalledAntigravity } from "./support/installed-antigravity.js";
-import { assertInstalledExample } from "./support/installed-example.js";
+import { prepareInstalledExample } from "./support/installed-example.js";
 import {
   buildNativeRuntimeFixture,
   nativeRuntimeScenarios,
@@ -364,6 +364,8 @@ const IMMUTABLE_PROJECT_BLUEPRINT_V1_SHA256 = {
   "plugin/blueprint.toml": "42c0ce8d50fcf658e36e95e22dc8ad31c28b31dab8743e418a4e05a34ac765b8",
   "plugin/skill.md": "7b1b9e58f60d3e3b95a19b93d18afa8e1f7dcc0afb10e11cc299d73ac2c088f3",
   "plugin/structure.toml": "607a8fcc3ae3f8499d043c2ed850213a0d4eb8e63be52441d4d6f094854f00c9",
+  "terminal-sdk/blueprint.toml": "69277a5b4099e886e2ea8c51e38dd0e89750833c4aebda5532db180fc8e85263",
+  "terminal-sdk/structure.toml": "de64988caf2e2fc4e103932064d927c0ed0a18cbc2294cc2e5045cc80d40e190",
 } as const;
 const RUNTIME_DEFINITION_CLOSURES = {
   runtimeDefinition1: {
@@ -1942,18 +1944,29 @@ describe("installed Habitat products", () => {
     process.platform === "win32" ? 360_000 : 180_000
   );
 
-  it(
-    "runs the installed greeting example in an existing Bun workspace",
-    async () => {
-      await assertInstalledExample({
+  describe("runs the installed greeting example in an existing Bun workspace", {
+    concurrent: false,
+    shuffle: false,
+    timeout: 180_000,
+  }, () => {
+    // Start once inside the first selected test so its abort signal covers setup.
+    let prepared: ReturnType<typeof prepareInstalledExample> | undefined;
+    const example = () =>
+      (prepared ??= prepareInstalledExample({
         root: path.join(acceptanceRoot, "example-consumer"),
         run,
         version: installVersion,
         assertCandidateLockfile,
-      });
-    },
-    process.platform === "win32" ? 360_000 : 180_000
-  );
+      }));
+
+    it("reports and repairs 101 placement findings across the installed commands", async () =>
+      (await example()).checkPlacement());
+    it("rejects broken checks and verifies repairs with a warm graph", async () =>
+      (await example()).checkGates());
+    // This last step extends the profile and adds new packages to the workspace.
+    it("runs the built command, adds French and consumes the declarations", async () =>
+      (await example()).runCommand());
+  });
 
   async function verifyPortablePreset(): Promise<void> {
     const runPresetStage = timedStages(process.platform === "win32" ? "Windows preset" : undefined);

@@ -75,9 +75,12 @@
       }
     },
     "check": {
-      "executor": "nx:noop",
+      "executor": "nx:run-commands",
       "cache": false,
-      "outputs": []
+      "outputs": [],
+      "options": {
+        "command": "habitat resolve --placement"
+      }
     },
     "diagnostics:effect": {
       "executor": "nx:run-commands",

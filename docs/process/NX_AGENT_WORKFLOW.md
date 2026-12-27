@@ -91,6 +91,19 @@ the package script. Each resolved task has one command owner; a leaf command
 must not start another Nx scheduler. See
 [[../../openspec/changes/archive/2026-08-05-complete-agent-plugin-lifecycle-public-interface/design#Required checks follow the Nx graph|the archived Nx design record]].
 
+## Verify production source placement
+
+The platform's `habitat:check` runs the installed `habitat resolve --placement`
+once per check graph. It stays uncached because a new file can appear outside
+every known project's inputs. Nx still reuses valid results for the individual
+policy targets. A focused `check:policy` run covers only the selected owner.
+
+To inspect a failure, run `bunx --no-install habitat resolve --placement --json`
+from the repository root and read `placementIssues`. Move production code into
+its declared owner. For a repository tool, test or archived example, declare
+the exact file in a qualified [repository scope](../../apps/habitat/README.md#declare-a-repository-tool-or-test).
+Then rerun `bun run check` with the existing cache.
+
 ## Run Effect diagnostics in the platform
 
 From the repository root, run `bunx nx run habitat:diagnostics:effect`. The

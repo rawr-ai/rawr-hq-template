@@ -32,8 +32,9 @@ Interpretation:
   targets. Habitat, Rawr, and
   Marketplace remain independent repositories rather than a source-scanner
   relationship.
-- `habitat:check` must run workspace lint, Effect diagnostics and the inferred
-  owner-local policy graph.
+- Keep [source placement](NX_AGENT_WORKFLOW.md#verify-production-source-placement)
+  uncached on `habitat:check`. Retain workspace lint, Effect diagnostics and
+  the inferred owner-local policy graph.
 - Every registered rule is enforced with an empty baseline. Unfinished laws
   remain candidate packets under `.habitat/staged/**`, outside discovery.
 - Do not replace the installed Habitat Nx plugin with a packet-local script,

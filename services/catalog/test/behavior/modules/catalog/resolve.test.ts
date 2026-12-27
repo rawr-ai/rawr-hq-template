@@ -1435,6 +1435,7 @@ describe("Habitat catalog resolve", () => {
       "workstream-plugin-pack": "tools/workstream-plugin-pack",
     });
     expect(compatibility.rules.map(({ ruleId, manifestPath }) => [ruleId, manifestPath])).toEqual([
+      ["repository_inputs", ".habitat/overlays/repository/rules/repository_inputs/rule.json"],
       [
         "require_agent_plugin_lifecycle_commands",
         ".habitat/overlays/agent-plugin-lifecycle/rules/require_agent_plugin_lifecycle_commands/rule.json",

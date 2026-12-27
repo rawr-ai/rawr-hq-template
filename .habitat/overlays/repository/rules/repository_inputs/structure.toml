@@ -1,0 +1,107 @@
+schemaVersion = 3
+
+[[scopes]]
+name = "claude-agent-renderer"
+root = ".claude"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "render-habitat-agents.test.ts",
+  "render-habitat-agents.ts",
+]
+allowed = ["*"]
+
+# Preserve the original harnesses, captured hooks and fixtures so archived
+# evidence still refers to the exact files used in the experiments.
+
+[[scopes]]
+name = "archived-child-lifecycle-harnesses"
+root = "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T201420Z-app-server-child-lifecycle/harness"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "app-server-cold-resume-child-harness.mjs",
+  "app-server-same-process-harness.mjs",
+]
+allowed = ["*"]
+
+[[scopes]]
+name = "archived-explicit-child-resume-harness"
+root = "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T213000Z-app-server-explicit-child-resume/harness/app-server-cold-resume-explicit-child-resume-harness.mjs"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"
+
+[[scopes]]
+name = "archived-hook-proof"
+root = "docs/_archive/hyperresearch-codex-service/spec/evidence/20260503T235332Z-codex-hooks-proof/hooks"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "logic.ts",
+  "pre_tool_use_source_guard.ts",
+  "stop_validation_guard.ts",
+]
+allowed = ["*"]
+
+[[scopes]]
+name = "archived-hook-fixtures"
+root = "docs/_archive/hyperresearch-codex-service/spec/fixtures/hooks"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "logic.ts",
+  "pre_tool_use_source_guard.ts",
+  "stop_validation_guard.ts",
+]
+allowed = ["*"]
+
+[[scopes]]
+name = "nx-doctor"
+root = "scripts/dev/nx-doctor.mjs"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"
+
+[[scopes]]
+name = "habitat-law-tests-and-fixture"
+root = "scripts/habitat"
+kind = "directory"
+mode = "closed"
+sourceRole = "repository"
+required = [
+  "app-topic-law.test.ts",
+  "effect-diagnostics.test.ts",
+  "product-separation-absence.test.ts",
+  "runtime-adapter-law.test.ts",
+  "runtime-harness-law.test.ts",
+  "runtime-law-fixture.ts",
+  "runtime-mounting-law.test.ts",
+  "runtime-observation-law.test.ts",
+]
+allowed = ["*"]
+
+[[scopes]]
+name = "semantica-workbench-command"
+root = "tools/semantica-workbench/bin/workbench.mjs"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"
+
+[[scopes]]
+name = "semantica-graph-viewer"
+root = "tools/semantica-workbench/viewer/graph-viewer.js"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"
+
+[[scopes]]
+name = "vitest-workspace-config"
+root = "vitest.config.ts"
+kind = "file"
+mode = "closed"
+sourceRole = "repository"
