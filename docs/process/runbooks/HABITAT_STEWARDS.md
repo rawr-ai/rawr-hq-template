@@ -1,16 +1,86 @@
 # Habitat stewards
 
-This runbook is canonical for commissioning Habitat's repository-local stewards.
+The Director can give one peer a question, a design problem or an entire
+outcome. Choose the peer by the decision that matters most to the consumer.
+The peer can work directly with the others and remains responsible through
+verification and handoff. The Director sets priorities, resolves material
+trade-offs across domains and owns platform integration and release decisions.
+
+## Standing team
+
 Use the [platform authority router](../../../.agents/skills/habitat-platform-authority/SKILL.md)
-to identify the decision owner and the governing sources. Each steward returns
-a bounded judgment or an accepted implementation slice to that owner. The
-workstream director coordinates those handoffs. A chat title, model, Agent Bus
-address, and native role each identify a different part of the setup.
+to find the governing sources. The links below are the full role prompts.
 
-## Choose by decision
+| Habitat Desktop thread | Decision to give this peer | Example |
+| --- | --- | --- |
+| [Team: Habitat Architecture & Design](../../../.codex/agents/habitat-architecture-design.toml) | What should Habitat guarantee, why, and where does it belong? | Decide whether a repeated app convention deserves a platform relationship or law. |
+| [Team: Habitat Author Experience](../../../.codex/agents/habitat-author-experience.toml) | What should an author need to know, declare, change and debug? | Take a generator change through the next real edit, diagnostics and migration. |
+| [Team: Habitat SDK & Runtime](../../../.codex/agents/habitat-sdk-runtime.toml) | Does the public contract hold in an installed application throughout its lifetime? | Own a compatibility regression from reproduction through the consumer fix and shutdown checks. |
 
-Use the `habitat-` prefix on either native host. Pick one primary role and
-send a disputed claim to a second role when independent judgment is needed.
+**A calendar gains a second audience.** Author Experience can lead the
+whole change. Try the [public example](../../../packages/core/sdk/README.md#select-a-reader-or-a-writer)
+and find which choices the author now repeats. If the proposed shortcut
+would make tool selection grant access, Architecture & Design traces who
+owns that policy. SDK & Runtime checks the [invocation boundary](../../system/plugin-invocation.md)
+with two callers of the same selected tool. If the declarations are sound
+and calls leak identity, SDK & Runtime leads the repair. Agree on the
+handoff with the reproducer and the check that would expose a regression.
+A straightforward example correction can stay with Author Experience.
+
+## Start or resume a peer
+
+Find the current holder in the Habitat project and on Agent Bus before
+creating a thread. Use the permanent platform checkout for the standing
+session and an isolated worktree for an assigned change. Set each Codex
+lead to `gpt-6.3-astra` at `high` and verify both in Desktop. Have the thread
+read its linked TOML, including `developer_instructions`, and this guide at
+the commissioned revision. A Desktop peer can use the same contract as a
+native subagent. Verify native discovery and invocation separately below.
+
+Give each peer a distinct address and keep it subscribed to
+`#habitat-stewards` between assignments. Use direct messages for questions
+and the shared topic for handoffs that affect the team. Reserve `#habitat`
+for Director decisions and material handoffs. Give the Director the current
+routes. Keep private details and machine-specific identities out of Git.
+
+Confirm the peer can locate its sources, answer a real question, then
+respond again when a fact changes. Check the subscription and actual reply
+separately. If contact fails, check the existing address, delivery and wake
+route. Use a relay where necessary. Before retirement, transfer unique
+evidence, unresolved responsibilities and conditions for resuming. Confirm
+the successor understands them, have the old holder leave its own address
+and archive the superseded thread. Preserve current decisions in the
+governing source and Git history. Reachability grants no background work.
+
+A peer may recruit local agents for discovery, implementation or independent
+challenge. Use the available model-selection guidance for the task, including
+Opus or Neon when appropriate. Give each helper a bounded brief, the relevant
+sources and a way to check the result. The peer integrates the work. When
+a domain repeatedly needs a different decision, revisit the role itself.
+
+## Create or revise a role
+
+Start with a decision the team got wrong or could not assign. Use
+`habitat:steward-design` and `cognition:prompt-design` when available.
+Try a better brief or a specialist first. For a durable responsibility,
+write the consumer outcome, the choice that demands judgment, the evidence
+that could reverse it and the nearest peer's part. Put the trigger and a
+near miss in the description. Keep temporary goals and host settings out
+of the instructions.
+
+Ask an independent reader to route a real case and a close alternative.
+Try a plausible wrong answer and change one fact that should reverse the
+decision. Check that the role can reach its sources on each host. Revise
+the canonical TOML, renderer routes and tests together, then regenerate
+the Claude counterpart. Add a standing thread only when recurring work
+justifies an ongoing owner.
+
+## Focused commissions
+
+Use the `habitat-` prefix on either native host. The nine specialists below
+can support a lead without a standing thread or an extra approval step.
+For a focused authoring review, use the standing Author Experience prompt
+with a read-only commission.
 
 | Role | Commission |
 | --- | --- |
@@ -20,7 +90,6 @@ send a disputed claim to a second role when independent judgment is needed.
 | `resource-contract` | Define the external capability a consumer needs and who owns its binding, lifetime, and guarantees. Trace implementation and data custody to their own owners. |
 | `native-runtime` | Identify the pinned Effect, oRPC, Elysia, or Inngest mechanism and distinguish its observed behavior from a proposed platform guarantee. |
 | `realization` | Trace what the selected app provisions, mounts, observes, and settles on the specified host. Name the evidence needed for readiness or rollback claims. |
-| `author-experience` | Decide what authors should declare and what Habitat should infer or provide. Compare a first task and a change through the public SDK, CLI or generated files. Use a packed or released artifact for claims about an installed consumer. |
 | `evidence` | Reconcile the original statement, owner disposition, implementation, and observed result. Identify any disputed claim or missing receipt. |
 | `test-design` | Design or independently review an oracle that rejects a plausible wrong answer and admits the justified behavior. |
 | `steward-design` | Determine whether a recurring judgment needs a different commission, a consult, or a new or revised role. |
@@ -49,8 +118,8 @@ cannot join on the parent's behalf. Verify the topic
 subscription, directory concern, and acceptance of the commission separately.
 Use the workstream's agreed channel for decisions and handoff. Keep credentials
 out of messages. Record the owner's disposition and the evidence needed for any
-hold. At retirement, withdraw the current bulletin, update the directory at
-its observed revision, and have members rotate their own subscriptions.
+hold. When retiring a registered concern, withdraw its bulletin, update the
+directory at its observed revision and have members rotate their subscriptions.
 
 When a decision depends on native mechanics, compare the resolved dependency
 and actual consuming path with the current upstream candidate. Record each
@@ -61,9 +130,9 @@ supports and who owns any necessary correction to a skill or document.
 
 ## Native configuration
 
-The ten [Codex TOMLs](../../../.codex/agents) own the shared role instructions.
+The [Codex TOMLs](../../../.codex/agents) own the shared role instructions.
 The [renderer](../../../.claude/render-habitat-agents.ts) supplies deliberate
-Claude Code model, effort, and tool settings and writes the ten
+Claude Code model, effort, and tool settings and writes the
 [Claude project agents](../../../.claude/agents). Codex role files select
 the model and effort. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
 inherit the parent session’s permissions. Set any required sandbox at the
@@ -74,12 +143,12 @@ parent. Verify the available model on each host before assigning a review.
 | `platform-judgment`, `steward-design` | `claude-fable-5-2` | `xhigh` |
 | `designer`, `resource-contract`, `realization`, `test-design` | `claude-opus-5-6` | `xhigh` |
 | `evidence` | `claude-opus-5-6` | `max` |
-| `author-experience` | `claude-opus-5-6` | `high` |
+| `architecture-design`, `author-experience`, `sdk-runtime` | `claude-opus-5-6` | `high` |
 | `engineer`, `native-runtime` | `claude-sonnet-5-6` | `high` |
 
-Each Claude role declares `Read`, `Grep`, and `Glob`. The engineer also
-declares `Edit`, `Write`, and `Bash` for the accepted slice. Native runtime
-and author experience add `WebFetch` for exact upstream references. Test
+Each Claude role declares `Read`, `Grep`, and `Glob`. The three leads
+and the engineer also declare `Edit`, `Write` and `Bash` for authorized changes.
+The leads and native runtime add `WebFetch` for exact upstream references. Test
 design declares `cognition:testing-design` as the single preloaded skill.
 Enforce the commission's permissions with the host and verify them where they
 matter. When a role lacks shell or skill access, the commissioner supplies the
