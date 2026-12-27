@@ -44,6 +44,11 @@ arguments and flags. `ServiceClients<typeof services>` from
 the keys inferred. If you use a dynamic key, check the client exists first.
 Install the same SDK release in the topic and the app that consumes it.
 
+When output depends on a flag, use the third argument of
+`present(value, cli, { args, flags })`. The host passes the same parsed input
+to the command and its presenter, so the command can return the same value
+for every output format.
+
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
 trusted-internal server plugin builders, their native oRPC implementers
 and `useService(...)`. A public API can also

@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Flags } from "@oclif/core";
+import { Args, Flags } from "@oclif/core";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import "@orpc/effect/extensions/effect";
@@ -473,10 +473,20 @@ test("native CLI typing preserves client membership and exact Effect channels", 
   defineCliTopicPlugin({ capability: "typed", services, commands: [command] });
   const constant = createOclifCommand({
     id: "constant",
-    args: {},
-    flags: {},
+    args: { name: Args.string({ required: true }) },
+    flags: { count: Flags.integer({ required: true }) },
     effect: function* () {
       return "ready" as const;
+    },
+    present(value, cli, { args, flags }) {
+      const ready: "ready" = value;
+      cli.log(ready, args.name.toUpperCase(), flags.count.toFixed());
+      // @ts-expect-error Only the declared arguments are available.
+      args.missing;
+      // @ts-expect-error The parsed count is a number.
+      flags.count.toUpperCase();
+      // @ts-expect-error The presenter receives only declared flags.
+      flags.missing;
     },
   });
   type Equal<A, B> =

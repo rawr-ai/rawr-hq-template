@@ -635,6 +635,15 @@ export const command = createOclifCommand({
   effect: function* (context: OclifCommandContext<typeof args, typeof flags, typeof services>) {
     return { length: yield* context.clients.reader.withInvocation({}).read(context.args.text), upper: context.flags.upper === true };
   },
+  present(value, cli, { args, flags }) {
+    const text: string = args.text;
+    const upper: boolean = flags.upper;
+    cli.log(upper ? text.toUpperCase() : text, value.length);
+    // @ts-expect-error The installed presenter knows exactly which flags the command declares.
+    flags.missing;
+    // @ts-expect-error Parsed arguments retain their native types.
+    const wrong: number = args.text;
+  },
 });
 export const fixed = defineCliTopicPlugin({ capability: "reader", services, commands: [command] });
 export function createPlugin(options: { readonly instance: string }) {

@@ -43,8 +43,9 @@ export function createOclifSourceBundle(derivation: RuntimeDerivationResult): Oc
       async run(): Promise<unknown> {
         const parsed = await this.parse(this.ctor);
         const binding = readOclifBinding(this.config);
-        const value = await binding.invoke(ref, source, { args: parsed.args, flags: parsed.flags });
-        if (binding.presentation) await source.present(value, this);
+        const input = { args: parsed.args, flags: parsed.flags };
+        const value = await binding.invoke(ref, source, input);
+        if (binding.presentation) await source.present(value, this, input);
         return value;
       }
     }

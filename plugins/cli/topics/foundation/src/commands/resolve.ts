@@ -17,14 +17,12 @@ export const resolveCommand = createOclifCommand({
     clients,
     flags,
   }: OclifCommandContext<{}, typeof resolveFlags, typeof services>) {
-    const result = yield* clients.catalog
+    return yield* clients.catalog
       .withInvocation({ invocation: undefined })
       .catalog.resolve(flags.placement ? { placement: true } : {});
-    return flags.placement && !flags.json ? { _tag: "Placement" as const, result } : result;
   },
-  async present(output, command) {
-    const result = output._tag === "Placement" ? output.result : output;
-    if (output._tag === "Placement") {
+  async present(result, command, { flags }) {
+    if (flags.placement && !flags.json) {
       const issues = result._tag === "Rejected" ? result.issues : result.placementIssues;
       const lines = (issues ?? []).map(
         ({ path, code, message }) => `${path || "."} [${code}] ${message}`
