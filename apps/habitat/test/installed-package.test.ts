@@ -2113,6 +2113,7 @@ describe("installed Habitat products", () => {
 
     const projects = await installedProjects(nx, root, { PATH: fixturePath }, 60_000);
     expect(Object.keys(projects).sort()).toEqual([presetPackage.name, "habitat"].sort());
+    expect(projects.habitat?.data.targets?.lint?.cache).toBe(false);
     const rootTargets = projects[presetPackage.name]?.data.targets;
     for (const target of [
       "build",
