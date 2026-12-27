@@ -979,14 +979,14 @@ describe("Habitat catalog check", () => {
       });
     });
 
-    test("version three, an unmarked scope and coverage alone grant no private role", async () => {
+    test("an unknown role, an unmarked scope and coverage alone grant no private role", async () => {
       await withFixture(repositoryFixture({}), async (client) => {
         expect(await client.catalog.resolve({ placement: true })).not.toHaveProperty(
           "privateSources"
         );
       });
       for (const fixture of [
-        privateFixture({ version: 3 }),
+        privateFixture({ scope: privateScope.replace('"private"', '"other"') }),
         privateFixture({ scope: privateScope.replace('sourceRole = "private"', "") }),
         privateFixture({ scope: "" }),
       ]) {
@@ -5810,12 +5810,10 @@ required = ["switch.tsx", "usage.ts", "accounts.ts"]
 
 function privateFixture({
   root = "extensions/command",
-  version = 4,
   scope = privateScope,
   files = {},
 }: {
   root?: string;
-  version?: 3 | 4;
   scope?: string;
   files?: Fixture["files"];
 } = {}): Fixture {
@@ -5826,18 +5824,14 @@ function privateFixture({
     ...base,
     files: {
       ...base.files,
-      ...repositoryRule(
-        structure.replace("schemaVersion = 3", `schemaVersion = ${version}`) +
-          scope.replace("extensions/command/", prefix),
-        [
-          "tools/doc/**",
-          "eslint.config.mjs",
-          prefix + "src/**",
-          prefix + "package.json",
-          prefix + "project.json",
-          "extensions/peer/**",
-        ]
-      ),
+      ...repositoryRule(structure + scope.replace("extensions/command/", prefix), [
+        "tools/doc/**",
+        "eslint.config.mjs",
+        prefix + "src/**",
+        prefix + "package.json",
+        prefix + "project.json",
+        "extensions/peer/**",
+      ]),
       [prefix + "project.json"]: JSON.stringify({
         name: "command",
         projectType: "application",

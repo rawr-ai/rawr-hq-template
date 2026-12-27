@@ -2,7 +2,7 @@
 
 ### Requirement: Private source belongs to one declared native application
 
-Full placement SHALL grant private production membership only through an enforced qualified local overlay with an adjacent version-four structure document and explicit `sourceRole = "private"`. The scope MUST be a closed literal `<project>/src` directory with a nonempty set of distinct required direct source files and no other selectors. The exact parent MUST have canonical Git-visible `project.json` and `package.json` declaring a named application and a named private package. The role MUST NOT create a packaged kind, public face, command, task or host selection.
+Full placement SHALL grant private production membership only through an enforced qualified local overlay with an adjacent version-three structure document and explicit `sourceRole = "private"`. The scope MUST be a closed literal `<project>/src` directory with a nonempty set of distinct required direct source files and no other selectors. The exact parent MUST have canonical Git-visible `project.json` and `package.json` declaring a named application and a named private package. The role MUST NOT create a packaged kind, public face, command, task or host selection.
 
 #### Scenario: One application has a separate checker
 
@@ -14,7 +14,7 @@ Full placement SHALL grant private production membership only through an enforce
 
 - **WHEN** either source role is removed, a rule is absent or advisory, or only an unmarked scope, coverage, private package or project remains
 - **THEN** no private right arises and otherwise unowned files fail full placement
-- **AND** version-three repository scopes retain their prior behavior and reject the new value
+- **AND** existing repository scopes retain their prior behavior alongside private scopes and unknown roles remain invalid
 
 #### Scenario: Stronger ownership wins
 

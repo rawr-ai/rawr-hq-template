@@ -113,7 +113,7 @@ export function admitStructureDocument(
     if (semanticIssue !== undefined) return { ok: false, detail: semanticIssue };
     const repositorySources: string[] = [];
     const privateScopes: PrivateScope[] = [];
-    if (value.schemaVersion !== 1) {
+    if (value.schemaVersion === 3) {
       const packet = application.manifestPath;
       if (
         !/^\.habitat\/overlays\/[^/]+\/rules\/[^/]+\/rule\.json$/u.test(packet) ||
@@ -122,8 +122,7 @@ export function admitStructureDocument(
       ) {
         return {
           ok: false,
-          detail:
-            "Use a qualified local overlay and its adjacent structure.toml for repository sources.",
+          detail: "Use a qualified local overlay and its adjacent structure.toml for source roles.",
         };
       }
       for (const scope of value.scopes) {

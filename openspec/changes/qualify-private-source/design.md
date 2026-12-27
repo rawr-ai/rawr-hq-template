@@ -4,17 +4,15 @@ In CIM at `c33dd8e`, the native Raycast build and tests pass. Habitat 0.29.1 rep
 
 ## Goals / Non-Goals
 
-Qualify exact private modules and their production references. Leave ordinary discovery, version-three documents, packaged kinds, host selection and release scheduling intact. Public definitions shared across hosts are out of scope.
+Qualify exact private modules and their production references. Leave ordinary discovery, existing version-three declarations, packaged kinds, host selection and release scheduling intact. Public definitions shared across hosts are out of scope.
 
 ## Decisions
 
 ### One explicit role
 
-Upgrade the existing enforced `manager_tools` structure document to version four, keeping its repository scopes. Add this scope and cover the source tree and both parent manifests in the existing rule inputs. Preview the changed overlay digest with `bunx --no-install nx generate @habitat-ai/cli:review-policy --dry-run`, then review and record it through the same generator. Each later member change requires a fresh review.
+Keep the existing version-three `manager_tools` document and its repository scopes. The new literal is explicit and an older parser rejects it. No existing valid scope changes meaning. Add this scope and cover the source tree and both parent manifests in the existing rule inputs. Preview the changed overlay digest with `bunx --no-install nx generate @habitat-ai/cli:review-policy --dry-run`, then review and record it through the same generator. Each later member change requires a fresh review.
 
 ```toml
-schemaVersion = 4
-
 [[scopes]]
 name = "command_source"
 root = "extensions/raycast/src"

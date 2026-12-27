@@ -4,7 +4,7 @@ A private command can pass its native build and load checks while Habitat reject
 
 ## What Changes
 
-- Let a reviewed local structure rule opt one native application’s exact source files into private placement. Reuse its project and package manifests. Leave version three and unmarked scopes unchanged.
+- Let a reviewed local structure rule opt one native application’s exact source files into private placement. Reuse its project and package manifests. Extend the version-three role vocabulary while preserving repository and unmarked scopes.
 - Reject observed imports from other production projects and exposure through checked package entrypoints. Preserve all selected-kind requirements.
 - Compare static declarations with the live project graph during the existing full workspace check. A downstream check separately proves what a selected host actually builds and loads.
 

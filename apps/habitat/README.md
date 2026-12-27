@@ -822,11 +822,9 @@ Use the [local structure rule above](#declare-a-repository-tool-or-test).
 Keep its existing checker and repository scopes. Add
 `extensions/command/src/**`, `extensions/command/project.json` and
 `extensions/command/package.json` to the rule’s exact-path coverage.
-Set the top-level version in `structure.toml` to 4 and append the scope.
+Append this scope to the existing version 3 `structure.toml`.
 
 ```toml
-schemaVersion = 4
-
 [[scopes]]
 name = "command_source"
 root = "extensions/command/src"
@@ -839,8 +837,8 @@ required = ["command.ts", "helper.ts"]
 List every direct source file in `required`. A glob, a nested directory or
 a missing role grants no private membership. To add a helper, edit this
 list and [review the overlay change](#review-a-manual-change-or-adopt-the-check).
-Leave the checker and project declarations alone. Version 3 still accepts
-only the repository role. Production imports into this set must come from
+Leave the checker and project declarations alone.
+Production imports into this set must come from
 the same set. Keep private modules out of checked package entries and
 keep tools and tests out of runtime imports.
 

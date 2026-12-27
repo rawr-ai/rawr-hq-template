@@ -2458,7 +2458,7 @@ describe("installed Habitat products", () => {
       ?.split("```toml")[1]
       ?.split("```")[0];
     if (!example) throw new Error("Missing private source example in the installed guide.");
-    await writeFile(structurePath, example + existing.slice(existing.indexOf("[[scopes]]")));
+    await writeFile(structurePath, existing + example);
     const application = {
       name: "native-command",
       projectType: "application",

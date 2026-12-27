@@ -1,7 +1,7 @@
 ## 1. Catalog placement
 
 - [x] 1.1 Add failing Catalog cases for missing roles, version-three compatibility, reserved and nested roots, collisions, unavailable parent evidence and warm inventory drift.
-- [x] 1.2 Admit the version-four local role, preserve existing repository scopes and bind only exact direct members to their native parent. Return derived identities only on explicit placement.
+- [x] 1.2 Admit the private role in the same version-three document, preserve existing repository scopes and bind only exact direct members to their native parent. Return derived identities only on explicit placement.
 - [x] 1.3 Exercise sibling, foreign, tool and package-entry cases on both placement surfaces. Check private destinations before compiler membership and validate parent faces independently of compatibility registration.
 
 ## 2. Full workspace verification
