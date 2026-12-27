@@ -27,7 +27,7 @@
       "options": {
         "commands": [
           "bunx tsdown --config packages/core/runtime/schema/tsdown.config.ts",
-          "bunx tsc -b packages/core/runtime/schema/tsconfig.json --emitDeclarationOnly --force"
+          "bunx tsc -b packages/core/runtime/schema/tsconfig.json --force"
         ],
         "parallel": false
       }
