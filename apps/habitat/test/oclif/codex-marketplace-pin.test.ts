@@ -5,7 +5,7 @@ import { it } from "vitest";
 import { verifyCodexDisabledMarketplacePin } from "../support/agent-plugin-native-matrix";
 
 it.skipIf(process.env.HABITAT_NATIVE_AGENT_ACCEPTANCE !== "1" || process.platform === "win32")(
-  "preserves a disabled member across native marketplace pins in Codex 0.177.1",
+  "preserves a disabled member across native marketplace pins in Codex 0.180.0",
   async () => {
     const codex = process.env.HABITAT_ACCEPTANCE_CODEX_BIN;
     const git = process.env.HABITAT_ACCEPTANCE_GIT_BIN;
