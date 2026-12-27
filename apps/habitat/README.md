@@ -519,9 +519,15 @@ Keep a specialized selection such as `plugin-cli-topic` when it applies.
 Habitat supports one toolchain before 1.0. For Habitat 0.33.0 use Bun
 1.5.0 and Nx 24.2.1. Select `"packageManager": "bun@1.5.0"` at the root.
 If you declare `bun-types`, use `1.5.0` too. Run `bunx nx report` to
-check the installed versions. If Nx needs an upgrade, finish its
+check the installed versions. Before generating a new plan, move any
+pending `migrations.json` aside.
+
+If Nx needs an upgrade, finish its
 [native migration](https://nx.dev/docs/features/automate-updating-dependencies)
-before asking Habitat to generate a second plan.
+before planning the Habitat upgrade. When changing Nx itself, keep the
+`npm` executable bundled with Node on `PATH`. Nx uses `npm view` to verify
+the target version's provenance even with `NX_USE_LOCAL=true`. Use Bun
+for installs.
 
 ```sh
 bunx nx migrate nx@24.2.1
@@ -568,8 +574,13 @@ there. Use matching names even for the default table. Bun accepts
 `catalog:default` for a pin in `catalog`, but Nx looks in `catalogs.default`.
 Keep each default pin in just one table.
 
+Use [`NX_USE_LOCAL=true`](https://nx.dev/docs/reference/environment-variables)
+to plan and apply Habitat migrations with the workspace's installed Nx.
+This works without `npm` on `PATH`. On its own, `bunx --no-install` still
+lets Nx try to fetch `nx@latest`.
+
 ```sh
-bunx nx migrate @habitat-ai/cli@0.33.0
+NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.33.0
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -612,31 +623,31 @@ project files in place. Review other package selections, custom ranges,
 catalogs and overrides yourself. [Adopt verified workspace checks](#review-a-manual-change-or-adopt-the-check)
 separately after updating the packages.
 
-If 0.29.0 rejected a valid `catalog:` reference, save the pending
-`migrations.json` before planning the patch upgrade. After installing
-the new CLI, run the saved plan with
-`bunx nx migrate --run-migrations=<saved-file> --agentic=false`.
-This finishes the generated package updates with the corrected CLI even
-when the patch plan adds no migrations.
-
 ```sh
 bun install
 bun install --frozen-lockfile
 ```
 
-If Nx generated a nonempty migration plan, review it and apply the
-package-owned changes.
+If Nx generated a nonempty `migrations.json`, review it and apply the
+package-owned changes. Otherwise, skip this command.
 
 ```sh
-bunx nx migrate --run-migrations=migrations.json --agentic=false
+NX_USE_LOCAL=true bunx nx migrate --run-migrations=migrations.json --agentic=false
+```
+
+If you saved an unfinished Habitat plan, review the remaining steps and
+resume it with the new CLI. This also works when Nx generated no new plan.
+Replace `saved-migrations.json` with the name of your saved file.
+
+```sh
+NX_USE_LOCAL=true bunx nx migrate --run-migrations=saved-migrations.json --agentic=false
 ```
 
 When the migration changes only child manifests, refresh the workspace
 lock with `bun install` and verify it with `bun install --frozen-lockfile`.
 Verify every participating package resolves the selected CLI or SDK before building.
 
-For a package-only upgrade Nx may generate no migration file. When the
-new preset changes the Biome pin, [refresh workspace lint](#refresh-workspace-lint)
+When the new preset changes the Biome pin, [refresh workspace lint](#refresh-workspace-lint)
 before you run the checks. Run
 `bun run check`, build the participating services and exercise an operation
 through the host. Confirm the service and the SDK facade resolve the same

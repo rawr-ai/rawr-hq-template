@@ -2756,12 +2756,12 @@ describe("installed Habitat products", () => {
     };
     const migrationEnvironment = {
       ...guardEnvironment,
-      NX_MIGRATE_USE_LOCAL: "true",
+      NX_USE_LOCAL: "true",
       ...(publishedRegistryVersion === undefined
         ? { NX_SKIP_PROVENANCE_CHECK: "true", NX_MIGRATE_USE_REGISTRY_RESOLUTION: "false" }
         : {}),
     };
-    const applyArguments = [
+    const nxApplyArguments = [
       "migrate",
       "--run-migrations=migrations.json",
       "--interactive=false",
@@ -2792,7 +2792,7 @@ describe("installed Habitat products", () => {
       "@nx/eslint": CURRENT_NX_VERSION,
       "@nx/eslint-plugin": CURRENT_NX_VERSION,
     });
-    const nxApplied = await run(nx, applyArguments, nxOptions);
+    const nxApplied = await run(nx, nxApplyArguments, nxOptions);
     expect(nxApplied, nxApplied.stderr || nxApplied.stdout).toMatchObject({ exitCode: 0 });
     await rm(migrationPath);
     for (const [file, prior] of priorExampleManifests) {
@@ -2832,8 +2832,21 @@ describe("installed Habitat products", () => {
     const originalNx = JSON.parse(await readFile(nxPath, "utf8"));
     const originalBaseConfig = JSON.parse(await readFile(baseConfigPath, "utf8"));
     const untouched = await sha256FileSet(root, untouchedFiles);
-    const planArguments = ["migrate", `@habitat-ai/cli@${installVersion}`, "--interactive=false"];
-    const planned = await run(nx, planArguments, migrateOptions);
+    const planArguments = ["nx", "migrate", `@habitat-ai/cli@${installVersion}`];
+    const applyArguments = ["nx", "migrate", "--run-migrations=migrations.json", "--agentic=false"];
+    const savedPlan = "saved-migrations.json";
+    const resumeArguments = ["nx", "migrate", `--run-migrations=${savedPlan}`, "--agentic=false"];
+    const guide = await readFile(
+      path.join(consumerRoot, "node_modules/@habitat-ai/cli/README.md"),
+      "utf8"
+    );
+    const guideLines = guide.split(/\r?\n/u);
+    for (const args of [planArguments, applyArguments, resumeArguments]) {
+      expect(guideLines).toContain(
+        `NX_USE_LOCAL=${migrationEnvironment.NX_USE_LOCAL} bunx ${args.join(" ")}`
+      );
+    }
+    const planned = await run("bunx", planArguments, migrateOptions);
     expect(planned, planned.stderr || planned.stdout).toMatchObject({ exitCode: 0 });
     expect(JSON.parse(await readFile(packagePath, "utf8"))).toEqual(plannedPackage);
     expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual([
@@ -2858,7 +2871,12 @@ describe("installed Habitat products", () => {
     ];
     let migratedState: string | undefined;
     for (const repeated of [false, true]) {
-      const applied = await run(nx, applyArguments, migrateOptions);
+      if (repeated) await rename(migrationPath, path.join(root, savedPlan));
+      const applied = await run(
+        "bunx",
+        repeated ? resumeArguments : applyArguments,
+        migrateOptions
+      );
       expect(applied, applied.stderr || applied.stdout).toMatchObject({ exitCode: 0 });
       if (!repeated) {
         // Nx does not notice changes limited to child manifests.
@@ -2884,8 +2902,8 @@ describe("installed Habitat products", () => {
       else migratedState = beforeFrozen;
     }
 
-    await rm(migrationPath);
-    const plannedAgain = await run(nx, planArguments, migrateOptions);
+    await rm(path.join(root, savedPlan));
+    const plannedAgain = await run("bunx", planArguments, migrateOptions);
     expect(plannedAgain, plannedAgain.stderr || plannedAgain.stdout).toMatchObject({
       exitCode: 0,
     });
