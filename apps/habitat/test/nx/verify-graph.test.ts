@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ExecutorContext, TargetConfiguration, Task } from "@nx/devkit";
 import { expect, it, onTestFinished } from "vitest";
 import {
+  biomeVersion,
   effectTarget,
   presetBoundaryInputs,
   presetLintTarget,
@@ -85,19 +86,43 @@ it("accepts the empty foundation and an inherited check with additive inputs and
   context.nxJsonConfiguration.plugins = [];
   expect(verifyGraph(context, new Map())).toHaveLength(2);
 });
-it("rejects cached workspace lint and a narrowed input even in the empty foundation", () => {
+const cachedLint = "Disable caching for habitat:lint.";
+const narrowedLint =
+  "Restore {workspaceRoot}/**/* in inputs for habitat:lint and remove exclusions.";
+it.each([
+  { cache: "target", narrowed: true, reasons: [cachedLint, narrowedLint] },
+  { cache: "target", narrowed: false, reasons: [cachedLint] },
+  { cache: "task", narrowed: false, reasons: [cachedLint] },
+  { cache: "off", narrowed: true, reasons: [narrowedLint] },
+])(
+  "offers one lint repair preview for cache=$cache, narrowed=$narrowed",
+  ({ cache, narrowed, reasons }) => {
+    const { context } = fixture();
+    const lint = context.projectGraph!.nodes.habitat.data.targets!.lint;
+    lint.cache = cache === "target";
+    context.taskGraph!.tasks["habitat:lint"].cache = cache === "task";
+    if (narrowed) lint.inputs = ["{workspaceRoot}/**/*.ts"];
+    const errors = verifyGraph(context, new Map());
+    expect(errors).toEqual([...reasons, expect.any(String)]);
+    const hint = errors.at(-1)!;
+    expect(hint).toContain(`@biomejs/biome@${biomeVersion}`);
+    expect(hint.split("\n")).toContain(
+      "bunx --no-install nx generate @habitat-ai/cli:init --checks-only --dry-run"
+    );
+    expect(hint).toContain("conflict");
+    expect(hint).toContain("bun run check");
+  }
+);
+
+it("omits the lint repair preview for an unrelated lint command or cached verifier", () => {
   const { context } = fixture();
-  const lint = context.projectGraph!.nodes.habitat.data.targets!.lint;
-  lint.cache = true;
-  lint.inputs = ["{workspaceRoot}/**/*.ts"];
+  const targets = context.projectGraph!.nodes.habitat.data.targets!;
+  targets.check.cache = true;
+  targets.lint.options = { command: "custom-lint" };
   expect(verifyGraph(context, new Map())).toEqual([
-    "Disable caching for habitat:lint.",
-    "Restore {workspaceRoot}/**/* in inputs for habitat:lint and remove exclusions.",
+    "Disable caching for habitat:check.",
+    "Restore habitat:lint executor nx:run-commands and preset options. Check the selected configuration and overrides.",
   ]);
-  lint.cache = false;
-  lint.inputs = ["{workspaceRoot}/**/*"];
-  context.taskGraph!.tasks["habitat:lint"].cache = true;
-  expect(verifyGraph(context, new Map())).toEqual(["Disable caching for habitat:lint."]);
 });
 it("accepts Nx 24.2's always-hashed ESLint file only at the required scope", () => {
   const { context, targets } = fixture();

@@ -11,6 +11,7 @@ import {
 import { createProjectRootMappings, findProjectForPath } from "@nx/devkit/internal";
 
 import {
+  biomeVersion,
   coversCheckInput,
   effectTarget,
   preservesCheckInputs,
@@ -164,8 +165,8 @@ export function verifyGraph(
     if (required.parallelism === false && (task.parallelism || declaration.parallelism !== false)) {
       errors.push(`Restore parallelism: false for ${id}.`);
     }
-    if (required.cache === false && (task.cache || declaration.cache))
-      errors.push(`Disable caching for ${id}.`);
+    const cached = required.cache === false && (task.cache || declaration.cache);
+    if (cached) errors.push(`Disable caching for ${id}.`);
     const named = {
       ...nxJsonConfiguration.namedInputs,
       ...nodes[project].data.namedInputs,
@@ -179,11 +180,18 @@ export function verifyGraph(
           `Restore namedInputs.${key} for ${id} in nx.json or its project configuration.`
         );
     }
-    if (!preservesCheckInputs(required.inputs ?? [], declaration.inputs ?? [], named))
+    const narrowed = !preservesCheckInputs(required.inputs ?? [], declaration.inputs ?? [], named);
+    if (narrowed)
       errors.push(
         id === "habitat:lint"
           ? `Restore ${presetLintTarget.inputs[0]} in inputs for ${id} and remove exclusions.`
           : `Restore the required inputs for ${id}.`
+      );
+    if (id === "habitat:lint" && (cached || narrowed))
+      errors.push(
+        `Check that devDependencies pins @biomejs/biome@${biomeVersion}. Preview the repair with\n` +
+          "bunx --no-install nx generate @habitat-ai/cli:init --checks-only --dry-run\n" +
+          "Resolve any conflicts first. Keep custom CI, extra inputs, commands and Biome settings. To apply, rerun without --dry-run. Then run `bun run check`."
       );
     return task;
   }

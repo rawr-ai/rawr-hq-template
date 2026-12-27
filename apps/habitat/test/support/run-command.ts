@@ -1,4 +1,15 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
+
+/** Keep the release task uncached while an installed consumer exercises its own local cache. */
+export function consumerNxCache(root: string) {
+  return {
+    NX_CACHE_DIRECTORY: path.join(root, ".nx/cache"),
+    NX_SKIP_REMOTE_CACHE: "true",
+    NX_SKIP_NX_CACHE: "false",
+    NX_DISABLE_NX_CACHE: "false",
+  };
+}
 
 export type CommandResult = {
   exitCode: number;
