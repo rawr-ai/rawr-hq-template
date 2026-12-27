@@ -713,6 +713,9 @@ describe("cumulative product-separation absence", () => {
         .map(([source]) => source)
         .sort()
     ).toEqual([...EXPECTED_SDK_DEPENDENTS]);
+    expect(
+      graph.dependencies["@habitat-ai/agent-plugin-lifecycle-service"]?.map(({ target }) => target)
+    ).not.toContain("runtime-schema");
 
     // The self-host composes ordinary SDK consumers; the topic must not import
     // the CLI back, and resource providers must not acquire a private SDK realm.
@@ -738,7 +741,6 @@ describe("cumulative product-separation absence", () => {
         "@habitat-ai/resource-child-process",
         "@habitat-ai/resource-filesystem",
         "@habitat-ai/sdk",
-        "runtime-schema",
       ],
       "@habitat-ai/resource-child-process": ["@habitat-ai/resource-filesystem", "@habitat-ai/sdk"],
       "provider-child-process-effect-platform-node": [
@@ -752,7 +754,6 @@ describe("cumulative product-separation absence", () => {
         "@habitat-ai/resource-rule-evaluation",
         "@habitat-ai/resource-source-inventory",
         "@habitat-ai/sdk",
-        "runtime-schema",
       ],
       "@habitat-ai/resource-filesystem": ["@habitat-ai/sdk"],
       "@habitat-ai/resource-rule-evaluation": ["@habitat-ai/sdk"],
