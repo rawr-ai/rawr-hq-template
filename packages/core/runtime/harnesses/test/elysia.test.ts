@@ -11,7 +11,7 @@ import { RPCHandler } from "@orpc/server/fetch";
 import { RPC_DEFAULT_ALLOW_METHODS, RPCMatcher } from "@orpc/server/standard";
 import { mergeHttpPath, pathToHttpPath } from "@orpc/shared";
 import type { ElysiaRoutePayload } from "../../process-runtime/src/index";
-import { createElysiaHarness } from "../elysia/index";
+import { createElysiaHarness, type ElysiaHarnessConfig } from "../elysia/index";
 import { config, freePort, input } from "./fixtures/elysia-mount";
 
 type PublicPayload = Extract<ElysiaRoutePayload, { kind: "server/api" }>;
@@ -107,6 +107,24 @@ function cohost(payloads: readonly ElysiaRoutePayload[]) {
   };
 }
 
+async function mountHttp(
+  mount: ReturnType<typeof input>,
+  options: ElysiaHarnessConfig = config(0)
+) {
+  let origin: string | undefined;
+  const host = await createElysiaHarness({
+    ...options,
+    onListening(url) {
+      origin = url.origin;
+    },
+  }).mount(mount);
+  if (!origin) {
+    await host.stop();
+    throw Error("Expected the bound HTTP origin.");
+  }
+  return { host, origin };
+}
+
 test("native cross-owner overlap refuses aliases, mixed dynamic paths and conflicting RPC ownership", async () => {
   const left = publicPayload("/files/{+left}/x/y");
   const right = publicPayload("/files/a/b/{+right}");
@@ -137,7 +155,7 @@ test("native cross-owner overlap refuses aliases, mixed dynamic paths and confli
     [internalPayload("read"), internalPayload("read")],
     [publicPayload("/read", "POST"), internalPayload("read")],
   ]) {
-    const attempt = createElysiaHarness(config(await freePort()))
+    const attempt = createElysiaHarness(config(0))
       .mount(cohost(payloads))
       .then((host) => host.stop());
     await expect(attempt).rejects.toBeInstanceOf(TypeError);
@@ -146,23 +164,22 @@ test("native cross-owner overlap refuses aliases, mixed dynamic paths and confli
 });
 
 test("a multi-segment parameter honors its trailing literal across public surfaces", async () => {
-  const port = await freePort();
   const download = publicPayload("/files/{+file-path}/download", "GET", (input) => input);
   const list = publicPayload("/files/list", "GET", () => "list");
   const status = publicPayload("/files/{item-id}/status", "GET", (input) => input);
-  const host = await createElysiaHarness(config(port)).mount(cohost([download, list, status]));
+  const { host, origin } = await mountHttp(cohost([download, list, status]));
   try {
-    const result = await fetch(`http://127.0.0.1:${port}/api/files/a/b/download`);
+    const result = await fetch(`${origin}/api/files/a/b/download`);
     expect(result.status).toBe(200);
     expect(await result.json()).toEqual({ "file-path": "a/b" });
 
-    const listed = await fetch(`http://127.0.0.1:${port}/api/files/list`);
+    const listed = await fetch(`${origin}/api/files/list`);
     expect(listed.status).toBe(200);
     expect(await listed.json()).toBe("list");
 
-    const details = await fetch(`http://127.0.0.1:${port}/api/files/42/status`);
+    const details = await fetch(`${origin}/api/files/42/status`);
     expect(await details.json()).toEqual({ "item-id": "42" });
-    const doc = await fetch(`http://127.0.0.1:${port}/openapi.json`).then((r) => r.json());
+    const doc = await fetch(`${origin}/openapi.json`).then((r) => r.json());
     expect(doc).toMatchObject({
       paths: {
         "/api/files/{file-path}/download": {
@@ -173,59 +190,56 @@ test("a multi-segment parameter honors its trailing literal across public surfac
     });
 
     expect(await download.matches("GET", "/api/files/a/b")).toBe(false);
-    expect(await fetch(`http://127.0.0.1:${port}/api/files/a/b`).then((r) => r.status)).toBe(404);
+    expect(await fetch(`${origin}/api/files/a/b`).then((r) => r.status)).toBe(404);
   } finally {
     await host.stop();
   }
 });
 
 test("a catch-all with a literal suffix cohosts with an unrelated dynamic route", async () => {
-  const port = await freePort();
   const files = publicPayload("/files/{+file-path}.json", "GET", (input) => input);
   const users = publicPayload("/users/{id}", "GET", (input) => input);
-  const host = await createElysiaHarness(config(port)).mount(cohost([files, users]));
+  const { host, origin } = await mountHttp(cohost([files, users]));
   try {
-    const file = await fetch(`http://127.0.0.1:${port}/api/files/a/b.json`);
+    const file = await fetch(`${origin}/api/files/a/b.json`);
     expect(file.status).toBe(200);
     expect(await file.json()).toEqual({ "file-path": "a/b" });
 
-    const user = await fetch(`http://127.0.0.1:${port}/api/users/42`);
+    const user = await fetch(`${origin}/api/users/42`);
     expect(user.status).toBe(200);
     expect(await user.json()).toEqual({ id: "42" });
 
-    const encoded = await fetch(`http://127.0.0.1:${port}/api/%75sers/43`);
+    const encoded = await fetch(`${origin}/api/%75sers/43`);
     expect(encoded.status).toBe(200);
     expect(await encoded.json()).toEqual({ id: "43" });
 
-    expect(await fetch(`http://127.0.0.1:${port}/api/files/a/b`).then((r) => r.status)).toBe(404);
+    expect(await fetch(`${origin}/api/files/a/b`).then((r) => r.status)).toBe(404);
   } finally {
     await host.stop();
   }
 });
 
 test("disjoint literal suffixes on single-segment parameters retain separate owners", async () => {
-  const port = await freePort();
   const raw = publicPayload("/files/{id}raw", "GET", (input) => ({ raw: input }));
   const data = publicPayload("/files/{id}data", "GET", (input) => ({ data: input }));
-  const host = await createElysiaHarness(config(port)).mount(cohost([raw, data]));
+  const { host, origin } = await mountHttp(cohost([raw, data]));
   try {
-    const rawResult = await fetch(`http://127.0.0.1:${port}/api/files/42raw`);
+    const rawResult = await fetch(`${origin}/api/files/42raw`);
     expect(rawResult.status).toBe(200);
     expect(await rawResult.json()).toEqual({ raw: { id: "42" } });
 
-    const dataResult = await fetch(`http://127.0.0.1:${port}/api/files/42data`);
+    const dataResult = await fetch(`${origin}/api/files/42data`);
     expect(dataResult.status).toBe(200);
     expect(await dataResult.json()).toEqual({ data: { id: "42" } });
 
-    expect(await fetch(`http://127.0.0.1:${port}/api/files/42`).then((r) => r.status)).toBe(404);
+    expect(await fetch(`${origin}/api/files/42`).then((r) => r.status)).toBe(404);
   } finally {
     await host.stop();
   }
 });
 
 test("same base, disjoint methods and literal RPC stars retain native meaning", async () => {
-  const port = await freePort();
-  const host = await createElysiaHarness(config(port)).mount(
+  const { host, origin } = await mountHttp(
     cohost([
       publicPayload("/read"),
       internalPayload("read"),
@@ -234,32 +248,28 @@ test("same base, disjoint methods and literal RPC stars retain native meaning", 
     ])
   );
   try {
-    expect(await fetch(`http://127.0.0.1:${port}/api/read`).then((r) => r.json())).toBe("public");
-    expect(
-      await fetch(`http://127.0.0.1:${port}/api/literal`, { method: "POST" }).then((r) => r.json())
-    ).toBe("public");
-    expect(
-      await fetch(`http://127.0.0.1:${port}/api/not-a-star`, { method: "POST" }).then(
-        (r) => r.status
-      )
-    ).toBe(404);
+    expect(await fetch(`${origin}/api/read`).then((r) => r.json())).toBe("public");
+    expect(await fetch(`${origin}/api/literal`, { method: "POST" }).then((r) => r.json())).toBe(
+      "public"
+    );
+    expect(await fetch(`${origin}/api/not-a-star`, { method: "POST" }).then((r) => r.status)).toBe(
+      404
+    );
   } finally {
     await host.stop();
   }
 });
 
 test("only public surfaces require a publication endpoint", async () => {
-  const { publicDocument: _publication, ...options } = config(await freePort());
-  const host = await createElysiaHarness(options).mount(input(internalPayload("read")));
+  const { publicDocument: _publication, ...options } = config(0);
+  const { host, origin } = await mountHttp(input(internalPayload("read")), options);
   try {
-    expect(await fetch(`http://127.0.0.1:${options.port}/openapi.json`).then((r) => r.status)).toBe(
-      404
-    );
+    expect(await fetch(`${origin}/openapi.json`).then((r) => r.status)).toBe(404);
   } finally {
     await host.stop();
   }
   await expect(
-    createElysiaHarness({ ...options, port: 0 }).mount(input(publicPayload("/read")))
+    createElysiaHarness(options).mount(input(publicPayload("/read")))
   ).rejects.toBeInstanceOf(TypeError);
 });
 
@@ -468,6 +478,128 @@ test.each(["native stop", "peer close"] as const)(
   }
 );
 
+test("concurrent mounts report their own reachable URLs through captured observers", async () => {
+  async function start(path: `/${string}`) {
+    const urls: URL[] = [];
+    const options = {
+      ...config(0),
+      onListening(url: URL) {
+        urls.push(url);
+      },
+    };
+    const descriptor = createElysiaHarness(options);
+    options.onListening = () => {
+      throw Error("Observer changed after construction");
+    };
+    expect(urls).toEqual([]);
+    const host = await descriptor.mount(input(publicPayload(path)));
+    return { host, urls, path };
+  }
+
+  const results = await Promise.allSettled([start("/first"), start("/second")]);
+  try {
+    const [first, second] = results;
+    if (first.status === "rejected") throw first.reason;
+    if (second.status === "rejected") throw second.reason;
+    for (const { urls, path } of [first.value, second.value]) {
+      expect(urls).toHaveLength(1);
+      const url = urls[0]!;
+      expect(url).toBeInstanceOf(URL);
+      expect(url.hostname).toBe("127.0.0.1");
+      expect(Number(url.port)).toBeGreaterThan(0);
+      expect(await fetch(new URL(`/api${path}`, url)).then((r) => r.json())).toBe("public");
+    }
+    const other = second.value.urls[0]!;
+    expect(first.value.urls[0]!.port).not.toBe(other.port);
+    await first.value.host.stop();
+    expect(await fetch(new URL("/api/second", other)).then((r) => r.json())).toBe("public");
+  } finally {
+    for (const result of results) {
+      if (result.status === "fulfilled") await result.value.host.stop();
+    }
+  }
+});
+
+test("a failed bind leaves the incumbent reachable and sends no notification", async () => {
+  const incumbent = Bun.serve({
+    ...config(0),
+    id: null,
+    reusePort: false,
+    fetch: () => new Response("incumbent"),
+  });
+  const urls: URL[] = [];
+  try {
+    const harness = createElysiaHarness({
+      ...config(incumbent.port!),
+      onListening(url) {
+        urls.push(url);
+      },
+    });
+    await expect(harness.mount(input(publicPayload("/read")))).rejects.toMatchObject({
+      code: "EADDRINUSE",
+    });
+    expect(urls).toEqual([]);
+    expect(await fetch(incumbent.url).then((r) => r.text())).toBe("incumbent");
+  } finally {
+    await incumbent.stop(true);
+  }
+});
+
+test.each(["throw", "reject"] as const)(
+  "observer %s releases the bound port before mount rejects with the original error",
+  async (failure) => {
+    const error = Error("Observer failed");
+    let bound: URL | undefined;
+    const harness = createElysiaHarness({
+      ...config(0),
+      onListening(url) {
+        bound = url;
+        if (failure === "throw") throw error;
+        return Promise.reject(error);
+      },
+    });
+    const attempt = harness.mount(input(publicPayload("/read"))).then((host) => host.stop());
+    await expect(attempt).rejects.toBe(error);
+    if (!bound?.port) throw Error("The observer must receive the bound port.");
+    const replacement = Bun.serve({
+      hostname: bound.hostname,
+      port: Number(bound.port),
+      id: null,
+      reusePort: false,
+      fetch: () => new Response(),
+    });
+    await replacement.stop(true);
+  }
+);
+
+test("observer failure waits for graceful stop and survives a cleanup rejection", async () => {
+  const serve = Bun.serve;
+  const stops: (boolean | undefined)[] = [];
+  const bind = spyOn(Bun, "serve").mockImplementation((options) => {
+    const server = serve(options);
+    const stop = server.stop.bind(server);
+    spyOn(server, "stop").mockImplementation(async (force) => {
+      await stop(force);
+      stops.push(force);
+      throw Error("Cleanup failed");
+    });
+    return server;
+  });
+  const error = Error("Observer failed");
+  try {
+    const harness = createElysiaHarness({
+      ...config(0),
+      onListening: async () => {
+        throw error;
+      },
+    });
+    await expect(harness.mount(input(publicPayload("/read")))).rejects.toBe(error);
+    expect(stops).toEqual([false]);
+  } finally {
+    bind.mockRestore();
+  }
+});
+
 test("a competing hot mount cannot replace a handler or retain process hooks", async () => {
   const { stdout } = await promisify(execFile)(
     process.execPath,
@@ -484,6 +616,10 @@ test("cold factory captures config and refuses malformed host options without li
   expect(descriptor.id).toBe("http");
   expect(descriptor.surfaces).toEqual(["server/api", "server/internal"]);
   expect(() => createElysiaHarness({ ...options, port: -1 })).toThrow(TypeError);
+  expect(() =>
+    // @ts-expect-error JavaScript callers may supply a non-function observer.
+    createElysiaHarness({ ...options, onListening: true })
+  ).toThrow(TypeError);
   expect(() =>
     createElysiaHarness({
       ...options,
@@ -506,14 +642,13 @@ test("native public handler and native generated document agree, with original R
       oc.meta(openapi.prefix("/public")).router(populateRouterContractOpenAPIPaths(router)),
     matches: async (method, path) => (await matcher.match(method, path, "/public")) !== undefined,
   };
-  const port = await freePort();
-  const host = await createElysiaHarness(config(port)).mount(input(payload));
+  const { host, origin } = await mountHttp(input(payload));
   try {
-    const document = (await fetch(`http://127.0.0.1:${port}/openapi.json`).then((r) =>
-      r.json()
-    )) as { paths: Record<string, unknown> };
+    const document = (await fetch(`${origin}/openapi.json`).then((r) => r.json())) as {
+      paths: Record<string, unknown>;
+    };
     expect(Object.keys(document.paths)).toEqual(["/public/echo"]);
-    const response = await fetch(`http://127.0.0.1:${port}/public/echo`, {
+    const response = await fetch(`${origin}/public/echo`, {
       method: "POST",
       body: JSON.stringify({ message: "body" }),
       headers: { "content-type": "application/json" },
@@ -547,9 +682,8 @@ test("stop shares native graceful drain, rejects new connections, and preserves 
       return { matched: true, response: new Response("settled") };
     },
   };
-  const port = await freePort();
-  const host = await createElysiaHarness(config(port)).mount(input(payload));
-  const first = fetch(`http://127.0.0.1:${port}/internal`, {
+  const { host, origin } = await mountHttp(input(payload));
+  const first = fetch(`${origin}/internal`, {
     headers: { Connection: "close" },
   }).then((r) => r.text());
   await entered.promise;
@@ -564,7 +698,7 @@ test("stop shares native graceful drain, rejects new connections, and preserves 
     expect(stopped).toBe(false);
     expect(signal?.aborted).toBe(false);
     await expect(
-      fetch(`http://127.0.0.1:${port}/new`, { headers: { Connection: "close" } })
+      fetch(`${origin}/new`, { headers: { Connection: "close" } })
     ).rejects.toBeDefined();
   } finally {
     gate.resolve();
@@ -649,8 +783,7 @@ test("duplicate native public method/path refuses before a listening socket exis
 test("client cancellation reaches the native Request signal and settles before stop", async () => {
   const entered = Promise.withResolvers<void>();
   const aborted = Promise.withResolvers<void>();
-  const port = await freePort();
-  const host = await createElysiaHarness(config(port)).mount(
+  const { host, origin } = await mountHttp(
     input({
       kind: "server/internal",
       routeBase: "/",
@@ -669,9 +802,7 @@ test("client cancellation reaches the native Request signal and settles before s
     })
   );
   const controller = new AbortController();
-  const response = fetch(`http://127.0.0.1:${port}/abort`, { signal: controller.signal }).catch(
-    () => undefined
-  );
+  const response = fetch(`${origin}/abort`, { signal: controller.signal }).catch(() => undefined);
   await entered.promise;
   controller.abort();
   try {

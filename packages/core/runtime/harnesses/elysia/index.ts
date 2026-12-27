@@ -17,6 +17,8 @@ export interface ElysiaHarnessConfig {
   readonly id: string;
   readonly hostname: string;
   readonly port: number;
+  /** Receives a fresh copy of the bound listener URL once per successful bind. */
+  readonly onListening?: (url: URL) => void | Promise<void>;
   readonly webSocket?: WebSocketPolicy;
   readonly publicDocument?: {
     readonly path: string;
@@ -28,14 +30,16 @@ export interface ElysiaHarnessConfig {
 export function createElysiaHarness(
   config: ElysiaHarnessConfig
 ): HarnessDescriptor<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>> {
+  const { id, hostname, port, onListening } = config;
   if (
-    typeof config.id !== "string" ||
-    config.id.length === 0 ||
-    typeof config.hostname !== "string" ||
-    config.hostname.length === 0 ||
-    !Number.isInteger(config.port) ||
-    config.port < 0 ||
-    config.port > 65535 ||
+    typeof id !== "string" ||
+    id.length === 0 ||
+    typeof hostname !== "string" ||
+    hostname.length === 0 ||
+    !Number.isInteger(port) ||
+    port < 0 ||
+    port > 65535 ||
+    (onListening !== undefined && typeof onListening !== "function") ||
     (config.publicDocument !== undefined &&
       (typeof config.publicDocument.path !== "string" ||
         !config.publicDocument.path.startsWith("/") ||
@@ -44,7 +48,6 @@ export function createElysiaHarness(
         typeof config.publicDocument.info?.version !== "string"))
   )
     throw new TypeError("Elysia requires explicit host and publication configuration.");
-  const { id, hostname, port } = config;
   const policy = config.webSocket === undefined ? undefined : socketPolicy(config.webSocket);
   const publication = structuredClone(config.publicDocument);
   return Object.freeze({
@@ -113,7 +116,7 @@ export function createElysiaHarness(
         liveness: () => health("liveness"),
       });
 
-      // Bind last so ownership passes directly to the process, even under hot reload.
+      // Retain ownership until the observer settles.
       const server = Bun.serve({
         hostname,
         port,
@@ -125,6 +128,15 @@ export function createElysiaHarness(
         idleTimeout: 30,
         development: !isProduction,
       });
+      if (onListening !== undefined) {
+        try {
+          await onListening(new URL(server.url));
+        } catch (error) {
+          // A cleanup failure must not replace the observer's original error.
+          await mounted.stop().catch(() => undefined);
+          throw error;
+        }
+      }
       return mounted;
     },
   });
