@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   type ExecutorContext,
+  type ProjectGraph,
   readJsonFile,
   type TargetConfiguration,
   type Task,
@@ -52,6 +53,34 @@ function executable(declaration: TargetConfiguration, task: Task, directory: str
   if (declaration.executor !== "nx:run-commands") return true;
   if (command) return Array.isArray(command) ? command.some(nonempty) : nonempty(command);
   return Array.isArray(commands) && commands.some((item) => nonempty(item?.command ?? item));
+}
+
+/** Project identity survives task exclusion. A private source declaration schedules nothing. */
+export function verifyPrivateProjects(
+  graph: ProjectGraph,
+  declarations: readonly { readonly name: string; readonly root: string }[]
+): string[] {
+  if (!declarations.length) return [];
+  const counts = new Map<string, number>();
+  for (const { data } of Object.values(graph.nodes)) {
+    counts.set(data.root, (counts.get(data.root) ?? 0) + 1);
+  }
+  const errors: string[] = [];
+  for (const { name, root } of declarations) {
+    const node = graph.nodes[name];
+    if (
+      counts.get(root) !== 1 ||
+      node?.name !== name ||
+      node.data.root !== root ||
+      node.data.projectType !== "application" ||
+      node.type !== "app"
+    ) {
+      errors.push(
+        `Restore exactly one Nx application named ${name} at ${root} for its private source.`
+      );
+    }
+  }
+  return errors;
 }
 
 /** Inspect the dependencies Nx actually scheduled, including selected configurations. */

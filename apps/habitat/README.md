@@ -808,6 +808,57 @@ The preset already accounts for its installed `scripts/habitat/check.mjs`
 caller and connected `eslint.config.mjs`. Keep the caller unchanged.
 Put a custom wrapper in a separate declared tool.
 
+### Declare private application source
+
+Use this role for a native application outside Habitat’s reserved locations
+whose source is private to that application. For example, a host builds a
+command from `extensions/command/src`. At `extensions/command`, keep the
+named Nx application in `project.json` and a named package with
+`"private": true` in `package.json`. The names may differ. Remove public
+entries, package commands and any implicit package index. Keep the host’s
+own command declaration and build scripts.
+
+Use the [local structure rule above](#declare-a-repository-tool-or-test).
+Keep its existing checker and repository scopes. Add
+`extensions/command/src/**`, `extensions/command/project.json` and
+`extensions/command/package.json` to the rule’s exact-path coverage.
+Set the top-level version in `structure.toml` to 4 and append the scope.
+
+```toml
+schemaVersion = 4
+
+[[scopes]]
+name = "command_source"
+root = "extensions/command/src"
+kind = "directory"
+mode = "closed"
+sourceRole = "private"
+required = ["command.ts", "helper.ts"]
+```
+
+List every direct source file in `required`. A glob, a nested directory or
+a missing role grants no private membership. To add a helper, edit this
+list and [review the overlay change](#review-a-manual-change-or-adopt-the-check).
+Leave the checker and project declarations alone. Version 3 still accepts
+only the repository role. Production imports into this set must come from
+the same set. Keep private modules out of checked package entries and
+keep tools and tests out of runtime imports.
+
+Run `bunx --no-install habitat resolve --placement --json`. Require exit
+code zero and exactly one row in `privateSources` whose `root` equals
+`extensions/command`. Its `name` is the Nx project name and its `members`
+are sorted workspace-relative paths. Fail the selected command check if
+that row is missing, even when removing both source and scope makes
+placement pass. Run `bun run check` to confirm the live Nx identity.
+
+Placement cannot show what a host ran. When the command is selected,
+compare the union of the verified build inputs with `members` from the
+same revision. Keep independent per-command expectations, byte checks
+and load tests. An unused declared helper must fail that comparison.
+A host that excludes the command can verify placement without building
+it. Use native checks for test and tool callers and for imports that
+require installed resolution.
+
 ### Check an installed command
 
 Keep the command in the package that installs it. The workspace root can

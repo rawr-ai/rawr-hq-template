@@ -9,7 +9,7 @@ import {
   presetLintTarget,
   standardNamedInputs,
 } from "../../src/nx/repository-preset.js";
-import { verifyGraph } from "../../src/nx/verify-graph.js";
+import { verifyGraph, verifyPrivateProjects } from "../../src/nx/verify-graph.js";
 
 const policy = {
   executor: "@habitat-ai/cli:check-policy",
@@ -396,4 +396,32 @@ it("keeps nested providers in the resource's preset diagnostic inputs", () => {
   inputs.pop();
   inputs.push(glob);
   expect(verify()).toEqual([]);
+});
+
+it("binds private applications to the live graph without requiring a scheduled target", () => {
+  const { context } = fixture();
+  const graph = context.projectGraph!;
+  const name = "command";
+  const root = "extensions/command";
+  const verify = () => verifyPrivateProjects(graph, [{ name, root }]);
+  const application = {
+    name,
+    type: "app" as const,
+    data: { root, projectType: "application" as const },
+  };
+  const missing = [expect.stringContaining(root)];
+  expect(verify()).toEqual(missing);
+  graph.nodes[name] = application;
+  expect(verify()).toEqual([]);
+  expect(verifyGraph(context, owners)).toEqual([]);
+  graph.nodes.other = { ...application, name: "other" };
+  expect(verify()).toEqual(missing);
+  delete graph.nodes.other;
+  graph.nodes[name] = { ...application, data: { ...application.data, root: "extensions/moved" } };
+  expect(verify()).toEqual(missing);
+  graph.nodes[name] = { ...application, type: "lib", data: { root, projectType: "library" } };
+  expect(verify()).toEqual(missing);
+  delete graph.nodes[name];
+  graph.nodes.renamed = { ...application, name: "renamed" };
+  expect(verify()).toEqual(missing);
 });

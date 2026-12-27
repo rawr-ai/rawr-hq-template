@@ -868,6 +868,22 @@ export const PlacementReportSchema = Type.Object({
 /** Bounded findings and any omission notice shared by resolve and check. */
 export type PlacementReport = Static<typeof PlacementReportSchema>;
 
+/** Exact admitted membership. Live Nx identity is checked by the workspace executor. */
+const PrivateSourceSchema = Type.Object(
+  {
+    name: ProjectIdSchema,
+    root: RelativePathSchema,
+    members: Type.Array(RelativePathSchema, {
+      minItems: 1,
+      uniqueItems: true,
+      description: "Admitted private source paths relative to the workspace.",
+    }),
+  },
+  { additionalProperties: false, description: "One private native application declaration." }
+);
+
+export type PrivateSource = Static<typeof PrivateSourceSchema>;
+
 /** Closed resolved/rejected result union for catalog resolution. */
 export const ResolveCatalogResultSchema = Type.Union(
   [
@@ -876,6 +892,12 @@ export const ResolveCatalogResultSchema = Type.Union(
         _tag: Type.Literal("Resolved", { description: "Successful resolution discriminant." }),
         catalog: HabitatCatalogSchema,
         ...PlacementReportSchema.properties,
+        privateSources: Type.Optional(
+          Type.Array(PrivateSourceSchema, {
+            minItems: 1,
+            description: "Private declarations from successful explicit placement only.",
+          })
+        ),
       },
       { additionalProperties: false, description: "Successfully resolved catalog result." }
     ),

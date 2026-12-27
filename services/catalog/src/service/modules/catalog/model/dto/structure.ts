@@ -111,14 +111,29 @@ export const StructureDocumentSchema = Type.Object(
 );
 
 /** Local overlays can opt into exact repository membership without changing older scopes. */
+const repositoryRole = Type.Literal("repository", {
+  description: "Exact repository-only source membership.",
+});
+
 const RepositoryStructureScopeSchema = Type.Object(
   {
     ...CompatibilityStructureScopeSchema.properties,
-    sourceRole: Type.Optional(
-      Type.Literal("repository", { description: "Exact repository-only source membership." })
-    ),
+    sourceRole: Type.Optional(repositoryRole),
   },
   { additionalProperties: false, description: "One local structure scope." }
+);
+
+const LocalStructureScopeSchema = Type.Object(
+  {
+    ...CompatibilityStructureScopeSchema.properties,
+    sourceRole: Type.Optional(
+      Type.Union([
+        repositoryRole,
+        Type.Literal("private", { description: "Private source of one native application." }),
+      ])
+    ),
+  },
+  { additionalProperties: false, description: "Local scope with optional exact source membership." }
 );
 
 const LegacyStructureDocumentSchema = Type.Object(
@@ -144,6 +159,16 @@ export const CompatibilityStructureDocumentSchema = Type.Union([
       }),
     },
     { additionalProperties: false, description: "Qualified local structure with source roles." }
+  ),
+  Type.Object(
+    {
+      schemaVersion: Type.Literal(4, { description: "Local structure schema version." }),
+      scopes: Type.Array(LocalStructureScopeSchema, {
+        minItems: 1,
+        description: "Named local scopes evaluated in declared order.",
+      }),
+    },
+    { additionalProperties: false, description: "Qualified local structure with private sources." }
   ),
 ]);
 

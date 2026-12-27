@@ -2,7 +2,7 @@ import { MAX_SOURCE_INVENTORY_ENTRIES } from "@habitat-ai/resource-source-invent
 import { Effect, type FileSystem, type Path, type PlatformError } from "effect";
 import { parse as parseToml } from "smol-toml";
 import { base } from "../../../base.js";
-import type { CatalogIssue } from "../model/dto/catalog.js";
+import type { CatalogIssue, PrivateSource } from "../model/dto/catalog.js";
 import {
   admitBlueprintSource,
   admitCompatibilityBaseline,
@@ -28,7 +28,7 @@ import {
   resolveCatalog,
 } from "../model/policy/catalog.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
-import { isHabitatStructureApplication } from "../model/policy/structure.js";
+import { isHabitatStructureApplication, type PrivateScope } from "../model/policy/structure.js";
 import { sourcePlacementIssues } from "./source-placement.js";
 import { structureReader } from "./structure.js";
 
@@ -703,8 +703,10 @@ export const middleware = base.middleware(async ({ context, next }) => {
       }
       const inventory = attempt.success;
       let placementIssues: CatalogIssue[] = [];
+      let privateSources: PrivateSource[] = [];
       if (liveFiles) {
         const repositorySources = new Set<string>();
+        const privateScopes: PrivateScope[] = [];
         for (const rule of result.catalog.compatibility.rules) {
           if (
             !isHabitatStructureApplication(rule) ||
@@ -714,11 +716,13 @@ export const middleware = base.middleware(async ({ context, next }) => {
           const scope = yield* structure(rule);
           if (scope.kind === "admitted") {
             for (const file of scope.value.repositorySources ?? []) repositorySources.add(file);
+            for (const candidate of scope.value.privateScopes ?? []) privateScopes.push(candidate);
           }
         }
-        placementIssues = yield* sourcePlacementIssues({
+        const sourceIssues = yield* sourcePlacementIssues({
           catalog: result.catalog,
           repositorySources,
+          privateScopes,
           workspaceCheckCaller: context.config.workspaceCheckCaller,
           inventory,
           files: liveFiles,
@@ -726,8 +730,15 @@ export const middleware = base.middleware(async ({ context, next }) => {
           fileSystem,
           path,
         });
+        placementIssues = sourceIssues.issues;
+        privateSources = sourceIssues.privateSources;
       }
-      return { kind: "ready" as const, inventory, placement: placementReport(placementIssues) };
+      return {
+        kind: "ready" as const,
+        inventory,
+        placement: placementReport(placementIssues),
+        privateSources,
+      };
     });
     return { ...result, sources, structure };
   });

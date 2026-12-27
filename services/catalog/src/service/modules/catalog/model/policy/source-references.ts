@@ -45,6 +45,15 @@ export function sourceReferenceIssues(
   function check(from: string, reference: string, name: string) {
     if (!exists(name) || !isSourceModule(name)) return;
     const target = name.slice(root.length);
+    const owner = projects.privateOwners.get(target);
+    if (owner && projects.privateOwners.get(from.slice(root.length)) !== owner) {
+      issues.push({
+        code: "authority-source-reference",
+        path: from.slice(root.length),
+        message: `${reference} resolves to ${target}, which is private to ${owner}. Keep the reference inside that application or move shared code into a selected production project.`,
+      });
+      return;
+    }
     if (origins.has(target)) return;
     const reason =
       sourceOwnerFailure(target, projects) ?? "the file is ignored, unreadable or aliased";
