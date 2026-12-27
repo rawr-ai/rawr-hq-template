@@ -23,9 +23,12 @@ const routes: Record<string, [string, string]> = {
   "habitat-realization": ["claude-opus-5-6", "xhigh"],
   "habitat-evidence": ["claude-opus-5-6", "max"],
   "habitat-engineer": ["claude-sonnet-5-6", "high"],
+  "habitat-architecture-design": ["claude-opus-5-6", "high"],
   "habitat-author-experience": ["claude-opus-5-6", "high"],
+  "habitat-sdk-runtime": ["claude-opus-5-6", "high"],
   "habitat-native-runtime": ["claude-sonnet-5-6", "high"],
 };
+const leads = ["habitat-architecture-design", "habitat-author-experience", "habitat-sdk-runtime"];
 const roots: string[] = [];
 const description = 'Line one: "quoted" \\ path\n---\nLine two';
 const body = "Role body.\n\n---\nDo not alter this body.\n";
@@ -66,6 +69,18 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+test("standing Codex leads use the commissioned model and can deliver workspace changes", () => {
+  for (const name of leads) {
+    const source = join(import.meta.dir, "..", ".codex", "agents", name + ".toml");
+    expect(Bun.TOML.parse(readFileSync(source, "utf8"))).toMatchObject({
+      name,
+      model: "gpt-6.3-astra",
+      model_reasoning_effort: "high",
+      sandbox_mode: "workspace-write",
+    });
+  }
+});
+
 test("regenerates the checked-in companions byte-for-byte from the real TOMLs", () => {
   const checkout = join(import.meta.dir, "..");
   const root = emptyFixture();
@@ -84,7 +99,7 @@ test("regenerates the checked-in companions byte-for-byte from the real TOMLs", 
 test("renders the exact source identity and body with each native route and tools", () => {
   const root = fixture();
   const first = renderHabitatAgents(root, false);
-  expect(first.written).toHaveLength(10);
+  expect(first.written).toHaveLength(Object.keys(routes).length);
   for (const [name, [model, effort]] of Object.entries(routes)) {
     const projection = parseProjection(
       readFileSync(join(root, ".claude", "agents", `${name}.md`), "utf8")
@@ -95,10 +110,11 @@ test("renders the exact source identity and body with each native route and tool
       model,
       effort,
       ...(name === "habitat-test-design" ? { skills: ["cognition:testing-design"] } : {}),
-      tools:
-        name === "habitat-engineer"
+      tools: leads.includes(name)
+        ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch"]
+        : name === "habitat-engineer"
           ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
-          : name === "habitat-native-runtime" || name === "habitat-author-experience"
+          : name === "habitat-native-runtime"
             ? ["Read", "Grep", "Glob", "WebFetch"]
             : ["Read", "Grep", "Glob"],
     });

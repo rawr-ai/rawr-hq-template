@@ -15,7 +15,9 @@ const ROUTES = {
   "habitat-realization": { model: "claude-opus-5-6", effort: "xhigh" },
   "habitat-evidence": { model: "claude-opus-5-6", effort: "max" },
   "habitat-engineer": { model: "claude-sonnet-5-6", effort: "high" },
-  "habitat-author-experience": { model: "claude-opus-5-6", effort: "high" },
+  "habitat-architecture-design": { model: "claude-opus-5-6", effort: "high", lead: true },
+  "habitat-author-experience": { model: "claude-opus-5-6", effort: "high", lead: true },
+  "habitat-sdk-runtime": { model: "claude-opus-5-6", effort: "high", lead: true },
   "habitat-native-runtime": { model: "claude-sonnet-5-6", effort: "high" },
 } as const;
 
@@ -105,11 +107,13 @@ function roleContent(name: HabitatRole, source: string, sourcePath: string): str
   const route = ROUTES[name];
   const { model, effort } = route;
   const tools =
-    name === "habitat-engineer"
-      ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
-      : name === "habitat-native-runtime" || name === "habitat-author-experience"
-        ? ["Read", "Grep", "Glob", "WebFetch"]
-        : ["Read", "Grep", "Glob"];
+    "lead" in route
+      ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch"]
+      : name === "habitat-engineer"
+        ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
+        : name === "habitat-native-runtime"
+          ? ["Read", "Grep", "Glob", "WebFetch"]
+          : ["Read", "Grep", "Glob"];
   return [
     "---",
     `name: ${scalar(name)}`,
