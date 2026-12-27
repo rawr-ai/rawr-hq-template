@@ -18,8 +18,7 @@ const STRUCTURE_PICOMATCH_OPTIONS: Readonly<picomatch.PicomatchOptions> = Object
 });
 
 type RuleApplication =
-  | HabitatCatalog["applications"][number]
-  | HabitatCatalog["compatibility"]["rules"][number];
+  HabitatCatalog["applications"][number] | HabitatCatalog["compatibility"]["rules"][number];
 
 /** Resolved application executable by the native Habitat structure policy. */
 export type HabitatStructureApplication = RuleApplication & {

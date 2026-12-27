@@ -16,8 +16,7 @@ export type PluginRegistration =
     };
 
 export type TrustedDependenciesState =
-  | { readonly kind: "absent" }
-  | { readonly kind: "present"; readonly values: readonly string[] };
+  { readonly kind: "absent" } | { readonly kind: "present"; readonly values: readonly string[] };
 
 export interface DataDirPackageJson extends Record<string, unknown> {
   name?: string;

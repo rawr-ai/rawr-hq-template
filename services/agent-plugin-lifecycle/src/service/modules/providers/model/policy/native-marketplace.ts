@@ -15,8 +15,7 @@ type PluginId = SelectedContentMember["pluginId"];
 
 /** Result of comparing both native marketplace documents with reviewed release membership. */
 export type NativeMarketplaceValidation =
-  | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; detail: string }>;
+  Readonly<{ ok: true }> | Readonly<{ ok: false; detail: string }>;
 
 /** Validates the two provider catalogs against one closed release-input membership set. */
 export function validateNativeMarketplaces(

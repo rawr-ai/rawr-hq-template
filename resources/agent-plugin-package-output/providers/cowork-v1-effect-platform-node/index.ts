@@ -65,8 +65,7 @@ interface CreatedTemporaryFile {
 }
 
 type CapturedOutput =
-  | Readonly<{ kind: "Absent" }>
-  | Readonly<{ kind: "Present"; file: CapturedFile }>;
+  Readonly<{ kind: "Absent" }> | Readonly<{ kind: "Present"; file: CapturedFile }>;
 
 /**
  * Builds the Cowork v1 package-output resource while retaining Node platform requirements.

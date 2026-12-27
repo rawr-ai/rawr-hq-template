@@ -139,10 +139,7 @@ export interface AntigravityProjectedEntry {
 
 /** Classifies why an `.mcp.json` server entry was omitted from Antigravity's headless `mcp_config.json`. */
 export type AntigravityOmittedMcpServerReason =
-  | "unsupported-transport"
-  | "non-remote-https-url"
-  | "requires-variables"
-  | "invalid-config";
+  "unsupported-transport" | "non-remote-https-url" | "requires-variables" | "invalid-config";
 
 /** Identifies one `.mcp.json` server omitted during deterministic Antigravity projection. */
 export interface AntigravityOmittedMcpServer {

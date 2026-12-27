@@ -25,8 +25,7 @@ import { Cause, Effect, Exit, Fiber, FileSystem, PlatformError } from "effect";
 import { makeNodeVersionedContentResource, makeVersionedContentResource } from "../index";
 
 type VersionedContentResult<A> =
-  | Readonly<{ ok: true; value: A }>
-  | Readonly<{ ok: false; failure: VersionedContentFailure }>;
+  Readonly<{ ok: true; value: A }> | Readonly<{ ok: false; failure: VersionedContentFailure }>;
 
 const gitExecutable = requireExecutable("git");
 const FIXTURE_PREFIX = "rawr-versioned-content-test-";

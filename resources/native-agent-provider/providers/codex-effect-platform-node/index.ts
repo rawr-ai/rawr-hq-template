@@ -806,8 +806,7 @@ type CodexSkillOverrides = NonNullable<NativeProviderInventory["codexSkillOverri
 type CodexSkillGap = NonNullable<CodexSkillOverrides["unobserved"]>[number];
 type CodexConfigRead = Readonly<{ value: unknown; gap?: CodexSkillGap }>;
 type CodexSkillPathScope =
-  | Readonly<{ kind: "outside" | "unknown" }>
-  | Readonly<{ kind: "selector"; selector: string }>;
+  Readonly<{ kind: "outside" | "unknown" }> | Readonly<{ kind: "selector"; selector: string }>;
 
 function decodeCodexSkillOverrides(
   kernel: EffectPlatformNodeProviderKernel,

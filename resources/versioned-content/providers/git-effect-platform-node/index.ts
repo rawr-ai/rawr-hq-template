@@ -31,9 +31,7 @@ const STDERR_LIMIT = 64 * 1_024;
 const TEXT_OUTPUT_LIMIT = 1 * 1_024 * 1_024;
 
 type ProviderRequirements =
-  | ChildProcessSpawner.ChildProcessSpawner
-  | FileSystem.FileSystem
-  | Path.Path;
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path;
 type Operation = VersionedContentFailure["operation"];
 
 const observeRemoteInputValidator = Schema.Compile(ObserveRemoteInputSchema);

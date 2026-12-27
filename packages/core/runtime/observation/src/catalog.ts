@@ -88,8 +88,7 @@ export interface RuntimeProviderReleaseFailureRecord {
   readonly interrupted: boolean;
 }
 export type RuntimeFinalizationRecord =
-  | RuntimeProviderReleaseFailureRecord
-  | RuntimeMountFinalizationRecord;
+  RuntimeProviderReleaseFailureRecord | RuntimeMountFinalizationRecord;
 export interface RuntimeCatalog {
   readonly processIdentity: {
     readonly id: string;

@@ -34,8 +34,7 @@ type RuntimeReleaseInputRefreshSuccess = Omit<
 
 /** Runtime-narrowed refresh result after Releases constructs the byte carrier. */
 export type ReleaseInputRefreshPolicyResult =
-  | RuntimeReleaseInputRefreshSuccess
-  | Exclude<ReleaseInputRefreshResult, { bytes: unknown }>;
+  RuntimeReleaseInputRefreshSuccess | Exclude<ReleaseInputRefreshResult, { bytes: unknown }>;
 
 export interface ReleaseInputRefreshMemberSource {
   readonly pluginId: PluginId;

@@ -34,9 +34,7 @@ export type RuntimeAsyncConsumerSource = Pick<
   RuntimeAsyncDescriptorReferences;
 
 export type RuntimeAsyncDeclarationSource =
-  | RuntimeAsyncWorkflowSource
-  | RuntimeAsyncScheduleSource
-  | RuntimeAsyncConsumerSource;
+  RuntimeAsyncWorkflowSource | RuntimeAsyncScheduleSource | RuntimeAsyncConsumerSource;
 
 /** Exact native orchestration and authored step capabilities beside one selected surface. */
 export type RuntimeAsyncSource =

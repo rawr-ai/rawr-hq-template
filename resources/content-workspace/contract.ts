@@ -203,8 +203,7 @@ export type GitTrackedPathStatus = Static<typeof GitTrackedPathStatusSchema>;
 export type GitTrackedPathFlag = Static<typeof GitTrackedPathFlagSchema>;
 
 export type GitRemoteSelection =
-  | Readonly<{ kind: "All" }>
-  | Readonly<{ kind: "Named"; remoteName: string }>;
+  Readonly<{ kind: "All" }> | Readonly<{ kind: "Named"; remoteName: string }>;
 
 export interface ContentWorkspaceIdentity {
   readonly root: string;

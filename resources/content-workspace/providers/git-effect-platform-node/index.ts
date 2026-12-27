@@ -98,13 +98,7 @@ interface GitWorktreeFileIdentity {
 }
 
 type CaptureLifecycle =
-  | "Captured"
-  | "Applying"
-  | "Partial"
-  | "Applied"
-  | "Converged"
-  | "Restoring"
-  | "Restored";
+  "Captured" | "Applying" | "Partial" | "Applied" | "Converged" | "Restoring" | "Restored";
 
 interface CaptureAuthority {
   readonly handle: string;

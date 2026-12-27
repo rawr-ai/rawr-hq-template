@@ -13,8 +13,7 @@ import type { SurfaceAdapter } from "../surface-adapter";
 import { lowerWebSocket, type WebSocketProjection } from "./websocket";
 
 export type NativeServerFetchResult =
-  | { readonly matched: true; readonly response: Response }
-  | { readonly matched: false };
+  { readonly matched: true; readonly response: Response } | { readonly matched: false };
 
 interface ElysiaRouteBase {
   readonly routeBase: `/${string}`;

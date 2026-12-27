@@ -25,8 +25,7 @@ import { ChildProcessSpawner } from "effect/process";
 import { makeGitSourceInventoryResource, makeNodeGitSourceInventoryResource } from "../index";
 
 type SourceInventoryOutcome<A> =
-  | Readonly<{ ok: true; value: A }>
-  | Readonly<{ ok: false; failure: SourceInventoryFailure }>;
+  Readonly<{ ok: true; value: A }> | Readonly<{ ok: false; failure: SourceInventoryFailure }>;
 
 const gitExecutable = requireExecutable("git");
 const FIXTURE_PREFIX = "habitat-source-inventory-test-";
