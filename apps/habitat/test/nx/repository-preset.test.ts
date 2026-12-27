@@ -1522,7 +1522,8 @@ describe("Habitat Bun repository preset", () => {
       label: "incompatible Biome foundation",
       tree: () => bunRepository({ biome: '{ "linter": { "enabled": false } }\n' }),
       options: { packageManager: "bun" },
-      message: "found incompatible foundation file 'biome.json'",
+      message:
+        /biome\.json.*bunx --no-install biome migrate\. .*nested.*--write.*init --checks-only/,
     },
     {
       label: "incompatible Bun foundation",

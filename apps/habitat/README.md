@@ -685,6 +685,18 @@ catalog or override, update its selection too.
 
 ```sh
 bun add --dev --exact @biomejs/biome@2.6.12
+bunx --no-install biome migrate
+```
+
+Review every path in the preview. Even with `--config-path=biome.json`,
+Biome can propose changes to nested configurations. If a separate project
+such as `archive/` is outside your workspace checks, add `"!!archive"` to
+the root [`files.includes`](https://biomejs.dev/reference/configuration/)
+and repeat the preview. This excludes the directory from indexing. Keep
+active projects in scope. Once the preview covers only the intended files,
+apply the migration.
+
+```sh
 bunx --no-install biome migrate --write
 bunx --no-install biome lint --verbose .
 ```
@@ -696,8 +708,15 @@ The generated configuration disables the new file types with overrides
 so `folder.md/real.ts` still runs. Checks-only adoption leaves your
 Biome configuration untouched.
 
-Run `bun run check` after either path. Nx runs workspace lint once per
-full check, even on a warm cache.
+**Custom CI.** If the full preset refuses your `ci` script, keep it.
+Use the Biome commands above and review the processed files. Then
+[adopt the checks only](#adopt-the-check-while-keeping-your-own-tools).
+This path expects the 2.6.12 pin and leaves your CI script and Biome
+configuration in place.
+
+Run `bun run check` after the upgrade. Nx runs workspace lint once per full
+check, even on a warm cache. Running only `nx run habitat:check` can miss
+a stale lint target.
 
 ## Verify the workspace checks
 

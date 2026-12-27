@@ -21,4 +21,17 @@ CIM independently qualified the v3 preview at Habitat `b5db7a634` against CIM `c
 
 The host check passed 119 uncached tasks without a Raycast install or build output. The separate 146-task CI plan contained zero Raycast tasks. Only the plan was inspected for that lane. The selected command passed 49 tests, its native build and both verifiers. Adding a declared but unused fourth file passed placement and the independent three-input map check, then failed the union comparison. Restoring the three files passed. Removing both source and scope, stale or duplicate evidence, inert builds and missing verifiers all failed selected proof.
 
-The import probes ran only in the consumer fixture. They accepted the three reviewed unit imports and rejected script and foreign-test aliases and unresolved redirects. The preview used a distinct project name. Habitat tested the later selected-name collision fix separately. Registry acceptance still needs both published pins without overrides.
+The import probes ran only in the consumer fixture. They accepted the three reviewed unit imports and rejected script and foreign-test aliases and unresolved redirects. The preview used a distinct project name. Habitat tested the later selected-name collision fix separately. The preview could not establish acceptance of both published pins without overrides.
+
+### Published acceptance
+
+The [0.31.0 registry check](https://github.com/rawr-ai/rawr-hq-template/actions/runs/52071420481/job/161013708017)
+passed. Instance Manager [verified the released pair](https://linear.app/mateic/issue/HAB-209#comment-cc1332a8-15de-4301-a26d-3aa1a8641d1d)
+from its frozen lockfile without overrides. Placement returned one project
+with the three source files. The host-only check passed 119 tasks across
+25 reviewed owners and left the native project unbuilt.
+
+The native target passed 49 tests, its build and both verifiers. A fourth
+declared file passed placement and failed the consumer's map comparison
+because the build did not use it. Restoring three files passed. The product
+owns that comparison.
