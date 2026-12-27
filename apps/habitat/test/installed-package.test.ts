@@ -2048,6 +2048,7 @@ describe("installed Habitat products", () => {
     expect(JSON.parse(firstProject)).toMatchObject({
       name: "habitat",
       tags: ["type:tool", "role:architecture-policy"],
+      targets: { lint: { cache: false, inputs: ["{workspaceRoot}/**/*"] } },
     });
     expect(JSON.parse(firstProject)).not.toHaveProperty("projectType");
     await expect(lstat(path.join(root, "AGENTS.md"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -2160,20 +2161,23 @@ describe("installed Habitat products", () => {
     try {
       const firstLint = await runWorkspaceLint("run workspace lint");
       expect(firstLint, firstLint.stderr || firstLint.stdout).toMatchObject({ exitCode: 0 });
-      const repeatedLint = await runWorkspaceLint("repeat workspace lint");
-      expect(repeatedLint, repeatedLint.stderr || repeatedLint.stdout).toMatchObject({
-        exitCode: 0,
-      });
-      expect(repeatedLint.stdout).not.toContain("existing outputs match the cache");
-      for (const source of [ignoredSource, mixedCaseSource, nestedSource]) {
-        await writeFile(source, "debugger;\n");
-        const editedLint = await runWorkspaceLint(`lint ${path.basename(source)} after a warm run`);
-        const diagnostics = `${editedLint.stdout}\n${editedLint.stderr}`;
-        expect(editedLint.exitCode, diagnostics).not.toBe(0);
-        expect(diagnostics).toContain(path.basename(source));
-        expect(diagnostics).toContain("lint/suspicious/noDebugger");
-        await writeFile(source, "export const value = true;\n");
-      }
+      // Only change the Nx-ignored file first. A visible edit could mask a stale hit.
+      await writeFile(ignoredSource, "debugger;\n");
+      const ignored = await runWorkspaceLint("lint an isolated Nx-ignored edit");
+      const ignoredOutput = `${ignored.stdout}\n${ignored.stderr}`;
+      expect(ignored.exitCode, ignoredOutput).toBe(1);
+      expect(ignoredOutput).toContain("covered.ts:1:1 lint/suspicious/noDebugger");
+      await writeFile(ignoredSource, "export const value = true;\n");
+
+      await writeFile(mixedCaseSource, "debugger;\n");
+      await writeFile(nestedSource, "debugger;\n");
+      const visible = await runWorkspaceLint("lint mixed-case and nested TypeScript");
+      const visibleOutput = `${visible.stdout}\n${visible.stderr}`;
+      expect(visible.exitCode, visibleOutput).toBe(1);
+      expect(visibleOutput).toContain("UPPER.Ts:1:1 lint/suspicious/noDebugger");
+      expect(visibleOutput.replaceAll("\\", "/")).toContain(
+        "folder.md/real.ts:1:1 lint/suspicious/noDebugger"
+      );
     } finally {
       await rm(nxIgnore);
       await rm(mixedCaseSource);
