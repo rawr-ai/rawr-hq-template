@@ -16,6 +16,7 @@
       "!**/.venv/**",
       "!.turbo/**",
       "!.nx/**",
+      "!!.fluree/storage",
       "!.habitat/cache/**",
       "!**/.tmp/**",
       "!**/.rawr/**",
