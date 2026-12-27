@@ -2869,6 +2869,10 @@ describe("installed Habitat products", () => {
     // Native package migrations leave the repository foundation alone. Reapply the
     // preset once to upgrade its generated Biome configuration and shared Nx target.
     await assertInstalledVersions(root, { "@biomejs/biome": "2.5.15" });
+    const toolingPath = path.join(root, "scripts/habitat/project.json");
+    const tooling = JSON.parse(await readFile(toolingPath, "utf8"));
+    tooling.targets.lint.inputs.push({ env: "MY_GUARD" });
+    await writeFile(toolingPath, JSON.stringify(tooling));
     const refreshPreset = async () => {
       const result = await run(
         nx,
@@ -2879,12 +2883,9 @@ describe("installed Habitat products", () => {
     };
     await refreshPreset();
     await assertInstalledVersions(root, { "@biomejs/biome": "2.6.12" });
-    expect(
-      JSON.parse(await readFile(path.join(root, "scripts/habitat/project.json"), "utf8")).targets
-        .lint
-    ).toMatchObject({
+    expect(JSON.parse(await readFile(toolingPath, "utf8")).targets.lint).toMatchObject({
       cache: false,
-      inputs: ["{workspaceRoot}/**/*"],
+      inputs: ["{workspaceRoot}/**/*", { env: "MY_GUARD" }],
     });
     const refreshedState = await sha256FileSet(root, stateFiles);
     await refreshPreset();

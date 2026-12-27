@@ -1209,29 +1209,24 @@ function assertHabitatProjectAuthority(tree: Tree, checksOnly = false) {
   for (const target of ["check", "format", "lint"] as const) {
     if (target === "format" && checksOnly) continue;
     if (target === "lint") {
-      if (isDeepStrictEqual(input.targets.lint, previousLintTarget)) {
-        lintUpgrade = presetLintTarget;
-        continue;
+      const inputs = project?.targets?.lint?.inputs ?? [];
+      const named = { ...readNxJson(tree)?.namedInputs, ...project?.namedInputs };
+      const matches = (expected: typeof presetLintTarget | typeof previousLintTarget) =>
+        isDeepStrictEqual(input.targets.lint, { ...expected, inputs }) &&
+        preservesCheckInputs(expected.inputs, inputs, named);
+      if (matches(presetLintTarget)) continue;
+      if (!matches(previousLintTarget)) {
+        throw new Error(
+          `${HABITAT_PROJECT_PATH} has incompatible Habitat target 'lint'. Restore the generated target from version control and retry. The current target requires cache: false and inputs: ${JSON.stringify(presetLintTarget.inputs)}. Keep extra inputs, remove exclusions and move independent commands to verify.`
+        );
       }
-      const inputs = project?.targets?.lint?.inputs;
-      if (checksOnly && inputs) {
-        const named = { ...readNxJson(tree)?.namedInputs, ...project.namedInputs };
-        if (
-          isDeepStrictEqual(input.targets.lint, { ...presetLintTarget, inputs }) &&
-          preservesCheckInputs(presetLintTarget.inputs, inputs, named)
-        )
-          continue;
-        if (
-          isDeepStrictEqual(input.targets.lint, { ...previousLintTarget, inputs }) &&
-          preservesCheckInputs(previousLintTarget.inputs, inputs, named)
-        ) {
-          const extra = inputs.filter(
-            (entry) => typeof entry !== "string" || !previousLintTarget.inputs.includes(entry)
-          );
-          lintUpgrade = { ...presetLintTarget, inputs: [...presetLintTarget.inputs, ...extra] };
-          continue;
-        }
-      }
+      const extra = inputs.filter(
+        (entry) =>
+          entry !== presetLintTarget.inputs[0] &&
+          (typeof entry !== "string" || !previousLintTarget.inputs.includes(entry))
+      );
+      lintUpgrade = { ...presetLintTarget, inputs: [...presetLintTarget.inputs, ...extra] };
+      continue;
     }
     if (target === "check" && isDeepStrictEqual(input.targets.check, previousTarget)) continue;
     if (!isDeepStrictEqual(input.targets[target], habitatProjectDocument.targets[target])) {

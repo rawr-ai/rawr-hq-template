@@ -92,7 +92,7 @@ it("rejects cached workspace lint and a narrowed input even in the empty foundat
   lint.inputs = ["{workspaceRoot}/**/*.ts"];
   expect(verifyGraph(context, new Map())).toEqual([
     "Disable caching for habitat:lint.",
-    "Restore the required inputs for habitat:lint.",
+    "Restore {workspaceRoot}/**/* in inputs for habitat:lint and remove exclusions.",
   ]);
   lint.cache = false;
   lint.inputs = ["{workspaceRoot}/**/*"];

@@ -902,6 +902,39 @@ describe("Habitat Bun repository preset", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it("keeps additive workspace lint inputs across a full preset refresh", () => {
+    const tree = bunRepository();
+    const initialize = () =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    initialize();
+    const path = "scripts/habitat/project.json";
+    updateJson(tree, path, (project) => {
+      project.targets.lint.inputs.push({ env: "MY_GUARD" });
+      return project;
+    });
+    const write = vi.spyOn(tree, "write");
+    initialize();
+    expect(write).not.toHaveBeenCalled();
+    expect(readJson(tree, path).targets.lint.inputs).toEqual([
+      "{workspaceRoot}/**/*",
+      { env: "MY_GUARD" },
+    ]);
+  });
+
+  it("rejects a workspace lint exclusion before writing", () => {
+    const tree = bunRepository();
+    const initialize = () =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    initialize();
+    updateJson(tree, "scripts/habitat/project.json", (project) => {
+      project.targets.lint.inputs.push("!{workspaceRoot}/apps/**");
+      return project;
+    });
+    const write = vi.spyOn(tree, "write");
+    expect(initialize).toThrow("remove exclusions");
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("rejects a changed lint target before writing", () => {
     const tree = bunRepository();
     const initialize = () =>

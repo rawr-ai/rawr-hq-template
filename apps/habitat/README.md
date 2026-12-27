@@ -665,7 +665,9 @@ still selects 2.5.15.
 
 **Generated configuration.** Preview the preset again. For an unchanged
 2.5.15 foundation it updates the direct tool pin, `biome.json` and
-`scripts/habitat/project.json`. Review the diff before applying it.
+`scripts/habitat/project.json`. The preset retains any extra inputs on
+`habitat:lint`, such as an environment variable. Review the diff before
+applying it.
 
 ```sh
 bunx --no-install nx generate @habitat-ai/cli:preset --packageManager=bun --dry-run
