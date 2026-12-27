@@ -741,8 +741,14 @@ export function initializeHabitatBunRepository(
   );
   const nxJson = requireNxJson(tree);
   assertNxBunManager(nxJson);
+  const existingBiome = tree.read("biome.json", "utf8");
+  if (!existingBiome?.trim() && tree.isFile("biome.jsonc")) {
+    throw new Error(
+      "The full preset would write biome.json and override your biome.jsonc. Keep your configuration, review the workspace policy and run bunx --no-install nx generate @habitat-ai/cli:init --checks-only --dry-run."
+    );
+  }
   const { projects, lintUpgrade, projectUpgrade } = planHabitatProject(tree);
-  const upgradeBiome = !!lintUpgrade && tree.read("biome.json", "utf8") === previousBiomeConfig;
+  const upgradeBiome = !!lintUpgrade && existingBiome === previousBiomeConfig;
   const packageJson =
     upgradeBiome && original.devDependencies?.["@biomejs/biome"] === "2.5.15"
       ? {

@@ -677,8 +677,9 @@ bun install --frozen-lockfile
 ```
 
 **Your configuration.** Keep your own file selection, rules and hooks.
-If you use `biome.jsonc`, follow this path and keep that file. Applying
-the full preset can create a `biome.json` that takes precedence.
+If you use `biome.jsonc`, follow this path and keep that file. The full
+preset stops before creating or filling an empty `biome.json` that
+would take precedence over your configuration.
 For a direct dev dependency, use the following commands. If you use a
 catalog or override, update its selection too.
 

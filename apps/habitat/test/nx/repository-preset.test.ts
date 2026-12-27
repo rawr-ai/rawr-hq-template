@@ -512,6 +512,33 @@ describe("check-only adoption", () => {
 });
 
 describe("Habitat Bun repository preset", () => {
+  it.each([undefined, "  \n"])("keeps biome.jsonc in control when biome.json is %j", (biome) => {
+    const tree = bunRepository({ biome });
+    const custom = '{\n  // Product rules\n  "linter": { "enabled": true }\n}\n';
+    tree.write("biome.jsonc", custom);
+    const write = vi.spyOn(tree, "write");
+    expect(() =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toThrow(/biome\.json .*biome\.jsonc.*@habitat-ai\/cli:init --checks-only/);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("keeps an existing generated biome.json and supports checks-only with biome.jsonc", () => {
+    const tree = bunRepository();
+    const preset = () =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    preset();
+    const generated = tree.read("biome.json", "utf8");
+    const custom = '{\n  // Product rules\n  "linter": { "enabled": true }\n}\n';
+    tree.write("biome.jsonc", custom);
+    preset();
+    expect(tree.read("biome.json", "utf8")).toBe(generated);
+    tree.delete("biome.json");
+    initializeHabitat(tree, { checksOnly: true });
+    expect(tree.exists("biome.json")).toBe(false);
+    expect(tree.read("biome.jsonc", "utf8")).toBe(custom);
+  });
+
   it.each(["preset", "checks-only"])("refuses a shadowed executor before %s writes", (mode) => {
     const tree = bunRepository();
     const preset = () =>
