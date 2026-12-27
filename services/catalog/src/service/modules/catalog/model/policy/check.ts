@@ -1,5 +1,5 @@
 import type { RuleEvaluationFinding } from "@habitat-ai/resource-rule-evaluation";
-import type { CatalogIssue, HabitatCatalog } from "../dto/catalog.js";
+import type { HabitatCatalog, PlacementReport } from "../dto/catalog.js";
 import type {
   CheckApplicationReport,
   CheckCatalogInput,
@@ -308,13 +308,13 @@ export function failedStructureApplication(
 /** Completes a check from already ordered application reports. */
 export function completedCheck(
   applications: readonly CheckApplicationReport[],
-  placementIssues: CatalogIssue[] = []
+  placement: PlacementReport = {}
 ): CheckCatalogResult {
   return {
     _tag: "Completed",
-    ...(placementIssues.length > 0 ? { placementIssues } : {}),
+    ...placement,
     ok:
-      placementIssues.length === 0 &&
+      !placement.placementIssues &&
       applications.every(
         (application) => application.status === "pass" || application.status === "advisory-findings"
       ),

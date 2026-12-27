@@ -45,7 +45,7 @@ export interface OclifCommandSource {
   readonly args: Interfaces.ArgInput;
   readonly flags: Interfaces.FlagInput;
   readonly metadata: Readonly<Partial<NativeMetadata>>;
-  present(value: unknown, command: Command): void | Promise<void>;
+  present(value: unknown, command: Command, input: OclifParsedInput): void | Promise<void>;
 }
 
 const parsedInputShape = RuntimeSchema.fromTypeBox(
@@ -78,7 +78,11 @@ export function createOclifCommand<
     readonly effect: (
       context: Omit<OclifCommandContext<A, F>, "clients"> & { readonly clients: C }
     ) => P;
-    readonly present?: (value: LocalProgramOutput<P>, command: Command) => void | Promise<void>;
+    readonly present?: (
+      value: LocalProgramOutput<P>,
+      command: Command,
+      input: OclifParsedInput<A, F>
+    ) => void | Promise<void>;
   }
 ) {
   const metadata: Partial<NativeMetadata> = {};
@@ -101,9 +105,9 @@ export function createOclifCommand<
     args: input.args,
     flags: input.flags,
     metadata: Object.freeze(metadata),
-    present(value: unknown, command: Command) {
-      // The mounted full ref and exact source pair retain this program's success type.
-      return present?.(value as LocalProgramOutput<P>, command);
+    present(value: unknown, command: Command, parsed: OclifParsedInput) {
+      // The host parses and invokes the same mounted source before presenting its result.
+      return present?.(value as LocalProgramOutput<P>, command, parsed as OclifParsedInput<A, F>);
     },
   });
   type Context = Omit<CommandExecutionContext<OclifParsedInput<A, F>>, "clients"> & {

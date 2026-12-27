@@ -327,6 +327,67 @@ async function checkPackageEntries(input: InstalledExampleInput, env: NodeJS.Pro
   }
 }
 
+async function checkPlacementLimit(
+  { root, run }: InstalledExampleInput,
+  env: NodeJS.ProcessEnv,
+  fullCheck: () => Promise<CommandResult>
+) {
+  const directory = path.join(root, "detached");
+  const files = Array.from({ length: 101 }, (_, i) => `detached/${1000 + i}.mjs`);
+  const notice =
+    "1 more placement finding omitted. Fix the listed findings and rerun the same command.";
+  await mkdir(directory);
+  try {
+    for (const file of files) await writeFile(path.join(root, file), "export {};\n");
+    // One repair reveals the omitted file without changing the warm project graph.
+    for (const remaining of [101, 100, 0]) {
+      if (remaining === 100) await rm(path.join(root, files[0]));
+      if (remaining === 0) await rm(directory, { recursive: true });
+      const listed = files.slice(files.length - remaining).slice(0, 100);
+      const cli = async (...args: string[]) => {
+        const result = await run("bun", ["node_modules/@habitat-ai/cli/bin/run.js", ...args], {
+          cwd: root,
+          env,
+          timeoutMs: 60_000,
+        });
+        expect(result.exitCode, output(result)).toBe(remaining ? 1 : 0);
+        return result.stdout;
+      };
+
+      const checked = JSON.parse(await cli("check", "--json"));
+      const resolved = JSON.parse(await cli("resolve", "--placement", "--json"));
+      expect(checked).toMatchObject({ _tag: "Completed", ok: remaining === 0 });
+      expect(resolved._tag).toBe("Resolved");
+      expect(resolved.catalog.applications.length).toBeGreaterThan(0);
+      expect(resolved.placementIssues).toEqual(checked.placementIssues);
+      expect(checked.placementIssues?.map((issue: { path: string }) => issue.path) ?? []).toEqual(
+        listed
+      );
+      const lines = (await cli("resolve", "--placement")).trim().split("\n");
+      const scheduled = await fullCheck();
+      const diagnostics = output(scheduled);
+      expect(scheduled.exitCode, diagnostics).toBe(remaining ? 1 : 0);
+      expect(diagnostics.includes("detached/1100.mjs")).toBe(remaining === 100);
+      if (remaining > 100) {
+        expect(checked.placementTruncation).toEqual({ omittedCount: 1, message: notice });
+        expect(lines.pop()).toBe(notice);
+        expect(diagnostics).toContain(notice);
+      } else {
+        expect(checked).not.toHaveProperty("placementTruncation");
+        expect(diagnostics).not.toContain("placement finding omitted");
+      }
+      expect(resolved.placementTruncation).toEqual(checked.placementTruncation);
+      expect(lines).toEqual(
+        remaining
+          ? listed.map((file) => expect.stringContaining(`${file} [authority-unowned-source]`))
+          : ["No placement issues found."]
+      );
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: NodeJS.ProcessEnv) {
   const { root, run } = input;
   const ci = () =>
@@ -352,13 +413,7 @@ async function checkConsumerGates(input: InstalledExampleInput, nx: RunNx, env: 
   ]) {
     expect(cold.stdout, id).toContain(`"ownerProject": "${id}"`);
   }
-  const clean = await run("bun", ["node_modules/@habitat-ai/cli/bin/run.js", "check"], {
-    cwd: root,
-    env,
-    timeoutMs: 60_000,
-  });
-  expect(clean.exitCode, output(clean)).toBe(0);
-  expect(JSON.parse(clean.stdout)).toMatchObject({ _tag: "Completed", ok: true });
+  await checkPlacementLimit(input, env, fullCheck);
 
   // None of these sources adds a graph node or changes the reviewed owners.
   const extra = "resources/words/providers/backup";

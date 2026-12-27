@@ -3,7 +3,7 @@ import {
   RuleEvaluationPositionSchema,
 } from "@habitat-ai/resource-rule-evaluation";
 import { type Static, Type } from "typebox";
-import { CatalogIssueSchema, PlacementIssuesSchema } from "./catalog.js";
+import { CatalogIssueSchema, PlacementReportSchema } from "./catalog.js";
 
 const SelectorValueSchema = Type.String({
   minLength: 1,
@@ -451,7 +451,7 @@ export const CheckCatalogResultSchema = Type.Union(
         ok: Type.Boolean({
           description: "Whether no enforced finding or operational error occurred.",
         }),
-        placementIssues: PlacementIssuesSchema,
+        ...PlacementReportSchema.properties,
         applications: Type.Array(CheckApplicationReportSchema, {
           description: "Application reports in stable rule and instance order.",
         }),

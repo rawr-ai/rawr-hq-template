@@ -172,10 +172,16 @@ describe("Habitat app composition", () => {
     const discovery = await runSourceCli(root, ["resolve"]);
     expect(discovery.exitCode).toBe(0);
     expect(JSON.parse(discovery.stdout)).not.toHaveProperty("placementIssues");
-    const verified = await runSourceCli(root, ["resolve", "--placement"]);
+    const plain = await runSourceCli(root, ["resolve", "--placement"]);
+    expect(plain.exitCode).toBe(1);
+    expect(plain.stdout).toMatch(
+      /^packages\/misplaced \[authority-project-placement\] .*package blueprint from the SDK.*\n$/u
+    );
+    const verified = await runSourceCli(root, ["resolve", "--placement", "--json"]);
     expect(verified.exitCode).toBe(1);
     expect(JSON.parse(verified.stdout)).toMatchObject({
       _tag: "Resolved",
+      catalog: { instances: [{ id: "misplaced-package" }] },
       placementIssues: [
         {
           path: "packages/misplaced",
@@ -185,6 +191,15 @@ describe("Habitat app composition", () => {
       ],
     });
   }, 30_000);
+
+  it("reports a rejected catalog instead of a clean placement result", async () => {
+    const { root } = await makeEmptyWorkspace();
+    await writeFile(path.join(root, "habitat.toml"), "invalid = [");
+    const plain = await runSourceCli(root, ["resolve", "--placement"]);
+    expect(plain.exitCode).toBe(1);
+    expect(plain.stdout).toContain("habitat.toml [");
+    expect(plain.stdout).not.toContain("No placement issues found.");
+  }, 15_000);
 
   it("prints a complete JSON result larger than Bun's 64 KiB stdout buffer", async () => {
     const finalRuleId = "zz_final_output_sentinel";

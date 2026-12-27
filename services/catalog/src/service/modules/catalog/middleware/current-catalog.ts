@@ -20,12 +20,12 @@ import {
   type InstanceSource,
   type PolicyPackRunnerAssetSource,
   type PolicyPackSource,
+  placementReport,
   policyPackMembers,
   policyPackRunnerAssetPaths,
   referencedRepositoryPaths,
   rejected,
   resolveCatalog,
-  stableIssues,
 } from "../model/policy/catalog.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
 import { isHabitatStructureApplication } from "../model/policy/structure.js";
@@ -690,19 +690,19 @@ export const middleware = base.middleware(async ({ context, next }) => {
       );
       if (attempt._tag === "Failure") {
         const detail = `Source inventory failed (${attempt.failure.reason}): ${attempt.failure.detail}`;
-        const placementIssues = liveFiles
-          ? stableIssues([
+        const placement = liveFiles
+          ? placementReport([
               {
                 code: "authority-placement-inventory",
                 path: ".",
                 message: `${detail} Restore the repository inventory and rerun the full check.`,
               },
             ])
-          : [];
-        return { kind: "failed" as const, detail, placementIssues };
+          : {};
+        return { kind: "failed" as const, detail, placement };
       }
       const inventory = attempt.success;
-      const placementIssues: CatalogIssue[] = [];
+      let placementIssues: CatalogIssue[] = [];
       if (liveFiles) {
         const repositorySources = new Set<string>();
         for (const rule of result.catalog.compatibility.rules) {
@@ -716,7 +716,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
             for (const file of scope.value.repositorySources ?? []) repositorySources.add(file);
           }
         }
-        const sourceIssues = yield* sourcePlacementIssues({
+        placementIssues = yield* sourcePlacementIssues({
           catalog: result.catalog,
           repositorySources,
           workspaceCheckCaller: context.config.workspaceCheckCaller,
@@ -726,9 +726,8 @@ export const middleware = base.middleware(async ({ context, next }) => {
           fileSystem,
           path,
         });
-        placementIssues.push(...stableIssues(sourceIssues));
       }
-      return { kind: "ready" as const, inventory, placementIssues };
+      return { kind: "ready" as const, inventory, placement: placementReport(placementIssues) };
     });
     return { ...result, sources, structure };
   });

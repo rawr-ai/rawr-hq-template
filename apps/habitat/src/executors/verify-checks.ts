@@ -52,6 +52,7 @@ export default async function verifyChecks(_options: unknown, context: ExecutorC
   if (result._tag === "Resolved") {
     for (const issue of result.placementIssues ?? [])
       errors.push(`${issue.path}: ${issue.message}`);
+    if (result.placementTruncation) errors.push(result.placementTruncation.message);
   }
   for (const error of errors) console.error(error);
   if (errors.length) return { success: false };

@@ -1,10 +1,11 @@
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Flags } from "@oclif/core";
-import { writeJsonResult } from "../output.js";
+import { writeJsonResult, writeResult } from "../output.js";
 import type { services } from "../services.js";
 
 const resolveFlags = {
-  placement: Flags.boolean({ description: "Verify current production project locations" }),
+  placement: Flags.boolean({ description: "Report production placement issues and repairs" }),
+  json: Flags.boolean({ description: "Include the full catalog in machine-readable JSON" }),
 };
 
 export const resolveCommand = createOclifCommand({
@@ -20,8 +21,18 @@ export const resolveCommand = createOclifCommand({
       .withInvocation({ invocation: undefined })
       .catalog.resolve(flags.placement ? { placement: true } : {});
   },
-  async present(result, command) {
-    await writeJsonResult(result);
+  async present(result, command, { flags }) {
+    if (flags.placement && !flags.json) {
+      const issues = result._tag === "Rejected" ? result.issues : result.placementIssues;
+      const lines = (issues ?? []).map(
+        ({ path, code, message }) => `${path || "."} [${code}] ${message}`
+      );
+      if (result._tag === "Resolved" && result.placementTruncation)
+        lines.push(result.placementTruncation.message);
+      await writeResult(lines.length ? lines.join("\n") : "No placement issues found.");
+    } else {
+      await writeJsonResult(result);
+    }
     if (result._tag !== "Resolved" || result.placementIssues?.length) command.exit(1);
   },
 });
