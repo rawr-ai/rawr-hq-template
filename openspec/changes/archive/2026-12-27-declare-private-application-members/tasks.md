@@ -13,4 +13,4 @@
 ## 3. Integrate
 
 - [x] 3.1 Run the owning Nx checks, workspace check and strict spec validation. Compare the installed result with the flat command and selected web surface.
-- [ ] 3.2 Return the released version and verification instructions to the consuming team. Keep native build, asset and route checks with the application.
+- [x] 3.2 Return the released version and verification instructions to the consuming team. Keep native build, asset and route checks with the application.
