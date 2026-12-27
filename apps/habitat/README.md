@@ -818,6 +818,9 @@ named Nx application in `project.json` and a named package with
 entries, package commands and any implicit package index. Keep the host’s
 own command declaration and build scripts.
 
+Use a CLI whose installed README includes this section. Earlier CLIs
+that accept only `repository` reject `private` in the same version 3 document.
+
 Use the [local structure rule above](#declare-a-repository-tool-or-test).
 Keep its existing checker and repository scopes. Add
 `extensions/command/src/**`, `extensions/command/project.json` and
@@ -838,9 +841,9 @@ List every direct source file in `required`. A glob, a nested directory or
 a missing role grants no private membership. To add a helper, edit this
 list and [review the overlay change](#review-a-manual-change-or-adopt-the-check).
 Leave the checker and project declarations alone.
-Production imports into this set must come from
-the same set. Keep private modules out of checked package entries and
-keep tools and tests out of runtime imports.
+Production imports into this set must come from the same set. Keep
+private modules out of checked package entries and keep tools and tests
+out of runtime imports.
 
 Run `bunx --no-install habitat resolve --placement --json`. Require exit
 code zero and exactly one row in `privateSources` whose `root` equals

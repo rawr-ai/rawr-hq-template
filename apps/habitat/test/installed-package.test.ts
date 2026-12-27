@@ -2492,7 +2492,9 @@ describe("installed Habitat products", () => {
       );
       const log = result.stdout + result.stderr;
       expect(result.exitCode, log).toBe(failure ? 1 : 0);
-      expect(log).toContain(failure ?? "Habitat verified the check graph for 1 reviewed owner.");
+      expect(log, log).toContain(
+        failure ?? "Habitat verified the check graph for 1 reviewed owner."
+      );
       if (failure) expect(log).not.toContain("Habitat verified the check graph");
     };
     await host();
@@ -2506,6 +2508,11 @@ describe("installed Habitat products", () => {
     );
     await host("Restore exactly one Nx application named native-command");
     await rm(ignore);
+    await rm(rulePath);
+    await host("restore the missing overlay rules for scripts/habitat");
+    await writeFile(rulePath, JSON.stringify(rule));
+    await rm(packageFile);
+    await host(`${app}/package.json`);
     await writeFile(packageFile, JSON.stringify({ ...pkg, main: "./dist/command.js" }));
     await host(`${app}/package.json`);
     const focused = await cli("check", "--rule", "fixture_sources");
@@ -2515,6 +2522,8 @@ describe("installed Habitat products", () => {
       applications: [{ ruleId: "fixture_sources", status: "pass" }],
     });
     await writeFile(packageFile, JSON.stringify(pkg));
+    await rm(projectFile);
+    await host(`${app}/project.json`);
     await writeFile(projectFile, JSON.stringify({ ...application, projectType: "library" }));
     await host(`${app}/project.json`);
     await writeFile(projectFile, JSON.stringify(application));
