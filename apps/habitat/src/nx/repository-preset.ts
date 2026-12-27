@@ -1219,6 +1219,12 @@ function planHabitatProject(tree: Tree, checksOnly = false) {
       }
     }
     contents = applyEdits(contents, edits);
+    // With duplicate keys the editor finds the first value, while Nx reads the last.
+    if (!isDeepStrictEqual(parseJson(contents).targets[target][key], value)) {
+      throw new Error(
+        `${HABITAT_PROJECT_PATH}: resolve duplicate keys along targets.${target}.${key} and rerun the same generator.`
+      );
+    }
   }
   let lintUpgrade = false;
   for (const target of ["check", "format", "lint"] as const) {

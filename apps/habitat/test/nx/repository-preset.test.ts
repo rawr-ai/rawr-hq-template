@@ -512,6 +512,27 @@ describe("check-only adoption", () => {
 });
 
 describe("Habitat Bun repository preset", () => {
+  it.each(["preset", "checks-only"])("refuses a shadowed executor before %s writes", (mode) => {
+    const tree = bunRepository();
+    const preset = () =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    preset();
+    const path = "scripts/habitat/project.json";
+    const original = tree.read(path, "utf8")!;
+    tree.write(
+      path,
+      original.replace(
+        '"@habitat-ai/cli:verify-checks"',
+        '"nx:noop", /* effective value */ "executor": "nx:noop"'
+      )
+    );
+    const write = vi.spyOn(tree, "write");
+    const upgrade =
+      mode === "preset" ? preset : () => initializeHabitat(tree, { checksOnly: true });
+    expect(upgrade).toThrow("duplicate keys along targets.check.executor");
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("upgrades the previous scheduler only after review and preserves local targets", () => {
     const tree = bunRepository();
     const initialize = () =>
