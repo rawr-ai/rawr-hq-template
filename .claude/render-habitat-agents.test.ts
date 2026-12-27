@@ -110,14 +110,13 @@ test("renders the exact source identity and body with each native route and tool
       model,
       effort,
       ...(name === "habitat-test-design" ? { skills: ["cognition:testing-design"] } : {}),
-      tools:
-        leads.includes(name)
-          ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch"]
-          : name === "habitat-engineer"
-            ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
-            : name === "habitat-native-runtime"
-              ? ["Read", "Grep", "Glob", "WebFetch"]
-              : ["Read", "Grep", "Glob"],
+      tools: leads.includes(name)
+        ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch"]
+        : name === "habitat-engineer"
+          ? ["Read", "Grep", "Glob", "Edit", "Write", "Bash"]
+          : name === "habitat-native-runtime"
+            ? ["Read", "Grep", "Glob", "WebFetch"]
+            : ["Read", "Grep", "Glob"],
     });
     expect(projection.body).toBe(`\n${body}`);
   }
