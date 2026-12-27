@@ -31,7 +31,7 @@ function preservedMember(
     marketplace: "stale",
     observeCodexMarketplaceRevision: true,
     hideCodexCatalogDuringRefresh: true,
-    codexVersion: input.codexVersion ?? "codex-cli 0.177.1",
+    codexVersion: input.codexVersion ?? "codex-cli 0.180.0",
     ...(input.hideAfterRefresh ? { hideCodexPluginOnMarketplaceAdd: selector } : {}),
     ...(input.onInventory ? { onInventory: input.onInventory } : {}),
     ...(input.onMutation ? { onMutation: input.onMutation } : {}),
@@ -151,18 +151,31 @@ describe("Codex disabled selected member preservation", () => {
     }
   );
 
-  it("refuses refresh with a Codex binary whose preservation behavior is unqualified", async () => {
-    const { content, session } = preservedMember({ codexVersion: "codex-cli 0.178.0" });
-    const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
+  it.each(["codex-cli 0.177.1", "codex-cli 0.178.0"])(
+    "refuses refresh with unqualified %s before any target writes",
+    async (codexVersion) => {
+      const { content, session } = preservedMember({ codexVersion });
+      const other = fakeNativeSession({ target: otherTarget, content });
+      const { client } = createProviderLifecycleClient(
+        content,
+        new FakeNativeProviders([session, other])
+      );
 
-    const result = await client.providers.sync(
-      { ...channelRequest, targets: [target] },
-      testInvocation
-    );
-    expect(result.classification).toBe("Failed");
-    expect(result.issues).toContainEqual(expect.objectContaining({ code: "CapabilityMissing" }));
-    expect(session.mutationCalls()).toEqual([]);
-  });
+      const result = await client.providers.sync(
+        { ...channelRequest, targets: [target, otherTarget] },
+        testInvocation
+      );
+      expect(result.classification).toBe("Failed");
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          code: "CapabilityMissing",
+          detail: expect.stringContaining(`requires codex-cli 0.180.0. Observed ${codexVersion}.`),
+        })
+      );
+      expect(other.mutationCalls()).toEqual([]);
+      expect(session.mutationCalls()).toEqual([]);
+    }
+  );
 
   it("stops a group before writes if final preflight loses the opening disablement evidence", async () => {
     let observations = 0;
@@ -229,7 +242,7 @@ describe("Codex disabled selected member preservation", () => {
       observeCodexMarketplaceRevision: true,
       installed: ["cognition"],
       staleFiles: ["cognition"],
-      codexVersion: "codex-cli 0.177.1",
+      codexVersion: "codex-cli 0.180.0",
       onInventory: () => {
         if (!session.mutationCalls().includes("mutate:marketplace-add")) return;
         session.setPluginEnabled("cognition", false);
@@ -354,7 +367,7 @@ describe("Codex disabled selected member preservation", () => {
           codexHome: target.home,
           cwd,
           forceReload: true,
-          codexVersion: "0.177.1",
+          codexVersion: "0.180.0",
           observedAtMs: Date.now(),
           result: { data: [{ cwd, skills: [skill], errors: [] }] },
         },
@@ -398,7 +411,7 @@ describe("Codex disabled selected member preservation", () => {
       marketplace: "stale",
       observeCodexMarketplaceRevision: true,
       hideCodexCatalogDuringRefresh: true,
-      codexVersion: "codex-cli 0.177.1",
+      codexVersion: "codex-cli 0.180.0",
       onInventory: () => {
         if (!session.mutationCalls().includes("mutate:marketplace-add")) return;
         session.setCodexPluginConfigured(selector, false);

@@ -1791,7 +1791,7 @@ describe("SSH Codex disabled-member preservation", () => {
       installed: ["cognition"],
       observeCodexMarketplaceRevision: true,
       hideCodexCatalogDuringRefresh: true,
-      codexVersion: "codex-cli 0.177.1",
+      codexVersion: "codex-cli 0.180.0",
     });
     const siblingSession = fakeNativeSession({
       target: sibling,
@@ -1799,7 +1799,7 @@ describe("SSH Codex disabled-member preservation", () => {
       marketplace: change === "swapped homes" ? "stale" : "exact",
       installed: ["cognition", "docs"],
       observeCodexMarketplaceRevision: true,
-      codexVersion: "codex-cli 0.177.1",
+      codexVersion: "codex-cli 0.180.0",
     });
     for (const session of [primarySession, siblingSession]) {
       session.setPluginEnabled("cognition", false);

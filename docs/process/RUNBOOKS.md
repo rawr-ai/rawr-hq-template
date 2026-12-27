@@ -164,6 +164,20 @@ habitat agent plugins status --channel current-main \
 Two names for one host, such as an alias and its address, count as two
 locations. Name each host once.
 
+### Preserve a disabled Codex plugin during a refresh
+
+When a Marketplace ref changes, Habitat can leave a disabled plugin installed
+if its files already match the selection. For this transition, use
+`codex-cli 0.180.0`. Check `codex --version` with the same command-local
+`PATH` on each host, including the directories passed to `--remote-path`.
+
+Look for the `plugin-disabled` fact in the preview. If Habitat verifies the
+disabled member but observes a different Codex version for this refresh,
+the preview reports `CapabilityMissing`. Correct the executable selection
+and repeat the group preview. If Habitat cannot verify the disabled member’s
+registration, version or files, resolve the discrepancy before applying.
+Reinstalling that plugin would enable it.
+
 ## Inspect Claude Code registrations before syncing
 
 Run `habitat agent plugins sync --dry-run --json` with the selection and
@@ -320,8 +334,8 @@ with its local target syntax.
 
 ### Why discovery runs separately
 
-On macOS, Codex 0.177.1 opens the
-[installation ID](https://github.com/openai/codex/blob/68bee04c62461278e97c4b88a9b04770aaa8539b/codex-rs/runtime-agent-instance/src/installation_id.rs#L17-L69)
+On macOS, Codex 0.180.0 opens the
+[installation ID](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/runtime-agent-instance/src/installation_id.rs#L19-L60)
 for writing during app-server startup, even when the ID already exists.
 A file listing cannot establish what Codex discovered.
 

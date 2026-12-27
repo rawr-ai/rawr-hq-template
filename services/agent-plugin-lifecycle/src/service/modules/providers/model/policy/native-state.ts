@@ -42,7 +42,7 @@ import { parseCanonicalLoopbackHttpUrl, providerIssue } from "./selected-content
 const MAX_OPERATIONS_PER_TARGET = MAX_CONFIRMED_NATIVE_OPERATIONS;
 
 const MAX_PROVIDER_VERIFICATION_FILES = MAX_NATIVE_PROVIDER_PLUGIN_FILES;
-const CODEX_DISABLED_REFRESH_VERSION = "codex-cli 0.177.1";
+const CODEX_DISABLED_REFRESH_VERSION = "codex-cli 0.180.0";
 
 /** Determines whether canonical sync may retire omitted managed plugins. */
 export interface NativeReconciliationPolicy {

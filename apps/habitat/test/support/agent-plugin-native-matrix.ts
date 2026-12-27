@@ -115,7 +115,7 @@ export async function verifyCodexDisabledMarketplacePin(input: {
     input.signal?.throwIfAborted();
     return result.stdout.trim();
   };
-  expect(await runNative("codex", "--version")).toBe("codex-cli 0.177.1");
+  expect(await runNative("codex", "--version")).toBe("codex-cli 0.180.0");
 
   const marker = ".agents/plugins/fixture-pin.txt";
   const oldPin = "fixture-before";
