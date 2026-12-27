@@ -54,6 +54,7 @@ import {
 import { assertInstalledQualifiedGenerators } from "./support/qualified-generator-matrix.js";
 import { readWorkspaceReleaseVersion } from "./support/release-candidate.js";
 import { declareFixtureSources } from "./support/repository-sources.js";
+import { consumerNxCache } from "./support/run-command.js";
 import { spawnInstalledCommand } from "./support/spawn-installed-command.js";
 
 type CommandResult = Readonly<{
@@ -918,11 +919,7 @@ describe("installed Habitat products", () => {
         ],
         {
           cwd: consumerRoot,
-          env: {
-            NX_CACHE_DIRECTORY: path.join(backupRoot, "nx-cache"),
-            NX_SKIP_NX_CACHE: "false",
-            NX_SKIP_REMOTE_CACHE: "true",
-          },
+          env: consumerNxCache(backupRoot),
         }
       );
     const assertNxCacheReuse = async () => {
@@ -2021,11 +2018,23 @@ describe("installed Habitat products", () => {
     await check("imports");
   }, 180_000);
 
-  it(
-    "creates the portable Bun repository before activating post-Git hooks",
-    verifyPortablePreset,
-    process.platform === "win32" ? 360_000 : 180_000
-  );
+  describe("creates the portable Bun repository", {
+    concurrent: false,
+    shuffle: false,
+    timeout: process.platform === "win32" ? 360_000 : 180_000,
+  }, () => {
+    // Start once under the first selected test's abort signal, even when only policy is selected.
+    let prepared: ReturnType<typeof preparePortablePreset> | undefined;
+    const preset = () => (prepared ??= preparePortablePreset());
+
+    it("activates hooks after Git initialization and checks the installed tools", async () => {
+      await preset();
+    });
+    it("enforces reviewed checks in CI, hooks and private applications", async () => {
+      const { root, fixturePath, owner } = await preset();
+      await assertRequiredCoverage(root, fixturePath, owner);
+    });
+  });
 
   describe("runs the installed greeting example in an existing Bun workspace", {
     concurrent: false,
@@ -2051,7 +2060,7 @@ describe("installed Habitat products", () => {
       (await example()).runCommand());
   });
 
-  async function verifyPortablePreset(): Promise<void> {
+  async function preparePortablePreset() {
     const runPresetStage = timedStages(process.platform === "win32" ? "Windows preset" : undefined);
     const name = "preset-consumer";
     const root = path.join(acceptanceRoot, name);
@@ -2226,9 +2235,7 @@ describe("installed Habitat products", () => {
       runPresetStage(stage, nx, ["run", "habitat:lint", "--outputStyle=static"], {
         cwd: root,
         env: {
-          NX_SKIP_NX_CACHE: "false",
-          NX_SKIP_REMOTE_CACHE: "true",
-          NX_CACHE_DIRECTORY: path.join(root, ".nx/cache"),
+          ...consumerNxCache(root),
           PATH: fixturePath,
         },
         timeoutMs: 60_000,
@@ -2325,7 +2332,7 @@ describe("installed Habitat products", () => {
     const staged = await run("git", ["add", "--", blueprint, owner], { cwd: root });
     expect(staged, staged.stderr || staged.stdout).toMatchObject({ exitCode: 0 });
     await assertGritEvaluation(root);
-    await assertRequiredCoverage(root, fixturePath, owner);
+    return { root, fixturePath, owner };
   }
 
   async function assertRequiredCoverage(root: string, fixturePath: string, owner: string) {
@@ -2352,7 +2359,11 @@ describe("installed Habitat products", () => {
     );
     const options = {
       cwd: root,
-      env: { PATH: fixturePath, NX_DEFAULT_OUTPUT_STYLE: "static-failures-only" },
+      env: {
+        ...consumerNxCache(root),
+        PATH: fixturePath,
+        NX_DEFAULT_OUTPUT_STYLE: "static-failures-only",
+      },
       timeoutMs: 60_000,
     };
     const check = () => run("bun", [script, inventory], options);
@@ -2616,7 +2627,7 @@ describe("installed Habitat products", () => {
     const host = async (failure?: string) => {
       const result = await run(
         "bun",
-        ["run", "check", "--exclude=native-command", "--parallel=2"],
+        ["run", "check", "--exclude=native-command", "--parallel=2", "--outputStyle=static"],
         options
       );
       const log = result.stdout + result.stderr;
@@ -2625,6 +2636,7 @@ describe("installed Habitat products", () => {
         failure ?? "Habitat verified the check graph for 1 reviewed owner."
       );
       if (failure) expect(log).not.toContain("Habitat verified the check graph");
+      return log;
     };
     await host();
     // A warm check must catch an unimported module in a directory that held only CSS.
@@ -2632,7 +2644,7 @@ describe("installed Habitat products", () => {
     await writeFile(path.join(root, unused), "export {};\n");
     await host(unused);
     await rm(path.join(root, unused));
-    await host();
+    expect(await host()).toContain("Nx read the output from the cache");
     // Nx alone loses the application. Static placement still has both canonical manifests.
     const ignore = path.join(root, ".nxignore");
     await writeFile(ignore, app + "/\n", { flag: "wx" });
@@ -3052,7 +3064,8 @@ describe("installed Habitat products", () => {
     expect(refused.exitCode).not.toBe(0);
     expect(refused.stderr + refused.stdout).toContain("move comments inside targets.lint.inputs");
     expect(await sha256FileSet(root, stateFiles)).toBe(beforeRefusal);
-    await writeFile(toolingPath, withComment());
+    const previousTooling = withComment();
+    await writeFile(toolingPath, previousTooling);
     const upgradedPreset = await refreshPreset();
     expect(upgradedPreset, upgradedPreset.stderr || upgradedPreset.stdout).toMatchObject({
       exitCode: 0,
@@ -3067,11 +3080,32 @@ describe("installed Habitat products", () => {
     const frozen = await run("bun", ["install", "--frozen-lockfile"], installOptions);
     expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
     expect(await sha256FileSet(root, stateFiles)).toBe(refreshedState);
-    const checked = await run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], {
-      cwd: root,
-      env: guardEnvironment,
-      timeoutMs: 120_000,
-    });
+    // With Biome aligned, a custom CI owner can refresh just the stale lint target.
+    const custom = JSON.parse(await readFile(packagePath, "utf8"));
+    custom.scripts.ci = "bun --version && bun scripts/habitat/check.mjs --ci";
+    await writeFile(packagePath, JSON.stringify(custom, null, 2) + "\n");
+    const expected = await sha256FileSet(root, stateFiles);
+    await writeFile(toolingPath, previousTooling);
+    const check = () =>
+      run("bun", ["run", "check", "--parallel=2", "--outputStyle=static"], {
+        ...installOptions,
+        env: { ...guardEnvironment, ...consumerNxCache(root) },
+      });
+    const stale = await check();
+    expect(stale.exitCode).not.toBe(0);
+    const repair = ["--no-install", "nx", "generate", "@habitat-ai/cli:init", "--checks-only"];
+    const output = stale.stderr + stale.stdout;
+    expect(output).toContain("@biomejs/biome@2.6.12");
+    expect(output).toContain(`bunx ${repair.join(" ")} --dry-run`);
+    const beforePreview = await sha256FileSet(root, stateFiles);
+    const preview = await run("bunx", [...repair, "--dry-run"], installOptions);
+    expect(preview.exitCode, preview.stderr + preview.stdout).toBe(0);
+    expect(preview.stdout).toContain("scripts/habitat/project.json");
+    expect(await sha256FileSet(root, stateFiles)).toBe(beforePreview);
+    const repaired = await run("bunx", [...repair, "--no-interactive"], installOptions);
+    expect(repaired.exitCode, repaired.stderr + repaired.stdout).toBe(0);
+    expect(await sha256FileSet(root, stateFiles)).toBe(expected);
+    const checked = await check();
     expect(checked.exitCode, checked.stderr + checked.stdout).toBe(0);
     expect(checked.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
     expect(checked.stdout).toContain(`${service.name}:"diagnostics:effect"`);

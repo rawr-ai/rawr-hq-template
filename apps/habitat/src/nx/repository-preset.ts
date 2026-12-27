@@ -635,7 +635,7 @@ const biomeSettings = {
   },
 } as const;
 
-const biomeVersion = standardDevDependencies["@biomejs/biome"];
+export const biomeVersion = standardDevDependencies["@biomejs/biome"];
 const biomeConfig = jsonDocument({
   $schema: `https://biomejs.dev/schemas/${biomeVersion}/schema.json`,
   ...biomeSettings,

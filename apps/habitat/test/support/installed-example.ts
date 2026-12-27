@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import * as ts from "typescript";
 import { expect } from "vitest";
-import type { CommandResult, RunCommandOptions } from "./run-command.js";
+import { type CommandResult, consumerNxCache, type RunCommandOptions } from "./run-command.js";
 
 interface InstalledExampleInput {
   readonly root: string;
@@ -27,12 +27,8 @@ type RunNx = (args: readonly string[]) => Promise<Readonly<CommandResult>>;
 /** Exercise the published route in a Bun workspace that already has its own files. */
 export async function prepareInstalledExample(input: InstalledExampleInput) {
   const { root, run, version } = input;
-  // The outer release job is uncached. Only this consumer needs to exercise local cache hits.
   const environment = {
-    NX_CACHE_DIRECTORY: path.join(root, ".nx/cache"),
-    NX_SKIP_REMOTE_CACHE: "true",
-    NX_SKIP_NX_CACHE: "false",
-    NX_DISABLE_NX_CACHE: "false",
+    ...consumerNxCache(root),
     PATH: `${path.join(root, "node_modules/.bin")}${path.delimiter}${process.env.PATH ?? ""}`,
   };
   const nx = (args: readonly string[]) =>
