@@ -152,7 +152,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
 // Expected independently of the producer manifest and the copy step.
 const EXPECTED_PACK_GROUPS = [
   { id: "app", versions: [1, 2], placement: { roots: ["apps/*"] } },
-  { id: "package", versions: [1], placement: { roots: ["packages/*"] } },
+  { id: "package", versions: [1, 2], placement: { roots: ["packages/*"] } },
   {
     id: "plugin",
     versions: [1, 2],
@@ -361,6 +361,9 @@ const IMMUTABLE_PROJECT_BLUEPRINT_V1_SHA256 = {
   "app/blueprint.toml": "897149c9bcd188d959222fad314372bebcc31e4c835c8a6ae906bd40b153b776",
   "app/skill.md": "244846de684e4f8cdbb2c1c0ab3a93010914e1031ce7b791443d84fb2cd2e254",
   "app/structure.toml": "39353121c563732527f9ba49b6b081feb9e83402dbf4952a1750323138ce8165",
+  "package/blueprint.toml": "e8d8939e15b9c160103c40e0e5f3cb3f83beba2e47092bbf018d3b2d259cf221",
+  "package/skill.md": "4faa59232ef7ccb070a2c347eae60aac84a5c794c9de7d9adfe7926a520cd4f5",
+  "package/structure.toml": "f6eca5ce8e2ced94aa2d5fb45bb4e0cab06a1d48bd27b7038a1ec0e2c246d64d",
   "plugin/blueprint.toml": "42c0ce8d50fcf658e36e95e22dc8ad31c28b31dab8743e418a4e05a34ac765b8",
   "plugin/skill.md": "7b1b9e58f60d3e3b95a19b93d18afa8e1f7dcc0afb10e11cc299d73ac2c088f3",
   "plugin/structure.toml": "607a8fcc3ae3f8499d043c2ed850213a0d4eb8e63be52441d4d6f094854f00c9",
@@ -1468,6 +1471,86 @@ describe("installed Habitat products", () => {
     },
     120_000
   );
+
+  it("upgrades a helper to package@2 and exports a calculation from the same project", async ({
+    onTestFinished,
+  }) => {
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const root = path.join(consumerRoot, "packages/example");
+    const manifest = path.join(root, "habitat.toml");
+    const packagePath = path.join(root, "package.json");
+    const calculation = path.join(root, "src/terrain.ts");
+    const stray = path.join(root, "terrain.ts");
+    const original = await readFile(manifest, "utf8");
+    const metadata = await readFile(packagePath, "utf8");
+    const helper = JSON.parse(metadata) as { readonly exports: Record<string, string> };
+    onTestFinished(async () => {
+      await writeFile(manifest, original);
+      await writeFile(packagePath, metadata);
+      await rm(calculation, { force: true });
+      await rm(stray, { force: true });
+    });
+
+    async function check(version: 1 | 2, unexpectedChild = false) {
+      const result = await run(habitat, ["check", "--instance", "installed-package"], {
+        cwd: consumerRoot,
+      });
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: unexpectedChild ? 1 : 0,
+        stderr: "",
+      });
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        _tag: "Completed",
+        ok: !unexpectedChild,
+        applications: [
+          {
+            ruleId: `package_v${version}_structure`,
+            disposition: { kind: "evaluated" },
+            status: unexpectedChild ? "fail" : "pass",
+            findings: unexpectedChild
+              ? [{ code: "unexpected-child", path: "packages/example/terrain.ts" }]
+              : [],
+          },
+        ],
+      });
+    }
+
+    await check(1);
+    await writeFile(manifest, original.replace("blueprintVersion = 1", "blueprintVersion = 2"));
+    await check(2);
+    await writeFile(
+      packagePath,
+      JSON.stringify({
+        ...helper,
+        exports: { ...helper.exports, "./terrain": "./src/terrain.ts" },
+      })
+    );
+    await writeFile(
+      calculation,
+      'import { atLeast } from "./index";\n' +
+        'export const terrain = (rain: number) => atLeast(rain, 40) ? "forest" : "grass";\n'
+    );
+    await check(2);
+    const caller = await run(
+      "bun",
+      [
+        "-e",
+        'import { atLeast } from "@fixture/package";' +
+          'import { terrain } from "@fixture/package/terrain";' +
+          "console.log(atLeast(39, 30), terrain(39), terrain(39), terrain(40));",
+      ],
+      { cwd: path.join(consumerRoot, "apps/caller") }
+    );
+    expect(caller, caller.stderr).toMatchObject({
+      exitCode: 0,
+      stdout: "true grass grass forest\n",
+    });
+
+    await writeFile(stray, "export {};\n");
+    await check(2, true);
+    await rm(stray);
+    await check(2);
+  }, 60_000);
 
   it("enforces the selected installed plugin package shell independently of version 1", async ({
     onTestFinished,
@@ -3897,6 +3980,7 @@ describe("installed Habitat products", () => {
     });
     expect(nestedStructureFiles).toEqual([
       "app/versions/2/structure.toml",
+      "package/versions/2/structure.toml",
       "plugin-cli-topic/versions/2/structure.toml",
       "plugin/versions/2/structure.toml",
       "resource/versions/2/structure.toml",
@@ -6578,7 +6662,10 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       {
         name: "@fixture/caller",
         private: true,
-        dependencies: { "@fixture/greeting-service": "workspace:*" },
+        dependencies: {
+          "@fixture/greeting-service": "workspace:*",
+          "@fixture/package": "workspace:*",
+        },
       },
       null,
       2
@@ -8146,7 +8233,12 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     )}\n`,
     "packages/example/habitat.toml": instanceToml(),
     "packages/example/package.json": `${JSON.stringify(
-      { name: "@fixture/package", private: true, version: "0.0.0" },
+      {
+        name: "@fixture/package",
+        private: true,
+        version: "0.0.0",
+        exports: { ".": "./src/index.ts" },
+      },
       null,
       2
     )}\n`,
@@ -8159,7 +8251,8 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
       null,
       2
     )}\n`,
-    "packages/example/src/index.ts": "export const installed = true;\n",
+    "packages/example/src/index.ts":
+      "export const atLeast = (value: number, minimum: number) => value >= minimum;\n",
     "packages/example/tsconfig.json": `${JSON.stringify(
       {
         compilerOptions: {

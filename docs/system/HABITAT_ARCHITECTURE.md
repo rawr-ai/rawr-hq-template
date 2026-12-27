@@ -243,7 +243,7 @@ An API that violates a service boundary creates bugs. An agent or shell that vio
 Habitat defines five canonical repository-root kinds.
 
 ```text
-packages/    support matter and platform machinery
+packages/    reusable support, product calculations and platform machinery
 resources/   provisionable runtime capability contracts and closed provider families
 services/    semantic capability boundaries
 plugins/     runtime projections
@@ -271,7 +271,7 @@ ownership to Habitat.
 ### 3.2 Stable semantic nouns
 
 ```text
-package          = support matter or platform machinery
+package          = reusable support, product calculation or platform machinery
 resource         = provisionable capability contract consumed by runtime plans
 provider         = implementation of a resource contract
 service          = semantic capability boundary
@@ -351,7 +351,7 @@ shell gateway             = trusted-operator ingress and delivery boundary above
 
 #### `packages`
 
-`packages` hold shared support matter and platform machinery.
+`packages` hold reusable support, independently usable product calculations and platform machinery.
 
 They may contain:
 
@@ -361,7 +361,14 @@ They may contain:
 - adapters and utilities;
 - lower-level primitives;
 - generic persistence support such as SQL helpers, codecs, migration utilities, or repository primitives;
-- reusable support logic that does not itself define a first-class service boundary.
+- reusable support logic that does not itself define a first-class service boundary;
+- with [`package@2`](../../.habitat/blueprints/package/versions/2/skill.md), product rules and defaults that callers evaluate deterministically over supplied inputs.
+
+A map recipe can set stage order and thresholds for both a preview and an
+offline game. Each host supplies settings, verifies the entry it loads and
+applies the result. Native package exports declare the supported entries.
+Static source ownership alone cannot establish which implementation a host
+resolves or whether a calculation is deterministic.
 
 `packages` support other kinds. They do not own semantic capability truth, resource capability contract truth, provider selection, or app-level composition authority.
 
@@ -417,6 +424,11 @@ A service is a contract-bearing, transport-neutral capability boundary. It owns:
 - service-to-service dependency declarations.
 
 A service is semantic first. It may be called in-process when caller and callee share a process, and over RPC when remote, without changing what the service means.
+
+Keep a calculation private to the operation it implements unless callers
+can use it independently. A preview based on a supplied snapshot cannot
+authorize a write. The service checks current identity, grants and state
+before accepting the request and committing the result.
 
 Domain services own their definitions, behavior, and state transitions.
 Resources declare host capabilities. Providers implement those capabilities.
@@ -840,7 +852,7 @@ Habitat platform source
   apps/habitat/**
 
 downstream product source
-  packages/<application-support>/**
+  packages/<application-package>/**
   resources/<application-specific-capability>/**
   services/<application-domain>/**
   plugins/<application-projection>/**
@@ -1375,7 +1387,7 @@ Service-internal structure follows these rules:
 - module-local by default;
 - `service/shared` is an earned exception;
 - repositories live under the owning module unless sharing has been earned inside the service boundary;
-- policy engines live under the owning module or service, not in generic support packages unless truly infrastructural;
+- policy engines that authorize operations or enforce write invariants stay with the owning module or service;
 - procedure handlers are the semantic locus; do not hide authored capability flow inside repositories or generic helpers.
 
 Two small services that deeply share entities, policies, and write invariants are often one service with multiple modules, not two services.

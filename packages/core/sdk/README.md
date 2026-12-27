@@ -122,6 +122,22 @@ ordinary `package.json` metadata. The blueprint files are copied during the
 build directly from the repository's canonical `.habitat/blueprints` tree;
 there is no second tracked authority tree in this package.
 
+## Share a calculation across hosts
+
+A map preview and an offline game can import the same terrain recipe.
+The package owns the rules and defaults. Each host supplies its inputs,
+builds the entry it uses and checks the result. Keep an algorithm private
+to a service when it only implements that service's operation. A preview
+cannot authorize a write. The service checks current permissions.
+
+To use [`package@2`](dist/blueprints/package/versions/2/skill.md) in an
+existing `packages/*` project with `blueprint = "package"`, change only
+`blueprintVersion` to `2` in `habitat.toml`. Keep the same layout and proof
+selections. Ordinary helpers can stay on version 1. Declare public entries
+in `package.json` through `exports`. For an instance named `terrain`, run
+`bunx habitat check --instance terrain` to check the shell. Verify the
+actual import in each target host.
+
 ## Check a plugin package
 
 If your plugin has its own Bun package and no more specific blueprint,

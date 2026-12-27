@@ -41,8 +41,10 @@ later compose an independently reusable kind, but are not activated here.
 
 The current selected generic kinds are:
 
-- `package`: one closed product-free support shell whose test members are
-  declared by the owning instance.
+- [`package@2`](blueprints/package/versions/2/skill.md) supports reusable
+  helpers and independently usable calculations over supplied inputs.
+  It keeps the closed shell and selected proofs of `package@1`, which
+  remains available for product-free support.
 - `resource`: one closed provider-neutral capability contract and its nested
   provider-family boundary.
 - `provider`: one closed typed realization nested beneath its parent resource,
