@@ -21,9 +21,9 @@ before accepting the request and committing the change.
 
 ## Select the package
 
-Under `packages/*`, select `blueprint = "package"` and `blueprintVersion = 2`
-in `habitat.toml`. To upgrade an existing version 1 helper, change only
-`blueprintVersion` to `2`. Helpers can also stay on version 1.
+For both helpers and calculations under `packages/*`, set
+`blueprint = "package"` and `blueprintVersion = 2` in `habitat.toml`.
+To upgrade a version 1 package, change only `blueprintVersion` to `2`.
 
 Keep `habitat.toml`, `package.json`, `project.json`, `src/` and `tsconfig.json`
 at the root. Optional entries are `AGENTS.md` and `test/`. Select contract

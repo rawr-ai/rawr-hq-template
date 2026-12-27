@@ -130,11 +130,14 @@ builds the entry it uses and checks the result. Keep an algorithm private
 to a service when it only implements that service's operation. A preview
 cannot authorize a write. The service checks current permissions.
 
-To use [`package@2`](dist/blueprints/package/versions/2/skill.md) in an
-existing `packages/*` project with `blueprint = "package"`, change only
-`blueprintVersion` to `2` in `habitat.toml`. Keep the same layout and proof
-selections. Ordinary helpers can stay on version 1. Declare public entries
-in `package.json` through `exports`. For an instance named `terrain`, run
+Use [`package@2`](dist/blueprints/package/versions/2/skill.md) for both
+helpers and calculations under `packages/*`. In `habitat.toml`, set
+`blueprint = "package"` and `blueprintVersion = 2`. To upgrade a version 1
+package, change only `blueprintVersion` to `2`. Keep the same layout and
+proof selections.
+
+Declare public entries in `package.json` through `exports`. For an
+instance named `terrain`, run
 `bunx habitat check --instance terrain` to check the shell. Verify the
 actual import in each target host.
 
