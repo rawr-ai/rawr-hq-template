@@ -1,7 +1,7 @@
 import "./generated-catalog";
 import { readJson, type Tree, updateJson, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import createExample from "../../src/generators/example";
 import createService from "../../src/generators/service";
@@ -101,6 +101,36 @@ it("refuses to replace an authored diagnostics requirement before writing policy
 });
 
 describe("Generated Habitat 0.28.2 pin migration", () => {
+  it("reads each root catalog selector in its own dependency section before migrating", async () => {
+    vi.stubEnv("npm_config_user_agent", "bun/1.5.0");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const tree = await predecessorProjects();
+    const { cliVersion } = installedGeneratorVersions();
+    updateJson(tree, "package.json", (manifest) => ({
+      ...manifest,
+      dependencies: { "@habitat-ai/cli": "catalog:", "@habitat-ai/sdk": "catalog:tools" },
+      devDependencies: { ...manifest.devDependencies, "@habitat-ai/sdk": "catalog:old" },
+      catalog: { "@habitat-ai/cli": cliVersion },
+      catalogs: { tools: { "@habitat-ai/sdk": cliVersion }, old: { "@habitat-ai/sdk": previous } },
+    }));
+    const before = tree.listChanges();
+    expect(() => migrateGeneratedPins(tree)).toThrow(/sdk@catalog:old.*0\.28\.2/);
+    expect(tree.listChanges()).toEqual(before);
+
+    updateJson(tree, "package.json", (manifest) => {
+      manifest.devDependencies["@habitat-ai/sdk"] = "catalog:tools";
+      return manifest;
+    });
+    const root = tree.read("package.json", "utf8");
+    expect(migrateGeneratedPins(tree)).toEqual([expect.stringContaining("bun install")]);
+    expect(tree.read("package.json", "utf8")).toBe(root);
+    expect(readJson(tree, "apps/greeting/package.json").dependencies["@habitat-ai/sdk"]).toBe(
+      cliVersion
+    );
+  });
+
   it("advances generated package pins and retains custom checks and Effect pins", async () => {
     const tree = await predecessorProjects();
     const [app, service, topic] = exampleProjects;

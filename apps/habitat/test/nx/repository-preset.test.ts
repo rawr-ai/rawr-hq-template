@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { logger, readJson, type Tree, updateJson, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { FsTree } from "nx/src/generators/tree";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import initializeHabitat from "../../src/generators/init";
 import {
   type HabitatRepositoryPresetOptions,
@@ -86,6 +86,53 @@ function bunRepository(input?: {
   if (input?.biome !== undefined) tree.write("biome.json", input.biome);
   return tree;
 }
+
+describe("Bun tool catalogs", () => {
+  function catalogTree() {
+    const root = mkdtempSync(join(tmpdir(), "habitat-catalog-"));
+    onTestFinished(() => rmSync(root, { recursive: true }));
+    // Nx detects Bun on disk and resolves the staged manifest through the Tree.
+    writeFileSync(join(root, "bun.lock"), "");
+    const tree = new FsTree(root, false);
+    writeJson(tree, "nx.json", {});
+    return tree;
+  }
+
+  it("keeps default and named selectors when filling in missing tools", () => {
+    const tree = catalogTree();
+    const manifest = {
+      private: true,
+      devDependencies: { nx: "catalog:", typescript: "catalog:build", eslint: "catalog:default" },
+      catalog: { nx: "24.2.1" },
+      catalogs: { build: { typescript: "5.9.3" }, default: { eslint: "10.17.0" } },
+    };
+    writeJson(tree, "package.json", manifest);
+    initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    expect(readJson(tree, "package.json")).toMatchObject(manifest);
+  });
+
+  it.each([
+    ["catalog:", {}],
+    ["catalog:", { catalog: { nx: "^24.2.1" } }],
+    ["catalog:build", { catalog: { nx: "24.2.1" }, catalogs: { build: { nx: "23.0.0" } } }],
+    ["catalog:", { catalogs: { default: { nx: "24.2.1" } } }],
+    ["catalog:default", { catalog: { nx: "24.2.1" } }],
+    ["catalog:", { catalog: { nx: "24.2.1" }, catalogs: { default: { nx: "23.0.0" } } }],
+    ["catalog:default", { catalog: { nx: "24.2.1" }, catalogs: { default: { nx: "24.2.1" } } }],
+  ] as const)("refuses %s with %j before writing", (selector, tables) => {
+    const tree = catalogTree();
+    writeJson(tree, "package.json", {
+      private: true,
+      devDependencies: { nx: selector },
+      ...tables,
+    });
+    const write = vi.spyOn(tree, "write");
+    expect(() =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" })
+    ).toThrow(/nx.*catalog.*24\.2\.1/);
+    expect(write).not.toHaveBeenCalled();
+  });
+});
 
 describe("check-only adoption", () => {
   const policy = "scripts/habitat/required-policy.json";

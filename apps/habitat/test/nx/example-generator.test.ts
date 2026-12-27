@@ -2,7 +2,7 @@ import "./generated-catalog";
 import { readFileSync } from "node:fs";
 import { addProjectConfiguration, readJson, type Tree, updateJson, writeJson } from "@nx/devkit";
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import createExample from "../../src/generators/example";
 import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
 import { policyFile, readPolicy } from "../../src/nx/required-policy";
@@ -36,6 +36,20 @@ async function refuses(tree: Tree, diagnostic: RegExp | string) {
 }
 
 describe("Habitat greeting example", () => {
+  it("applies the example's semver requirements to the referenced catalog values", async () => {
+    vi.stubEnv("npm_config_user_agent", "bun/1.5.0");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const tree = initializedTree();
+    updateJson(tree, "package.json", (manifest) => ({
+      ...manifest,
+      devDependencies: { ...manifest.devDependencies, "@habitat-ai/cli": "catalog:" },
+      catalog: { "@habitat-ai/cli": `^${cli.version}` },
+    }));
+    await expect(createExample(tree)).resolves.toEqual(expect.any(Function));
+  });
+
   it("composes the existing service with one app, topic and provider without changing the foundation", async () => {
     const tree = initializedTree();
     tree.write("services/other/src/user.ts", "export const prior = true;");

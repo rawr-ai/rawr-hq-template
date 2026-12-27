@@ -2417,7 +2417,7 @@ describe("installed Habitat products", () => {
     expect(bootstrap.stdout).toContain("Habitat verified the check graph for 0 reviewed owners");
   }
 
-  it("migrates the 0.28.2 foundation to the exact candidate pair idempotently", async () => {
+  it("migrates the 0.28.2 foundation with a Bun catalog and exact generated pins idempotently", async () => {
     // Only the published generator and the initial Nx upgrade plan use the predecessor.
     const previousVersion = "0.28.2";
     const previousNxVersion = "24.1.1";
@@ -2583,8 +2583,8 @@ describe("installed Habitat products", () => {
     for (const [file, prior] of priorExampleManifests) {
       expect(JSON.parse(await readFile(path.join(root, file), "utf8"))).toEqual(prior);
     }
-    const originalPackage = JSON.parse(await readFile(packagePath, "utf8"));
-    expect(originalPackage.devDependencies).toMatchObject({
+    const aligned = JSON.parse(await readFile(packagePath, "utf8"));
+    expect(aligned.devDependencies).toMatchObject({
       "@habitat-ai/cli": previousVersion,
       "@habitat-ai/sdk": previousVersion,
       "@nx/eslint": CURRENT_NX_VERSION,
@@ -2592,15 +2592,35 @@ describe("installed Habitat products", () => {
       "@nx/workspace": CURRENT_NX_VERSION,
       nx: CURRENT_NX_VERSION,
     });
+    // Nx owns the root catalog. Habitat owns the generated packages' exact pins.
+    const originalPackage = {
+      ...aligned,
+      catalog: { "@habitat-ai/cli": previousVersion },
+      catalogs: { tools: { "@habitat-ai/sdk": previousVersion } },
+      devDependencies: {
+        ...aligned.devDependencies,
+        "@habitat-ai/cli": "catalog:",
+        "@habitat-ai/sdk": "catalog:tools",
+      },
+    };
+    await writeFile(packagePath, JSON.stringify(originalPackage));
+    const catalogInstall = await run("bun", ["install"], nxOptions);
+    expect(catalogInstall, catalogInstall.stderr || catalogInstall.stdout).toMatchObject({
+      exitCode: 0,
+    });
+    await assertMigrationVersions(root, previousVersion, CURRENT_NX_VERSION);
+    const plannedPackage = {
+      ...originalPackage,
+      catalog: { "@habitat-ai/cli": installVersion },
+      catalogs: { tools: { "@habitat-ai/sdk": installVersion } },
+    };
     const originalNx = JSON.parse(await readFile(nxPath, "utf8"));
     const originalBaseConfig = JSON.parse(await readFile(baseConfigPath, "utf8"));
     const untouched = await sha256FileSet(root, untouchedFiles);
     const planArguments = ["migrate", `@habitat-ai/cli@${installVersion}`, "--interactive=false"];
     const planned = await run(nx, planArguments, migrateOptions);
     expect(planned, planned.stderr || planned.stdout).toMatchObject({ exitCode: 0 });
-    expect(JSON.parse(await readFile(packagePath, "utf8"))).toMatchObject({
-      devDependencies: { "@habitat-ai/cli": installVersion, "@habitat-ai/sdk": installVersion },
-    });
+    expect(JSON.parse(await readFile(packagePath, "utf8"))).toEqual(plannedPackage);
     expect(JSON.parse(await readFile(migrationPath, "utf8")).migrations).toEqual([
       expect.objectContaining({
         name: "0-29-0-generated-pins",
@@ -2658,14 +2678,7 @@ describe("installed Habitat products", () => {
     expect(await sha256FileSet(root, stateFiles)).toBe(migratedState);
 
     const migratedPackage = JSON.parse(await readFile(packagePath, "utf8"));
-    expect(migratedPackage).toEqual({
-      ...originalPackage,
-      devDependencies: {
-        ...originalPackage.devDependencies,
-        "@habitat-ai/cli": installVersion,
-        "@habitat-ai/sdk": installVersion,
-      },
-    });
+    expect(migratedPackage).toEqual(plannedPackage);
     expect(migratedPackage.workspaces).toContain("plugins/web/*");
     expect(migratedPackage.workspaces).toContain("tools/fixture/*");
 
