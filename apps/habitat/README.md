@@ -337,6 +337,17 @@ Each command declares its own JSON support. For native Oclif output, set
 JSON, declare `json: Flags.boolean()` in the command's `flags` instead.
 Without either declaration, standard parsing rejects `--json` before startup.
 
+If parsing fails in native JSON mode, the managed command writes one
+`error` object to stdout. Read `error.message` for the diagnostic and
+`error.oclif.exit` for the process status. The object also includes
+`error.name`. If a parser throws an `Error` with a string code, the response
+preserves it as `error.code`. A missing required argument exits with
+status 2 before the app starts.
+
+The response omits the command registry and parser context. The diagnostic
+can still quote the invalid input. Programmatic callers using `host.run`
+receive the original rejection without terminal output.
+
 In the Habitat repository, preview an edit with
 `habitat cli command create <topic> <name> --dry-run`. The generator edits one
 exported, inferred `const` initialized by a direct SDK call with an explicit
