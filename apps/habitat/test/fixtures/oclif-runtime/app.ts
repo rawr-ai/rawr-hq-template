@@ -94,7 +94,12 @@ interface StdinPayload {
 const stdinPayload = Flags.custom<StdinPayload>({
   allowStdin: false,
   async parse(value) {
-    if (value !== "-") throw new Errors.CLIError("STDIN_MARKER_REQUIRED", { exit: 2 });
+    if (value !== "-") {
+      throw new Errors.CLIError("STDIN_MARKER_REQUIRED", {
+        exit: 4,
+        code: "STDIN_MARKER_REQUIRED",
+      });
+    }
     record("stdin.read");
     const chunks: Buffer[] = [];
     let byteLength = 0;

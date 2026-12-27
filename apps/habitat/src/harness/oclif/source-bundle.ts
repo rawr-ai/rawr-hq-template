@@ -43,6 +43,23 @@ export function createOclifSourceBundle(derivation: RuntimeDerivationResult): Oc
         if (readOclifBinding(this.config).presentation) super.logJson(value);
       }
 
+      protected override toErrorJson(error: unknown): unknown {
+        if (this.parsed) return super.toErrorJson(error);
+
+        // Native parser errors retain the command registry and argv. Project only the diagnostic.
+        const diagnostic =
+          error instanceof Error ? error : { name: "Error", message: "Invalid command input" };
+        const code = "code" in diagnostic ? diagnostic.code : undefined;
+        return {
+          error: {
+            name: diagnostic.name,
+            message: diagnostic.message,
+            oclif: { exit: Number(process.exitCode) },
+            ...(typeof code === "string" && { code }),
+          },
+        };
+      }
+
       protected override async catch(error: Interfaces.CommandError): Promise<void> {
         if (!("habitatRuntime" in this.config.options)) throw error;
         const binding = readOclifBinding(this.config);

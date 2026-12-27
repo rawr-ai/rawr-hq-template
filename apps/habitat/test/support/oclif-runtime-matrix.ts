@@ -147,6 +147,7 @@ export async function buildNativeRuntimeFixture(input: {
 }
 
 const stdinText = ' \n{"message":"caf\u00e9"}\t\r\n ';
+const unrelatedCount = "329874321";
 
 export const nativeRuntimeScenarios = [
   { name: "native parsing, alias and large output", mode: "success", exit: 0 },
@@ -167,9 +168,23 @@ export const nativeRuntimeScenarios = [
   {
     name: "native JSON reports a missing required argument before startup",
     mode: "success",
-    argv: ["json-probe", "--json"],
+    argv: ["json-probe", `--count=${unrelatedCount}`, "--json"],
     exit: 2,
     admission: "missing-arg",
+    expectedDiagnostic: {
+      message: /^Missing 1 required arg:\n.*mode.*\nSee more help with --help$/,
+    },
+  },
+  {
+    name: "native JSON preserves a coded flag refusal and its exit status before startup",
+    mode: "success",
+    argv: ["json-probe", "success", "--input=invalid", "--json"],
+    exit: 4,
+    admission: "refused",
+    expectedDiagnostic: {
+      message: /^Parsing --input\s+STDIN_MARKER_REQUIRED\nSee more help with --help$/,
+      code: "STDIN_MARKER_REQUIRED",
+    },
   },
   {
     name: "native JSON preserves the primary failure across a failing finally hook",
@@ -355,6 +370,7 @@ export interface NativeRuntimeScenario {
   readonly stdinOpen?: boolean;
   readonly admission?: "refused" | "missing-arg" | "help" | "external";
   readonly expectedError?: string;
+  readonly expectedDiagnostic?: { readonly message: RegExp; readonly code?: string };
   readonly gate?: "acquire" | "mount-failure";
   readonly finallyFails?: boolean;
   readonly capture?: boolean;
@@ -402,16 +418,26 @@ export async function verifyNativeRuntimeScenario(input: {
     expect(result.events).not.toContain("body");
     expect(result.events.some((event) => event.startsWith("oclif."))).toBe(false);
     expect(existsSync(join(input.dataRoot, "ready-catalog.json"))).toBe(false);
-    if (scenario.admission === "refused") {
-      expect(result.stderr).toContain(scenario.expectedError);
+    if (scenario.admission === "refused" || scenario.admission === "missing-arg") {
+      if (scenario.expectedDiagnostic) {
+        expect(result.stderr).toBe("");
+        expect(result.stdout).not.toContain(unrelatedCount);
+        expect(JSON.parse(result.stdout)).toEqual({
+          error: {
+            name: "Error",
+            message: expect.stringMatching(scenario.expectedDiagnostic.message),
+            oclif: { exit: scenario.exit },
+            ...(scenario.expectedDiagnostic.code && { code: scenario.expectedDiagnostic.code }),
+          },
+        });
+      } else {
+        expect(result.stderr).toContain(scenario.expectedError);
+      }
       expect(result.events).toEqual([
-        "parse",
+        ...(scenario.admission === "refused" ? ["parse"] : []),
         ...(scenario.stdin === undefined ? [] : ["stdin.read"]),
         "finally.no-lease",
       ]);
-    } else if (scenario.admission === "missing-arg") {
-      expectJsonFailure(result, /Missing 1 required arg/);
-      expect(result.events).toEqual(["finally.no-lease"]);
     } else if (scenario.admission === "help") {
       expect(result.stderr).toBe("");
       expect(result.stdout).toContain("USAGE");
