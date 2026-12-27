@@ -147,8 +147,8 @@
   [Runbooks](docs/process/RUNBOOKS.md).
 - Nx-first agent workflow:
   [Nx agent workflow](docs/process/NX_AGENT_WORKFLOW.md).
-- Choose and commission a native Habitat role with the
-  [Habitat stewards runbook](docs/process/runbooks/HABITAT_STEWARDS.md).
+- Use the [Habitat stewards runbook](docs/process/runbooks/HABITAT_STEWARDS.md#decide-who-owns-the-outcome)
+  to hand off delivery, keep work near acceptance or ask for a second perspective.
 - Graphite stack drain loop:
   [Stack drain loop](docs/process/runbooks/STACK_DRAIN_LOOP.md).
 - Repository separation and artifact-interface workflow:
