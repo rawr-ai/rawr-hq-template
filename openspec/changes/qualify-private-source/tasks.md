@@ -8,7 +8,7 @@
 
 - [x] 2.1 Match derived identities against the executor’s existing project graph before receipt. Test absent, conflicting, moved and retyped nodes plus a valid excluded application with zero scheduled tasks.
 - [x] 2.2 Verify the installed CLI with a disposable consumer. Warm the cache, change membership and each manifest independently, restore them and confirm ordinary discovery and focused checks still work.
-- [ ] 2.3 Document the opt-in, review inputs and proof limits. Run Catalog and CLI checks, installed acceptance and the repository gate.
+- [x] 2.3 Document the opt-in, review inputs and proof limits. Run Catalog and CLI checks, installed acceptance and the repository gate.
 
 ## 3. Consumer qualification evidence
 
