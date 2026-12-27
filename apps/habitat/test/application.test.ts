@@ -1,12 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 import type { CreateNodesResultArray } from "@nx/devkit";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, type TestContext } from "vitest";
 import { declareFixtureSources } from "./support/repository-sources.js";
 
 // Oclif dynamically loads native modules, so its caller must share that loader, not Vitest's VM.
@@ -33,10 +35,11 @@ type SourceCliResult = Readonly<{
 
 const appRoot = fileURLToPath(new URL("..", import.meta.url));
 const sourceEntrypoint = fileURLToPath(new URL("../src/index.ts", import.meta.url));
-const fixtureRoots: string[] = [];
 
-afterEach(async () => {
-  for (const root of fixtureRoots.splice(0)) {
+async function createFixtureRoot({ onTestFinished }: TestContext) {
+  const root = await mkdtemp(path.join(tmpdir(), "habitat-app-test-"));
+  // Vitest unwinds finish hooks in reverse order. Later child processes close first.
+  onTestFinished(async () => {
     const basename = path.basename(root);
     if (path.dirname(root) !== tmpdir() || !basename.startsWith("habitat-app-test-")) {
       throw new Error(`Refusing to remove unexpected test fixture: ${root}`);
@@ -46,12 +49,13 @@ afterEach(async () => {
       throw new Error(`Refusing to remove non-directory test fixture: ${root}`);
     }
     await rm(root, { recursive: true, force: true });
-  }
-});
+  });
+  return root;
+}
 
 describe("Habitat app composition", () => {
-  it("keeps source Oclif and native Nx bound to the same workspace semantics", async () => {
-    const alpha = await makeWorkspace({
+  it("keeps source Oclif and native Nx bound to the same workspace semantics", async (ctx) => {
+    const alpha = await makeWorkspace(ctx, {
       instanceId: "alpha-package",
       ownerProject: "@rawr/alpha",
       projectPath: "packages/alpha",
@@ -60,15 +64,15 @@ describe("Habitat app composition", () => {
         { id: "beta_grit", runner: "grit" },
       ],
     });
-    const bravo = await makeWorkspace({
+    const bravo = await makeWorkspace(ctx, {
       instanceId: "bravo-package",
       ownerProject: "@rawr/bravo",
       projectPath: "packages/bravo",
       rules: [{ id: "bravo_structure", runner: "structure" }],
     });
 
-    const alphaResolve = await runSourceCli(alpha.root, ["resolve"], undefined, 15_000);
-    const bravoResolve = await runSourceCli(bravo.root, ["resolve"], undefined, 15_000);
+    const alphaResolve = await runSourceCli(ctx, alpha.root, ["resolve"]);
+    const bravoResolve = await runSourceCli(ctx, bravo.root, ["resolve"]);
     expect(alphaResolve).toMatchObject({ exitCode: 0, stderr: "" });
     expect(bravoResolve).toMatchObject({ exitCode: 0, stderr: "" });
     expect(JSON.parse(alphaResolve.stdout)).toMatchObject({
@@ -116,8 +120,8 @@ describe("Habitat app composition", () => {
     ).toContainEqual({ env: "HABITAT_COMMAND_TIMEOUT_MS" });
   }, 45_000);
 
-  it("runs both app-selected production providers through native Oclif", async () => {
-    const fixture = await makeWorkspace({
+  it("runs both app-selected production providers through native Oclif", async (ctx) => {
+    const fixture = await makeWorkspace(ctx, {
       instanceId: "mixed-package",
       ownerProject: "@rawr/mixed",
       projectPath: "tools/mixed",
@@ -136,7 +140,7 @@ describe("Habitat app composition", () => {
       })
     );
     await declareFixtureSources(fixture.root, "tools/mixed", ["allowed.ts", "habitat.toml"]);
-    const checked = await runSourceCli(fixture.root, ["check"], undefined, 45_000);
+    const checked = await runSourceCli(ctx, fixture.root, ["check"]);
     expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0, stderr: "" });
     expect(JSON.parse(checked.stdout)).toMatchObject({
       _tag: "Completed",
@@ -162,22 +166,22 @@ describe("Habitat app composition", () => {
     });
   }, 60_000);
 
-  it("separates catalog discovery from checking a reserved project location", async () => {
-    const { root } = await makeWorkspace({
+  it("separates catalog discovery from checking a reserved project location", async (ctx) => {
+    const { root } = await makeWorkspace(ctx, {
       instanceId: "misplaced-package",
       ownerProject: "@rawr/misplaced",
       projectPath: "packages/misplaced",
       rules: [{ id: "alpha_structure", runner: "structure" }],
     });
-    const discovery = await runSourceCli(root, ["resolve"]);
+    const discovery = await runSourceCli(ctx, root, ["resolve"]);
     expect(discovery.exitCode).toBe(0);
     expect(JSON.parse(discovery.stdout)).not.toHaveProperty("placementIssues");
-    const plain = await runSourceCli(root, ["resolve", "--placement"]);
+    const plain = await runSourceCli(ctx, root, ["resolve", "--placement"]);
     expect(plain.exitCode).toBe(1);
     expect(plain.stdout).toMatch(
       /^packages\/misplaced \[authority-project-placement\] .*package blueprint from the SDK.*\n$/u
     );
-    const verified = await runSourceCli(root, ["resolve", "--placement", "--json"]);
+    const verified = await runSourceCli(ctx, root, ["resolve", "--placement", "--json"]);
     expect(verified.exitCode).toBe(1);
     expect(JSON.parse(verified.stdout)).toMatchObject({
       _tag: "Resolved",
@@ -192,16 +196,16 @@ describe("Habitat app composition", () => {
     });
   }, 30_000);
 
-  it("reports a rejected catalog instead of a clean placement result", async () => {
-    const { root } = await makeEmptyWorkspace();
+  it("reports a rejected catalog instead of a clean placement result", async (ctx) => {
+    const { root } = await makeEmptyWorkspace(ctx);
     await writeFile(path.join(root, "habitat.toml"), "invalid = [");
-    const plain = await runSourceCli(root, ["resolve", "--placement"]);
+    const plain = await runSourceCli(ctx, root, ["resolve", "--placement"]);
     expect(plain.exitCode).toBe(1);
     expect(plain.stdout).toContain("habitat.toml [");
     expect(plain.stdout).not.toContain("No placement issues found.");
   }, 15_000);
 
-  it("prints a complete JSON result larger than Bun's 64 KiB stdout buffer", async () => {
+  it("prints a complete JSON result larger than Bun's 64 KiB stdout buffer", async (ctx) => {
     const finalRuleId = "zz_final_output_sentinel";
     const rules: RuleFixture[] = [
       ...Array.from({ length: 128 }, (_, index) => ({
@@ -210,14 +214,14 @@ describe("Habitat app composition", () => {
       })),
       { id: finalRuleId, runner: "structure" },
     ];
-    const fixture = await makeWorkspace({
+    const fixture = await makeWorkspace(ctx, {
       instanceId: "large-output-package",
       ownerProject: "@rawr/large-output",
       projectPath: "packages/large-output",
       rules,
     });
 
-    const result = await runSourceCli(fixture.root, ["resolve"], undefined, 15_000);
+    const result = await runSourceCli(ctx, fixture.root, ["resolve"]);
 
     expect(result).toMatchObject({ exitCode: 0, stderr: "" });
     expect(Buffer.byteLength(result.stdout, "utf8")).toBeGreaterThan(65_536);
@@ -226,7 +230,7 @@ describe("Habitat app composition", () => {
     expect(parsed.catalog.applications.at(-1)?.ruleId).toBe(finalRuleId);
   }, 20_000);
 
-  it("prints a complete large hook failure before exiting nonzero", async () => {
+  it("prints a complete large hook failure before exiting nonzero", async (ctx) => {
     const finalRuleId = "zz_final_hook_sentinel";
     const rules: RuleFixture[] = [
       ...Array.from({ length: 128 }, (_, index) => ({
@@ -236,14 +240,14 @@ describe("Habitat app composition", () => {
       })),
       { id: finalRuleId, outcome: "fail", runner: "structure" },
     ];
-    const fixture = await makeWorkspace({
+    const fixture = await makeWorkspace(ctx, {
       instanceId: "large-hook-failure-package",
       ownerProject: "@rawr/large-hook-failure",
       projectPath: "packages/large-hook-failure",
       rules,
     });
 
-    const result = await runSourceCli(fixture.root, ["hook", "agent-stop"], undefined, 15_000);
+    const result = await runSourceCli(ctx, fixture.root, ["hook", "agent-stop"]);
 
     expect(result).toMatchObject({ exitCode: 1, stderr: "" });
     expect(Buffer.byteLength(result.stdout, "utf8")).toBeGreaterThan(65_536);
@@ -255,22 +259,22 @@ describe("Habitat app composition", () => {
     });
   }, 20_000);
 
-  it("keeps help independent of process configuration", async () => {
-    const fixture = await makeEmptyWorkspace();
-    const result = await runSourceCli(fixture.root, ["--help"], undefined, 15_000);
+  it("keeps help independent of process configuration", async (ctx) => {
+    const fixture = await makeEmptyWorkspace(ctx);
+    const result = await runSourceCli(ctx, fixture.root, ["--help"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("USAGE");
   }, 20_000);
 
   describe.each(["0", "1.5", "600001"])("HABITAT_COMMAND_TIMEOUT_MS=%s", (timeout) => {
-    it("keeps native help independent of invalid process configuration", async () => {
-      const help = await runSourceCli(appRoot, ["--help"], timeout, 15_000);
+    it("keeps native help independent of invalid process configuration", async (ctx) => {
+      const help = await runSourceCli(ctx, appRoot, ["--help"], timeout);
       expect(help.exitCode).toBe(0);
       expect(help.stdout).toContain("USAGE");
     }, 20_000);
 
-    it("refuses invalid process configuration after native resolve admission", async () => {
-      const result = await runSourceCli(appRoot, ["resolve"], timeout, 15_000);
+    it("refuses invalid process configuration after native resolve admission", async (ctx) => {
+      const result = await runSourceCli(ctx, appRoot, ["resolve"], timeout);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr.replace(/\s+/gu, " ")).toContain(
         "HABITAT_COMMAND_TIMEOUT_MS must be an integer from 1 through 600000."
@@ -279,9 +283,8 @@ describe("Habitat app composition", () => {
   });
 });
 
-async function makeEmptyWorkspace(): Promise<WorkspaceFixture> {
-  const root = await mkdtemp(path.join(tmpdir(), "habitat-app-test-"));
-  fixtureRoots.push(root);
+async function makeEmptyWorkspace(ctx: TestContext): Promise<WorkspaceFixture> {
+  const root = await createFixtureRoot(ctx);
   const files = {
     "package.json": `${JSON.stringify({ name: "habitat-empty-fixture", private: true }, null, 2)}\n`,
   };
@@ -293,14 +296,16 @@ async function makeEmptyWorkspace(): Promise<WorkspaceFixture> {
   return { configFiles: [], root };
 }
 
-async function makeWorkspace(input: {
-  readonly instanceId: string;
-  readonly ownerProject: string;
-  readonly projectPath: string;
-  readonly rules: readonly RuleFixture[];
-}): Promise<WorkspaceFixture> {
-  const root = await mkdtemp(path.join(tmpdir(), "habitat-app-test-"));
-  fixtureRoots.push(root);
+async function makeWorkspace(
+  ctx: TestContext,
+  input: {
+    readonly instanceId: string;
+    readonly ownerProject: string;
+    readonly projectPath: string;
+    readonly rules: readonly RuleFixture[];
+  }
+): Promise<WorkspaceFixture> {
+  const root = await createFixtureRoot(ctx);
   const blueprintPath = ".habitat/blueprints/fixture-package/blueprint.toml";
   const manifestPath = `${input.projectPath}/habitat.toml`;
   const files: Record<string, string> = {
@@ -364,10 +369,10 @@ function failingStructureToml(): string {
 }
 
 async function runSourceCli(
+  { signal, onTestFinished }: TestContext,
   workspaceRoot: string,
   args: readonly string[],
-  timeout?: string,
-  processTimeoutMs = 4_000
+  timeout?: string
 ): Promise<SourceCliResult> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.FORCE_COLOR;
@@ -375,41 +380,22 @@ async function runSourceCli(
   env.NO_COLOR = "1";
   if (timeout !== undefined) env.HABITAT_COMMAND_TIMEOUT_MS = timeout;
 
-  return new Promise((resolve, reject) => {
-    const child = spawn("bun", [sourceEntrypoint, ...args], {
-      cwd: workspaceRoot,
-      env,
-    });
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    let settled = false;
-    const settle = (finish: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(processTimer);
-      finish();
-    };
-    const processTimer = setTimeout(() => {
-      child.kill("SIGKILL");
-      settle(() => {
-        reject(new Error(`Habitat source command exceeded ${processTimeoutMs}ms.`));
-      });
-    }, processTimeoutMs);
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: string) => stderr.push(chunk));
-    child.on("error", (error) => settle(() => reject(error)));
-    child.on("close", (exitCode) => {
-      settle(() => {
-        resolve({
-          exitCode: exitCode ?? 1,
-          stderr: stderr.join(""),
-          stdout: stdout.join(""),
-        });
-      });
-    });
+  signal.throwIfAborted();
+  const child = spawn("bun", [sourceEntrypoint, ...args], {
+    cwd: workspaceRoot,
+    env,
+    signal,
+    killSignal: "SIGKILL",
   });
+  // Node reports an abort before close. The finish hook must still join the child.
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  onTestFinished(() => closed);
+  const [[exitCode], stdout, stderr] = await Promise.all([
+    once(child, "close"),
+    text(child.stdout),
+    text(child.stderr),
+  ]);
+  return { exitCode: exitCode ?? 1, stdout, stderr };
 }
 
 async function projectWorkspace(
