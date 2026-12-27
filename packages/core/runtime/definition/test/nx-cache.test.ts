@@ -47,7 +47,10 @@ test("restores both builds and preserves schema outputs when definition rebuilds
     const first = await runBuild(fixtureRoot);
     expect(first, first.stderr || first.stdout).toMatchObject({ exitCode: 0 });
     expect(cacheHit(first)).toBe(false);
+    expect(cacheHit(first, "runtime-schema")).toBe(false);
     const expectedOutput = await readFile(outputPath);
+    const coldSchema = await outputHashes(schemaDist);
+    expect(coldSchema["index.d.ts"]).toBeDefined();
 
     await rm(schemaDist, { recursive: true, force: false });
     await rm(path.dirname(outputPath), { recursive: true, force: false });
@@ -59,6 +62,7 @@ test("restores both builds and preserves schema outputs when definition rebuilds
     expect(cacheHit(restored, "runtime-schema")).toBe(true);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
     const restoredSchema = await outputHashes(schemaDist);
+    expect(restoredSchema).toEqual(coldSchema);
 
     await writeFile(configPath, `${originalConfig}\n// Relevant Nx cache input.\n`);
     await rm(path.dirname(outputPath), { recursive: true, force: false });
