@@ -3,6 +3,7 @@
   "name": "@habitat-ai/sdk",
   "targets": {
     "build": {
+      "dependsOn": [],
       "inputs": [
         "production",
         "^production",

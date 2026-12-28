@@ -1,11 +1,6 @@
 import { defineConfig } from "tsdown";
 import pack from "./habitat-pack.json" with { type: "json" };
 
-const privateWorkspacePackages = [
-  "@habitat-ai/resource-telemetry",
-  "@habitat-ai/resource-telemetry/providers/opentelemetry-node",
-];
-
 const blueprintIds = pack.blueprints.map(({ id }) => id);
 
 export default defineConfig({
@@ -60,7 +55,6 @@ export default defineConfig({
     resolver: "tsc",
   },
   deps: {
-    alwaysBundle: privateWorkspacePackages,
     onlyImport: [
       "@effect/opentelemetry",
       "@oclif/core",

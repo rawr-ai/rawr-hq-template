@@ -1,7 +1,14 @@
 {
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
-    "types": ["node"]
+    "types": ["node"],
+    "paths": {
+      "@habitat-internal/runtime-schema": ["../runtime/schema/src/index.ts"],
+      "@habitat-ai/resource-telemetry": ["../../../resources/telemetry/contract.ts"],
+      "@habitat-ai/resource-telemetry/providers/opentelemetry-node": [
+        "../../../resources/telemetry/providers/opentelemetry-node/index.ts"
+      ]
+    }
   },
   "include": ["src", "test", "tsdown.config.ts"]
 }

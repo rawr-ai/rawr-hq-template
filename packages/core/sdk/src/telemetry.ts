@@ -1,3 +1,8 @@
+// Keep the public type names reachable when consumers emit inferred declarations
+// from telemetry alone. The bundled signatures share a private declaration chunk.
+/// <reference path="./runtime/resources/index.ts" preserve="true" />
+/// <reference path="./runtime/providers/index.ts" preserve="true" />
+
 /**
  * Cold telemetry declarations, provider-neutral values and explicit native configuration.
  *
