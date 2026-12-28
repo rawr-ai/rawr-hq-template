@@ -583,11 +583,11 @@ const GENERATED_SERVICE_INVENTORY = [
   "tsconfig.build.json",
   "tsconfig.json",
 ] as const;
-// Nx rejects shared writable ancestors. On macOS the per-user temp directory
-// also keeps Antigravity fixtures outside a home that contains .agents.
+// Nx rejects shared writable ancestors. Keep Antigravity outside any tree with ambient .agents.
 const temporaryParent = await realpath(
   process.platform === "darwin"
-    ? execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim()
+    ? process.env.TMPDIR ||
+        execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim()
     : homedir()
 );
 const workspaceRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -3583,10 +3583,16 @@ describe("installed Habitat products", () => {
       expect(await realpath(path.join(bunGlobal, "bin", "habitat"))).toBe(
         path.join(cliRoot, "bin", "run.js")
       );
+      const cliRequire = createRequire(path.join(cliRoot, "package.json"));
+      const cliManifest = cliRequire("./package.json");
+      expect(cliManifest.dependencies).not.toHaveProperty("typescript");
+      expect(cliManifest.peerDependencies.typescript).toBe("5.9.3 || 6.0.3");
+      expect(cliManifest.peerDependenciesMeta?.typescript?.optional).not.toBe(true);
+      const compiler = await realpath(cliRequire.resolve("typescript/package.json"));
+      expect(compiler.startsWith(`${globalProject}${path.sep}`)).toBe(true);
+      expect(["5.9.3", "6.0.3"]).toContain(cliRequire(compiler).version);
       const sdkRoot = await realpath(
-        path.dirname(
-          createRequire(path.join(cliRoot, "package.json")).resolve("@habitat-ai/sdk/package.json")
-        )
+        path.dirname(cliRequire.resolve("@habitat-ai/sdk/package.json"))
       );
       expect(sdkRoot.startsWith(`${globalProject}${path.sep}`)).toBe(true);
       expect(JSON.parse(await readFile(path.join(sdkRoot, "package.json"), "utf8"))).toMatchObject({
@@ -3626,6 +3632,34 @@ describe("installed Habitat products", () => {
         const help = await run("habitat", ["--help"], { cwd: emptyCwd, env: commandEnv });
         expect(help, help.stderr || help.stdout).toMatchObject({ exitCode: 0 });
         expect(help.stdout).toMatch(/^ {2}version {2,}/mu);
+
+        // Catalog must parse the preset with the global compiler in a repository with no install.
+        const cwd = path.join(acceptanceRoot, "global placement");
+        await mkdir(cwd);
+        const git = await run("git", ["init", "--quiet"], { cwd });
+        expect(git, git.stderr).toMatchObject({ exitCode: 0 });
+        // The connected preset owns only the ESLint config. A skipped placement check misses the other file.
+        await writeFile(path.join(cwd, "eslint.config.mjs"), "export default [];\n");
+        await writeFile(path.join(cwd, "unowned.ts"), "export {};\n");
+        await writeFile(
+          path.join(cwd, "nx.json"),
+          JSON.stringify({
+            plugins: [
+              "@habitat-ai/cli/nx-plugin",
+              { plugin: "@nx/eslint/plugin", options: { targetName: "check:boundaries" } },
+            ],
+            targetDefaults: { check: { dependsOn: ["check:boundaries"] } },
+          })
+        );
+        const placement = await run("habitat", ["resolve", "--placement", "--json"], {
+          cwd,
+          env: commandEnv,
+        });
+        expect(placement.exitCode, placement.stderr || placement.stdout).toBe(1);
+        expect(JSON.parse(placement.stdout)).toMatchObject({
+          _tag: "Resolved",
+          placementIssues: [{ path: "unowned.ts", code: "authority-unowned-source" }],
+        });
         expect(registryRequests).toBe(0);
 
         const checked = await run("habitat", ["version", "check"], {
@@ -8763,6 +8797,10 @@ async function run(
     XDG_DATA_HOME: path.join(runtimeRoot, "data"),
   };
   for (const name of gitLocalEnvironmentVariables) delete env[name];
+  // Keep each consumer's Nx artifacts and database together unless the test selects its own paths.
+  delete env.NX_CACHE_DIRECTORY;
+  delete env.NX_WORKSPACE_DATA_DIRECTORY;
+  delete env.NX_PROJECT_GRAPH_CACHE_DIRECTORY;
   Object.assign(env, options.env);
   delete env.FORCE_COLOR;
   // Release dry-runs must not turn disposable consumer initialization into a no-op.

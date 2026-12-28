@@ -359,6 +359,12 @@ export const nativeRuntimeScenarios = [
     gate: "acquire",
     signal: "SIGTERM",
   },
+  ...(["node", "bun"] as const).map((runtime) => ({
+    name: `repeated embedded hosts preserve stdout listeners on ${runtime}`,
+    mode: "success" as const,
+    exit: 23,
+    repeatOn: runtime,
+  })),
 ] as const satisfies readonly NativeRuntimeScenario[];
 
 export interface NativeRuntimeScenario {
@@ -374,6 +380,7 @@ export interface NativeRuntimeScenario {
   readonly gate?: "acquire" | "mount-failure";
   readonly finallyFails?: boolean;
   readonly capture?: boolean;
+  readonly repeatOn?: "node" | "bun";
   readonly signal?: "SIGINT" | "SIGTERM";
 }
 
@@ -405,6 +412,23 @@ export async function verifyNativeRuntimeScenario(input: {
   expect(JSON.parse(await readFile(join(input.dataRoot, "stdin-state.json"), "utf8"))).toEqual({
     cacheUnchanged: true,
   });
+  if (scenario.repeatOn) {
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
+    const invocation = [
+      "parse",
+      "startup",
+      "build",
+      "acquire",
+      "body",
+      "finally.lease-open",
+      "oclif.finally",
+      "oclif.flush",
+      "release",
+    ];
+    expect(result.events).toEqual(Array(4).fill(invocation).flat());
+    return;
+  }
   const parseCount = scenario.admission === undefined || scenario.admission === "refused" ? 1 : 0;
   expect(result.events.filter((event) => event === "parse")).toHaveLength(parseCount);
   expect(result.events.filter((event) => event === "stdin.read")).toHaveLength(
@@ -641,7 +665,7 @@ async function runChild(input: {
     scenario.mode,
     "--count=3",
   ];
-  const child = spawn("node", [join(input.builtRoot, "run.js"), ...args], {
+  const child = spawn(scenario.repeatOn ?? "node", [join(input.builtRoot, "run.js"), ...args], {
     cwd: input.builtRoot,
     env: {
       ...process.env,
@@ -651,6 +675,7 @@ async function runChild(input: {
       HABITAT_FIXTURE_DATA: input.dataRoot,
       HABITAT_FIXTURE_TRACE: trace,
       HABITAT_FIXTURE_FINALLY_FAIL: scenario.finallyFails ? "1" : "0",
+      HABITAT_FIXTURE_REPEAT: scenario.repeatOn ? "1" : "0",
       HABITAT_FIXTURE_CAPTURE: scenario.capture ? "1" : "0",
       HABITAT_FIXTURE_ACQUIRE_GATE: scenario.gate === "acquire" ? "1" : "0",
       HABITAT_FIXTURE_STARTUP_FAIL: scenario.gate === "mount-failure" ? "1" : "0",

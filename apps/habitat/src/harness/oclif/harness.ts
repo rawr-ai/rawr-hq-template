@@ -9,10 +9,11 @@ import type {
   NativeIntegrationHarness,
 } from "@habitat-ai/sdk/runtime/harnesses";
 import type { RuntimeTelemetry } from "@habitat-ai/sdk/runtime/observation";
-import { Config, Errors, flush, handle, type Interfaces, run } from "@oclif/core";
+import { Config, Errors, handle, type Interfaces, run } from "@oclif/core";
 import { context, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
 
 import { type OclifLoadOptions, type OclifRuntimeBinding, sameCliRef } from "./binding.js";
+import { flushStdout } from "./flush.js";
 import { type OclifSourceBundle, readOclifSourceBundle } from "./source-bundle.js";
 
 export interface OclifHostOptions {
@@ -246,7 +247,7 @@ export function createOclifHost(options: OclifHostOptions): OclifHost {
           primary ??= { error };
         } finally {
           try {
-            await flush();
+            await flushStdout(process.stdout);
             event("oclif.flush");
           } catch (error) {
             primary ??= { error };

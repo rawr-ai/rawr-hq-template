@@ -318,6 +318,13 @@ The CLI uses Oclif Core 5.1.18 and plugin-help 7.0.13. The SDK accepts
 The host then rejects the topic's command source during discovery. The generated
 command and its test need no source changes.
 
+If your host uses Elysia and discovery still rejects a generated command
+with matching Core and SDK versions, check which TypeScript version Elysia
+resolves from the app and the CLI. Different peer versions can make Bun
+load the SDK twice. Follow
+[the CLI and SDK upgrade steps](#upgrade-the-cli-and-sdk), then rebuild and
+run the command in a fresh process.
+
 New standalone extensions use Core 5.1.18. Run `bun install`, `bun run build` and
 `bun run test` from the extension directory. Running the generator again
 preserves both previously generated Core 4 manifests and the original README
@@ -652,6 +659,17 @@ other direct oRPC pins on `2.0.0-beta.54`, and `typebox` on `1.4.9`. Use `4.2.2`
 `effect` and `@effect/platform-node`. Keep `@effect/opentelemetry` on `4.1.7`
 for OpenTelemetry SDK 2. Use `elysia@1.4.34` or `inngest@4.28.0` where the
 corresponding optional harness is used. Check overrides and resolutions too.
+
+Generated workspaces and standalone extensions default to TypeScript
+`5.9.3`. Existing Oclif hosts using Elysia can keep `5.9.3` or `6.0.3` for
+command discovery. Check emitted declarations separately in a consuming
+project with `skipLibCheck: false`. If you use Inngest, keep the compiler
+that passes that check for your integration.
+
+Keep any temporary TypeScript override for command discovery until you
+upgrade the CLI and SDK together to a release whose CLI declares TypeScript
+as a required peer. Then remove only that override and keep the workspace
+compiler pin. Refresh and verify the Bun lockfile as shown below.
 
 An upgrade can update the root CLI without scheduling a migration for
 the generated packages. If all workspaces use exact Habitat registry pins

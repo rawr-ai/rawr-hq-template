@@ -74,7 +74,11 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     await input.assertCandidateLockfile(ownerRoot);
   }
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
-  const workspaceFiles = (oclifVersion: string, nodeTypesVersion: string) => ({
+  const workspaceFiles = (
+    oclifVersion: string,
+    nodeTypesVersion: string,
+    web?: { elysia: string; typescript: string }
+  ) => ({
     "package.json": json({
       name: "habitat-workspace",
       private: true,
@@ -87,10 +91,11 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
         "@habitat-ai/sdk": input.version,
         "@oclif/core": oclifVersion,
         effect: "4.2.2",
+        ...(web && { elysia: web.elysia }),
       },
       devDependencies: {
         nx: "24.2.1",
-        typescript: "5.9.3",
+        typescript: web?.typescript ?? "5.9.3",
         "@types/node": nodeTypesVersion,
         "bun-types": "1.5.0",
       },
@@ -333,7 +338,12 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
   );
   // Installation/build/testing here belongs to the proof, never either generator.
   await installWorkspace(root);
-  async function qualifyTopic(ownerRoot: string, coreVersion: string, nodeTypesVersion: string) {
+  async function qualifyTopic(
+    ownerRoot: string,
+    coreVersion: string,
+    nodeTypesVersion: string,
+    compilerVersion = "5.9.3"
+  ) {
     const topicRoot = path.join(ownerRoot, topic);
     const sourceFile = path.join(topicRoot, "src/commands/echo.ts");
     const testFile = path.join(topicRoot, "test/commands/echo.test.ts");
@@ -356,7 +366,12 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     await assertInstalledVersion(ownerRoot, sourceFile, "@types/node", nodeTypesVersion);
     const bunTypes = await assertInstalledVersion(ownerRoot, sourceFile, "bun-types", "1.5.0");
     expect(await assertInstalledVersion(ownerRoot, testFile, "bun-types", "1.5.0")).toBe(bunTypes);
-    const compilerRoot = await assertInstalledVersion(ownerRoot, sourceFile, "typescript", "5.9.3");
+    const compilerRoot = await assertInstalledVersion(
+      ownerRoot,
+      sourceFile,
+      "typescript",
+      compilerVersion
+    );
 
     const topicRequire = createRequire(topicPackage);
     const sourceRequire = createRequire(sourceFile);
@@ -385,6 +400,9 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       fixtureCore
     );
     await assertInstalledVersion(ownerRoot, hostEntry, "@oclif/core", "5.1.18");
+    expect(await assertInstalledVersion(ownerRoot, hostEntry, "typescript", compilerVersion)).toBe(
+      compilerRoot
+    );
 
     // Generated Bun tests and SDK command bodies must use the same physical Effect package.
     const topicEffect = await assertInstalledVersion(ownerRoot, topicPackage, "effect", "4.2.2");
@@ -545,7 +563,21 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     expect(await readFile(extensionLock)).toEqual(lockBeforeLink);
   }
 
-  // A separate installed topic author uses the current native and compiler versions.
+  // Elysia's TypeScript peer can split the SDK even when the app and CLI pin identical Core.
+  const elysiaRoot = path.join(input.acceptanceRoot, "generator-elysia");
+  const web = { elysia: "1.4.34", typescript: "6.0.3" };
+  await files(workspaceFiles("5.1.18", "24.19.5", web), elysiaRoot);
+  await configureRegistry(elysiaRoot);
+  await installWorkspace(elysiaRoot);
+  await succeeds(path.join(elysiaRoot, "node_modules/.bin/nx"), echo, elysiaRoot);
+  await installWorkspace(elysiaRoot);
+  const author = createRequire(path.join(elysiaRoot, topic, "package.json"));
+  const sdk = createRequire(author.resolve("@habitat-ai/sdk/plugins/cli/oclif"));
+  const elysia = createRequire(sdk.resolve("elysia"));
+  expect(elysia.resolve("typescript")).toBe(author.resolve("typescript"));
+  await qualifyTopic(elysiaRoot, "5.1.18", "24.19.5", web.typescript);
+
+  // Keep the strict declaration producer and reader on the generated compiler default.
   const currentRoot = path.join(input.acceptanceRoot, "generator-habitat-oclif5");
   await files(workspaceFiles("5.1.18", "24.19.5"), currentRoot);
   await configureRegistry(currentRoot);
