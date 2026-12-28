@@ -676,6 +676,8 @@ describe("native agent provider contract", () => {
     const claudeMethods: Readonly<Record<keyof ClaudeNativeAgentProviderSession, true>> = {
       ...codexMethods,
       inspectMarketplaceAdd: true,
+      inspectPluginUpdates: true,
+      updatePlugin: true,
       enablePlugin: true,
     };
     const antigravityMethods: Readonly<Record<keyof AntigravityNativeAgentProviderSession, true>> =

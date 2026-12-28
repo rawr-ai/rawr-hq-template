@@ -725,6 +725,200 @@ export async function verifyAgentPluginNativeLifecycle(input: {
     expect(status.targets.flatMap((target) => target.operations)).toEqual([]);
     expect(await assertInstalled(fixture.homes, builtins)).toEqual(installed);
 
+    // Keep the guarded Git registration and the same homes across every transition.
+    const { selector, pluginName, homes } = fixture;
+    const { claude, install } = fixtureClaude(
+      { fixture, claude: input.binaries.claude, signal: input.signal },
+      homes.claude
+    );
+    const sibling = await install("unrelated-market", "1.0.0", "independent-only", "independent");
+    await claude("plugin", "disable", sibling.selector, "--scope", "user");
+    const registration = async (id: string) => {
+      const rows = checked(
+        ClaudeInventorySchema,
+        JSON.parse(await claude("plugin", "list", "--json"))
+      ).filter((row) => row.id === id);
+      expect(rows).toHaveLength(1);
+      const row = rows[0];
+      if (!row?.installPath || row.scope !== "user")
+        throw new Error("Expected one installed user plugin");
+      return {
+        enabled: row.enabled,
+        version: row.version,
+        root: row.installPath,
+        tree: await snapshotFiles(row.installPath),
+      };
+    };
+    const independent = await registration(sibling.selector);
+    const data = join(homes.claude, "plugins", "data", selector.replace("@", "-"), "sentinel");
+    await mkdir(dirname(data), { recursive: true });
+    await writeFile(data, "fixture-data");
+    const configure = execFileAsync(
+      input.binaries.claude,
+      ["plugin", "configure", selector, "--values-stdin", "--json"],
+      {
+        cwd: homes.claude,
+        env: fixture.env,
+        timeout: 15000,
+        killSignal: "SIGKILL",
+        maxBuffer: 1024 * 1024,
+      }
+    );
+    configure.child.stdin?.end(JSON.stringify({ marker: "fixture-option" }));
+    await configure;
+    const preserved = async () => {
+      const configuration = JSON.parse(await claude("plugin", "configure", selector, "--json"));
+      expect(configuration.inputs?.marker === "fixture-option").toBe(true);
+      expect((await readFile(data, "utf8")) === "fixture-data").toBe(true);
+      expect(await registration(sibling.selector)).toEqual(independent);
+    };
+    await preserved();
+    const member = fixture.pluginRoot + "/" + pluginName;
+    const channelPath = ".habitat/agent-plugin-lifecycle/channels/current-main.json";
+    const select = async (tag: string, version: string) => {
+      for (const name of [".claude-plugin", ".codex-plugin"]) {
+        const file = member + "/" + name + "/plugin.json";
+        const manifest = JSON.parse(await readFile(join(fixture.workspaceRoot, file), "utf8"));
+        await write(file, JSON.stringify({ ...manifest, version }) + "\n");
+      }
+      await git(["add", "--all"]);
+      await git(["commit", "--allow-empty", "-m", tag]);
+      await git(["tag", tag]);
+      const next = await run("check", "governance.currentMainRecord", [
+        "--mode",
+        "current-main-record",
+        "--current-main-body-json",
+        JSON.stringify({
+          ...channelBody,
+          sourceRef: "refs/tags/" + tag,
+          contentCommit: await git(["rev-parse", "HEAD^{commit}"]),
+          contentTree: await git(["rev-parse", "HEAD^{tree}"]),
+        }),
+      ]);
+      await write(channelPath, next);
+      await git(["add", "--all"]);
+      await git(["commit", "-m", "Select " + tag]);
+      return next;
+    };
+    const refuse = async (prior: string, reason: string) => {
+      const before = await inventory(homes);
+      const original = await registration(selector);
+      for (const flags of [["--dry-run"], []]) {
+        const refusal = await json("sync", "providers.sync", [...channelFlags, ...flags], 1);
+        expect(refusal).toMatchObject({
+          classification: "Failed",
+          issues: expect.arrayContaining([
+            expect.objectContaining({
+              code: "CapabilityMissing",
+              detail: expect.stringContaining(reason),
+            }),
+          ]),
+        });
+        expect(JSON.stringify(refusal)).toContain(selector);
+        expect(await inventory(homes)).toEqual(before);
+        expect(await registration(selector)).toEqual(original);
+        await preserved();
+      }
+      // The refused selection never became the authorized predecessor.
+      await write(channelPath, prior);
+      await git(["add", channelPath]);
+      await git(["commit", "-m", "Keep the prior approved selection"]);
+    };
+    const apply = async (version: string, changed: boolean) => {
+      const preview = await json("sync", "providers.sync", [...channelFlags, "--dry-run"]);
+      expect(preview).toMatchObject({
+        classification: "Planned",
+        targets: expect.arrayContaining([
+          expect.objectContaining({
+            target: { provider: "claude", home: homes.claude },
+            plannedSteps: expect.arrayContaining([
+              expect.objectContaining({ kind: "guard-marketplace-refresh" }),
+              ...(changed
+                ? [
+                    expect.objectContaining({ action: "plugin-update", selector }),
+                    expect.objectContaining({ kind: "verify-member", selector }),
+                  ]
+                : []),
+            ]),
+          }),
+        ]),
+      });
+      const applied = checked(
+        ProviderResultSchema,
+        await json("sync", "providers.sync", channelFlags)
+      );
+      expect(applied.targets.find((t) => t.target.provider === "claude")?.operations).toEqual([
+        { kind: "marketplace-added", identity: fixture.marketplaceIdentity },
+        ...(changed ? [{ kind: "plugin-updated", selector }] : []),
+      ]);
+      const current = await registration(selector);
+      expect(current.version).toBe(version);
+      expect(current.enabled).toBe(true);
+      // Claude can leave an empty lock directory at the installed root after it exits.
+      const payload = [...current.tree];
+      const marker = payload.findIndex((entry) => Array.isArray(entry) && entry[0] === ".in_use");
+      if (marker !== -1) {
+        const lockDirectory = join(current.root, ".in_use");
+        expect((await lstat(lockDirectory)).isDirectory()).toBe(true);
+        // snapshotFiles skips .git, so check the directory itself for any entries.
+        expect(await readdir(lockDirectory)).toEqual([]);
+        expect(payload.splice(marker, 1)).toEqual([[".in_use", []]]);
+      }
+      expect(payload).toEqual(await snapshotFiles(join(fixture.workspaceRoot, member)));
+      await preserved();
+      const repeat = checked(
+        ProviderResultSchema,
+        await json("sync", "providers.sync", channelFlags)
+      );
+      expect(repeat.classification).toBe("Converged");
+      expect(repeat.targets.flatMap((t) => t.operations)).toEqual([]);
+    };
+    await git(["rm", member + "/skills/fixture/retired.md"]);
+    await select("native-fixture-equal", "0.0.1");
+    await refuse(record, "fresh");
+    await select("native-fixture-v2", "0.0.2");
+    await apply("0.0.2", true);
+    const prior = await select("native-fixture-ref", "0.0.2");
+    await apply("0.0.2", false);
+    await write(member + "/skills/fixture/retired.md", "A different rollback payload.\n");
+    await select("native-fixture-reused", "0.0.1");
+    await refuse(prior, "occupied");
+    await select("native-fixture-v3", "0.0.3");
+    await apply("0.0.3", true);
+
+    // Use the same synthetic cwd as the provider so the project registration is visible.
+    await claude("plugin", "install", selector, "--scope", "project");
+    const scopedRegistrations = async () =>
+      checked(ClaudeInventorySchema, JSON.parse(await claude("plugin", "list", "--json")))
+        .filter((row) => row.id === selector)
+        .sort((a, b) => a.scope.localeCompare(b.scope));
+    const scoped = await scopedRegistrations();
+    expect(scoped.map((row) => row.scope)).toEqual(["project", "user"]);
+    await select("native-fixture-scope", "0.0.4");
+    const beforeScopeRefusal = await inventory(homes);
+    const marketBeforeScopeRefusal = await claude("plugin", "marketplace", "list", "--json");
+    for (const flags of [["--dry-run"], []]) {
+      const refused = checked(
+        ProviderResultSchema,
+        await json("sync", "providers.sync", [...channelFlags, ...flags], 1)
+      );
+      expect(refused.classification).toBe("Failed");
+      expect(refused.issues).toContainEqual(
+        expect.objectContaining({
+          code: "TargetUnavailable",
+          detail: expect.stringContaining("duplicate identities for " + selector),
+        })
+      );
+      expect(refused.targets.flatMap((target) => target.operations)).toEqual([]);
+      expect(await scopedRegistrations()).toEqual(scoped);
+      expect(await claude("plugin", "marketplace", "list", "--json")).toBe(
+        marketBeforeScopeRefusal
+      );
+      expect(await inventory(homes)).toEqual(beforeScopeRefusal);
+      expect(await registration(sibling.selector)).toEqual(independent);
+      expect(await readFile(data, "utf8")).toBe("fixture-data");
+    }
+
     const beforeVendor = await snapshotFiles(fixture.workspaceRoot);
     const gitTrace = join(fixture.root, "vendor-git-trace.jsonl");
     env.GIT_TRACE2_EVENT = gitTrace;
@@ -786,16 +980,11 @@ export async function verifyAgentPluginNativeLifecycle(input: {
   }
 }
 
-async function verifyClaudeRegistrationPreview(input: {
-  readonly fixture: AgentPluginNativeFixture;
-  readonly builtins: ClaudeInventory;
-  readonly claude: string;
-  readonly signal?: AbortSignal;
-  readonly preview: (home: string) => Promise<unknown>;
-}) {
+function fixtureClaude(
+  input: { fixture: AgentPluginNativeFixture; claude: string; signal?: AbortSignal },
+  home: string
+) {
   const { fixture } = input;
-  const home = join(fixture.disposableRoot, "claude-registration-preview");
-  await mkdir(home, { mode: 0o700 });
   const claude = async (...args: string[]) => {
     input.signal?.throwIfAborted();
     const result = await execFileAsync(input.claude, args, {
@@ -809,18 +998,23 @@ async function verifyClaudeRegistrationPreview(input: {
     input.signal?.throwIfAborted();
     return result.stdout;
   };
-  const install = async (identity: string, version: string, skill: string) => {
+  const install = async (
+    identity: string,
+    version: string,
+    skill: string,
+    name = fixture.pluginName
+  ) => {
     const source = join(home, identity);
-    const selector = `${fixture.pluginName}@${identity}`;
+    const selector = `${name}@${identity}`;
     const description = "Inert Claude registration fixture";
     const files = {
       ".claude-plugin/marketplace.json": JSON.stringify({
         name: identity,
         owner: { name: "Habitat Native Fixture" },
-        plugins: [{ name: fixture.pluginName, source: "./plugin", description }],
+        plugins: [{ name, source: "./plugin", description }],
       }),
       "plugin/.claude-plugin/plugin.json": JSON.stringify({
-        name: fixture.pluginName,
+        name,
         version,
         description,
       }),
@@ -836,6 +1030,20 @@ async function verifyClaudeRegistrationPreview(input: {
     await claude("plugin", "install", selector, "--scope", "user");
     return { selector, source, version, skill };
   };
+  return { claude, install };
+}
+
+async function verifyClaudeRegistrationPreview(input: {
+  readonly fixture: AgentPluginNativeFixture;
+  readonly builtins: ClaudeInventory;
+  readonly claude: string;
+  readonly signal?: AbortSignal;
+  readonly preview: (home: string) => Promise<unknown>;
+}) {
+  const { fixture } = input;
+  const home = join(fixture.disposableRoot, "claude-registration-preview");
+  await mkdir(home, { mode: 0o700 });
+  const { claude, install } = fixtureClaude(input, home);
   const incumbent = await install("foreign-incumbent", "3.1.4", "incumbent-only");
   const independent = await install("foreign-independent", "2.7.1", "independent-only");
   await claude("plugin", "disable", independent.selector, "--scope", "user");
@@ -935,6 +1143,7 @@ async function verifyClaudeRegistrationPreview(input: {
     {
       kind: "retire-omitted",
       identity: fixture.marketplaceIdentity,
+      lastInstallWarning: expect.stringContaining("last Claude installation"),
       observedPluginSelectors: [],
       observedMcpNames: [],
     },
@@ -960,6 +1169,7 @@ const pluginFiles = [
   ".claude-plugin/plugin.json",
   ".codex-plugin/plugin.json",
   "skills/fixture/SKILL.md",
+  "skills/fixture/retired.md",
 ];
 
 function checked<const Schema extends TSchema>(schema: Schema, value: unknown): Static<Schema> {
@@ -997,6 +1207,13 @@ function assertProviderResult(
     {
       code: "RuntimeCapabilityUnobserved",
       detail: expect.stringContaining("limited to the provider-home view"),
+    },
+    {
+      code: "RuntimeCapabilityUnobserved",
+      pluginId: "fixture-skill",
+      detail:
+        "Selected fixture-skill@habitat-native-fixture runtime visibility: " +
+        "Unobserved manifest field in .claude-plugin/plugin.json#userConfig.",
     },
   ];
   expect(result.issues).toEqual(claudeIssues);

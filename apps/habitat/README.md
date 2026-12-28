@@ -405,6 +405,28 @@ check that specific transition on each Claude host. Use the same flags
 for apply and the zero-operation repeat. Each checkout needs the local
 tags for up to 16 predecessors. Habitat installs only the selected release.
 
+When a selected Claude plugin changes, sync keeps its user registration.
+Preview checks the Git marketplace, installed scope, native update support
+and versioned cache destination before the group writes. An exact tree
+needs no content change, even when its marketplace tag moves. A missing
+plugin can be installed.
+
+Claude can stage the selected files while refreshing the marketplace and
+leave the old version active. Sync accepts that directory only if it was
+absent before this refresh and its complete contents match the selection.
+Sync rechecks the pinned source and user registration, runs the scoped
+update, then verifies the active version and files before cleanup.
+
+If the destination was already occupied at preview or apply, including on
+retry after an interrupted refresh, or changed files reuse a version, ask the
+publisher to issue the intended files under a fresh plugin patch version.
+This also applies to rollbacks. Preview the new selection, apply it and
+repeat to verify convergence. Leave existing cache files and registrations
+intact. Review each `retire-omitted` step separately. Its list shows only
+the omissions visible during preview. Sync checks again after a marketplace
+change and can remove a newly visible omitted plugin. Removing the last
+Claude installation can delete saved options, secrets and persistent data.
+
 The Codex, Claude, and Antigravity targets can configure a plugin's declared
 loopback HTTP MCP server in the selected host home. Installing this CLI alone
 does not change host settings. Run one sync per home at a time: independent

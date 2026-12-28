@@ -15,10 +15,14 @@ describe("Claude sync across a skipped release", () => {
 
     expect(result.classification).toBe("Changed");
     expect(fixture.bindingReads).toEqual([]);
-    expect(fixture.add).toHaveBeenCalledExactlyOnceWith(fixture.chosenSource, {
-      identity: "rawr-hq",
-      authorizedPreviousRevision: middleRevision,
-    });
+    expect(fixture.add).toHaveBeenCalledExactlyOnceWith(
+      fixture.chosenSource,
+      {
+        identity: "rawr-hq",
+        authorizedPreviousRevision: middleRevision,
+      },
+      []
+    );
   });
 
   it("requires opt-in to preview and rotate directly from the installed old ref", async () => {
@@ -93,10 +97,14 @@ describe("Claude sync across a skipped release", () => {
       middleRevision,
       oldRevision,
     ]);
-    expect(fixture.add).toHaveBeenCalledExactlyOnceWith(fixture.chosenSource, {
-      identity: "rawr-hq",
-      authorizedPreviousRevision: oldRevision,
-    });
+    expect(fixture.add).toHaveBeenCalledExactlyOnceWith(
+      fixture.chosenSource,
+      {
+        identity: "rawr-hq",
+        authorizedPreviousRevision: oldRevision,
+      },
+      []
+    );
     expect(fixture.claude.mutationCalls()).toEqual(["mutate:marketplace-add"]);
     expect(fixture.claude.marketplaceAddSources()).toEqual([fixture.chosenSource]);
 

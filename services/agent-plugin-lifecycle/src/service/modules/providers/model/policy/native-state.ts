@@ -1,4 +1,5 @@
 import type {
+  ClaudePluginUpdateInput,
   NativeMarketplaceSource,
   NativeProviderCapabilities,
   NativeProviderInventory,
@@ -79,6 +80,7 @@ interface NativeMemberAssessment {
   readonly installed: boolean;
   readonly enabled: boolean | null;
   readonly filesMatch: boolean;
+  readonly update?: ClaudePluginUpdateInput;
   readonly preservedDisabledVersion?: string;
 }
 
@@ -127,6 +129,7 @@ function providerPluginSelector(member: SelectedContentMember, identity: string)
 
 /** Determines whether an observed marketplace is the exact selected source. */
 export function marketplaceSourceMatches(
+  provider: ProviderId,
   observed: NativeProviderMarketplaceObservation,
   desired: NativeMarketplaceSource
 ): boolean {
@@ -136,7 +139,7 @@ export function marketplaceSourceMatches(
   if (source.kind !== "git" || desired.kind !== "git") return false;
   return (
     source.repositoryUrl === desired.repositoryUrl &&
-    (source.revision === null || source.revision === desired.revision)
+    (source.revision === desired.revision || (provider !== "claude" && source.revision === null))
   );
 }
 
@@ -630,10 +633,24 @@ export function assessNativeTarget(
   }
   const marketplace = marketplaceMatches[0];
   const marketplaceExact =
-    marketplace !== undefined && marketplaceSourceMatches(marketplace, content.marketplace.source);
+    marketplace !== undefined &&
+    marketplaceSourceMatches(inventory.provider, marketplace, content.marketplace.source);
   if (marketplace === undefined) {
     needsMutation = true;
     issues.push(providerIssue("MarketplaceDrift", `Marketplace ${identity} is absent.`));
+  } else if (
+    target.provider === "claude" &&
+    marketplaceRevisionIsUnobservable(marketplace, content.marketplace.source)
+  ) {
+    failed = true;
+    issues.push(
+      providerIssue(
+        "NativeObservationFailed",
+        "Claude did not report the Git revision for " +
+          identity +
+          ". Verify its pin and preview again."
+      )
+    );
   } else if (!marketplaceExact) {
     if (!marketplaceSourceIsRelated(marketplace, content.marketplace.source)) {
       collision = true;
@@ -760,6 +777,23 @@ export function assessNativeTarget(
       selector,
       "Plugin is installed from the selected marketplace."
     );
+    if (previous?.kind === "Available" && target.provider === "claude") {
+      const expected = previous.members.find((entry) => entry.selector === selector)?.update;
+      if (
+        expected &&
+        !mutationIntent &&
+        (live.scope !== "user" || live.version !== expected.selectedVersion)
+      ) {
+        failed = true;
+        issues.push(
+          providerIssue(
+            "VerificationFailed",
+            "Reinspect the updated user registration for " + selector + ".",
+            member.pluginId
+          )
+        );
+      }
+    }
     const enabled = live.enabled;
     if (target.provider !== "codex" && enabled !== true) {
       needsMutation = true;
@@ -807,11 +841,50 @@ export function assessNativeTarget(
       needsMutation = true;
       issues.push(...verified.issues);
     }
+    let update: ClaudePluginUpdateInput | undefined;
+    if (mutationIntent && target.provider === "claude" && !verified.failed && !verified.matches) {
+      const source = content.marketplace.source;
+      const selectedVersion = member.claudeVersion;
+      const reject = (detail: string) => {
+        failed = true;
+        issues.unshift(
+          providerIssue(
+            "CapabilityMissing",
+            `Cannot refresh ${selector}. ${detail}`,
+            member.pluginId
+          )
+        );
+      };
+      if (live.scope !== "user") {
+        reject("Verify a single user-scope Claude registration and preview again.");
+      } else if (source.kind === "local") {
+        reject("Use a fresh disposable Claude home for local plugin tests.");
+      } else if (!marketplace || !marketplaceSourceIsRelated(marketplace, source)) {
+        reject("Restore the selected Git marketplace registration and preview again.");
+      } else if (!live.version) {
+        reject("Restore a verifiable installed Claude version and preview again.");
+      } else if (!selectedVersion || selectedVersion === live.version) {
+        reject(
+          "Publish the selected files under a fresh Claude plugin patch version and select the new release."
+        );
+      } else if (!new Set<string>(capabilities.capabilities).has("plugin-update")) {
+        reject("Use a Claude installation supporting user-scoped plugin update.");
+      } else {
+        update = {
+          selector,
+          source,
+          installedVersion: live.version,
+          installedEnabled: live.enabled,
+          selectedVersion,
+        };
+      }
+    }
     members.push({
       member,
       selector,
       installed: true,
       enabled,
+      ...(update ? { update } : {}),
       filesMatch: verified.matches,
       ...(preservedDisabledVersion === undefined ? {} : { preservedDisabledVersion }),
     });
@@ -1276,7 +1349,7 @@ export function hasOneExactMarketplace(
   return (
     matches.length === 1 &&
     marketplace !== undefined &&
-    marketplaceSourceMatches(marketplace, content.marketplace.source)
+    marketplaceSourceMatches(inventory.provider, marketplace, content.marketplace.source)
   );
 }
 
@@ -1385,7 +1458,7 @@ function missingMutationCapabilities(
   if (marketplaceRefreshRequired) required.add("marketplace-add");
   if (requiresMarketplaceRemoval) required.add("marketplace-remove");
   for (const member of members) {
-    const replace = member.installed && !member.filesMatch;
+    const replace = target.provider !== "claude" && member.installed && !member.filesMatch;
     const needsInstall = !member.installed || replace;
     if (needsInstall) {
       required.add("plugin-install");
@@ -1425,9 +1498,10 @@ function maximumPlannedOperations(
     marketplacePresent && marketplaceRefreshRequired && target.provider !== "claude";
   let operations = marketplaceRefreshRequired ? (requiresMarketplaceRemoval ? 2 : 1) : 0;
   for (const member of members) {
-    const replace = member.installed && !member.filesMatch;
+    const replace = target.provider !== "claude" && member.installed && !member.filesMatch;
     const needsInstall = !member.installed || replace;
-    if (replace) operations += 2;
+    if (member.update) operations += 1;
+    else if (replace) operations += 2;
     else if (!member.installed) operations += 1;
     if (
       (target.provider === "claude" || target.provider === "antigravity") &&

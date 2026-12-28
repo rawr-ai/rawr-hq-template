@@ -356,6 +356,10 @@ export const ConfirmedNativeOperationSchema = Type.Union([
     { additionalProperties: false }
   ),
   ReadonlyObject(
+    Type.Object({ kind: Type.Literal("plugin-updated"), selector: PluginSelectorSchema }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
     Type.Object({ kind: Type.Literal("plugin-enabled"), selector: PluginSelectorSchema }),
     { additionalProperties: false }
   ),
@@ -622,6 +626,16 @@ export const ProviderSyncPlannedStepSchema = Type.Union([
   ReadonlyObject(
     Type.Object({
       ...plannedCommandProperties,
+      action: Type.Literal("plugin-update"),
+      selector: PluginSelectorSchema,
+      scope: Type.Literal("user"),
+      cacheCheck: Type.String({ minLength: 1, maxLength: 512 }),
+    }),
+    { additionalProperties: false }
+  ),
+  ReadonlyObject(
+    Type.Object({
+      ...plannedCommandProperties,
       action: Type.Union([
         Type.Literal("plugin-install"),
         Type.Literal("plugin-enable"),
@@ -662,6 +676,9 @@ export const ProviderSyncPlannedStepSchema = Type.Union([
     Type.Object({
       kind: Type.Literal("retire-omitted"),
       identity: MarketplaceIdentitySchema,
+      lastInstallWarning: Type.Optional(
+        Type.String({ minLength: 1, maxLength: MAX_DETAIL_LENGTH })
+      ),
       observedPluginSelectors: BoundedReadonlyArray(PluginSelectorSchema, {
         maxItems: MAX_NATIVE_PROVIDER_PLUGINS,
       }),

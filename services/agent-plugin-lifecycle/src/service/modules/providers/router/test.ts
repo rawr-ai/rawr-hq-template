@@ -785,6 +785,12 @@ export const test = module.test.effect(function* ({ context, errors, input: requ
             case "marketplace-removed":
               mutation = session.removeMarketplace({ identity: operation.identity });
               break;
+            case "plugin-updated":
+              // A disposable marketplace is local. It cannot authorize a pinned Git update.
+              return {
+                kind: "Failed" as const,
+                issue: providerIssue("CapabilityMissing", "Use a fresh disposable Claude home."),
+              };
             case "plugin-installed":
               mutation = session.installPlugin({ selector: operation.selector });
               break;

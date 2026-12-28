@@ -1,6 +1,7 @@
 import {
   NativeMarketplaceSourceSchema,
   NativePluginRuntimeObservationSchema,
+  PluginVersionSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { ReadonlyObject, type Static, Type } from "typebox";
 
@@ -91,6 +92,7 @@ export const SelectedContentMemberSchema = ReadonlyObject(
       maxItems: MAX_OWNERSHIP_CLAIMS,
       uniqueItems: true,
     }),
+    claudeVersion: Type.Optional(PluginVersionSchema),
     payloadDigest: PayloadDigestSchema,
     releaseDigest: ReleaseDigestSchema,
     manifest: ReadonlyObject(Type.Array(SelectedContentFileSchema), {

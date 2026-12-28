@@ -1,5 +1,6 @@
 import type {
   ClaudeMarketplaceAddOptions,
+  ClaudePluginStagingCheck,
   NativeAgentProviderFailure,
   NativeAgentProviderSession,
   NativeProviderCapabilities,
@@ -64,6 +65,7 @@ import {
 } from "../model/policy/disposable-root";
 import {
   classifyNativeMutationStep,
+  claudeRetirementIssue,
   codexMarketplaceRefreshCandidates,
   completedMutationTarget,
   failedMutationTarget,
@@ -110,6 +112,7 @@ import {
   nativePluginFileReadRequest,
   planNativePluginFileReads,
   unavailableNativeTarget,
+  verificationFiles,
 } from "../model/policy/native-state";
 import {
   boundProviderIssues,
@@ -520,6 +523,31 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         previous,
         requireExactDisabledMarketplace
       );
+      if (session.provider === "claude" && !assessment.failed && !assessment.collision) {
+        const updates = assessment.members.flatMap(({ update }) => (update ? [update] : []));
+        if (updates.length) {
+          const inspection = yield* Effect.result(session.inspectPluginUpdates(updates));
+          if (Result.isFailure(inspection)) {
+            const { selector, failure } = inspection.failure;
+            const issue =
+              selector === undefined
+                ? providerIssue(
+                    "CapabilityMissing",
+                    "Cannot inspect Claude updates for this target. " + failure.detail
+                  )
+                : providerIssue(
+                    "CapabilityMissing",
+                    "Cannot refresh " + selector + ". " + failure.detail,
+                    assessment.members.find((item) => item.selector === selector)?.member.pluginId
+                  );
+            return {
+              ...assessment,
+              failed: true,
+              issues: [issue],
+            };
+          }
+        }
+      }
       const sources = dryRun ? inventory.codexMissingLocalCatalogSources : undefined;
       if (sources === undefined) return assessment;
       const missingSources: VerificationFact = Object.freeze({
@@ -802,7 +830,7 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
   /** Dispatches one policy-admitted command through the already-acquired session. */
   const nativeCommand = (
     content: SelectedContent,
-    { session, claudeMarketplaceAdd }: AvailableNativeTarget,
+    { session, claudeMarketplaceAdd, assessment }: AvailableNativeTarget,
     operation: ConfirmedNativeOperation
   ):
     | Readonly<{
@@ -816,7 +844,23 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
           kind: "Ready",
           effect:
             session.provider === "claude" && claudeMarketplaceAdd !== undefined
-              ? session.addMarketplace(content.marketplace.source, claudeMarketplaceAdd)
+              ? session.addMarketplace(
+                  content.marketplace.source,
+                  claudeMarketplaceAdd,
+                  assessment.members.flatMap(({ member, update }): ClaudePluginStagingCheck[] => {
+                    if (!update) return [];
+                    const files = verificationFiles(member, "claude");
+                    if (!files) return [];
+                    const plan = { member, selector: update.selector, files };
+                    return [
+                      {
+                        update,
+                        request: nativePluginFileReadRequest(plan),
+                        matches: (observed) => assessNativePluginFiles(plan, observed).matches,
+                      },
+                    ];
+                  })
+                )
               : session.addMarketplace(content.marketplace.source),
         });
       case "marketplace-removed":
@@ -824,6 +868,20 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
           kind: "Ready",
           effect: session.removeMarketplace({ identity: operation.identity }),
         });
+      case "plugin-updated": {
+        const update = assessment.members.find(
+          (member) => member.selector === operation.selector
+        )?.update;
+        return session.provider === "claude" && update
+          ? { kind: "Ready", effect: session.updatePlugin(update) }
+          : {
+              kind: "Refused",
+              issue: providerIssue(
+                "CapabilityMissing",
+                "Reinspect the Claude user registration before updating."
+              ),
+            };
+      }
       case "plugin-installed":
         return Object.freeze({
           kind: "Ready",
@@ -1071,6 +1129,22 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
         }
 
         if (plan.kind === "RetireOmitted") {
+          if (session.provider === "claude" && assessment.members.some((member) => member.update)) {
+            const current = yield* Effect.result(observeInventory(content, session));
+            if (
+              Result.isFailure(current) ||
+              !Value.Check(NativeProviderInventorySchema, current.success) ||
+              current.success.provider !== "claude"
+            ) {
+              return failGuard(
+                providerIssue(
+                  "NativeObservationFailed",
+                  "Recheck the Claude registration and Git pin before cleanup."
+                )
+              );
+            }
+            inventory = current.success;
+          }
           const retirement = planOmittedRetirement(
             content,
             beforeRefresh,
@@ -1111,6 +1185,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
             }
           }
           for (const name of retirement.mcpNames) {
+            const issue = claudeRetirementIssue(content, assessment, inventory);
+            if (issue) return failGuard(issue);
             const operation: ConfirmedNativeOperation = Object.freeze({
               kind: "mcp-removed",
               name,
@@ -1121,6 +1197,8 @@ export const sync = module.sync.effect(function* ({ context, errors, input, sign
             acceptCompletedStep(step, operation);
           }
           for (const selector of retirement.selectors) {
+            const issue = claudeRetirementIssue(content, assessment, inventory);
+            if (issue) return failGuard(issue);
             if (session.provider === "codex") {
               if (!hasOneExactMarketplace(codexMarketplaceOwnershipLoss ?? inventory, content)) {
                 return failGuard(retirementMarketplaceIssue());

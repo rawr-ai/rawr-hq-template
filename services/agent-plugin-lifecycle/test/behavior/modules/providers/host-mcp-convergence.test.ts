@@ -531,8 +531,8 @@ describe("host-scoped HTTP MCP convergence", () => {
     const claude = fakeNativeSession({
       target: targets[0],
       content,
-      installed: ["agent-bus"],
-      staleFiles: ["agent-bus"],
+      // A previous interruption left the owned MCP entry without its plugin.
+      installed: [],
       managedMcpServers: [
         {
           name: "agent-bus",
@@ -577,16 +577,15 @@ describe("host-scoped HTTP MCP convergence", () => {
       new FakeNativeProviders([claude, codex])
     );
 
-    // Run 1: `plugin-removed` succeeds on Claude, then `plugin-installed` fails — leaving `agent-bus` uninstalled while `:8095` remains live!
+    // A failed install must leave the existing MCP entry available for recovery.
     const failedSync = await client.providers.sync(
       { ...PRIVATE_CHANNEL_REQUEST, targets },
       testInvocation
     );
-    expect(failedSync.classification).toBe("Partial");
+    expect(failedSync.classification).toBe("Failed");
     expect(failedSync.targets[0]?.classification).toBe("Failed");
-    expect(failedSync.targets[0]?.operations).toEqual([
-      { kind: "plugin-removed", selector: "agent-bus@rawr-hq" },
-    ]);
+    expect(failedSync.targets[0]?.operations).toEqual([]);
+    expect(claude.mutationCalls()).toEqual(["mutate:plugin-install:agent-bus@rawr-hq"]);
     expect(claude.hasPlugin("agent-bus")).toBe(false);
 
     // Run 2: Ledger still owns `agent-bus` (:8095), so status/sync classify as McpServerDrift (NOT McpServerCollision), reinstall `agent-bus`, and repair both targets!
@@ -637,7 +636,9 @@ describe("host-scoped HTTP MCP convergence", () => {
   });
 
   it("B4: re-points Claude marketplaces in place without cascade and retires omitted plugin MCP servers from the ledger even when the plugin is already gone before recovery", async () => {
-    const content = selectedContent(["cognition"]);
+    const content = selectedContentWithHostMcp(["cognition"], {
+      cognition: { claudePluginJson: { name: "cognition", version: "0.0.2" } },
+    });
     const target = { provider: "claude" as const, home: "/private/tmp/claude-cascade" };
     const session = fakeNativeSession({
       target,
@@ -669,19 +670,25 @@ describe("host-scoped HTTP MCP convergence", () => {
         },
       ],
     });
-    session.installFailure = "command-failed";
+    if (session.provider !== "claude") throw new Error("Expected Claude fixture");
+    session.setRegistration("cognition", "0.0.1");
+    session.updateFailure = "before";
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
 
-    // Run 1: Claude re-points the marketplace in place (no `marketplace-removed` cascade),
-    // then `plugin-installed` fails on `cognition` before `RetireOmitted`.
+    // The marketplace moves, then update refuses before retirement.
     const interrupted = await client.providers.sync(
       { ...PRIVATE_CHANNEL_REQUEST, targets: [target] },
       testInvocation
     );
     expect(interrupted.classification).toBe("Partial");
     expect(interrupted.targets[0]?.classification).toBe("Failed");
-    expect(session.mutationCalls()).not.toContain("mutate:marketplace-remove");
+    expect(session.mutationCalls()).toEqual([
+      "mutate:marketplace-add",
+      "mutate:plugin-update:cognition@rawr-hq",
+    ]);
+    expect(session.hasPlugin("cognition")).toBe(true);
     expect(session.hasPluginObservation("agent-bus")).toBe(true);
+    session.updateFailure = null;
     expect(session.mcpServers().map((entry) => entry.name)).toEqual(["agent-bus", "foreign-bus"]);
 
     // Simulate `agent-bus` already uninstalled before recovery; Run 2 must still retire
@@ -696,8 +703,7 @@ describe("host-scoped HTTP MCP convergence", () => {
     );
     expect(recovered.classification).toBe("Changed");
     expect(recovered.targets[0]?.operations).toEqual([
-      { kind: "plugin-installed", selector: "cognition@rawr-hq" },
-      { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
+      { kind: "plugin-updated", selector: "cognition@rawr-hq" },
       { kind: "mcp-removed", name: "agent-bus" },
     ]);
     expect(recovered.targets[0]?.facts).toContainEqual({

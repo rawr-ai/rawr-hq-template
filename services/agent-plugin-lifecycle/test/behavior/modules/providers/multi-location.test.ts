@@ -328,10 +328,14 @@ describe("multi-location SSH sync, selection pinning, and group admission (HAB-1
     expect(session.mutationCalls()).toEqual([]);
     const applied = await client.providers.sync(request, testInvocation);
     expect(applied.classification).toBe("Changed");
-    expect(peer.add).toHaveBeenCalledExactlyOnceWith(peer.chosenSource, {
-      identity: "rawr-hq",
-      authorizedPreviousRevision: oldRevision,
-    });
+    expect(peer.add).toHaveBeenCalledExactlyOnceWith(
+      peer.chosenSource,
+      {
+        identity: "rawr-hq",
+        authorizedPreviousRevision: oldRevision,
+      },
+      []
+    );
     for (const host of ["host-a", "host-b"]) {
       const phases = calls.filter((call) => call.destination === host);
       expect(phases.map((call) => call.planOnly)).toEqual([true, true, true, false]);

@@ -122,6 +122,7 @@ describe("selected provider content", () => {
     if (desired.kind !== "git") throw new Error("Expected the Git marketplace fixture");
     expect(
       marketplaceSourceMatches(
+        "codex",
         {
           identity: "rawr-hq",
           source: { kind: "git", repositoryUrl: desired.repositoryUrl, revision: null },
@@ -132,6 +133,7 @@ describe("selected provider content", () => {
     ).toBe(true);
     expect(
       marketplaceSourceMatches(
+        "codex",
         {
           identity: "rawr-hq",
           source: {

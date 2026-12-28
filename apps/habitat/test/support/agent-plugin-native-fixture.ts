@@ -167,7 +167,17 @@ export async function createAgentPluginNativeFixture(
         ],
       }),
       [`${memberPath}/.codex-plugin/plugin.json`]: JSON.stringify(manifest),
-      [`${memberPath}/.claude-plugin/plugin.json`]: JSON.stringify(manifest),
+      [`${memberPath}/.claude-plugin/plugin.json`]: JSON.stringify({
+        ...manifest,
+        userConfig: {
+          marker: {
+            type: "string",
+            title: "Fixture marker",
+            description: "Optional non-sensitive fixture marker",
+          },
+        },
+      }),
+      [`${memberPath}/skills/fixture/retired.md`]: "Retire this file on update.",
       [`${memberPath}/skills/fixture/SKILL.md`]:
         "---\nname: fixture\ndescription: An inert installation fixture.\n---\n\nReturn the fixture marker.",
     };
