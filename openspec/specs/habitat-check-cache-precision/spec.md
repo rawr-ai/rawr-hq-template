@@ -66,10 +66,33 @@ scheduling the focused targets.
 - **AND** the change to that permission alone leaves unrelated owners
   eligible for reuse
 
+### Requirement: Policy observations are shared within one Nx invocation
+
+For policy cache decisions, the Habitat Nx plugin SHALL observe the installed
+Grit executable at most once and use at most one Catalog observation request
+per invocation. Each owner and focused selection SHALL retain its own result.
+An unavailable observation MUST prevent reuse for the affected checks.
+
+#### Scenario: Projecting a task graph runs no policy observation
+- **WHEN** an author previews an Nx task graph without running it
+- **THEN** no policy subject or executable observation runs for hashing
+
+#### Scenario: Several tasks share a source
+- **WHEN** Nx schedules two rules and their owner in the same invocation
+- **THEN** their observations share one Git inventory and one read per selected file
+- **AND** a failed read invalidates only the selections that depend on it
+- **AND** later invocations obtain fresh observations, including with a warm daemon
+
+#### Scenario: Observation and execution can see different inputs
+- **WHEN** the client selects a different Git index than an existing Nx worker
+- **OR** Nx can apply task sync generator edits after observing policy inputs
+- **THEN** policy checks MUST NOT reuse a success from the earlier observation
+- **AND** other tasks keep their own cache eligibility
+
 ### Requirement: Git-selected Grit subjects participate in cache identity
-When scheduled, a cacheable v2 Grit rule or v3 Grit rule with root patterns
-and its owner SHALL include the paths and contents selected by the check.
-An incomplete observation SHALL force a fresh evaluation.
+Each scheduled cacheable Grit check and its owner SHALL include the selected
+paths and contents for v2 rules and v3 rules with root patterns. An
+incomplete observation SHALL force a fresh evaluation.
 
 #### Scenario: Nx cannot see a selected source
 - **WHEN** a source hidden by `.nxignore` enters or leaves Git selection, or

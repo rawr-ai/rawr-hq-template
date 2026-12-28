@@ -267,6 +267,22 @@ current platform and architecture. A missing, changed or non-executable file
 forces a fresh check, even with a warm cache. Restore the pinned executable
 and rerun the same command. Clearing the Nx cache is unnecessary.
 
+Nx graph previews list policy targets without reading policy subjects. Before
+running tasks, the Habitat Nx plugin reads the inferred policy inputs in one
+batch. Each focused rule and owner keeps its own cache key. A Git membership
+change can invalidate a check even when a file's bytes stay the same. If an
+input cannot be observed, the affected check runs fresh. For an explicit
+`nx run` with no dependencies, the plugin reads only that target's inputs.
+Nx does not pass the task graph to the hook, so other commands can incur a
+single workspace read even if no policy runs. The plugin reserves `HABITAT/`, `HABITAT_NX_BATCH_*`
+and `HABITAT_NX_INVOCATION` for these inputs.
+
+Policy checks run fresh if the plugin sees a different set of inputs from
+the scheduled graph or detects a Git directory, index or config file
+override. They also run fresh if any enabled task sync generator in the
+workspace can apply edits after observation. This conservative rule applies
+even when the command skips sync. Other targets keep their own cache keys.
+
 For staged checks, run from a clean export of the exact staged bytes with
 `GIT_WORK_TREE` pointing to that export, `GIT_DIR` pointing to the repository's
 absolute Git directory and `GIT_INDEX_FILE` pointing to a private index for the

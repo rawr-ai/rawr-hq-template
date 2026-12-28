@@ -15,7 +15,6 @@ export default defineConfig({
     "executors/verify-checks": "src/executors/verify-checks.ts",
     "generators/review-policy": "src/generators/review-policy.ts",
     "subject-input": "src/nx/subject-input.ts",
-    "grit-input": "src/nx/grit-input.ts",
     "nx-generators": "src/nx-generators.ts",
     "generators/init": "src/generators/init.ts",
     "generators/preset": "src/generators/preset.ts",

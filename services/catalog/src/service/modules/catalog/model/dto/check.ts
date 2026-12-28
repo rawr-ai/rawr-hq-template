@@ -65,7 +65,7 @@ export const CheckCatalogInputSchema = Type.Object(
 );
 
 /** Only an owner or one focused rule may request a source observation. */
-export const ObserveInputSchema = Type.Union([
+const ObserveSelectionSchema = Type.Union([
   Type.Object({ owner: OwnerSelector }, { additionalProperties: false }),
   Type.Object(
     { rule: RuleSelector, instance: Type.Optional(InstanceSelector) },
@@ -74,13 +74,17 @@ export const ObserveInputSchema = Type.Union([
 ]);
 
 /** No digest is available when observation cannot prove the complete selection. */
-export const ObserveResultSchema = Type.Union([
+const ObserveDigestSchema = Type.Union([
   Type.String({
     pattern: "^[0-9a-f]{64}$",
     description: "SHA-256 over selected application and subject records.",
   }),
   Type.Null({ description: "The selected sources could not be observed." }),
 ]);
+
+/** Each input position has one independent result, including repeated selections. */
+export const ObserveInputSchema = Type.Array(ObserveSelectionSchema);
+export const ObserveResultSchema = Type.Array(ObserveDigestSchema);
 
 const CheckSelectionIssueCodeSchema = Type.Union(
   [

@@ -3463,7 +3463,7 @@ required = ["render.mjs", "format.mjs"]
     });
   });
 
-  test("observes overlapping patterns once per owner and isolates focused content", async () => {
+  test("observes each selected application and path once per batch and isolates failures", async () => {
     const authority = authorityFixture({
       blueprints: [
         {
@@ -3479,36 +3479,135 @@ required = ["render.mjs", "format.mjs"]
     const a = "packages/example/src/a.ts";
     const b = "packages/example/src/b.ts";
     const reads: string[] = [];
+    let unreadable: string | undefined;
+    let inspections = 0;
     const fixture: Fixture = {
       files: { ...authority.files, [a]: "a", [b]: "b" },
       clientFileSystem: (fs, path, root) =>
         FileSystem.makeNoop({
           ...fs,
+          readLink: (file) => {
+            if (path.relative(root, file) === a) inspections++;
+            return fs.readLink(file);
+          },
           readFile: (file) => {
             const relative = path.relative(root, file);
             if (relative === a || relative === b) reads.push(relative);
+            if (relative === unreadable) return fs.readFile(path.join(root, "absent"));
             return fs.readFile(file);
           },
         }),
     };
     await withFixture(fixture, async (client, recording, root) => {
-      const owner = () => client.catalog.observe({ owner: "@rawr/example" });
-      const focus = () => client.catalog.observe({ instance: "example-package", rule: "one_file" });
-      const first = await owner();
+      const owner = { owner: "@rawr/example" };
+      const focus = { instance: "example-package", rule: "one_file" };
+      const all = { rule: "all_files" };
+      const unknown = { owner: "absent" };
+      expect(await client.catalog.observe([])).toEqual([]);
+      expect(await client.catalog.observe([unknown])).toEqual([null]);
+      expect(recording.inventory.calls).toHaveLength(0);
+      const [first, sibling, fullRule, missing, repeated] = await client.catalog.observe([
+        owner,
+        focus,
+        all,
+        unknown,
+        owner,
+      ]);
       expect(first).toMatch(/^[0-9a-f]{64}$/);
+      expect(sibling).toMatch(/^[0-9a-f]{64}$/);
+      expect(fullRule).toMatch(/^[0-9a-f]{64}$/);
+      expect(missing).toBeNull();
+      expect(repeated).toBe(first);
       expect(recording.inventory.calls).toHaveLength(1);
       expect(reads.sort()).toEqual([a, b]);
-      const sibling = await focus();
-      expect(sibling).toMatch(/^[0-9a-f]{64}$/);
+      // Both patterns inspect a, even though they share one read of its content.
+      expect(inspections).toBe(2);
+      expect(await client.catalog.observe([owner])).toEqual([first]);
+      expect(await client.catalog.observe([focus])).toEqual([sibling]);
+      expect(await client.catalog.observe([all])).toEqual([fullRule]);
+
       await writeFile(`${root}/${b}`, "c");
-      const changed = await owner();
+      const [stable, changed, changedRule] = await client.catalog.observe([focus, owner, all]);
+      expect(stable).toBe(sibling);
       expect(changed).toMatch(/^[0-9a-f]{64}$/);
       expect(changed).not.toBe(first);
-      expect(await focus()).toBe(sibling);
+      expect(changedRule).toMatch(/^[0-9a-f]{64}$/);
+      expect(changedRule).not.toBe(fullRule);
+      unreadable = b;
+      reads.length = 0;
+      expect(await client.catalog.observe([owner, focus, all])).toEqual([null, sibling, null]);
+      expect(reads.sort()).toEqual([a, b]);
+      unreadable = a;
+      reads.length = 0;
+      expect(await client.catalog.observe([focus, all, owner])).toEqual([null, null, null]);
+      expect(reads).toEqual([a]);
+      unreadable = undefined;
       await writeFile(`${root}/${b}`, "b");
-      expect(await owner()).toBe(first);
+      expect(await client.catalog.observe([all, owner, focus])).toEqual([fullRule, first, sibling]);
       expect(recording.calls).toEqual([]);
     });
+  });
+
+  test("keeps a bare rule across instances and isolates uncertainty by selection", async () => {
+    const authority = authorityFixture({
+      blueprints: [
+        {
+          id: "package",
+          rules: [
+            { id: "source_rule", rootRoles: [], rootPatterns: ["src/*.ts"] },
+            { id: "unsupported", acquisition: "apply-dry-run" },
+          ],
+        },
+      ],
+      instances: [
+        exampleInstance(),
+        exampleInstance({
+          id: "other",
+          ownerProject: "@rawr/other",
+          projectPath: "packages/other",
+        }),
+      ],
+    });
+    const first = "packages/example/src/a.ts";
+    const other = "packages/other/src/b.ts";
+    const fixture = { files: { ...authority.files, [first]: "a", [other]: "b" } };
+    const rule = { rule: "source_rule" };
+    const focused = { ...rule, instance: "example-package" };
+    const selectors = [rule, focused, { owner: "@rawr/example" }, { ...rule, instance: "other" }];
+    let inventory: SourceInventoryResult | undefined = defaultInventory(fixture);
+    await withFixture(
+      fixture,
+      async (client, recording) => {
+        const before = await client.catalog.observe(selectors);
+        expect(before).toEqual([expect.any(String), expect.any(String), null, expect.any(String)]);
+        expect(before[0]).not.toBe(before[1]);
+        // Change only Git membership. The bytes still exist on disk.
+        inventory = { paths: [first], trackedNonFilePaths: [] };
+        expect(await client.catalog.observe(selectors)).toEqual([null, before[1], null, null]);
+        inventory = undefined;
+        expect(await client.catalog.observe(selectors)).toEqual([null, null, null, null]);
+        inventory = defaultInventory(fixture);
+        expect(await client.catalog.observe(selectors)).toEqual(before);
+        expect(recording.inventory.calls).toHaveLength(4);
+        expect(recording.calls).toEqual([]);
+      },
+      undefined,
+      () =>
+        inventory
+          ? Effect.succeed(inventory)
+          : Effect.fail({
+              _tag: "SourceInventoryFailure",
+              reason: "CommandFailed",
+              detail: "Git unavailable",
+            })
+    );
+    await withFixture(
+      { files: { ...fixture.files, "packages/example/habitat.toml": "invalid =" } },
+      async (client, recording) => {
+        expect(await client.catalog.observe(selectors)).toEqual([null, null, null, null]);
+        expect(recording.inventory.calls).toHaveLength(0);
+      }
+    );
   });
 
   test("judges root-pattern emptiness on the final mixed acquisition union", async () => {
@@ -3550,7 +3649,7 @@ required = ["render.mjs", "format.mjs"]
     });
     for (const fixture of [mixed, patternsOnly]) {
       await withFixture(fixture, async (client, recording) => {
-        expect(await client.catalog.observe({ owner: "@rawr/example" })).toBeNull();
+        expect(await client.catalog.observe([{ owner: "@rawr/example" }])).toEqual([null]);
         expect(recording.calls).toEqual([]);
       });
     }
@@ -4532,17 +4631,17 @@ required = ["render.mjs", "format.mjs"]
   test("keeps compatibility selection instance-free and no-match evaluation inert", async () => {
     const fixture = compatibilityFixture({ coverageMatches: false });
     await withFixture(fixture, async (client, recording, root) => {
-      const grit = () => client.catalog.observe({ rule: "legacy_grit" });
-      const owner = () => client.catalog.observe({ owner: "habitat" });
-      const key = await grit();
-      const before = await owner();
+      const grit = { rule: "legacy_grit" };
+      const owner = { owner: "habitat" };
+      const [key, before] = await client.catalog.observe([grit, owner]);
+      expect(recording.inventory.calls).toHaveLength(1);
       expect(key).toMatch(/^[0-9a-f]{64}$/);
       expect(before).toMatch(/^[0-9a-f]{64}$/);
       await unlink(`${root}/scripts/habitat/shape/forbidden.ts`);
-      const after = await owner();
+      const [after, same] = await client.catalog.observe([owner, grit]);
       expect(after).toMatch(/^[0-9a-f]{64}$/);
       expect(after).not.toBe(before);
-      expect(await grit()).toBe(key);
+      expect(same).toBe(key);
       expect(recording.calls).toEqual([]);
     });
     const noMatch = await checkFixture(fixture, {
@@ -5177,32 +5276,30 @@ allowed = ["habitat.toml", "leaf.ts"]
     await withFixture(
       fixture,
       async (client, recording, root) => {
-        const owner = () => client.catalog.observe({ owner: "@rawr/example" });
-        const focus = () =>
-          client.catalog.observe({ instance: "example-package", rule: "leaf_structure" });
-        const first = await owner();
+        const owner = { owner: "@rawr/example" };
+        const focus = { instance: "example-package", rule: "leaf_structure" };
+        const [first, sibling] = await client.catalog.observe([owner, focus]);
         expect(first).toMatch(/^[0-9a-f]{64}$/);
         expect(recording.inventory.calls).toHaveLength(1);
-        const sibling = await focus();
         expect(sibling).toMatch(/^[0-9a-f]{64}$/);
         await writeFile(`${root}/${leaf}`, "updated");
-        expect(await owner()).toBe(first);
+        expect(await client.catalog.observe([owner, focus])).toEqual([first, sibling]);
         inventory = { paths: [extra, leaf], trackedNonFilePaths: [] };
-        const expanded = await owner();
+        const [expanded, same] = await client.catalog.observe([owner, focus]);
         expect(expanded).toMatch(/^[0-9a-f]{64}$/);
         expect(expanded).not.toBe(first);
-        expect(await focus()).toBe(sibling);
+        expect(same).toBe(sibling);
         inventory = { paths: [leaf], trackedNonFilePaths: [leaf] };
-        const nonFile = await focus();
+        const [nonFile] = await client.catalog.observe([focus]);
         expect(nonFile).toMatch(/^[0-9a-f]{64}$/);
         expect(nonFile).not.toBe(sibling);
         inventory = { paths: [leaf], trackedNonFilePaths: [] };
         await unlink(`${root}/${leaf}`);
-        const missing = await focus();
+        const [missing] = await client.catalog.observe([focus]);
         expect(missing).toMatch(/^[0-9a-f]{64}$/);
         expect(missing).not.toBe(sibling);
         await writeFile(`${root}/${leaf}`, "restored");
-        expect(await owner()).toBe(first);
+        expect(await client.catalog.observe([owner, focus])).toEqual([first, sibling]);
         expect(recording.calls).toEqual([]);
       },
       undefined,
