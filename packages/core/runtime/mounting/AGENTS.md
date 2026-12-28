@@ -31,7 +31,8 @@ readiness. Accept reports during mount without inventing mounted facts before
 success. Observation failures never change lifecycle authority or outcomes.
 
 ## Validation
-Run owner types, focused behavior and disposable Nx cache proofs. Owner tests
-consume a real process-owned handoff fixture with labeled test readiness/stop
-ports. Real provisioned resources and native hosts are SDK integration proof,
-not invented by the owner fixture. Native source-law acceptance runs separately.
+Run owner types, focused behavior tests and the
+[shared runtime cache checks](../../../../docs/process/NX_AGENT_WORKFLOW.md#check-runtime-cache-behavior).
+Owner tests consume a real process-owned handoff fixture with labeled test
+readiness and stop ports. SDK integration tests cover provisioned resources
+and native hosts. Native source-law acceptance runs separately.

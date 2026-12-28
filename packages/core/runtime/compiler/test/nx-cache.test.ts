@@ -36,13 +36,13 @@ test("restores an unchanged build and invalidates on a relevant compiler input",
 
   try {
     const originalConfig = await readFile(configPath, "utf8");
-    const first = await runBuild(fixtureRoot);
+    const first = await runTarget(fixtureRoot, "build");
     expect(first, first.stderr || first.stdout).toMatchObject({ exitCode: 0 });
     expect(cacheHit(first)).toBe(false);
     const expectedOutput = await readFile(outputPath);
 
     await rm(outputRoot, { recursive: true, force: false });
-    const restored = await runBuild(fixtureRoot);
+    const restored = await runTarget(fixtureRoot, "build");
     expect(restored, restored.stderr || restored.stdout).toMatchObject({ exitCode: 0 });
     expect(cacheHit(restored), `${restored.stdout}\n${restored.stderr}`).toBe(true);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
@@ -52,10 +52,26 @@ test("restores an unchanged build and invalidates on a relevant compiler input",
       `${originalConfig}\n// Relevant-input mutation for Nx cache proof.\n`
     );
     await rm(outputRoot, { recursive: true, force: false });
-    const invalidated = await runBuild(fixtureRoot);
+    const invalidated = await runTarget(fixtureRoot, "build");
     expect(invalidated, invalidated.stderr || invalidated.stdout).toMatchObject({ exitCode: 0 });
     expect(cacheHit(invalidated)).toBe(false);
     expect(await readFile(outputPath)).toEqual(expectedOutput);
+
+    // A build can still succeed when the caller has the wrong arity.
+    const checked = await runTarget(fixtureRoot, "typecheck");
+    expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
+    const handoff = path.join(fixtureRoot, derivationPath, "src/derivation-handoff.ts");
+    const source = await readFile(handoff, "utf8");
+    await writeFile(
+      handoff,
+      source.replace(
+        "result: RuntimeDerivationResult\n): RuntimeDerivationHandoff",
+        "result: RuntimeDerivationResult, _cacheProbe: true\n): RuntimeDerivationHandoff"
+      )
+    );
+    const changed = await runTarget(fixtureRoot, "typecheck");
+    expect(changed.exitCode).not.toBe(0);
+    expect(changed.stdout + changed.stderr).toMatch(/compile-runtime-plan\.ts.*TS2554/);
   } finally {
     await removeFixture(fixtureRoot);
   }
@@ -88,6 +104,8 @@ async function createFixture(): Promise<string> {
     await writeNxConfig(fixtureRoot);
     for (const dependency of [
       "@orpc/contract",
+      "@orpc/effect",
+      "effect",
       "@orpc/server",
       "@standard-schema/spec",
       "@types/node",
@@ -134,7 +152,10 @@ async function writeNxConfig(fixtureRoot: string): Promise<void> {
       ),
     },
     plugins: [],
-    targetDefaults: { build: required(source.targetDefaults?.build, "targetDefaults.build") },
+    targetDefaults: {
+      build: required(source.targetDefaults?.build, "targetDefaults.build"),
+      typecheck: required(source.targetDefaults?.typecheck, "targetDefaults.typecheck"),
+    },
   };
   await writeFile(path.join(fixtureRoot, "nx.json"), `${JSON.stringify(config, null, 2)}\n`);
 }
@@ -149,7 +170,10 @@ async function linkDependency(fixtureRoot: string, dependency: string): Promise<
   );
 }
 
-async function runBuild(fixtureRoot: string): Promise<CommandResult> {
+async function runTarget(
+  fixtureRoot: string,
+  target: "build" | "typecheck"
+): Promise<CommandResult> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     INIT_CWD: fixtureRoot,
@@ -177,7 +201,7 @@ async function runBuild(fixtureRoot: string): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [nx, "run", "runtime-compiler:build", "--outputStyle=static"],
+      [nx, "run", `runtime-compiler:${target}`, "--outputStyle=static"],
       {
         cwd: fixtureRoot,
         env,
@@ -194,7 +218,7 @@ async function runBuild(fixtureRoot: string): Promise<CommandResult> {
       finish();
     };
     const timer = setTimeout(() => {
-      timeoutError = new Error("runtime-compiler:build exceeded its cache-proof timeout.");
+      timeoutError = new Error(`runtime-compiler:${target} exceeded its cache-proof timeout.`);
       child.kill("SIGKILL");
     }, 45_000);
     child.stdout.setEncoding("utf8");
