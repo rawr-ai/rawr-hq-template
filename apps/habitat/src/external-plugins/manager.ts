@@ -116,7 +116,7 @@ export async function preflightBlockingManifestDependencies(options: {
       `Run "bun remove -- ${allNames}" inside ${options.dataDir} to remove all blocking manifest dependencies, then run ${uninstallSequence} to remove ${regNoun}, and retry.`
     );
   }
-  const message = `Cannot update or reinstall plugins because ${options.pjsonPath} contains Bun 1.3.14 dependency blockers: ${summary}. Existing installations and registrations were preserved untouched.`;
+  const message = `Cannot update or reinstall plugins because ${options.pjsonPath} contains dependencies that Habitat cannot replay: ${summary}. Existing installations and registrations were preserved untouched.`;
   return { message, suggestions };
 }
 
@@ -309,8 +309,7 @@ export class ExternalPluginsManager {
               if (Object.hasOwn(beforeDeps, localName)) {
                 const qualifiedTarget = `${localName}@file:${spec.localPath}`;
                 if (invalidBunAddSpecifierReason(qualifiedTarget) === undefined) {
-                  // Explicitly qualify same-name local replacements to avoid Bun 1.3.14 DependencyLoop
-                  // (including legacy uppercase names when the path carries no unsafe ref fragment).
+                  // Keep the existing dependency name explicit when replacing a local package.
                   bunAddTarget = qualifiedTarget;
                 }
               }

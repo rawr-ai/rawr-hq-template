@@ -22,6 +22,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProjectGraph } from "@nx/devkit";
+import semver from "semver";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import * as ts from "typescript";
 import runServer from "verdaccio";
@@ -816,7 +817,7 @@ describe("installed Habitat products", () => {
         "@nx/eslint": "24.2.1",
         "@nx/eslint-plugin": "24.2.1",
         "@typescript-eslint/parser": "8.76.0",
-        "@types/node": "24.19.5",
+        "@types/node": "26.6.12",
         eslint: "10.17.0",
         husky: "9.1.7",
         nx: "24.2.1",
@@ -824,7 +825,11 @@ describe("installed Habitat products", () => {
       },
       trustedDependencies: ["@getgrit/cli"],
     });
-    await assertInstalledVersions(consumerRoot, { "@biomejs/biome": "2.6.12", nx: "24.2.1" });
+    await assertInstalledVersions(consumerRoot, {
+      "@biomejs/biome": "2.6.12",
+      "@types/node": "26.6.12",
+      nx: "24.2.1",
+    });
     const hookConfig = await run("git", ["config", "--local", "--get", "core.hooksPath"], {
       cwd: consumerRoot,
     });
@@ -2165,7 +2170,7 @@ describe("installed Habitat products", () => {
         "@nx/eslint": "24.2.1",
         "@nx/eslint-plugin": "24.2.1",
         "@typescript-eslint/parser": "8.76.0",
-        "@types/node": "24.19.5",
+        "@types/node": "26.6.12",
         eslint: "10.17.0",
         typescript: "5.9.3",
       },
@@ -3109,6 +3114,33 @@ describe("installed Habitat products", () => {
     expect(await sha256FileSet(root, stateFiles)).toBe(beforeRefusal);
     const previousTooling = withComment();
     await writeFile(toolingPath, previousTooling);
+    // The package migration leaves the root tool selection with the workspace owner.
+    const priorTypes = migratedPackage.devDependencies["@types/node"];
+    expect(priorTypes).toBe("24.19.5");
+    const nextTypes = "26.6.12";
+    const expectTypesRefusal = async (reason: string) => {
+      const before = await sha256FileSet(root, stateFiles);
+      const result = await refreshPreset();
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr + result.stdout).toContain(reason);
+      expect(await sha256FileSet(root, stateFiles)).toBe(before);
+    };
+    await expectTypesRefusal(`Pin @types/node@${nextTypes} in devDependencies`);
+    const alignedTypes = {
+      ...migratedPackage,
+      devDependencies: { ...migratedPackage.devDependencies, "@types/node": nextTypes },
+    };
+    const conflictingTypes = {
+      ...alignedTypes,
+      overrides: { ...alignedTypes.overrides, "@types/node": priorTypes },
+    };
+    await writeFile(packagePath, JSON.stringify(conflictingTypes));
+    await expectTypesRefusal("incompatible overrides selection for tool '@types/node'");
+
+    await writeFile(packagePath, JSON.stringify(alignedTypes));
+    const typesInstall = await run("bun", ["install"], installOptions);
+    expect(typesInstall, typesInstall.stderr || typesInstall.stdout).toMatchObject({ exitCode: 0 });
+    await assertInstalledVersions(root, { "@types/node": nextTypes });
     const upgradedPreset = await refreshPreset();
     expect(upgradedPreset, upgradedPreset.stderr || upgradedPreset.stdout).toMatchObject({
       exitCode: 0,
@@ -3123,10 +3155,18 @@ describe("installed Habitat products", () => {
     const frozen = await run("bun", ["install", "--frozen-lockfile"], installOptions);
     expect(frozen, frozen.stderr || frozen.stdout).toMatchObject({ exitCode: 0 });
     expect(await sha256FileSet(root, stateFiles)).toBe(refreshedState);
+    await assertInstalledVersions(root, { "@types/node": nextTypes });
+    expect(JSON.parse(await readFile(packagePath, "utf8")).devDependencies["@types/node"]).toBe(
+      nextTypes
+    );
     // With Biome aligned, a custom CI owner can refresh just the stale lint target.
     const custom = JSON.parse(await readFile(packagePath, "utf8"));
+    custom.devDependencies["@types/node"] = ">=24.19.0 <=24.19.5";
     custom.scripts.ci = "bun --version && bun scripts/habitat/check.mjs --ci";
     await writeFile(packagePath, JSON.stringify(custom, null, 2) + "\n");
+    const ownerInstall = await run("bun", ["install"], installOptions);
+    expect(ownerInstall.exitCode, ownerInstall.stderr + ownerInstall.stdout).toBe(0);
+    await assertInstalledVersions(root, { "@types/node": "24.19.5" });
     const expected = await sha256FileSet(root, stateFiles);
     await writeFile(toolingPath, previousTooling);
     const check = () =>
@@ -3742,6 +3782,10 @@ describe("installed Habitat products", () => {
         path.dirname(installedCliRequire.resolve("@habitat-ai/sdk/package.json")),
       ],
     ]);
+    const node = await run("node", ["-p", "process.versions.node"], { cwd: consumerRoot });
+    expect(node.exitCode, node.stderr).toBe(0);
+    const nodeRange = "^26.15.1";
+    expect(semver.satisfies(node.stdout.trim(), nodeRange), node.stdout).toBe(true);
     for (const product of products) {
       const packageRoot = installedProductRoots.get(product.name);
       if (packageRoot === undefined) throw new Error(`Missing installed root for ${product.name}.`);
@@ -3762,6 +3806,7 @@ describe("installed Habitat products", () => {
       expect(packedManifest).toMatchObject({
         name: product.name,
         version: product.version,
+        engines: { node: nodeRange },
       });
       assertPackedManifestExcludesVendors(packedManifest, product.name);
       expect(publicJavaScriptExportSpecifiers(packedManifest, product.name)).toEqual(
@@ -5712,7 +5757,7 @@ function assertPackedManifestExcludesVendors(
   productName: PublicProduct["name"]
 ): void {
   if (productName === "@habitat-ai/sdk") {
-    expect(manifest.peerDependencies).toMatchObject({ "@oclif/core": "^4.13.3 || ^5.1.18" });
+    expect(manifest.peerDependencies).toMatchObject({ "@oclif/core": "^5.1.18" });
     expect(manifest.peerDependenciesMeta).toMatchObject({ "@oclif/core": { optional: true } });
     expect(isRecord(manifest.peerDependencies) ? manifest.peerDependencies.elysia : undefined).toBe(
       "1.4.34"
@@ -8136,7 +8181,7 @@ function assertLoopbackPublishRegistry(registryUrl: string): string {
   return expectedEndpoint;
 }
 
-async function assertCandidateLockfile(root: string): Promise<void> {
+async function assertCandidateLockfile(root: string, only?: "sdk"): Promise<void> {
   if (publishedRegistryVersion !== undefined) return;
 
   const expectedOrigin = boundLoopbackRegistryOrigin();
@@ -8156,6 +8201,7 @@ async function assertCandidateLockfile(root: string): Promise<void> {
   const packageEntries = Object.entries(packages as Readonly<Record<string, unknown>>);
 
   for (const product of products) {
+    if (only === "sdk" && product.name !== "@habitat-ai/sdk") continue;
     const tarballBytes = await readFile(path.join(acceptanceRoot, "packages", product.filename));
     const expectedIntegrity = `sha512-${createHash("sha512").update(tarballBytes).digest("base64")}`;
     const expectedResolved = `${product.name}@${product.version}`;

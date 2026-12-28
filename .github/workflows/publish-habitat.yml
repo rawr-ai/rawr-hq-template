@@ -48,12 +48,17 @@ jobs:
         timeout-minutes: 5
         uses: actions/setup-node@v7
         with:
-          node-version: 24.18.1
+          node-version: 26.15.1
           package-manager-cache: false
 
       - name: Set up Bun from the checked-out packageManager pin
         timeout-minutes: 5
         uses: oven-sh/setup-bun@v2
+
+      - name: Verify the selected Node version
+        timeout-minutes: 5
+        shell: bash
+        run: test "$(node --version)" = "v26.15.1"
 
       - name: Verify the selected Bun version
         timeout-minutes: 5
@@ -183,15 +188,15 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: 24.18.1
+          node-version: 26.15.1
           package-manager-cache: false
 
       - name: Assert pinned Node and bundled npm versions
         shell: bash
         run: |
           set -euo pipefail
-          test "$(node --version)" = "v24.18.1"
-          test "$(npm --version)" = "11.16.0"
+          test "$(node --version)" = "v26.15.1"
+          test "$(npm --version)" = "11.21.3"
 
       - name: Match Habitat CLI tag
         run: >-
@@ -257,7 +262,7 @@ jobs:
         timeout-minutes: 5
         uses: actions/setup-node@v7
         with:
-          node-version: 24.18.1
+          node-version: 26.15.1
           package-manager-cache: false
 
       - name: Assert pinned Node and bundled npm versions
@@ -265,8 +270,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(node --version)" = "v24.18.1"
-          test "$(npm --version)" = "11.16.0"
+          test "$(node --version)" = "v26.15.1"
+          test "$(npm --version)" = "11.21.3"
 
       - name: Set up Bun from the checked-out packageManager pin
         timeout-minutes: 5

@@ -180,7 +180,8 @@ describe("native source generator runners", () => {
       destination: "extension",
     });
     expect(result.status).toBe(1);
-    expect(result.error).toContain("divergent");
+    expect(result.error).toContain("extension/tsconfig.json. No files were written.");
+    expect(result.error).toContain("Generate into an empty directory to compare changes.");
     expect(files(root)).toEqual(before);
   });
 

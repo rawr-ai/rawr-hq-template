@@ -35,7 +35,11 @@ describe("qualified native Nx staging", () => {
           { path: "a.ts", contents: "new" },
           { path: "z.ts", contents: "next", ...(before ? { before } : {}) },
         ])
-      ).toThrow("divergent");
+      ).toThrow(
+        new Error(
+          "Existing file differs from the planned output at topic/z.ts. No files were written."
+        )
+      );
       expect(tree.listChanges()).toEqual(initial);
     }
   });

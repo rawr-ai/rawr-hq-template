@@ -701,7 +701,7 @@ describe("Habitat Bun repository preset", () => {
         "@nx/eslint": "24.2.1",
         "@nx/eslint-plugin": "24.2.1",
         "@typescript-eslint/parser": "8.76.0",
-        "@types/node": "24.19.5",
+        "@types/node": "26.6.12",
         "bun-types": "1.5.0",
         eslint: "10.17.0",
         nx: "24.2.1",
@@ -919,6 +919,7 @@ describe("Habitat Bun repository preset", () => {
     ["@biomejs/biome", "2.5.3"],
     ["@typescript-eslint/parser", "8.66.0"],
     ["@types/node", "24.13.3"],
+    ["@types/node", "24.19.5"],
     ["eslint", "10.0.3"],
     ["bun-types", "1.4.5"],
   ])("requires migration of %s@%s before preset writes", (name, pin) => {
@@ -1008,7 +1009,7 @@ describe("Habitat Bun repository preset", () => {
   });
 
   it("keeps matching Node types pins declared in multiple dependency controls", () => {
-    const pins = { "@types/node": "24.19.5" };
+    const pins = { "@types/node": "26.6.12" };
     const tree = bunRepository({
       devDependencies: { nx: "24.2.1", "@nx/workspace": "24.2.1", ...pins },
       overrides: pins,
@@ -1035,8 +1036,8 @@ describe("Habitat Bun repository preset", () => {
     ["resolutions", "**/@fixture/source/**/typescript", "6.0.3", "typescript"],
     ["resolutions", "@fixture/source/typescript", "6.0.3", "typescript"],
     ["resolutions", "**/typescript", "6.0.3", "typescript"],
-    ["overrides", "@types/node@<25", "26.6.12", "@types/node"],
-    ["resolutions", "**/@types/node", "26.6.12", "@types/node"],
+    ["overrides", "@types/node@<27", "24.19.5", "@types/node"],
+    ["resolutions", "**/@types/node", "24.19.5", "@types/node"],
     ["overrides", "eslint@10", "10.0.3", "eslint"],
   ] as const)("refuses %s selector %s before writing", (control, key, selected, name) => {
     const tree = bunRepository({
@@ -1072,7 +1073,7 @@ describe("Habitat Bun repository preset", () => {
         initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
       apply();
       expect(readJson(tree, "package.json")).toMatchObject({
-        devDependencies: { typescript: "5.9.3", eslint: "10.17.0", "@types/node": "24.19.5" },
+        devDependencies: { typescript: "5.9.3", eslint: "10.17.0", "@types/node": "26.6.12" },
         [control]: rules,
       });
       const write = vi.spyOn(tree, "write");
@@ -1470,13 +1471,13 @@ describe("Habitat Bun repository preset", () => {
     },
     {
       label: "Node types version range",
-      tree: () => bunRepository({ overrides: { "@types/node": "~24.19.5" } }),
+      tree: () => bunRepository({ overrides: { "@types/node": "~26.6.12" } }),
       options: { packageManager: "bun" },
       message: "found incompatible overrides selection for tool '@types/node'",
     },
     {
       label: "malformed Node types resolution",
-      tree: () => bunRepository({ resolutions: { "@types/node": { version: "24.19.5" } } }),
+      tree: () => bunRepository({ resolutions: { "@types/node": { version: "26.6.12" } } }),
       options: { packageManager: "bun" },
       message: "found incompatible resolutions selection for tool '@types/node'",
     },
@@ -1484,7 +1485,7 @@ describe("Habitat Bun repository preset", () => {
       label: "conflicting Node types dependency and override pins",
       tree: () =>
         bunRepository({
-          devDependencies: { "@types/node": "24.19.5" },
+          devDependencies: { "@types/node": "26.6.12" },
           overrides: { "@types/node": "24.13.3" },
         }),
       options: { packageManager: "bun" },
@@ -1494,7 +1495,7 @@ describe("Habitat Bun repository preset", () => {
       label: "conflicting Node types override and resolution pins",
       tree: () =>
         bunRepository({
-          overrides: { "@types/node": "24.19.5" },
+          overrides: { "@types/node": "26.6.12" },
           resolutions: { "@types/node": "24.13.3" },
         }),
       options: { packageManager: "bun" },
@@ -1504,10 +1505,10 @@ describe("Habitat Bun repository preset", () => {
       label: "patched Node types foundation tool",
       tree: () =>
         bunRepository({
-          patchedDependencies: { "@types/node@24.19.5": "patches/@types+node@24.19.5.patch" },
+          patchedDependencies: { "@types/node@26.6.12": "patches/@types+node@26.6.12.patch" },
         }),
       options: { packageManager: "bun" },
-      message: "refuses patched foundation tool '@types/node@24.19.5'",
+      message: "refuses patched foundation tool '@types/node@26.6.12'",
     },
     {
       label: "patched foundation tool",
