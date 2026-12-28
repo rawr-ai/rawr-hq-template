@@ -114,6 +114,11 @@
 - Start with `bunx nx show project @habitat-ai/cli --json`.
 - Run `@habitat-ai/cli:typecheck`, `@habitat-ai/cli:test`,
   `@habitat-ai/cli:build`, and `@habitat-ai/cli:manifest` through Nx.
+- On macOS, set `TMPDIR` to an existing private directory to place installed
+  package fixtures on a different volume. Nx requires a path with no shared
+  writable ancestor. Keep the directory and its ancestors free of `.agents`
+  so Antigravity sees only the fixture’s configuration. An unset or empty
+  `TMPDIR` uses the macOS per-user temporary directory.
 - Run `@habitat-ai/cli:acceptance:oclif-native-plugins` when native extension
   installation or state behavior changes.
 - Run `@habitat-ai/cli:acceptance:oclif-native-telemetry` with explicit qualified
