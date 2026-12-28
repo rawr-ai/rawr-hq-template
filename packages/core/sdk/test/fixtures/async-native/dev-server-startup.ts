@@ -47,7 +47,7 @@ export function spawnDevServer(args: string[], root: string, env: NodeJS.Process
 }
 
 type Child = ReturnType<typeof spawnDevServer>;
-class OccupiedPort extends Error {}
+export class OccupiedPort extends Error {}
 
 function liveConflict(log: string, ports: number[]) {
   for (const line of log.split("\n")) {
@@ -214,7 +214,8 @@ export async function waitForServer(
 export async function launchDevServer(
   binary: string,
   env: NodeJS.ProcessEnv,
-  spawn = spawnDevServer
+  spawn = spawnDevServer,
+  onFailure?: (error: unknown) => void
 ) {
   const deadline = performance.now() + 45_000;
   for (let attempt = 1; ; attempt++) {
@@ -266,6 +267,8 @@ export async function launchDevServer(
       return { ...(await waitForServer(child, root, ports, deadline)), stop: () => stop() };
     } catch (error) {
       await stop(Math.min(5000, Math.max(0, deadline - performance.now())));
+      // Observe this attempt before deciding whether another one is allowed.
+      onFailure?.(error);
       if (!(error instanceof OccupiedPort) || attempt >= 3 || performance.now() >= deadline)
         throw error;
     }

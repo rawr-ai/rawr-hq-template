@@ -35,7 +35,11 @@ export interface NativeRun {
 }
 
 /** Real disposable Dev Server. Its API is a test oracle, not a production Habitat contract. */
-export async function startDevServer(sdkVersion: string, spawn = spawnDevServer) {
+export async function startDevServer(
+  sdkVersion: string,
+  spawn = spawnDevServer,
+  onFailure?: (error: unknown) => void
+) {
   const manifest = JSON.parse(await readFile("package.json", "utf8")) as {
     packageManager: string;
     devDependencies: { inngest: string; "inngest-cli": string };
@@ -75,7 +79,7 @@ export async function startDevServer(sdkVersion: string, spawn = spawnDevServer)
     "Inngest Dev Server version must match the root pin"
   );
 
-  const { base, query, stop } = await launchDevServer(binary, env, spawn);
+  const { base, query, stop } = await launchDevServer(binary, env, spawn, onFailure);
   async function eventRun(eventId: string): Promise<NativeRun | undefined> {
     const result = await query<{ event: { functionRuns: NativeRun[] } | null }>(
       "query($id:ID!){event(query:{eventId:$id}){functionRuns{id status output history{attempt stepName type}}}}",
