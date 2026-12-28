@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { version } from "inngest";
 import { startDevServer } from "./dev-server";
-import { spawnDevServer, waitForServer } from "./dev-server-startup";
+import { OccupiedPort, spawnDevServer, waitForServer } from "./dev-server-startup";
 
 // On Vitest cancellation allow the normal failure and finally paths to reap
 // the native children and delete the roots before this driver exits.
@@ -32,20 +32,37 @@ function decoy(port: number) {
   });
 }
 
+const conflict = /Competing listener|moved port|address already in use/;
+const mismatch = /Dev Server identity or Connect ports did not match this launch/;
+
 // Interpose only after port selection. The real fixture owns every child and
 // temporary root, and the test alone owns the competing listeners.
 function attempt(setup?: (args: string[], root: string, number: number) => void) {
   const roots: string[] = [];
+  const failures: unknown[] = [];
   const children: ReturnType<typeof spawnDevServer>[] = [];
-  function retired() {
+  function reaped() {
     for (const child of children) {
       assert(child.exitCode !== null || child.signalCode !== null, "unreaped child " + child.pid);
       assert.throws(() => process.kill(child.pid, 0), { code: "ESRCH" });
     }
     for (const root of roots) assert(!existsSync(root), "leaked launch directory " + root);
   }
+  function retired(outcome: "ready" | "failed" = "ready") {
+    reaped();
+    assert(roots.length >= 1 && roots.length <= 3);
+    const retries = roots.length - 1;
+    const expected = outcome === "failed" ? roots.length : retries;
+    assert.equal(failures.length, expected, "missing failed attempt");
+    // A retry needs a port conflict even when the next child starts successfully.
+    for (const failure of failures.slice(0, retries)) {
+      assert(failure instanceof OccupiedPort);
+      assert.match(failure.message, conflict);
+      assert.doesNotMatch(failure.message, mismatch);
+    }
+  }
   const launch: typeof spawnDevServer = (args, root, env) => {
-    retired();
+    reaped();
     assert(!canceled, "native test canceled");
     assert(!roots.includes(root));
     roots.push(root);
@@ -56,16 +73,30 @@ function attempt(setup?: (args: string[], root: string, number: number) => void)
     children.push(child);
     return child;
   };
-  return { start: () => startDevServer(version, launch), retired, roots };
+  const start = () => startDevServer(version, launch, (error) => failures.push(error));
+  return { start, retired, roots, failures };
 }
 
-async function mustFail(run: ReturnType<typeof attempt>, reason: RegExp, count = 1) {
-  await assert.rejects(async () => {
-    const unexpected = await run.start();
-    await unexpected.stop();
-  }, reason);
-  assert.equal(run.roots.length, count);
-  run.retired();
+async function mustFail(
+  name: string,
+  run: ReturnType<typeof attempt>,
+  reason: RegExp,
+  count: number | "after binding" = 1
+) {
+  try {
+    await assert.rejects(async () => {
+      const unexpected = await run.start();
+      await unexpected.stop();
+    }, reason);
+    run.retired("failed");
+    if (count !== "after binding") assert.equal(run.roots.length, count);
+  } catch (cause) {
+    const failures = run.failures.map(String).join(" | ") || "none";
+    throw new Error(
+      `${name} (${run.roots.length} launches, failures: ${failures}): ${String(cause)}`,
+      { cause }
+    );
+  }
 }
 
 async function verifyConflict(flag: string, permanent: boolean) {
@@ -75,7 +106,7 @@ async function verifyConflict(flag: string, permanent: boolean) {
   });
   try {
     if (permanent) {
-      await mustFail(run, /Competing listener|moved port|address already in use/, 3);
+      await mustFail("permanent " + flag, run, conflict, 3);
     } else {
       const server = await run.start();
       try {
@@ -178,9 +209,9 @@ await verifyConflict("--port", true);
 
 // Replay the exact observed Linux terminal signature without a timing race.
 // The native tests above also cover an occupied socket that stays open.
-function replay(exitCode: number) {
-  return attempt((args, _, n) => {
-    if (n !== 1) return;
+function replay(exitCode: number, next?: (args: string[], root: string) => void) {
+  return attempt((args, root, n) => {
+    if (n !== 1) return next?.(args, root);
     const line =
       "service api errored: listen tcp 127.0.0.1:" +
       selected(args, "--port") +
@@ -202,31 +233,42 @@ try {
   await recovered.stop();
 }
 late.retired();
-await mustFail(replay(2), /exited 2[\s\S]*terminal marker/);
+await mustFail("bind text with exit 2", replay(2), /exited 2[\s\S]*terminal marker/);
 
-await mustFail(
-  attempt((args, root) => {
-    args[args.indexOf("--sqlite-dir") + 1] = join(root, "different-attempt");
-  }),
-  /identity/
+function wrongIdentity(args: string[], root: string) {
+  args[args.indexOf("--sqlite-dir") + 1] = join(root, "different-attempt");
+}
+await mustFail("wrong sqlite directory", attempt(wrongIdentity), mismatch, "after binding");
+const interrupted = replay(1, wrongIdentity);
+await mustFail("bind conflict then wrong sqlite directory", interrupted, mismatch, "after binding");
+const first = interrupted.failures[0];
+assert(first instanceof Error);
+assert.match(
+  first.message,
+  /^service api errored: listen tcp 127\.0\.0\.1:\d+: bind: address already in use$/,
+  "expected the replayed API bind failure before wrong sqlite directory"
 );
 await mustFail(
+  "swapped gateway and executor gRPC ports",
   attempt((args) => {
     const a = args.indexOf("--connect-gateway-grpc-port") + 1;
     const b = args.indexOf("--connect-executor-grpc-port") + 1;
     [args[a], args[b]] = [args[b], args[a]];
   }),
-  /Connect ports/
+  mismatch,
+  "after binding"
 );
 
 const started = performance.now();
 await mustFail(
+  "invalid option",
   attempt((args) => args.push("--habitat-invalid-option")),
   /habitat-invalid-option/
 );
 assert(performance.now() - started < 10_000, "a terminal exit consumed the readiness timeout");
 
 await mustFail(
+  "missing executable",
   attempt((args, root) => {
     args[0] = join(root, "missing-inngest");
   }),
