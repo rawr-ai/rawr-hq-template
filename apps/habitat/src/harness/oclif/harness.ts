@@ -10,7 +10,8 @@ import type {
 } from "@habitat-ai/sdk/runtime/harnesses";
 import type { RuntimeTelemetry } from "@habitat-ai/sdk/runtime/observation";
 import { Config, Errors, handle, type Interfaces, run } from "@oclif/core";
-import { context, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
+import { context, type HrTime, type Span, SpanStatusCode, trace } from "@opentelemetry/api";
+import { Clock, Context } from "effect";
 
 import { type OclifLoadOptions, type OclifRuntimeBinding, sameCliRef } from "./binding.js";
 import { flushStdout } from "./flush.js";
@@ -31,6 +32,13 @@ export interface OclifHost {
   execute(startup: () => Promise<StartedProcess>): Promise<unknown>;
   /** The same native invocation for an in-process reader, without terminal side effects. */
   run(startup: () => Promise<StartedProcess>): Promise<unknown>;
+}
+
+// Effect timestamps the nested execution and service spans. OTel's default clock
+// anchors each native span separately, which can invert closely spaced finishes.
+function commandTime(): HrTime {
+  const nanos = Context.get(Context.empty(), Clock.Clock).currentTimeNanosUnsafe();
+  return [Number(nanos / 1_000_000_000n), Number(nanos % 1_000_000_000n)];
 }
 
 /** A single native Oclif invocation; no application or first-party topic is selected here. */
@@ -57,7 +65,7 @@ export function createOclifHost(options: OclifHostOptions): OclifHost {
 
   function event(name: string): void {
     telemetry?.event(name);
-    commandSpan?.addEvent(name);
+    commandSpan?.addEvent(name, commandTime());
   }
   function cancel(): void {
     if (controller.signal.aborted) return;
@@ -122,8 +130,10 @@ export function createOclifHost(options: OclifHostOptions): OclifHost {
       if (command === undefined || !sameCliRef(ref, command.ref) || command.source !== source) {
         throw new TypeError("Native Oclif command is outside its compiled invocation binding.");
       }
+      const admittedAt = commandTime();
       active = true;
       commandSpan = trace.getTracer("habitat.oclif").startSpan(`oclif ${ref.commandId}`, {
+        startTime: admittedAt,
         attributes: {
           "habitat.command.id": ref.commandId,
           "habitat.execution.id": ref.executionId,
@@ -254,7 +264,7 @@ export function createOclifHost(options: OclifHostOptions): OclifHost {
           }
           // Native finally and output settlement belong to the command; provider release follows.
           if (primary !== undefined) commandSpan?.setStatus({ code: SpanStatusCode.ERROR });
-          commandSpan?.end();
+          commandSpan?.end(commandTime());
           commandSpan = undefined;
           active = false;
         }

@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Client } from "@habitat-ai/catalog-service/client";
+import type { StartedProcess } from "@habitat-ai/sdk/app";
+import type { CliCommandMountRecord } from "@habitat-ai/sdk/runtime/harnesses";
 import { Config } from "@oclif/core";
+import { INVALID_SPAN_CONTEXT, trace } from "@opentelemetry/api";
+import { Clock, Context } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OclifRuntimeBinding } from "../../src/harness/oclif/binding";
 import type { OclifSourceBundle } from "../../src/host";
@@ -58,6 +62,53 @@ function loadProjection(binding?: OclifRuntimeBinding): Promise<Config> {
 }
 
 describe("Habitat native Oclif projection", () => {
+  it("timestamps the command and its events on the Effect clock across a second boundary", async () => {
+    const { createOclifHost } = createRequire(import.meta.url)(
+      "../../dist/host.js"
+    ) as typeof import("../../src/host");
+    const host = createOclifHost({
+      root: fileURLToPath(new URL("../..", import.meta.url)),
+      harnessId: "habitat.oclif",
+      sourceBundle,
+      args: ["resolve"],
+    });
+    const { mount } = host.integration.harness;
+    const payload: CliCommandMountRecord["payload"] = sourceBundle.entries.map((entry) => ({
+      ...entry,
+      invoke: async () => resolved,
+    }));
+    const mountReadyPayloads: readonly Pick<CliCommandMountRecord, "payload">[] = [{ payload }];
+    const tracer = trace.getTracer("habitat.oclif");
+    const span = trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
+    const start = vi.spyOn(tracer, "startSpan").mockReturnValue(span);
+    const event = vi.spyOn(span, "addEvent");
+    const end = vi.spyOn(span, "end");
+    try {
+      await host.run(async () => {
+        const handle = await mount({ mountReadyPayloads } as Parameters<typeof mount>[0]);
+        vi.spyOn(trace, "getTracer").mockReturnValue(tracer);
+        const clock = Context.get(Context.empty(), Clock.Clock);
+        vi.spyOn(clock, "currentTimeNanosUnsafe")
+          .mockReturnValueOnce(1_798_472_501_999_999_999n)
+          .mockReturnValueOnce(1_798_472_502_000_000_000n)
+          .mockReturnValueOnce(1_798_472_502_000_000_001n)
+          .mockReturnValueOnce(1_798_472_502_000_000_002n);
+        return { stop: handle.stop } as StartedProcess;
+      });
+      expect(start).toHaveBeenCalledWith(
+        "oclif resolve",
+        expect.objectContaining({ startTime: [1_798_472_501, 999_999_999] })
+      );
+      expect(event.mock.calls).toEqual([
+        ["oclif.finally", [1_798_472_502, 0]],
+        ["oclif.flush", [1_798_472_502, 1]],
+      ]);
+      expect(end.mock.calls).toEqual([[[1_798_472_502, 2]]]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("retains the selected topic inventory and the closed app-native command set", async () => {
     const config = await loadProjection({
       presentation: false,

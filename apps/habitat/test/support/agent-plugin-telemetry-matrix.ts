@@ -13,7 +13,7 @@ const SpanSchema = Type.Object({
   name: Type.String(),
   startTimeUnixNano: Type.String(),
   endTimeUnixNano: Type.String(),
-  events: Type.Array(Type.Object({ name: Type.String() })),
+  events: Type.Array(Type.Object({ name: Type.String(), timeUnixNano: Type.String() })),
   attributes: Type.Array(Type.Object({ key: Type.String(), value: Type.Unknown() })),
 });
 const TraceRequestSchema = Type.Object({
@@ -233,7 +233,7 @@ export async function runAgentPluginCommand(input: {
   });
 }
 
-/** Proves native ancestry and finalization from exported records, not in-memory hooks. */
+/** Proves native ancestry and finalization from exported records. */
 export function assertAgentPluginTrace(input: {
   readonly requests: readonly { path: string; body: unknown }[];
   readonly commandId: string;
@@ -255,15 +255,17 @@ export function assertAgentPluginTrace(input: {
   const operations = spans.filter((span) => span.name === "service.operation");
   expect(calls).toHaveLength(1);
   expect(operations).toHaveLength(1);
-  expect(execution?.parentSpanId).toBe(command.spanId);
-  expect(calls[0]?.parentSpanId).toBe(execution?.spanId);
-  expect(operations[0]?.attributes).toContainEqual({
+  const operation = operations[0]!;
+  expect(execution.parentSpanId).toBe(command.spanId);
+  expect(calls[0]!.parentSpanId).toBe(execution.spanId);
+  expect(operation.attributes).toContainEqual({
     key: "rpc.method",
     value: { stringValue: input.procedure },
   });
   expect(new Set(spans.map((span) => span.traceId))).toEqual(new Set([command.traceId]));
   const byId = new Map(spans.map((span) => [span.spanId, span]));
-  let cursor: (typeof spans)[number] | undefined = operations[0];
+  expect(byId.size).toBe(spans.length);
+  let cursor: (typeof spans)[number] | undefined = operation;
   const seen = new Set<string>();
   while (cursor !== undefined && cursor.spanId !== command.spanId) {
     expect(seen.has(cursor.spanId)).toBe(false);
@@ -271,10 +273,24 @@ export function assertAgentPluginTrace(input: {
     cursor = cursor.parentSpanId === undefined ? undefined : byId.get(cursor.parentSpanId);
   }
   expect(cursor?.spanId).toBe(command.spanId);
+  expect(seen.has(calls[0]!.spanId)).toBe(true);
   expect(command.events.map((event) => event.name)).toEqual(["oclif.finally", "oclif.flush"]);
-  expect(BigInt(command.endTimeUnixNano)).toBeGreaterThanOrEqual(
-    BigInt(operations[0]!.endTimeUnixNano)
+  // Only Habitat's command and Effect spans share a clock. oRPC supplies its own timestamps.
+  const finalized = BigInt(command.events[0]!.timeUnixNano);
+  const flushed = BigInt(command.events[1]!.timeUnixNano);
+  expect(BigInt(command.startTimeUnixNano)).toBeLessThanOrEqual(
+    BigInt(execution.startTimeUnixNano)
   );
+  expect(BigInt(execution.startTimeUnixNano)).toBeLessThanOrEqual(
+    BigInt(operation.startTimeUnixNano)
+  );
+  expect(BigInt(operation.startTimeUnixNano)).toBeLessThanOrEqual(
+    BigInt(operation.endTimeUnixNano)
+  );
+  expect(BigInt(operation.endTimeUnixNano)).toBeLessThanOrEqual(BigInt(execution.endTimeUnixNano));
+  expect(BigInt(execution.endTimeUnixNano)).toBeLessThanOrEqual(finalized);
+  expect(finalized).toBeLessThanOrEqual(flushed);
+  expect(flushed).toBeLessThanOrEqual(BigInt(command.endTimeUnixNano));
   const identities = resources
     .flatMap((resource) => resource.resource.attributes)
     .filter((attribute) => attribute.key === "service.instance.id")
