@@ -6,7 +6,7 @@
 
 ## 2. Consumer migration
 
-- [ ] 2.1 Adopt the released pair and migrate Catalog, Dev and Lifecycle to service@8.
+- [x] 2.1 Adopt the released pair and migrate Catalog, Dev and Lifecycle to service@8.
 - [x] 2.2 Replace topic contract inference with client call types.
 - [x] 2.3 Preserve Catalog result validation across the unknown native command boundary.
 
@@ -18,4 +18,4 @@
 - [x] 3.4 Check named host ports and reject aliases and unrelated exports.
 - [x] 3.5 Prove managed construction and separated host typing through public SDK calls.
 - [x] 3.6 Compile a separate topic reader and check declaration portability and command behavior.
-- [ ] 3.7 Verify all three migrated owners against the installed pair after adoption.
+- [x] 3.7 Verify all three migrated owners against the installed pair after adoption.

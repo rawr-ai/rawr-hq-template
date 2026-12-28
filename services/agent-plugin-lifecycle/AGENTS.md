@@ -153,12 +153,12 @@
 ## Interfaces
 
 - The public client is the sole caller boundary. It deliberately exposes the
-  service contract and bounded input admission without exposing the private
-  router, host context lanes, schemas, model, or modules. Content workspace,
+  callable client and bounded input admission. The contract, router, host
+  context lanes, schemas, model and modules stay private. Content workspace,
   versioned content, package output, and ready
   native provider resources are host-supplied dependencies.
-- The same public face exports its cold service definition and sealed managed
-  constructor. Native process context owns tracing; unused Logger/Analytics
+- The same public face exports a sealed reference for managed selection.
+  The definition and constructor stay private. Native process context owns tracing; unused Logger/Analytics
   ports and synthetic invocation IDs are not required service dependencies.
   Unmanaged callers may supply native `effect/context` through per-call options;
   managed construction preserves the process-owned client assembly unchanged.

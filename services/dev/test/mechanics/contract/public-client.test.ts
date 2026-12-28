@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Context, Effect, Option, PlatformError } from "effect";
-import { contract, createClient, definition, serviceRuntimeExport } from "../../../src/client";
+import * as publicClient from "../../../src/client";
+import { createClient, serviceRuntimeExport } from "../../../src/client";
+import { contract } from "../../../src/service/contract";
 import { createFixture, type Fixture } from "../../support/service/fixture";
 
 const fixtures: Fixture[] = [];
@@ -14,13 +16,13 @@ async function setup() {
 }
 
 describe("sealed development service", () => {
-  it("exposes exactly four contracts and cold native dependency identities", () => {
+  it("keeps the four operations behind a client and a sealed reference", () => {
     expect(Object.keys(contract)).toEqual(["repo", "stack", "worktree"]);
     expect(Object.keys(contract.repo)).toEqual(["syncUpstream"]);
     expect(Object.keys(contract.stack)).toEqual(["doctor", "drain"]);
     expect(Object.keys(contract.worktree)).toEqual(["cleanup"]);
-    expect(definition.id).toBe("habitat.dev");
-    expect(serviceRuntimeExport).toBeDefined();
+    expect(serviceRuntimeExport.serviceId).toBe("habitat.dev");
+    expect(Object.keys(publicClient).sort()).toEqual(["createClient", "serviceRuntimeExport"]);
   });
 
   it("rejects incomplete and retired input through the native service schema before filesystem or child operations", async () => {

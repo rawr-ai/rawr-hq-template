@@ -12,8 +12,10 @@ import {
 } from "../../support/service/client";
 import { runManagedLifecycle } from "../../support/service/managed";
 
-it("offers a cold handle without construction or contract data", () => {
+it("offers cold selection without publishing construction or contract data", () => {
   const { serviceRuntimeExport } = lifecycle;
+  expect(lifecycle).not.toHaveProperty("contract");
+  expect(lifecycle).not.toHaveProperty("definition");
   expect(Reflect.ownKeys(serviceRuntimeExport).sort()).toEqual(["kind", "serviceId"]);
   expect(useService(serviceRuntimeExport).serviceId).toBe("habitat.agent-plugin-lifecycle");
   expect(() => useService({ ...serviceRuntimeExport })).toThrow();

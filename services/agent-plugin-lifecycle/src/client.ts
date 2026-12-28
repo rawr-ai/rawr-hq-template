@@ -18,7 +18,7 @@ import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
 import type { Context } from "./service/base";
 import { contract } from "./service/contract";
-
+import { MAX_CURRENT_MAIN_V3_RECORD_BYTES as maxCurrentMainV3RecordBytes } from "./service/model/dto/current-main-record";
 import {
   ContentAuthoritySchema,
   GitCommitIdSchema,
@@ -26,16 +26,27 @@ import {
   PluginIdSchema,
   RepositoryIdentitySchema,
 } from "./service/model/dto/release-identity";
+import {
+  MAX_RELEASE_INPUT_ENVELOPE_BYTES as maxReleaseInputEnvelopeBytes,
+  MAX_RELEASE_MEMBERS as maxReleaseMembers,
+} from "./service/model/dto/release-input";
 import { parseReleaseRelativePath as admitReleaseRelativePath } from "./service/model/policy/release-identity";
 import {
   parseCurrentMainRecordInput as admitCurrentMainRecordInput,
   type CurrentMainRecordPolicyInput,
   type CurrentMainRecordPolicyResult,
 } from "./service/modules/governance/model/policy/current-main-record";
-import { CodexSkillObservationSchema } from "./service/modules/providers/model/dto/codex-skill-observation";
+import {
+  CodexSkillObservationSchema,
+  MAX_CODEX_SKILL_OBSERVATION_BYTES as maxCodexSkillObservationBytes,
+} from "./service/modules/providers/model/dto/codex-skill-observation";
 import {
   ProviderSelectionPinSchema,
   ProviderSshDestinationSchema,
+  SSH_SYNC_APPLY_PREFLIGHT_FLAG as sshSyncApplyPreflightFlag,
+  SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG as sshSyncCodexDisabledPreservationFlag,
+  SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG as sshSyncRequireReadOnlyCodexFlag,
+  SSH_SYNC_STDIN_FLAG as sshSyncStdinFlag,
 } from "./service/modules/providers/model/dto/provider-lifecycle";
 import type {
   ReleaseInputRecordPolicyInput,
@@ -44,24 +55,31 @@ import type {
 import type { ReleaseInputRefreshPolicyResult } from "./service/modules/releases/model/policy/release-input-refresh";
 import { router } from "./service/router";
 
-export { type Contract, contract } from "./service/contract";
-export { MAX_CURRENT_MAIN_V3_RECORD_BYTES as MAX_CURRENT_MAIN_RECORD_BYTES } from "./service/model/dto/current-main-record";
-/** Public release-input byte and curated-member bounds admitted before dispatch. */
-export {
-  MAX_RELEASE_INPUT_ENVELOPE_BYTES,
-  MAX_RELEASE_MEMBERS,
-} from "./service/model/dto/release-input";
-export { MAX_CODEX_SKILL_OBSERVATION_BYTES } from "./service/modules/providers/model/dto/codex-skill-observation";
-export {
-  SSH_SYNC_APPLY_PREFLIGHT_FLAG,
-  SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG,
-  SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG,
-  SSH_SYNC_STDIN_FLAG,
-} from "./service/modules/providers/model/dto/provider-lifecycle";
-export type {
-  CurrentMainRecordPolicyInput as CurrentMainRecordInput,
-  ReleaseInputRecordPolicyInput as ReleaseInputRecordInput,
-};
+/** Maximum bytes a command may read for one current-main record. */
+export const MAX_CURRENT_MAIN_RECORD_BYTES = maxCurrentMainV3RecordBytes satisfies number;
+
+/** Maximum release input size in bytes before decoding. */
+export const MAX_RELEASE_INPUT_ENVELOPE_BYTES = maxReleaseInputEnvelopeBytes satisfies number;
+
+/** Maximum number of curated members in one release input. */
+export const MAX_RELEASE_MEMBERS = maxReleaseMembers satisfies number;
+
+/** Maximum bytes a command may read from stdin for a Codex skill observation. */
+export const MAX_CODEX_SKILL_OBSERVATION_BYTES = maxCodexSkillObservationBytes satisfies number;
+
+/** Requests preparation of a pinned remote apply before mutation. */
+export const SSH_SYNC_APPLY_PREFLIGHT_FLAG = sshSyncApplyPreflightFlag satisfies string;
+
+/** Carries the disabled Codex selections that a remote apply must preserve. */
+export const SSH_SYNC_CODEX_DISABLED_PRESERVATION_FLAG =
+  sshSyncCodexDisabledPreservationFlag satisfies string;
+
+/** Requires read-only Codex inspection during remote preview. */
+export const SSH_SYNC_REQUIRE_READ_ONLY_CODEX_FLAG =
+  sshSyncRequireReadOnlyCodexFlag satisfies string;
+
+/** Keeps the remote sync tied to the lifetime of the SSH input stream. */
+export const SSH_SYNC_STDIN_FLAG = sshSyncStdinFlag satisfies string;
 
 type RouterInitialContext = InferRouterInitialContext<typeof router>;
 type CallerContext = Partial<Pick<RouterInitialContext, "effect/context">>;
@@ -130,7 +148,7 @@ export function createClient({ deps, scope, config }: CreateClientOptions): Clie
 }
 
 /** Cold dependency declaration; provider homes and workspaces remain explicit operation inputs. */
-export const definition = defineService({
+const definition = defineService({
   id: "habitat.agent-plugin-lifecycle",
   deps: {
     childProcess: resourceDep(ChildProcessRuntimeResource),
@@ -174,7 +192,9 @@ export const serviceRuntimeExport = sealService(definition, {
 });
 
 /** Admits one caller-supplied current-main record operation request. */
-export const parseCurrentMainRecordInput = admitCurrentMainRecordInput;
+export function parseCurrentMainRecordInput(value: unknown) {
+  return admitCurrentMainRecordInput(value);
+}
 
 /** Admits one caller-supplied content authority before service dispatch. */
 export const parseContentAuthority = inputParser(ContentAuthoritySchema);

@@ -17,5 +17,5 @@ export const contract = oc.meta(procedureMetadata(metadataDefaults)).router({
   governance,
 });
 
-/** Type-safe caller contract exposed through the package's client face. */
+/** Private aggregate for lifecycle procedure composition. */
 export type Contract = typeof contract;

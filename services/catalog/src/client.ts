@@ -11,8 +11,6 @@ import type { Context } from "./service/base.js";
 import { type Contract, contract } from "./service/contract.js";
 import { router } from "./service/router.js";
 
-export { type Contract, contract };
-
 /** Host-supplied ready Effect capabilities used by Habitat operations. */
 export type Deps = Context["deps"];
 
@@ -25,12 +23,14 @@ export type Config = Context["config"];
 /** Public construction boundary for one local Habitat client. */
 export type CreateClientOptions = Pick<Context, "deps" | "scope" | "config">;
 
-/** Typed local caller surface derived from the public Habitat contract. */
+/** Typed local caller surface derived from the private Catalog contract. */
 export type Client = RouterContractClient<Contract>;
+
+const createNativeClient = (createRouterClient<typeof router>).bind(undefined, router);
 
 /** Native Promise client for callers outside managed execution, with already supplied dependencies. */
 export function createClient({ deps, scope, config }: CreateClientOptions): Client {
-  return createRouterClient(router, {
+  return createNativeClient({
     context: {
       deps,
       scope,
@@ -43,7 +43,7 @@ export function createClient({ deps, scope, config }: CreateClientOptions): Clie
 }
 
 /** Service-owned cold declaration; the selected app supplies every ready dependency. */
-export const definition = defineService({
+const definition = defineService({
   id: "habitat.catalog",
   deps: {
     filesystem: resourceDep(FilesystemRuntimeResource),
@@ -91,7 +91,7 @@ export const serviceRuntimeExport = sealService(definition, {
             invocation: {},
             provided: {},
           }) satisfies Context,
-        createNativeClient: (options) => createRouterClient(router, options),
+        createNativeClient,
       }),
   }),
 });
