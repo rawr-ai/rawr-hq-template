@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   truncate,
@@ -17,7 +18,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
-import type { NativeAgentProviderFailure } from "@habitat-ai/resource-native-agent-provider";
+import type {
+  ClaudePluginStagingCheck,
+  NativeAgentProviderFailure,
+} from "@habitat-ai/resource-native-agent-provider";
 import { Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
@@ -61,6 +65,355 @@ describe("claude-effect-platform-node", () => {
     });
 
     expect(await commandLines(fixture.home)).toEqual(["--version"]);
+  });
+
+  const reads = ["plugin update --help", "plugin marketplace list --json", "plugin list --json"];
+
+  it("inspects retained updates once per batch and refuses an occupied second member", async () => {
+    const fixture = await makeFixture();
+    const source = {
+      kind: "git" as const,
+      repositoryUrl: "https://example.invalid/owner/market.git",
+      revision: "v2",
+      sparsePaths: [],
+    };
+    const names = ["cognition", "hq"];
+    const updates = names.map((name) => ({
+      selector: name + "@rawr-hq",
+      installedVersion: "1.2.3",
+      installedEnabled: true,
+      selectedVersion: "1.2.4",
+      source,
+    }));
+    const parent = path.join(fixture.home, "plugins", "cache", "rawr-hq");
+    const rows = [];
+    for (const name of names) {
+      const installPath = path.join(parent, name, "1.2.3");
+      await mkdir(installPath, { recursive: true });
+      rows.push({
+        id: name + "@rawr-hq",
+        version: "1.2.3",
+        scope: "user",
+        installPath,
+        enabled: true,
+      });
+    }
+    await writeProviderJson(fixture.home, "claude-plugins.json", rows);
+    await writeProviderJson(fixture.home, "claude-marketplaces.json", [
+      { name: "rawr-hq", source: "git", url: source.repositoryUrl, ref: source.revision },
+    ]);
+    const session = await acquire(fixture);
+    await Effect.runPromise(session.inspectPluginUpdates([]));
+    expect(await Bun.file(path.join(fixture.home, "commands.log")).exists()).toBe(false);
+    expect(await Effect.runPromise(session.inspectPluginUpdates(updates))).toBeUndefined();
+    expect(await commandLines(fixture.home)).toEqual(reads);
+
+    await mkdir(path.join(parent, "hq", "1.2.4"));
+    expect(
+      await Effect.runPromise(Effect.flip(session.inspectPluginUpdates(updates)))
+    ).toMatchObject({
+      selector: "hq@rawr-hq",
+      failure: { commandPhase: "not-started", detail: expect.stringContaining("occupied") },
+    });
+    expect(await commandLines(fixture.home)).toEqual([...reads, ...reads]);
+
+    // A successful preview never authorizes a later mutation.
+    await writeFile(fixture.command, fakeClaudeScript("project, local"));
+    const checks: ClaudePluginStagingCheck[] = updates.map((update) => ({
+      update,
+      request: {
+        selector: update.selector,
+        verifyCompleteTree: true,
+        files: [{ relativePath: "README.md", mode: "0644", maxBytes: 4 }],
+      },
+      matches: () => true,
+    }));
+    const add = session.addMarketplace(source, { identity: "rawr-hq" }, checks);
+    expect(await Effect.runPromise(Effect.flip(add))).toMatchObject({
+      commandPhase: "not-started",
+      detail: expect.stringContaining("user-scoped plugin update support"),
+    });
+    expect(await commandLines(fixture.home)).toEqual([...reads, ...reads, "plugin update --help"]);
+    await writeFile(fixture.command, fakeClaudeScript());
+    expect(await Effect.runPromise(Effect.flip(add))).toMatchObject({
+      commandPhase: "not-started",
+      detail: expect.stringContaining("occupied"),
+    });
+    expect(await commandLines(fixture.home)).toEqual([
+      ...reads,
+      ...reads,
+      "plugin update --help",
+      ...reads,
+    ]);
+  });
+
+  it("admits only a scoped native update into a fresh Claude cache slot", async () => {
+    const fixture = await makeFixture();
+    const parent = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition");
+    const installPath = path.join(parent, "1.2.3");
+    await mkdir(installPath, { recursive: true });
+    const request = {
+      selector: "cognition@rawr-hq",
+      installedVersion: "1.2.3",
+      installedEnabled: true,
+      selectedVersion: "1.2.4",
+      source: {
+        kind: "git" as const,
+        repositoryUrl: "https://github.com/rawr-ai/rawr-hq.git",
+        revision: "v2",
+        sparsePaths: [],
+      },
+    };
+    await writeProviderJson(fixture.home, "claude-marketplaces.json", [
+      { name: "rawr-hq", source: "git", url: request.source.repositoryUrl, ref: "v2" },
+    ]);
+    const row = {
+      id: request.selector,
+      version: request.installedVersion,
+      scope: "user",
+      installPath,
+      enabled: true,
+    };
+    const list = (...rows: (typeof row)[]) =>
+      writeProviderJson(fixture.home, "claude-plugins.json", rows);
+    await list(row);
+    const session = await acquire(fixture);
+    const { inspectPluginUpdates: inspect, updatePlugin: update } = session;
+    const refused = async () => {
+      expect(await Effect.runPromise(Effect.flip(inspect([request])))).toMatchObject({
+        failure: { commandPhase: "not-started" },
+      });
+    };
+    // The adapter advertises update even when the installed CLI lacks user scope.
+    await writeFile(fixture.command, fakeClaudeScript("project, local"));
+    const { capabilities } = await Effect.runPromise(session.probe());
+    expect(capabilities).toHaveLength(13);
+    expect(capabilities).toContain("plugin-update");
+    const unsupported = {
+      commandPhase: "not-started",
+      detail: expect.stringContaining("user-scoped plugin update support"),
+    };
+    expect(await Effect.runPromise(Effect.flip(inspect([request])))).toMatchObject({
+      failure: unsupported,
+    });
+    expect(await Effect.runPromise(Effect.flip(update(request)))).toMatchObject(unsupported);
+    expect(await commandLines(fixture.home)).toEqual([
+      "--version",
+      "plugin update --help",
+      "plugin update --help",
+    ]);
+    await writeFile(fixture.command, fakeClaudeScript());
+    expect(await Effect.runPromise(inspect([request]))).toBeUndefined();
+    const slot = path.join(parent, request.selectedVersion);
+    await mkdir(slot);
+    await refused();
+    expect(await Effect.runPromise(Effect.flip(update(request)))).toMatchObject({
+      commandPhase: "not-started",
+    });
+    await rm(slot, { recursive: true });
+    await symlink(path.join(parent, "missing"), slot);
+    await refused();
+    await rm(slot);
+    await rm(installPath, { recursive: true });
+    await symlink(fixture.root, installPath);
+    await refused();
+    await rm(installPath);
+    await mkdir(installPath);
+    const hostUserHome = path.join(fixture.root, "synthetic-user");
+    await mkdir(hostUserHome);
+    const alias = path.join(hostUserHome, ".claude");
+    await symlink(fixture.home, alias);
+    const linked = await Effect.runPromise(
+      makeNodeClaudeNativeAgentProviderResource({ command: fixture.command, hostUserHome }).acquire(
+        { home: fixture.home, disposableRoot: fixture.root }
+      )
+    );
+    await list({ ...row, installPath: path.join(alias, path.relative(fixture.home, installPath)) });
+    expect(await Effect.runPromise(linked.inspectPluginUpdates([request]))).toBeUndefined();
+    await rm(alias);
+    await symlink(fixture.root, alias);
+    expect(
+      await Effect.runPromise(Effect.flip(linked.inspectPluginUpdates([request])))
+    ).toMatchObject({
+      failure: { reason: "Aliased", commandPhase: "not-started" },
+    });
+    expect(await Bun.file(path.join(fixture.root, "commands.log")).exists()).toBe(false);
+    await list({ ...row, scope: "project" });
+    await refused();
+    await list(row, { ...row, scope: "project" });
+    await refused();
+    await list(row);
+    expect(await Effect.runPromise(inspect([request]))).toBeUndefined();
+    await list({ ...row, enabled: false });
+    expect(await Effect.runPromise(Effect.flip(update(request)))).toMatchObject({
+      commandPhase: "not-started",
+      detail: expect.stringContaining("enablement changed"),
+    });
+    await list(row);
+    expect(
+      (await commandLines(fixture.home)).filter((line) => line.includes(request.selector))
+    ).toEqual([]);
+    await Effect.runPromise(update(request));
+    expect(
+      (await commandLines(fixture.home)).filter((line) => line.includes(request.selector))
+    ).toEqual(["plugin update cognition@rawr-hq --scope user"]);
+  });
+
+  it.each([
+    "exact",
+    "alternate root spelling",
+    "different root",
+    "preexisting",
+    "divergent",
+    "extra",
+    "wrong pin",
+    "changed user",
+    "changed user without staging",
+    "changed scope",
+    "wrong selector",
+    "new session",
+    "interrupted",
+    "late arrival",
+    "replaced directory",
+  ] as const)("guards scoped native update after marketplace staging: %s", async (scenario) => {
+    const fixture = await makeFixture();
+    const parent = path.join(fixture.home, "plugins", "cache", "rawr-hq", "cognition");
+    const installPath = path.join(parent, "1.2.3");
+    const slot = path.join(parent, "1.2.4");
+    await mkdir(installPath, { recursive: true });
+    const source = {
+      kind: "git" as const,
+      repositoryUrl: "https://example.invalid/owner/market.git",
+      revision: "v2",
+      sparsePaths: [],
+    };
+    const update = {
+      selector: "cognition@rawr-hq",
+      installedVersion: "1.2.3",
+      installedEnabled: true,
+      selectedVersion: "1.2.4",
+      source,
+    };
+    const registration = {
+      id: update.selector,
+      version: update.installedVersion,
+      scope: "user",
+      installPath,
+      enabled: true,
+    };
+    const pin = (ref: string) =>
+      writeProviderJson(fixture.home, "claude-marketplaces.json", [
+        { name: "rawr-hq", source: "git", url: source.repositoryUrl, ref },
+      ]);
+    const list = (row: typeof registration) =>
+      writeProviderJson(fixture.home, "claude-plugins.json", [row]);
+    await pin("v1");
+    await list(registration);
+    const hostUserHome = path.join(fixture.root, "synthetic-user");
+    const alias = path.join(hostUserHome, ".claude");
+    if (scenario === "alternate root spelling") {
+      await mkdir(hostUserHome);
+      await symlink(fixture.home, alias);
+    }
+    const acquireSession = () =>
+      Effect.runPromise(
+        makeNodeClaudeNativeAgentProviderResource({
+          command: fixture.command,
+          managedSettingsRoot: null,
+          ...(scenario === "alternate root spelling" ? { hostUserHome } : {}),
+        }).acquire({ home: fixture.home })
+      );
+    const session = await acquireSession();
+    const check: ClaudePluginStagingCheck = {
+      update,
+      request: {
+        selector: update.selector,
+        verifyCompleteTree: true,
+        files: [{ relativePath: "README.md", mode: "0644", maxBytes: 4 }],
+      },
+      matches: ({ files }) => {
+        const file = files[0];
+        return (
+          file?.kind === "Read" && file.contentBase64 === Buffer.from("next").toString("base64")
+        );
+      },
+    };
+    const add = session.addMarketplace(source, { identity: "rawr-hq" }, [check]);
+    expect(await Effect.runPromise(session.inspectPluginUpdates([update]))).toBeUndefined();
+    if (scenario === "preexisting") {
+      await mkdir(slot);
+      await writeFile(path.join(slot, "README.md"), "next");
+      expect(await Effect.runPromise(Effect.flip(add))).toMatchObject({
+        commandPhase: "not-started",
+        detail: expect.stringContaining("occupied"),
+      });
+      expect(await commandLines(fixture.home)).not.toContain(
+        "plugin marketplace add https://example.invalid/owner/market.git#v2 --scope user"
+      );
+    } else {
+      if (scenario !== "late arrival" && scenario !== "changed user without staging") {
+        await writeFile(path.join(fixture.home, "stage"), "next");
+      }
+      await Effect.runPromise(add);
+    }
+    await pin(scenario === "wrong pin" ? "v3" : "v2");
+    if (scenario === "alternate root spelling") {
+      const spelled = path.join(alias, path.relative(fixture.home, installPath));
+      expect(await realpath(spelled)).toBe(installPath);
+      await list({ ...registration, installPath: spelled });
+    }
+    if (scenario === "different root") await list({ ...registration, installPath: slot });
+    if (scenario === "late arrival") {
+      await mkdir(slot);
+      await writeFile(path.join(slot, "README.md"), "next");
+    }
+    if (scenario === "replaced directory") {
+      await rename(slot, slot + "-moved");
+      await mkdir(slot);
+      await writeFile(path.join(slot, "README.md"), "next");
+    }
+    if (scenario === "divergent") await writeFile(path.join(slot, "README.md"), "edit");
+    if (scenario === "extra") await writeFile(path.join(slot, "retired.md"), "");
+    if (scenario === "changed user" || scenario === "changed user without staging") {
+      await list({ ...registration, enabled: false });
+    }
+    if (scenario === "changed user without staging") {
+      await expect(lstat(slot)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    if (scenario === "changed scope") await list({ ...registration, scope: "project" });
+    if (scenario === "wrong selector") await list({ ...registration, id: "other@rawr-hq" });
+    if (scenario === "interrupted") {
+      expect(
+        await Effect.runPromise(Effect.flip(session.inspectPluginUpdates([update])))
+      ).toMatchObject({
+        failure: { detail: expect.stringContaining("occupied") },
+      });
+    }
+    const current = scenario === "new session" ? await acquireSession() : session;
+    const allowed = scenario === "exact" || scenario === "alternate root spelling";
+    if (allowed) {
+      await Effect.runPromise(current.updatePlugin(update));
+      expect(await commandLines(fixture.home)).toEqual([
+        ...reads,
+        ...reads,
+        "plugin marketplace add https://example.invalid/owner/market.git#v2 --scope user",
+        ...reads,
+        "plugin update cognition@rawr-hq --scope user",
+      ]);
+    }
+    // Even the successful path cannot spend the same staging proof twice.
+    const refusal = await Effect.runPromise(Effect.flip(current.updatePlugin(update)));
+    expect(refusal).toMatchObject({
+      commandPhase: "not-started",
+      ...(scenario === "changed user" || scenario === "changed user without staging"
+        ? { detail: expect.stringContaining("enablement changed") }
+        : {}),
+    });
+    if (scenario === "different root") expect(refusal.detail).toContain("versioned plugin cache");
+    const commands = (await commandLines(fixture.home)).filter((line) =>
+      line.includes(update.selector)
+    );
+    expect(commands).toEqual(allowed ? ["plugin update cognition@rawr-hq --scope user"] : []);
   });
 
   it("maps exact scoped native commands and normalized inventory", async () => {
@@ -1989,7 +2342,7 @@ describe("claude-effect-platform-node", () => {
     ]);
   });
 
-  it("exposes enablement but no disable, update, config, or generic execution API", async () => {
+  it("exposes enablement and scoped update without disable, config, or generic execution", async () => {
     const fixture = await makeFixture();
     const session = await acquire(fixture);
     const badMcp = await Effect.runPromiseExit(
@@ -2011,6 +2364,7 @@ describe("claude-effect-platform-node", () => {
       "enablePlugin",
       "home",
       "inspectMarketplaceAdd",
+      "inspectPluginUpdates",
       "installPlugin",
       "inventory",
       "probe",
@@ -2020,6 +2374,7 @@ describe("claude-effect-platform-node", () => {
       "removeMarketplace",
       "removeMcpServer",
       "removePlugin",
+      "updatePlugin",
     ]);
   });
 
@@ -2736,7 +3091,7 @@ esac
 `;
 }
 
-function fakeClaudeScript(): string {
+function fakeClaudeScript(updateScopes = "user, project, local, managed"): string {
   return `#!/bin/sh
 set -eu
 if [ -n "\${CLAUDE_CONFIG_DIR+x}" ]; then
@@ -2763,6 +3118,15 @@ printf '%s|%s|%s|%s\\n' "$HOME" "\${CODEX_HOME:-}" "$claude_cfg_log" "\${PATH:+s
 printf 'start:%s\\n' "$*" >> "$provider_home/events.log"
 case "$*" in
   "--version") printf '%s\\n' '2.1.215 (Claude Code)' ;;
+  "plugin marketplace add https://example.invalid/owner/market.git#v2 --scope user")
+    if [ -f "$provider_home/stage" ]; then
+      slot="$provider_home/plugins/cache/rawr-hq/cognition/1.2.4"
+      mkdir "$slot"
+      cp "$provider_home/stage" "$slot/README.md"
+    fi
+    printf '%s\\n' '{}' ;;
+  "plugin update cognition@rawr-hq --scope user") printf '%s\\n' '{}' ;;
+  "plugin update --help") printf '%s\\n' '  -s, --scope <scope>        Installation scope: ${updateScopes}' '  --help   Show help for the current user' ;;
   "plugin marketplace list --json")
     if [ -f "$provider_home/claude-marketplaces.json" ]; then cat "$provider_home/claude-marketplaces.json"; else printf '%s\\n' '[]'; fi ;;
   "plugin list --json")

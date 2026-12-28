@@ -113,11 +113,15 @@ export function planNativeTargetMutation(
   }
 
   for (const member of assessment.members) {
-    const replace = member.installed && !member.filesMatch;
+    const replace =
+      assessment.target.provider !== "claude" && member.installed && !member.filesMatch;
     const needsInstall = !member.installed || replace;
     const needsEnable =
       (assessment.target.provider === "claude" || assessment.target.provider === "antigravity") &&
       (member.enabled !== true || needsInstall);
+    if (member.update) {
+      steps.push(commandPlan({ kind: "plugin-updated", selector: member.selector }, "Always"));
+    }
     if (replace) {
       steps.push(commandPlan({ kind: "plugin-removed", selector: member.selector }, "IfInstalled"));
     }
@@ -129,7 +133,7 @@ export function planNativeTargetMutation(
         commandPlan({ kind: "plugin-enabled", selector: member.selector }, "IfPluginNotEnabled")
       );
     }
-    if (needsInstall) {
+    if (needsInstall || member.update) {
       const files = verificationFiles(member.member, assessment.target.provider);
       if (files !== null) {
         steps.push(
@@ -356,6 +360,27 @@ export function revalidateCodexOmittedPluginRemoval(
   });
 }
 
+/** Recheck the last observed user registrations and pin before each Claude removal. */
+export function claudeRetirementIssue(
+  content: SelectedContent,
+  assessment: NativeAvailableTargetAssessment,
+  inventory: NativeProviderInventory
+): ProviderIssue | undefined {
+  if (inventory.provider !== "claude") return undefined;
+  if (!hasOneExactMarketplace(inventory, content)) return retirementMarketplaceIssue();
+  for (const { update } of assessment.members) {
+    if (!update) continue;
+    const live = installedPlugin(inventory, update.selector);
+    if (live?.scope !== "user" || live.version !== update.selectedVersion) {
+      return providerIssue(
+        "VerificationFailed",
+        "The refreshed Claude user registration changed for " + update.selector + ". Preview again."
+      );
+    }
+  }
+  return undefined;
+}
+
 /** Explains why a native marketplace cannot authorize a retirement. */
 export function retirementMarketplaceIssue(): ProviderIssue {
   return providerIssue(
@@ -419,7 +444,11 @@ export function classifyNativeMutationStep(
           kind: "Failed",
           issue: providerIssue(
             "VerificationFailed",
-            `Native operation ${operation.kind} returned without its postcondition.`
+            operation.kind === "plugin-updated"
+              ? "Recheck the selected Claude Git pin and user registration for " +
+                  operation.selector +
+                  " before retrying."
+              : `Native operation ${operation.kind} returned without its postcondition.`
           ),
         });
   }
@@ -613,6 +642,12 @@ export function previewNativeTargetPlan(
             return {
               kind: "retire-omitted",
               identity,
+              ...(assessment.target.provider === "claude"
+                ? {
+                    lastInstallWarning:
+                      "Sync rechecks omissions after marketplace changes. Removing the last Claude installation can delete saved options, secrets and persistent plugin data.",
+                  }
+                : {}),
               observedPluginSelectors: assessment.observedOmittedPluginSelectors,
               observedMcpNames: assessment.omittedMcpServers,
             };
@@ -643,6 +678,15 @@ function previewNativeCommand(
       };
     case "marketplace-removed":
       return { ...command, action: "marketplace-remove", identity: operation.identity };
+    case "plugin-updated":
+      return {
+        ...command,
+        action: "plugin-update",
+        selector: operation.selector,
+        scope: "user",
+        cacheCheck:
+          "The destination must be absent before sync. If this marketplace refresh stages files, sync verifies them before updating. If a previous attempt left that directory, publish a fresh plugin patch version.",
+      };
     case "plugin-installed":
       return { ...command, action: "plugin-install", selector: operation.selector };
     case "plugin-enabled":
@@ -670,6 +714,17 @@ function nativeOperationPostcondition(
       return hasOneExactMarketplace(inventory, content);
     case "plugin-removed":
       return !pluginSelectorIsPresent(inventory, operation.selector);
+    case "plugin-updated": {
+      const live = installedPlugin(inventory, operation.selector);
+      return (
+        inventory.provider === "claude" &&
+        live?.scope === "user" &&
+        live.version !== null &&
+        live.version ===
+          content.members.find((member) => member.pluginId === live.name)?.claudeVersion &&
+        hasOneExactMarketplace(inventory, content)
+      );
+    }
     case "plugin-installed":
       return installedPlugin(inventory, operation.selector) !== undefined;
     case "plugin-enabled":

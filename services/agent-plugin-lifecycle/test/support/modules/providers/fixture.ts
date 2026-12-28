@@ -258,6 +258,24 @@ export function selectedContentWithHostMcp(
   return buildSelectedContent(pluginIds, {}, source, selectionKind, undefined, mcpByPlugin);
 }
 
+/** A Git release with a distinct selected Claude version for delta tests. */
+export function claudeUpdateContent(
+  ids: readonly string[],
+  source: NativeMarketplaceSource,
+  files: Readonly<Record<string, string>> = {},
+  executable = false
+) {
+  return buildSelectedContent(
+    ids,
+    {},
+    source,
+    "complete-set",
+    executable ? "hq" : undefined,
+    { hq: { claudePluginJson: { name: "hq", version: "0.0.2" } } },
+    { extraFilesByPlugin: { hq: files } }
+  );
+}
+
 export function selectedContentWithPluginFiles(
   pluginIds: readonly string[],
   extraFilesByPlugin: Readonly<Record<string, Readonly<Record<string, string>>>>,
@@ -1042,6 +1060,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   mcpRemoveFailure: "before" | "command-failed" | "after" | null = null;
   cascadeRemovePluginsOnMarketplaceRemove = false;
   malformedCapabilities = false;
+  omitPluginUpdateCapability = false;
   malformedFileBatch = false;
   malformedInventory = false;
   mcpConfigFailure = false;
@@ -1053,7 +1072,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
   probeFailure = false;
   installBadFiles = false;
   protected inventoryValue: NativeProviderInventory;
-  private readonly content: SelectedContent;
+  protected readonly content: SelectedContent;
   private readonly codexConfiguredPluginSelectors: Set<string>;
   private readonly codexDisabledPluginSelectors = new Set<string>();
   private readonly hideCodexCatalogDuringRefresh: boolean;
@@ -1194,7 +1213,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
                 "plugin-enable",
                 "plugin-disable",
                 "plugin-remove",
-                "plugin-update",
+                ...(this.omitPluginUpdateCapability ? [] : ["plugin-update" as const]),
                 "mcp-list",
                 "mcp-add",
                 "mcp-remove",
@@ -1971,7 +1990,7 @@ class FakeNativeSessionBase<const Provider extends ProviderTarget["provider"]> {
     };
   }
 
-  private writeSelectedFiles(selected: SelectedContent["members"][number], stale: boolean): void {
+  protected writeSelectedFiles(selected: SelectedContent["members"][number], stale: boolean): void {
     const selector = `${selected.pluginId}@rawr-hq`;
     if (this.provider === "antigravity") {
       const repositoryUrl =
@@ -2057,6 +2076,77 @@ class FakeClaudeNativeSession
 {
   constructor(input: FakeNativeSessionInput) {
     super("claude", input);
+  }
+
+  omitGitRevision() {
+    this.inventoryValue = {
+      ...this.inventoryValue,
+      marketplaces: this.inventoryValue.marketplaces.map((entry) =>
+        entry.source?.kind === "git"
+          ? { ...entry, source: { ...entry.source, revision: null } }
+          : entry
+      ),
+    };
+  }
+
+  setRegistration(name: string, version: string | null, scope: "user" | "project" = "user") {
+    const live = this.inventoryValue.plugins.find((item) => item.name === name);
+    if (!live) throw new Error("Missing fixture registration");
+    this.upsertPlugin({ ...live, scope, version });
+  }
+
+  updateFailure: "before" | "unobserved" | "stale" | "occupied" | null = null;
+
+  readonly updateInspections: string[][] = [];
+  sharedInspectionFailure: string | null = null;
+
+  inspectPluginUpdates(updates: readonly { readonly selector: string }[]) {
+    const selectors = updates.map((update) => update.selector);
+    this.updateInspections.push(selectors);
+    if (this.sharedInspectionFailure) {
+      return Effect.fail({
+        failure: failure(
+          this.provider,
+          "plugin-update",
+          "not-started",
+          this.sharedInspectionFailure
+        ),
+      });
+    }
+    const occupied = this.updateFailure === "occupied" ? selectors.at(-1) : undefined;
+    return occupied
+      ? Effect.fail({
+          selector: occupied,
+          failure: failure(
+            this.provider,
+            "plugin-update",
+            "not-started",
+            "Occupied cache. Publish a fresh patch."
+          ),
+        })
+      : Effect.void;
+  }
+
+  updatePlugin(input: Readonly<{ selector: string; selectedVersion: string }>) {
+    return Effect.suspend(() => {
+      this.calls.push("mutate:plugin-update:" + input.selector);
+      if (this.updateFailure === "before") {
+        return Effect.fail(
+          failure(this.provider, "plugin-update", "not-started", "Update refused")
+        );
+      }
+      const live = this.inventoryValue.plugins.find((entry) => entry.selector === input.selector);
+      const selected = this.content.members.find((entry) => entry.pluginId === live?.name);
+      if (!live || !selected) return Effect.die(new Error("Missing fixture plugin"));
+      this.upsertPlugin({ ...live, version: input.selectedVersion });
+      if (this.updateFailure !== "stale") this.writeSelectedFiles(selected, false);
+      if (this.updateFailure === "unobserved") this.inventoryFailureCount++;
+      return Effect.succeed({
+        provider: this.provider,
+        operation: "plugin-update" as const,
+        commandPhase: "command-returned" as const,
+      });
+    });
   }
 
   enablePlugin(input: Readonly<{ selector: string }>) {

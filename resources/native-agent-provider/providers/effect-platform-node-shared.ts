@@ -149,6 +149,10 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
     operation: NativeAgentProviderOperation,
     candidate: string
   ) => Effect.Effect<string, NativeAgentProviderFailure>;
+  requireInstalledPluginRoot: (
+    operation: NativeAgentProviderOperation,
+    root: string
+  ) => Effect.Effect<string, NativeAgentProviderFailure>;
   matchPluginDirectoryEntries: (
     root: string,
     files: readonly NativeProviderPluginFileRequest[]
@@ -303,7 +307,19 @@ export function acquireEffectPlatformNodeProvider(
             claudeUserHome === null
               ? Effect.void
               : requireCanonicalDirectory(fs, paths, provider, operation, claudeUserHome).pipe(
-                  Effect.asVoid
+                  Effect.flatMap((userHome) =>
+                    operation === "plugin-update"
+                      ? resolvePluginRootInput(
+                          fs,
+                          paths,
+                          provider,
+                          operation,
+                          home,
+                          userHome,
+                          paths.join(userHome, ".claude")
+                        ).pipe(Effect.asVoid)
+                      : Effect.void
+                  )
                 )
           ),
           Effect.andThen(effect)
@@ -462,6 +478,8 @@ export function acquireEffectPlatformNodeProvider(
       mutation,
       requireLocalDirectory,
       readPluginEntry,
+      requireInstalledPluginRoot: (operation: NativeAgentProviderOperation, root: string) =>
+        requireInstalledPluginRoot(fs, paths, provider, operation, home, claudeUserHome, root),
       matchPluginDirectoryEntries: (
         root: string,
         files: readonly NativeProviderPluginFileRequest[]

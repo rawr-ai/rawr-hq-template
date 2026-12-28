@@ -132,6 +132,7 @@ export const NativeAgentProviderOperationSchema = Type.Union([
   Type.Literal("marketplace-remove"),
   Type.Literal("plugin-files-read"),
   Type.Literal("plugin-install"),
+  Type.Literal("plugin-update"),
   Type.Literal("plugin-enable"),
   Type.Literal("plugin-remove"),
   Type.Literal("mcp-add"),
@@ -828,6 +829,20 @@ export const NativeProviderPluginSelectorInputSchema = Type.Readonly(
   Type.Object({ selector: PluginSelectorSchema }, { additionalProperties: false })
 );
 
+/** A retained user registration and the selected Git plugin version. */
+export const ClaudePluginUpdateInputSchema = ReadonlyObject(
+  Type.Object({
+    selector: PluginSelectorSchema,
+    source: NativeGitMarketplaceSourceSchema,
+    installedVersion: PluginVersionSchema,
+    installedEnabled: Type.Union([Type.Boolean(), Type.Null()]),
+    selectedVersion: PluginVersionSchema,
+  }),
+  { additionalProperties: false }
+);
+
+export type ClaudePluginUpdateInput = Static<typeof ClaudePluginUpdateInputSchema>;
+
 /**
  * Admits the canonical server name, loopback HTTP URL, and owning plugin identity for one native
  * MCP add operation. Provider adapters record ownership in `<home>/.habitat-host-mcp-ledger.json`
@@ -1264,18 +1279,33 @@ export type NativeAgentProviderSessionBase = Readonly<{
 export type CodexNativeAgentProviderSession = NativeAgentProviderSessionBase &
   Readonly<{ provider: "codex" }>;
 
+/** Selected files and the caller's pure byte comparison for one retained user plugin. */
+export interface ClaudePluginStagingCheck {
+  readonly update: ClaudePluginUpdateInput;
+  readonly request: NativeProviderPluginFilesReadInput;
+  readonly matches: (observed: NativeProviderPluginFiles) => boolean;
+}
+
 export type ClaudeNativeAgentProviderSession = Omit<
   NativeAgentProviderSessionBase,
   "addMarketplace"
 > &
   Readonly<{
     provider: "claude";
+    /** One fresh snapshot. A selector identifies a member-specific refusal. */
+    inspectPluginUpdates: (
+      updates: readonly ClaudePluginUpdateInput[]
+    ) => Effect.Effect<void, Readonly<{ selector?: string; failure: NativeAgentProviderFailure }>>;
+    updatePlugin: (
+      input: ClaudePluginUpdateInput
+    ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
     inspectMarketplaceAdd?: (
       input: ClaudeMarketplaceAddPlanInput
     ) => Effect.Effect<ClaudeMarketplaceAddPlan, NativeAgentProviderFailure>;
     addMarketplace: (
       source: NativeMarketplaceSource,
-      options?: ClaudeMarketplaceAddOptions
+      options?: ClaudeMarketplaceAddOptions,
+      staging?: readonly ClaudePluginStagingCheck[]
     ) => Effect.Effect<NativeProviderMutationResult, NativeAgentProviderFailure>;
     enablePlugin: (
       input: NativeProviderPluginSelectorInput

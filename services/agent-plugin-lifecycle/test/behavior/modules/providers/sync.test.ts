@@ -1743,8 +1743,8 @@ describe("provider sync", () => {
     const second = fakeNativeSession({
       target: targets[1],
       content,
-      installed: ["cognition"],
-      staleFiles: ["cognition"],
+      marketplace: "absent",
+      installed: [],
     });
     second.installFailure = "after";
     second.inventoryFailureAfterInstall = true;
@@ -1759,7 +1759,7 @@ describe("provider sync", () => {
       "codex",
     ]);
     expect(firstResult.targets[0]?.operations).toEqual([
-      { kind: "plugin-removed", selector: "cognition@rawr-hq" },
+      { kind: "marketplace-added", identity: "rawr-hq" },
     ]);
     expect(firstResult.targets[0]).toMatchObject({
       classification: "Uncertain",
@@ -1768,24 +1768,26 @@ describe("provider sync", () => {
         commandPhase: "command-returned",
       },
     });
-    expect(firstResult.targets[0]?.facts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "plugin-installed",
-          subject: "cognition@rawr-hq",
-        }),
-      ])
-    );
-    expect(firstResult.targets[0]?.facts.some((fact) => fact.kind === "plugin-enabled")).toBe(
-      false
-    );
+    expect(firstResult.targets[0]?.facts.filter((fact) => fact.kind !== "plugin-file")).toEqual([
+      expect.objectContaining({ kind: "marketplace-source", subject: "rawr-hq" }),
+      expect.objectContaining({ kind: "plugin-installed", subject: "cognition@rawr-hq" }),
+    ]);
     expect(firstResult.targets[1]?.classification).toBe("NotAttempted");
 
-    const mutationCount = first.mutationCalls().length + second.mutationCalls().length;
+    expect(first.mutationCalls()).toEqual([]);
+    expect(second.mutationCalls()).toEqual([
+      "mutate:marketplace-add",
+      "mutate:plugin-install:cognition@rawr-hq",
+    ]);
     const retry = await client.providers.sync({ ...channelRequest, targets }, testInvocation);
     expect(retry.classification).toBe("Changed");
     expect(retry.targets.map((target) => target.classification)).toEqual(["Changed", "Changed"]);
-    expect(first.mutationCalls().length + second.mutationCalls().length).toBe(mutationCount + 4);
+    expect(second.mutationCalls()).toEqual([
+      "mutate:marketplace-add",
+      "mutate:plugin-install:cognition@rawr-hq",
+      "mutate:plugin-enable:cognition@rawr-hq",
+    ]);
+    expect(first.mutationCalls()).toHaveLength(3);
 
     const repeatCount = first.mutationCalls().length + second.mutationCalls().length;
     const repeat = await client.providers.sync({ ...channelRequest, targets }, testInvocation);
@@ -1824,8 +1826,8 @@ describe("provider sync", () => {
     const session = fakeNativeSession({
       target,
       content,
-      installed: ["cognition"],
-      staleFiles: ["cognition"],
+      marketplace: "absent",
+      installed: [],
     });
     session.installFailure = "before";
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
@@ -1838,11 +1840,15 @@ describe("provider sync", () => {
     expect(result.classification).toBe("Partial");
     expect(result.targets[0]).toMatchObject({
       classification: "Failed",
-      operations: [{ kind: "plugin-removed", selector: "cognition@rawr-hq" }],
+      operations: [{ kind: "marketplace-added", identity: "rawr-hq" }],
+      facts: [expect.objectContaining({ kind: "marketplace-source", subject: "rawr-hq" })],
       issues: [expect.objectContaining({ code: "NativeCommandFailed" })],
     });
     expect(result.targets[0]).not.toHaveProperty("attempted");
-    expect(session.mutationCalls()).not.toContain("mutate:plugin-enable:cognition@rawr-hq");
+    expect(session.mutationCalls()).toEqual([
+      "mutate:marketplace-add",
+      "mutate:plugin-install:cognition@rawr-hq",
+    ]);
   });
 
   it("confirms a failed plugin install when observation satisfies its postcondition", async () => {
@@ -1851,8 +1857,8 @@ describe("provider sync", () => {
     const session = fakeNativeSession({
       target,
       content,
-      installed: ["cognition"],
-      staleFiles: ["cognition"],
+      marketplace: "absent",
+      installed: [],
     });
     session.installFailure = "after";
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
@@ -1866,7 +1872,7 @@ describe("provider sync", () => {
     expect(result.targets[0]).toMatchObject({
       classification: "Changed",
       operations: [
-        { kind: "plugin-removed", selector: "cognition@rawr-hq" },
+        { kind: "marketplace-added", identity: "rawr-hq" },
         { kind: "plugin-installed", selector: "cognition@rawr-hq" },
         { kind: "plugin-enabled", selector: "cognition@rawr-hq" },
       ],
@@ -1880,8 +1886,8 @@ describe("provider sync", () => {
     const session = fakeNativeSession({
       target,
       content,
-      installed: ["cognition"],
-      staleFiles: ["cognition"],
+      marketplace: "absent",
+      installed: [],
     });
     session.inventoryFailureAfterInstall = true;
     const { client } = createProviderLifecycleClient(content, new FakeNativeProviders([session]));
@@ -1894,14 +1900,21 @@ describe("provider sync", () => {
     expect(result.classification).toBe("Uncertain");
     expect(result.targets[0]).toMatchObject({
       classification: "Uncertain",
-      operations: [{ kind: "plugin-removed", selector: "cognition@rawr-hq" }],
+      operations: [{ kind: "marketplace-added", identity: "rawr-hq" }],
       attempted: {
         operation: { kind: "plugin-installed", selector: "cognition@rawr-hq" },
         commandPhase: "command-returned",
       },
       issues: [expect.objectContaining({ code: "NativeObservationFailed" })],
     });
-    expect(session.mutationCalls()).not.toContain("mutate:plugin-enable:cognition@rawr-hq");
+    expect(result.targets[0]?.facts.filter((fact) => fact.kind !== "plugin-file")).toEqual([
+      expect.objectContaining({ kind: "marketplace-source", subject: "rawr-hq" }),
+      expect.objectContaining({ kind: "plugin-installed", subject: "cognition@rawr-hq" }),
+    ]);
+    expect(session.mutationCalls()).toEqual([
+      "mutate:marketplace-add",
+      "mutate:plugin-install:cognition@rawr-hq",
+    ]);
   });
 
   it("refuses to claim omitted Codex plugins by adding a marketplace with the same identity", async () => {

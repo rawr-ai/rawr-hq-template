@@ -1,6 +1,7 @@
 import type { NativeMarketplaceSource } from "@habitat-ai/resource-native-agent-provider";
 import {
   boundOmittedMcpServerName,
+  PluginVersionSchema,
   projectAntigravityPluginBundle,
 } from "@habitat-ai/resource-native-agent-provider";
 import {
@@ -114,6 +115,7 @@ export function constructSelectedContent(
     const mcpEntry = release.payload.entries.find((entry) => entry.path === ".mcp.json");
     const claudeManifestBytes =
       claudeEntry === undefined ? undefined : payloadEntryBytes(claudeEntry);
+    const claudeVersion = claudeManifestBytes && parseUtf8JsonRecord(claudeManifestBytes)?.version;
     const codexManifestBytes = codexEntry === undefined ? undefined : payloadEntryBytes(codexEntry);
     const extracted = extractPluginHostMcpServers({
       pluginId: body.pluginId,
@@ -146,6 +148,7 @@ export function constructSelectedContent(
     members.push(
       Object.freeze({
         pluginId: body.pluginId,
+        ...(Value.Check(PluginVersionSchema, claudeVersion) ? { claudeVersion } : {}),
         aliases: [...body.aliases],
         payloadDigest: body.payloadDigest,
         releaseDigest: release.releaseDigest,
