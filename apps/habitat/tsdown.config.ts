@@ -29,7 +29,7 @@ export default defineConfig({
   copy: [{ from: "src/executors/*.json", to: "dist/executors" }],
   format: "esm",
   platform: "node",
-  target: "node24.18.1",
+  target: "node26.15.1",
   fixedExtension: false,
   dts: {
     resolver: "tsc",

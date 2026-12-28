@@ -218,9 +218,11 @@ describe("external CLI plugins specifier and argv mapping", () => {
   it("explicitly rejects unsupported Git schemes (standalone and @tag suffix), leading-dash specifiers, and unknown schemes without echoing raw URLs", async () => {
     const fileReason = unsupportedSpecifierReason("git+file:///secret-user:secret-token@/tmp/repo");
     expect(fileReason).toContain("git+file://");
+    expect(fileReason).toContain("not supported by Habitat");
     expect(fileReason).not.toContain("secret-token");
     const gitReason = unsupportedSpecifierReason("git://user:pass@example.invalid/org/repo.git");
     expect(gitReason).toContain("git://");
+    expect(gitReason).toContain("not supported by Habitat");
     expect(gitReason).not.toContain("user:pass");
 
     for (const badSpec of [
@@ -264,6 +266,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
         dependencies: { "@fixture/nested-alias": savedNpmTarget },
         userPlugins: [],
       });
+      expect(manifestBlocker?.message, savedNpmTarget).toContain("Habitat cannot replay");
       expect(manifestBlocker?.message, savedNpmTarget).toContain("@fixture/nested-alias");
       expect(manifestBlocker?.message, savedNpmTarget).not.toContain("secret:tok");
       expect(manifestBlocker?.message, savedNpmTarget).not.toContain("user:pass");
@@ -278,12 +281,12 @@ describe("external CLI plugins specifier and argv mapping", () => {
       "my-ext@https://example.invalid/org/ext.git",
     ]) {
       await expect(parsePluginInput(badGitAlias), badGitAlias).rejects.toThrow(
-        "package-name aliases of Git transport URLs are not supported"
+        "package-name aliases of Git transport URLs are not supported by Habitat"
       );
     }
     for (const badHostAlias of ["my-ext@gitlab:org/sub/ext#main", "my-ext@bitbucket:org/ext#v2"]) {
       await expect(parsePluginInput(badHostAlias), badHostAlias).rejects.toThrow(
-        "package-name aliases of GitLab or Bitbucket shorthands are not supported"
+        "package-name aliases of GitLab or Bitbucket shorthands are not supported by Habitat"
       );
     }
     expect(unsupportedSavedTagReason("git+https://example.invalid/org/ext.git")).toContain(
@@ -301,7 +304,7 @@ describe("external CLI plugins specifier and argv mapping", () => {
       await expect(parsePluginInput(scp)).rejects.toThrow(
         "SCP-like SSH specifiers with hosts starting with a digit are ambiguous"
       );
-      await expect(parsePluginInput(scp)).rejects.toThrow("ssh://");
+      await expect(parsePluginInput(scp)).rejects.toThrow("Habitat requires an explicit ssh://");
     }
 
     // R-j: reject leading-dash Git ref fragments across new, saved tag, nested alias, and manifest

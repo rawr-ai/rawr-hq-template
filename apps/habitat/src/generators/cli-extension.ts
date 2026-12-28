@@ -32,18 +32,14 @@ export default function createCliExtension(
   }
 
   const name = `habitat-extension-${options.id}`;
-  stageVerifiedWrites(tree, { root: options.destination }, [
+  const destination = {
+    root: options.destination,
+    conflictHint: "Generate into an empty directory to compare changes.",
+  };
+  stageVerifiedWrites(tree, destination, [
     { path: ".gitignore", contents: "node_modules/\ndist/\n" },
-    {
-      path: "README.md",
-      contents: readme(name, options.id, "bun install\nbun run build\nbun run test"),
-      legacyContents: [readme(name, options.id, "npm install\nnpm run build\nnpm test")],
-    },
-    {
-      path: "package.json",
-      contents: manifest(name, "5.1.18", "24.19.5"),
-      legacyContents: [manifest(name, "4.13.3", "24.13.3"), manifest(name, "4.13.3", "24.19.5")],
-    },
+    { path: "README.md", contents: readme(name, options.id) },
+    { path: "package.json", contents: manifest(name) },
     { path: "src/commands.ts", contents: commandSource(options.id) },
     { path: "test/commands.test.mjs", contents: commandTests(options.id) },
     {
@@ -67,7 +63,7 @@ export default function createCliExtension(
   ]);
 }
 
-function manifest(name: string, coreVersion: string, nodeTypesVersion: string): string {
+function manifest(name: string): string {
   return json({
     name,
     version: "0.1.0",
@@ -75,14 +71,14 @@ function manifest(name: string, coreVersion: string, nodeTypesVersion: string): 
     license: "UNLICENSED",
     type: "module",
     files: ["dist", "README.md"],
-    engines: { node: "^24.18.1" },
+    engines: { node: "^26.15.1" },
     scripts: {
       build: "tsc -p tsconfig.json",
       typecheck: "tsc -p tsconfig.json --noEmit",
       test: "node --test test/commands.test.mjs",
     },
-    dependencies: { "@oclif/core": coreVersion },
-    devDependencies: { "@types/node": nodeTypesVersion, typescript: "5.9.3" },
+    dependencies: { "@oclif/core": "5.1.18" },
+    devDependencies: { "@types/node": "26.6.12", typescript: "5.9.3" },
     oclif: {
       commands: {
         strategy: "explicit",
@@ -179,17 +175,19 @@ test("native parser refuses an unknown flag", () => {
 `;
 }
 
-function readme(name: string, id: string, commands: string): string {
+function readme(name: string, id: string): string {
   return `# ${name}
 
 A standalone Oclif extension with the \`${id}:hello\` command.
 
 ## Development
 
-Use Node.js 24.18.1 or a later compatible Node.js 24 release.
+Use Node.js 26.15.1 or a later compatible Node.js 26 release.
 
 \`\`\`sh
-${commands}
+bun install
+bun run build
+bun run test
 \`\`\`
 
 The native command accepts an optional name (default: \`world\`) and an

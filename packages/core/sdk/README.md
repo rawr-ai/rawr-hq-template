@@ -3,6 +3,7 @@
 `@habitat-ai/sdk` is Habitat's public local runtime. It composes the private
 Habitat service, provider-neutral resources, concrete Node providers, and the
 TypeBox Standard Schema bridge into one conventional npm product.
+Use Node.js `^26.15.1` with this SDK.
 
 For a comparison of the plugin kinds, see
 [where a plugin gets its caller](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/system/plugin-invocation.md).
@@ -945,7 +946,7 @@ starts its own listener and tests overlapping calls, cancellation,
 lost-reply recovery and restart. Save it as `server-websocket.ts` in a
 standalone directory. Install the SDK, Elysia, Effect and oRPC packages
 above with Bun. The example also uses `typebox@1.4.9`, `typescript@5.9.3`,
-`bun-types@1.5.0` and `@types/node@24.19.5`.
+`bun-types@1.5.0` and `@types/node@26.6.12`.
 
 The fixture uses [Bun's WebSocket headers](https://bun.com/reference/globals/bun/WebSocketOptionsHeaders)
 to simulate different callers. Typecheck this file with Bun globals.

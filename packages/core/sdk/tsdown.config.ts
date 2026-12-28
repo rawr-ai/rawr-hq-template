@@ -54,7 +54,7 @@ export default defineConfig({
   outDir: "dist",
   format: "esm",
   platform: "node",
-  target: "node24.11.0",
+  target: "node26.15.1",
   fixedExtension: false,
   dts: {
     resolver: "tsc",

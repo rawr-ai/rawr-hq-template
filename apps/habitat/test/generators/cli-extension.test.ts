@@ -3,8 +3,6 @@ import { createTree } from "@nx/devkit/testing";
 import { describe, expect, it, vi } from "vitest";
 import createCliExtension from "../../src/generators/cli-extension";
 
-import { core4Manifest, core4Readme } from "../support/core4-extension";
-
 const destination = "extensions/example";
 const outputPaths = [
   ".gitignore",
@@ -14,18 +12,6 @@ const outputPaths = [
   "test/commands.test.mjs",
   "tsconfig.json",
 ];
-
-const originalCore4Manifest = core4Manifest("example", "24.13.3");
-const laterCore4Manifest = core4Manifest("example", "24.19.5");
-const core5Manifest = laterCore4Manifest.replace("4.13.3", "5.1.18");
-const legacyManifests = [
-  ["Core 4 / Node types 24.13.3", originalCore4Manifest],
-  ["Core 4 / Node types 24.19.5", laterCore4Manifest],
-] as const;
-const admittedManifests = [
-  ...legacyManifests,
-  ["Core 5 / Node types 24.19.5", core5Manifest],
-] as const;
 
 function snapshot(tree: Tree) {
   return tree.listChanges().map((change) => ({
@@ -44,16 +30,17 @@ describe("native CLI extension generator", () => {
       ...initialPaths,
       ...outputPaths.map((path) => `${destination}/${path}`),
     ]);
-    expect(tree.read(`${destination}/package.json`, "utf8")).toBe(core5Manifest);
     const manifest = JSON.parse(tree.read(`${destination}/package.json`, "utf8") ?? "");
     const readme = tree.read(`${destination}/README.md`, "utf8");
     expect(readme).toContain("bun install\nbun run build\nbun run test");
     expect(readme).not.toContain("npm install");
+    expect(readme).toContain("Node.js 26.15.1");
     expect(manifest).toMatchObject({
       name: "habitat-extension-example",
       type: "module",
+      engines: { node: "^26.15.1" },
       dependencies: { "@oclif/core": "5.1.18" },
-      devDependencies: { "@types/node": "24.19.5", typescript: "5.9.3" },
+      devDependencies: { "@types/node": "26.6.12", typescript: "5.9.3" },
       oclif: {
         commands: {
           strategy: "explicit",
@@ -94,63 +81,10 @@ describe("native CLI extension generator", () => {
     }
   });
 
-  it.each(legacyManifests)("preserves exact %s bytes without writes", (_label, manifest) => {
-    const tree = createTree();
-    const readme = `${destination}/README.md`;
-    createCliExtension(tree, { id: "example", destination });
-    tree.write(`${destination}/package.json`, manifest);
-    tree.write(readme, core4Readme("example"));
-    const before = snapshot(tree);
-    const write = vi.spyOn(tree, "write");
-    try {
-      createCliExtension(tree, { id: "example", destination });
-      expect(write).not.toHaveBeenCalled();
-      expect(snapshot(tree)).toEqual(before);
-    } finally {
-      write.mockRestore();
-    }
-  });
-
-  it.each([
-    [
-      "changed description",
-      originalCore4Manifest.replace("A standalone native Oclif extension", "Edited"),
-    ],
-    ["unshipped Core 4 / TS6 with old Node types", originalCore4Manifest.replace("5.9.3", "6.0.3")],
-    [
-      "unshipped Core 4 / TS6 with current Node types",
-      laterCore4Manifest.replace("5.9.3", "6.0.3"),
-    ],
-    ["unshipped Core 5 / TS6", core5Manifest.replace("5.9.3", "6.0.3")],
-    ["Core 5 with old Node types", core5Manifest.replace("24.19.5", "24.13.3")],
-    ["Core version range", core5Manifest.replace("5.1.18", "^5.1.18")],
-    ["Node types range", core5Manifest.replace("24.19.5", "~24.19.5")],
-    ["malformed JSON", core5Manifest.slice(0, -3)],
-    ["changed original Core 4 whitespace", originalCore4Manifest.trimEnd()],
-    ["changed later Core 4 whitespace", laterCore4Manifest.trimEnd()],
-    ["changed Core 5 whitespace", core5Manifest.trimEnd()],
-  ] as const)("refuses a manifest with %s before writes", (_label, manifest) => {
-    const tree = createTree();
-    tree.write(`${destination}/package.json`, manifest);
-    const before = snapshot(tree);
-    const write = vi.spyOn(tree, "write");
-    try {
-      expect(() => createCliExtension(tree, { id: "example", destination })).toThrow(
-        "divergent bytes"
-      );
-      expect(write).not.toHaveBeenCalled();
-      expect(snapshot(tree)).toEqual(before);
-    } finally {
-      write.mockRestore();
-    }
-  });
-
-  it.each(admittedManifests)("fills only missing exact output for %s", (_label, manifest) => {
+  it("fills only missing files when the existing output is current", () => {
     const tree = createTree();
     createCliExtension(tree, { id: "example", destination });
-    const manifestPath = `${destination}/package.json`;
     const missingPath = `${destination}/src/commands.ts`;
-    tree.write(manifestPath, manifest);
     const contents = tree.read(missingPath, "utf8");
     tree.delete(missingPath);
     const write = vi.spyOn(tree, "write");
@@ -158,8 +92,58 @@ describe("native CLI extension generator", () => {
       createCliExtension(tree, { id: "example", destination });
       expect(write).toHaveBeenCalledTimes(1);
       expect(write.mock.calls[0][0]).toBe(missingPath);
-      expect(tree.read(manifestPath, "utf8")).toBe(manifest);
       expect(tree.read(missingPath, "utf8")).toBe(contents);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.each([
+    [
+      "original Core 4 manifest",
+      "package.json",
+      (s: string) =>
+        s.replace("^26.15.1", "^24.18.1").replace("5.1.18", "4.13.3").replace("26.6.12", "24.13.3"),
+    ],
+    [
+      "Core 4 manifest",
+      "package.json",
+      (s: string) =>
+        s.replace("^26.15.1", "^24.18.1").replace("5.1.18", "4.13.3").replace("26.6.12", "24.19.5"),
+    ],
+    [
+      "Node 24 manifest",
+      "package.json",
+      (s: string) => s.replace("^26.15.1", "^24.18.1").replace("26.6.12", "24.19.5"),
+    ],
+    [
+      "npm README",
+      "README.md",
+      (s: string) =>
+        s
+          .replace("26.15.1", "24.18.1")
+          .replace("Node.js 26", "Node.js 24")
+          .replace(
+            "bun install\nbun run build\nbun run test",
+            "npm install\nnpm run build\nnpm test"
+          ),
+    ],
+    ["custom Core range", "package.json", (s: string) => s.replace("5.1.18", "^5.1.18")],
+    ["custom whitespace", "src/commands.ts", (s: string) => s.trimEnd()],
+  ] as const)("preserves a %s and leaves a missing earlier file absent", (_label, path, change) => {
+    const tree = createTree();
+    createCliExtension(tree, { id: "example", destination });
+    const file = `${destination}/${path}`;
+    tree.write(file, change(tree.read(file, "utf8") ?? ""));
+    tree.delete(`${destination}/.gitignore`);
+    const before = snapshot(tree);
+    const write = vi.spyOn(tree, "write");
+    try {
+      expect(() => createCliExtension(tree, { id: "example", destination })).toThrow(
+        `${file}. No files were written. Generate into an empty directory`
+      );
+      expect(write).not.toHaveBeenCalled();
+      expect(snapshot(tree)).toEqual(before);
     } finally {
       write.mockRestore();
     }
@@ -173,7 +157,7 @@ describe("native CLI extension generator", () => {
     const write = vi.spyOn(tree, "write");
     try {
       expect(() => createCliExtension(tree, { id: "example", destination })).toThrow(
-        "divergent bytes"
+        `Existing file differs from the planned output at ${destination}/${path}`
       );
       expect(write).not.toHaveBeenCalled();
       expect(snapshot(tree)).toEqual(before);

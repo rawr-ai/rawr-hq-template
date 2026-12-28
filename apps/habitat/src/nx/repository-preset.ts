@@ -241,7 +241,7 @@ const standardDevDependencies = {
   "@nx/eslint": NX_VERSION,
   "@nx/eslint-plugin": NX_VERSION,
   "@typescript-eslint/parser": "8.76.0",
-  "@types/node": "24.19.5",
+  "@types/node": "26.6.12",
   "bun-types": DEFAULT_BUN_VERSION,
   eslint: "10.17.0",
   nx: NX_VERSION,

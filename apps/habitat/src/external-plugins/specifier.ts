@@ -156,7 +156,7 @@ function isExplicitLocalPathOrFile(value: string): boolean {
 }
 
 /**
- * Return the rejected Bun 1.3.14 Git scheme (`git+file://` or `git://`) if present standalone,
+ * Return the Git scheme rejected by Habitat (`git+file://` or `git://`) if present standalone,
  * after a package alias (including a malformed prefix), or inside an `npm:` alias target.
  * Keep local paths, qualified URLs, and refs intact during inspection.
  */
@@ -222,9 +222,7 @@ export function invalidBunAddSpecifierReason(specifier: string): string | undefi
 }
 
 /**
- * Reject package-name aliases of Git transport URLs or GitLab/Bitbucket host shorthands that
- * pinned Bun 1.3.14 cannot realize cleanly, naming the rejected class and installable alternatives
- * without echoing raw URLs or credentials.
+ * Explain which aliases Habitat rejects before launching Bun. Never echo URLs or credentials.
  */
 function unsupportedAliasTargetReason(suffix: string): string | undefined {
   if (SCP_LIKE_RE.test(suffix.trim())) return SCP_ALIAS_REASON;
@@ -232,10 +230,10 @@ function unsupportedAliasTargetReason(suffix: string): string | undefined {
     isGitTransportScheme(suffix) ||
     (isHttpUrlScheme(suffix) && stripFragment(suffix).endsWith(".git"))
   ) {
-    return 'Unsupported plugin specifier: package-name aliases of Git transport URLs are not supported by Bun 1.3.14. Install the direct Git URL without a leading "<pkg>@" alias, or use an npm registry alias (<pkg>@npm:<target>), local file alias (<pkg>@file:<path>), HTTP(S) tarball alias, or GitHub alias (<pkg>@github:owner/repo).';
+    return 'Unsupported plugin specifier: package-name aliases of Git transport URLs are not supported by Habitat. Install the direct Git URL without a leading "<pkg>@" alias, or use an npm registry alias (<pkg>@npm:<target>), local file alias (<pkg>@file:<path>), HTTP(S) tarball alias, or GitHub alias (<pkg>@github:owner/repo).';
   }
   if (suffix.startsWith("gitlab:") || suffix.startsWith("bitbucket:")) {
-    return 'Unsupported plugin specifier: package-name aliases of GitLab or Bitbucket shorthands are not supported by Bun 1.3.14. Install the direct repository specifier (gitlab:group/repo, bitbucket:owner/repo, or a git+https:// URL) without a leading "<pkg>@" alias.';
+    return 'Unsupported plugin specifier: package-name aliases of GitLab or Bitbucket shorthands are not supported by Habitat. Install the direct repository specifier (gitlab:group/repo, bitbucket:owner/repo, or a git+https:// URL) without a leading "<pkg>@" alias.';
   }
   return undefined;
 }
@@ -277,14 +275,12 @@ function invalidNpmAliasTargetReason(npmSuffix: string): string | undefined {
 }
 
 /**
- * Check whether a standalone specifier, saved dependency value, or package@tag suffix uses a
- * pinned Bun 1.3.14 unsupported Git scheme (`git+file://` or `git://`). Names only the rejected
- * scheme so stored URLs or credentials are never echoed.
+ * Name only the rejected scheme so stored URLs and credentials stay private.
  */
 export function unsupportedSpecifierReason(rawInput: string): string | undefined {
   const scheme = unsupportedGitScheme(rawInput);
   if (scheme === undefined) return undefined;
-  return `Unsupported plugin specifier (${scheme}): git+file:// and git:// URLs are not supported by Bun 1.3.14. Use git+http://, git+https://, git+ssh://, ssh://, github:, gitlab:, bitbucket:, an HTTP(S) tarball URL, an npm package, or an explicit local path (./, ../, absolute, or file:).`;
+  return `Unsupported plugin specifier (${scheme}): git+file:// and git:// URLs are not supported by Habitat. Use git+http://, git+https://, git+ssh://, ssh://, github:, gitlab:, bitbucket:, an HTTP(S) tarball URL, an npm package, or an explicit local path (./, ../, absolute, or file:).`;
 }
 
 /** Check whether a saved plugin tag (such as `tag` in `oclif.plugins`) is invalid or unsupported. */
@@ -538,11 +534,10 @@ export async function parsePluginInput(
         };
       }
     }
-    // SCP-like Git SSH form: git@host:owner/repo[.git][#ref]. Bun 1.3.14 can
-    // misroute digit-leading hosts to npm.
+    // Bun can look up the SSH username as an npm package when the host starts with a digit.
     if (scpHost !== undefined && /^\d/u.test(scpHost)) {
       throw new Errors.CLIError(
-        "Unsupported plugin specifier: SCP-like SSH specifiers with hosts starting with a digit are ambiguous in Bun 1.3.14. Use an explicit ssh:// URL (for example, ssh://git@<host>/<owner>/<repo>.git)."
+        "Unsupported plugin specifier: SCP-like SSH specifiers with hosts starting with a digit are ambiguous. Habitat requires an explicit ssh:// URL (for example, ssh://git@<host>/<owner>/<repo>.git)."
       );
     }
     if (SCP_GIT_RE.test(input)) {

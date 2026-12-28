@@ -85,11 +85,11 @@ explicit destination and produce a self-contained genuine external Oclif
 extension package with no workspace-relative runtime dependency. It MUST NOT
 call Oclif extension mutation, load generated code, or claim activation.
 
-On repeat creation the generator MUST recognize exact previously generated
-Core 4 manifests and README content for the requested extension on each
-respective path. It MUST preserve those bytes and write current output only
-on missing paths. Any other content that differs from current generated
-output MUST count as divergent, including edits to version ranges or whitespace.
+On repeat creation the generator MUST check all planned paths against
+current output before staging a write. It MUST preserve exact existing files
+and fill only missing paths. If any existing planned file differs, the
+generator MUST refuse the whole plan, identify the path and explain how to
+generate a separate copy for comparison.
 
 #### Scenario: Foreign-directory extension creation succeeds
 
@@ -106,19 +106,26 @@ output MUST count as divergent, including edits to version ranges or whitespace.
 - **THEN** the operation rejects before the first write without installing,
   linking, or mutating Oclif state
 
-#### Scenario: A previous extension survives a repeat invocation
+#### Scenario: A previous or customized file prevents partial repair
 
-- **WHEN** the destination contains either supported original Core 4 manifest
-  and the original README for the same command
-- **THEN** the generator leaves both files byte-for-byte unchanged
-- **AND** any missing paths receive current output only after the complete
-  plan passes validation
+- **WHEN** an older generated manifest, an older README or a customized file
+  differs from current output and another planned file is missing
+- **THEN** generation fails before staging the missing file
+- **AND** the destination remains unchanged and the diagnostic names the
+  differing file
+
+#### Scenario: Current files permit repair
+
+- **WHEN** some planned files are missing and every existing planned file
+  matches the current generator output exactly
+- **THEN** only the missing files receive current output
 
 #### Scenario: A new extension documents the tested package manager
 
 - **WHEN** the generator creates a new extension in an empty destination
 - **THEN** its README provides the Bun commands to install, build and test it
-- **AND** its package declares the Core 5 dependency directly
+- **AND** its package declares the Core 5 dependency directly and its Node engine
+  matches the current CLI requirement
 
 ### Requirement: Authoring plans are deterministic, collision-safe, and idempotent
 
