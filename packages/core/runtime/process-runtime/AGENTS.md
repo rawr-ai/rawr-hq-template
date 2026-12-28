@@ -60,4 +60,5 @@
 ## Validation
 
 - Run `bunx nx run runtime-process-runtime:check`, `:typecheck`, `:test`, `:build`.
-- Isolated cache proof covers exact restoration and relevant upstream invalidation.
+- Use the [shared runtime cache checks](../../../../docs/process/NX_AGENT_WORKFLOW.md#check-runtime-cache-behavior)
+  to verify upstream inputs and complete restoration.

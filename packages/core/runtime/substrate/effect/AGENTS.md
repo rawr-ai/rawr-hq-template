@@ -34,5 +34,6 @@
 ## Validation
 
 - Run `bunx nx run runtime-substrate-effect:check`, `:test` and `:build`.
-- Owner cache proof covers restoration and relevant-input invalidation.
+- Use the [shared runtime cache checks](../../../../../docs/process/NX_AGENT_WORKFLOW.md#check-runtime-cache-behavior)
+  to verify input coverage and complete restoration.
 - SDK integration owns complete producer handoff and real process-isolation proof.

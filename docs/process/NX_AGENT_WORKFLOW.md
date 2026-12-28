@@ -99,6 +99,26 @@ the package script. Each resolved task has one command owner; a leaf command
 must not start another Nx scheduler. See
 [[../../openspec/changes/archive/2026-08-05-complete-agent-plugin-lifecycle-public-interface/design#Required checks follow the Nx graph|the archived Nx design record]].
 
+## Check runtime cache behavior
+
+Run `bunx nx run @habitat-ai/sdk:test -- test/runtime-cache.test.ts` to check
+that runtime typechecks include upstream tests and each build claims only
+its own runtime artifacts. Typechecks must claim none of those files.
+Repository Ratchet runs the runtime builds on a fresh runner before ordinary
+checks start. It moves the cold outputs aside, requires local cache hits on
+the second run and compares every relative path and byte. The ordinary graph
+can reuse the job's local cache and the verified outputs. This step runs on
+full checks and on pull requests that affect the SDK, a runtime project or
+the workflow itself.
+
+When upgrading the pinned Nx version, compare the repository test's internal
+membership calls with `nx show target inputs` and `nx show target outputs`
+using `--check`. Confirm that an omitted source or declaration fails and that
+`NX_PROFILE` still distinguishes execution from restoration. The definition,
+harnesses and compiler tests cover cross-owner writes, non-emitting typechecks
+and stale compiler results. Run `bunx nx run runtime-compiler:acceptance:nx-cache`
+for the compiler case.
+
 ## Verify production source placement
 
 The platform's `habitat:check` runs the installed `habitat resolve --placement`

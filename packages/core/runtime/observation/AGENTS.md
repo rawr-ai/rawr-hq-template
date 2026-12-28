@@ -19,5 +19,6 @@ semantic redaction. Omitted annotations never project their value, and product
 results/errors are never appended to telemetry records.
 
 ## Validation
-Run owner TypeScript, behavior tests and disposable Nx cache proofs. Native
-source-law acceptance belongs in the uncached repository Habitat target.
+Run owner TypeScript, behavior tests and the
+[shared runtime cache checks](../../../../docs/process/NX_AGENT_WORKFLOW.md#check-runtime-cache-behavior).
+Native source-law acceptance belongs in the uncached repository Habitat target.

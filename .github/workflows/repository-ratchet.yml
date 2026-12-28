@@ -41,6 +41,48 @@ jobs:
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
 
+      - name: Verify complete runtime cache restoration
+        shell: bash
+        env:
+          NX_BASE: ${{ github.event.pull_request.base.sha }}
+          NX_HEAD: ${{ github.sha }}
+        run: |
+          # Start cold on the fresh runner and leave verified outputs for the ordinary graph.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             git diff --quiet "$NX_BASE" "$NX_HEAD" -- .github/workflows/repository-ratchet.yml; then
+            affected=$(bunx nx show projects --affected -p '@habitat-ai/sdk,tag:type:runtime' --json)
+            if [[ "$affected" == '[]' ]]; then exit 0; fi
+          fi
+
+          scratch=$(mktemp -d "$RUNNER_TEMP/runtime-cache.XXXXXX")
+          bunx nx graph --print | jq -er '
+            .graph.nodes[] | select(.data.tags // [] | index("type:runtime")) |
+            [.name, .data.root] | @tsv' > "$scratch/owners"
+          while read -r owner root; do
+            test ! -e "$root/dist"
+          done < "$scratch/owners"
+
+          for phase in cold warm; do
+            export NX_PROFILE="$scratch/$phase.json"
+            bunx nx run-many -t build -p tag:type:runtime --parallel=2 --skipRemoteCache
+            status=success
+            if [[ "$phase" == warm ]]; then status=local-cache; fi
+            jq -r --arg status "$status" '
+              .[] | select(.args.target.target == "build" and .args.status == $status) |
+              .args.target.project' "$NX_PROFILE" | sort > "$scratch/$phase.tasks"
+            cut -f1 "$scratch/owners" | sort | diff -u - "$scratch/$phase.tasks"
+            while read -r owner root; do
+              test -f "$root/dist/index.js"
+              test -f "$root/dist/index.d.ts"
+              if [[ "$phase" == cold ]]; then
+                mkdir -p "$scratch/$root"
+                mv "$root/dist" "$scratch/$root/"
+              else
+                diff -r "$scratch/$root/dist" "$root/dist"
+              fi
+            done < "$scratch/owners"
+          done
+
       - name: Verify affected repository gates
         if: github.event_name == 'pull_request'
         env:
