@@ -11,29 +11,27 @@ const SelectorValueSchema = Type.String({
   description: "Non-empty selector value interpreted against resolved applications.",
 });
 
+const OwnerSelector = Type.String({
+  minLength: 1,
+  maxLength: 250,
+  description: "Repository project identity whose applications enter the check.",
+});
+const InstanceSelector = Type.String({
+  minLength: 1,
+  maxLength: 250,
+  description: "Exact resolved instance identity whose applications enter the check.",
+});
+const RuleSelector = Type.String({
+  minLength: 1,
+  maxLength: 200,
+  description: "Single rule identity whose applications enter the check.",
+});
+
 const CheckSelectorsSchema = Type.Object(
   {
-    owner: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: 250,
-        description: "Repository project identity whose applications enter the check.",
-      })
-    ),
-    instance: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: 250,
-        description: "Exact resolved instance identity whose applications enter the check.",
-      })
-    ),
-    rule: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: 200,
-        description: "Single rule identity whose applications enter the check.",
-      })
-    ),
+    owner: Type.Optional(OwnerSelector),
+    instance: Type.Optional(InstanceSelector),
+    rule: Type.Optional(RuleSelector),
     rules: Type.Optional(
       Type.Array(SelectorValueSchema, {
         minItems: 1,
@@ -65,6 +63,24 @@ export const CheckCatalogInputSchema = Type.Object(
     description: "Habitat catalog check request.",
   }
 );
+
+/** Only an owner or one focused rule may request a source observation. */
+export const ObserveInputSchema = Type.Union([
+  Type.Object({ owner: OwnerSelector }, { additionalProperties: false }),
+  Type.Object(
+    { rule: RuleSelector, instance: Type.Optional(InstanceSelector) },
+    { additionalProperties: false }
+  ),
+]);
+
+/** No digest is available when observation cannot prove the complete selection. */
+export const ObserveResultSchema = Type.Union([
+  Type.String({
+    pattern: "^[0-9a-f]{64}$",
+    description: "SHA-256 over selected application and subject records.",
+  }),
+  Type.Null({ description: "The selected sources could not be observed." }),
+]);
 
 const CheckSelectionIssueCodeSchema = Type.Union(
   [

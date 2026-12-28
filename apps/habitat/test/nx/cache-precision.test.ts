@@ -38,6 +38,7 @@ const HABITAT_CLI_VERSION_RANGE = "^0.5.0";
 const fixtureRoots: string[] = [];
 const focusedTargets = ["habitat:rule:rule-a", "habitat:rule:rule-b"] as const;
 const allTargets = [...focusedTargets, "check:policy"] as const;
+const subjectProbe = "node_modules/@habitat-ai/cli/dist/subject-input.js";
 const gritProbe = "node_modules/@habitat-ai/cli/dist/grit-input.js";
 
 afterEach(async () => {
@@ -78,8 +79,53 @@ describe("Habitat native Nx cache precision", () => {
     NATIVE_NX_COMMAND_TIMEOUT_MS
   );
 
+  it("tracks Git membership and bytes outside Nx filesets without invalidating a sibling", async () => {
+    const fixture = await createFixture();
+    const { root } = fixture;
+    const git = async (...args: string[]) => {
+      const result = await runCommand("git", args, {
+        cwd: root,
+        env: nativeNxEnvironment(fixture, {}),
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+    };
+    const run = async (expected: readonly string[]) =>
+      expectCalls(await runNx(fixture, allTargets), expected, root);
+    const changed = ["check --owner fixture", "check --rule rule-b"];
+    const member = "subject/b/hidden/member.ts";
+    const source = "subject/b/hidden/new.ts";
+    const entry = path.join(repositoryRoot, "apps/habitat/dist/subject-input.js");
+    const probe = `module.exports = require(${JSON.stringify(entry)});\n`;
+    await writeFixtureFile(root, subjectProbe, probe);
+    await writeFixtureFile(root, ".nxignore", "subject/b/hidden/\n");
+    await writeFixtureFile(root, ".gitignore", `node_modules/\n.nx/\n${member}\n`);
+    await writeFixtureFile(root, member, "export const member = true;\n");
+    await git("init", "--quiet");
+    await run(allInvocations());
+    await run([]);
+    await writeFixtureFile(root, source, "export const value = 1;\n");
+    await run(changed);
+    await writeFixtureFile(root, source, "export const value = 2;\n");
+    await run(changed);
+    await unlink(path.join(root, source));
+    await run([]);
+    await git("add", "-f", "--", member);
+    await run(changed);
+    await git("update-index", "--force-remove", "--", member);
+    await run([]);
+
+    // Even a successful evaluator cannot turn a broken observation into a reusable key.
+    await writeFixtureFile(root, subjectProbe, "");
+    await run(allInvocations());
+    await run(allInvocations());
+    await writeFixtureFile(root, subjectProbe, probe);
+    await run([]);
+  }, 60_000);
+
   it("keeps the owner union precise while preserving every declared invalidation", async () => {
     const fixture = await createFixture();
+    const pattern = ".habitat/rules/rule-b/pattern.md";
+    await writeFixtureFile(fixture.root, ".nxignore", `${pattern}\n`);
 
     expectCalls(await runNx(fixture, ["check:policy"]), ["check --owner fixture"], fixture.root);
     expectCalls(
@@ -88,6 +134,15 @@ describe("Habitat native Nx cache precision", () => {
       fixture.root
     );
     expectCalls(await runNx(fixture, [...allTargets, "test:outside"]), [], fixture.root);
+
+    await writeFixtureFile(fixture.root, pattern, gritPattern("rule-b", "edited"));
+    expectCalls(
+      await runNx(fixture, allTargets),
+      ["check --owner fixture", "check --rule rule-b"],
+      fixture.root
+    );
+    await writeFixtureFile(fixture.root, pattern, gritPattern("rule-b", "initial runner"));
+    expectCalls(await runNx(fixture, allTargets), [], fixture.root);
 
     // A truncated script exits successfully when launched as a file. Even a
     // successful command while the probe is broken must never be reused.
@@ -240,6 +295,12 @@ async function createFixture(): Promise<NxFixture> {
   await mkdir(path.join(root, "node_modules"), { recursive: true });
   await symlink(path.join(repositoryRoot, "node_modules/nx"), path.join(root, "node_modules/nx"));
   await writeGritProbe(root);
+  // Isolate the fileset assertions from the separate Git observation test.
+  await writeFixtureFile(
+    root,
+    subjectProbe,
+    'exports.subjectInput = async () => "a".repeat(64);\n'
+  );
 
   const shim = path.join(root, "bin/habitat");
   await writeFixtureFile(
@@ -389,6 +450,9 @@ function nativeNxEnvironment(
     NX_WORKSPACE_DATA_DIRECTORY: path.join(fixture.root, ".nx/workspace-data"),
     PATH: `${path.join(fixture.root, "bin")}${path.delimiter}${process.env.PATH ?? ""}`,
   };
+  delete env.GIT_DIR;
+  delete env.GIT_INDEX_FILE;
+  delete env.GIT_WORK_TREE;
   delete env.FORCE_COLOR;
   delete env.HABITAT_COMMAND_TIMEOUT_MS;
   delete env.NX_DRY_RUN;

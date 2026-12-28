@@ -7,7 +7,7 @@ import { workspaceCheckCaller } from "../src/nx/check-caller.js";
 const require = createRequire(import.meta.url);
 
 /** Deployment locators and caller input are explicit values, not a cached provider acquisition. */
-export function runtimeSources(appRoot: string, workspaceRoot: string): StartAppOptions["sources"] {
+export function runtimeSources(appRoot: string, workspaceRoot: string) {
   const timeoutInput = process.env.HABITAT_COMMAND_TIMEOUT_MS;
   const timeoutMs = timeoutInput === undefined ? 600_000 : Number(timeoutInput);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600_000) {
@@ -29,7 +29,7 @@ export function runtimeSources(appRoot: string, workspaceRoot: string): StartApp
       "habitat.telemetry": telemetryConfiguration(),
       "habitat.rule-evaluation": { ...gritInstallation(appRoot), args: [], timeoutMs },
     },
-  };
+  } satisfies StartAppOptions["sources"];
 }
 
 // SHA-256 covers the executable inside each checksum-verified release archive.

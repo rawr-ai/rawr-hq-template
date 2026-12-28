@@ -35,6 +35,7 @@ import {
   isHabitatStructureApplication,
   makeStructureUniverse,
   planStructureEvaluation,
+  type StructureEvaluationPlan,
   type StructureRootKind,
   structureChildObservationPaths,
 } from "../model/policy/structure.js";
@@ -90,19 +91,12 @@ type StructureObservationPreparation =
     }
   | { readonly kind: "failed"; readonly detail: string };
 
-/** Selects and evaluates every application admitted by the request-local catalog. */
-export const check = module.check.effect(function* ({ context, input }) {
-  const full = isFullCheck(input);
-  const resolved = yield* context.currentCatalog(full);
-  if (resolved._tag === "Rejected") {
-    return catalogRejected(resolved.issues);
-  }
-
-  const selection = selectCheckApplications(resolved.catalog, input);
-  if (!selection.ok) {
-    return selectionRejected(selection.issues);
-  }
-
+/** Share live path observations across the structure plans in one request. */
+export function structureObserver(context: {
+  workspaceRoot: string;
+  fileSystem: FileSystem.FileSystem;
+  path: Path.Path;
+}) {
   const observedKinds = new Map<string, StructureRootObservation>();
   const observeStructurePathKind = (relativePath: string) =>
     Effect.gen(function* () {
@@ -160,6 +154,31 @@ export const check = module.check.effect(function* ({ context, input }) {
       return { kind: "ready", kinds } satisfies StructureObservationPreparation;
     });
 
+  return (plan: StructureEvaluationPlan) =>
+    Effect.gen(function* () {
+      const roots = yield* prepareStructureObservations(plan.rootObservationPaths, new Map());
+      if (roots.kind === "failed") return roots;
+      return yield* prepareStructureObservations(
+        structureChildObservationPaths(plan, roots.kinds),
+        roots.kinds
+      );
+    });
+}
+
+/** Selects and evaluates every application admitted by the request-local catalog. */
+export const check = module.check.effect(function* ({ context, input }) {
+  const full = isFullCheck(input);
+  const resolved = yield* context.currentCatalog(full);
+  if (resolved._tag === "Rejected") {
+    return catalogRejected(resolved.issues);
+  }
+
+  const selection = selectCheckApplications(resolved.catalog, input);
+  if (!selection.ok) {
+    return selectionRejected(selection.issues);
+  }
+
+  const observeStructure = structureObserver(context);
   const preparations: CheckApplicationPreparation[] = [];
   for (const application of selection.applications) {
     if (!isHabitatStructureApplication(application)) {
@@ -213,14 +232,7 @@ export const check = module.check.effect(function* ({ context, input }) {
       }
 
       const plan = planStructureEvaluation(admitted, inventoryPreparation.universe);
-      const observations = yield* Effect.gen(function* () {
-        const roots = yield* prepareStructureObservations(plan.rootObservationPaths, new Map());
-        if (roots.kind === "failed") return roots;
-        return yield* prepareStructureObservations(
-          structureChildObservationPaths(plan, roots.kinds),
-          roots.kinds
-        );
-      });
+      const observations = yield* observeStructure(plan);
       if (observations.kind === "failed") {
         reports[applicationIndex] = failedStructureApplication(
           application,
@@ -456,7 +468,7 @@ function indexEvaluationResults(
   return new Map(results.map((result) => [result.programId, result]));
 }
 
-function prepareGritSubjects(
+export function prepareGritSubjects(
   application: GritCheckApplication,
   workspaceRoot: string,
   fileSystem: FileSystem.FileSystem,
@@ -640,7 +652,7 @@ function hasRootPatternEntries(application: GritCheckApplication): boolean {
   return application.runner.acquisition.entries.some(isRootPatternEntry);
 }
 
-function requiresSourceInventory(application: GritCheckApplication): boolean {
+export function requiresSourceInventory(application: GritCheckApplication): boolean {
   return isCompatibilityRule(application) || hasRootPatternEntries(application);
 }
 

@@ -726,7 +726,7 @@ Run the full selection on macOS or Linux rather than dropping files.
 Habitat's inferred Nx policy targets track the host platform, architecture
 and installed Grit executable, even for explicit files. Prefer those targets.
 If a custom target wraps `habitat check`, run it uncached unless its inputs
-also cover all three. A platform name alone stays the same when Grit disappears.
+also cover those inputs and the files the rule actually checks.
 
 **Older service policies**
 
@@ -823,6 +823,17 @@ individual rule results.
 The generated pre-push hook runs the same command. The preset's `bun run ci`
 adds builds and tests to that Nx run. Nx can reuse valid results.
 Use `bun run check --skip-nx-cache` for a fresh evaluation.
+
+Keep manifests and policy configuration visible to Nx so it can discover your
+checks. Run `bun run check` to cover changes that affected selection may skip.
+
+Once Nx schedules a check, an ignore rule cannot hide changes to its declared
+local patterns, structure files or baselines. Grit checks track direct files
+and the paths and contents selected through Git. Structure checks track
+Git-visible roots and children and their live filesystem kinds. If Grit scans
+a directory directly, the rule and its owner run fresh because Grit can read
+nested projects that an Nx glob skips. Other focused rules can still reuse
+their results.
 
 The preset starts with an empty `scripts/habitat/required-policy.json`.
 The service and greeting generators record the owners they create, each

@@ -659,6 +659,26 @@ const originalRegistryEnvironment = new Map(
 );
 const installVersion = publishedRegistryVersion ?? CANDIDATE_VERSION;
 const CURRENT_NX_VERSION = "24.2.1";
+const policyRuntimeInputs = [
+  { externalDependencies: ["@habitat-ai/cli"] },
+  "{workspaceRoot}/bun.lock",
+  "{workspaceRoot}/package.json",
+  { env: "HABITAT_COMMAND_TIMEOUT_MS" },
+  { env: "NX_WORKSPACE_ROOT_PATH" },
+];
+const policyCatalogInputs = [
+  "{workspaceRoot}/**/habitat.toml",
+  "{workspaceRoot}/.habitat/**/rule.json",
+  "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
+  "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
+  "{workspaceRoot}/.habitat/index.json",
+];
+const gritExecutableInput = {
+  runtime: expect.stringContaining("@habitat-ai/cli/dist/grit-input.js"),
+};
+const subjectObservationInput = {
+  runtime: expect.stringContaining("@habitat-ai/cli/dist/subject-input.js"),
+};
 
 aroundEach((runTest, { signal }) => commandSignal.run(signal, runTest));
 
@@ -5518,14 +5538,22 @@ describe("installed Habitat products", () => {
 
     const projects = await installedProjects(nx, consumerRoot);
     const gritTarget = "habitat:application:grit-acceptance:grit_acceptance_no_forbidden";
-    const gritInputs = projects["@fixture/grit-acceptance"]?.data.targets?.[gritTarget]?.inputs;
-    expect(
-      gritInputs?.filter(
-        (input) =>
-          typeof input === "string" &&
-          input.startsWith("{workspaceRoot}/tools/grit-acceptance/src/")
-      )
-    ).toEqual(gritRelativePaths.map((relativePath) => `{workspaceRoot}/${relativePath}`));
+    const gritTargets = projects["@fixture/grit-acceptance"]?.data.targets;
+    const expectedGritInputs = [
+      ...policyRuntimeInputs,
+      gritExecutableInput,
+      ...policyCatalogInputs,
+      ...[
+        ".habitat/blueprints/grit-acceptance/blueprint.toml",
+        ".habitat/blueprints/grit-acceptance/no-forbidden.md",
+        ...gritRelativePaths,
+      ].map((relativePath) => ({
+        fileset: `{workspaceRoot}/${relativePath}`,
+        includeIgnored: true,
+      })),
+    ];
+    expect(gritTargets?.[gritTarget]?.inputs).toEqual(expectedGritInputs);
+    expect(gritTargets?.["check:policy"]?.inputs).toEqual(expectedGritInputs);
 
     const project = projects["@fixture/package"]?.data;
     const targets = Object.keys(project?.targets ?? {})
@@ -5533,18 +5561,13 @@ describe("installed Habitat products", () => {
       .sort();
     expect(targets).toEqual(["habitat:application:installed-package:package_v1_structure"]);
     const target = "habitat:application:installed-package:package_v1_structure";
-    const targetInputs = project?.targets?.[target]?.inputs ?? [];
-    expect(
-      targetInputs.filter(
-        (input) => typeof input === "object" && input !== null && "externalDependencies" in input
-      )
-    ).toEqual([{ externalDependencies: ["@habitat-ai/cli"] }]);
-    expect(targetInputs).toContain("{workspaceRoot}/packages/example");
-    expect(
-      targetInputs.some(
-        (input) => typeof input === "string" && input.includes("blueprints/package/structure.toml")
-      )
-    ).toBe(false);
+    expect(project?.targets?.[target]?.inputs).toEqual([
+      ...policyRuntimeInputs,
+      ...policyCatalogInputs,
+      "{workspaceRoot}/packages/example",
+      "{workspaceRoot}/packages/example/**/*",
+      subjectObservationInput,
+    ]);
 
     const rootPatternTarget =
       "habitat:application:root-pattern-acceptance:root_pattern_acceptance_no_forbidden";
@@ -5559,19 +5582,19 @@ describe("installed Habitat products", () => {
       parallelism: false,
     });
     expect(rootPatternProject?.targets?.[rootPatternTarget]?.inputs).toEqual([
-      { externalDependencies: ["@habitat-ai/cli"] },
-      "{workspaceRoot}/bun.lock",
-      "{workspaceRoot}/package.json",
-      { env: "HABITAT_COMMAND_TIMEOUT_MS" },
-      { env: "NX_WORKSPACE_ROOT_PATH" },
-      { runtime: expect.stringContaining("@habitat-ai/cli/dist/grit-input.js") },
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/root-pattern-acceptance/no-forbidden.md",
-      "{workspaceRoot}/.habitat/index.json",
+      ...policyRuntimeInputs,
+      gritExecutableInput,
+      ...policyCatalogInputs,
       "{workspaceRoot}/tools/root-pattern-acceptance/src/**/*.ts",
+      {
+        fileset: "{workspaceRoot}/.habitat/blueprints/root-pattern-acceptance/blueprint.toml",
+        includeIgnored: true,
+      },
+      {
+        fileset: "{workspaceRoot}/.habitat/blueprints/root-pattern-acceptance/no-forbidden.md",
+        includeIgnored: true,
+      },
+      subjectObservationInput,
     ]);
 
     const includedSubjectPath = path.join(
@@ -6918,21 +6941,21 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   expect(habitatLeafTargets.map(([target]) => target).sort()).toEqual(expectedServiceTargets);
   expect(habitatLeafTargets.every(([, target]) => target.parallelism === false)).toBe(true);
   for (const [ruleId, expectedInputs] of Object.entries(expectedServiceInputsByRule)) {
-    const serviceInputs = (
-      project.targets?.[`${serviceTargetPrefix}${ruleId}`]?.inputs ?? []
-    ).filter(
-      (input): input is string => typeof input === "string" && input.startsWith(serviceRootInput)
-    );
-    expect(serviceInputs, ruleId).toEqual(expectedInputs);
-    expect(serviceInputs, ruleId).not.toContain(serviceRootInput);
-    expect(serviceInputs, ruleId).not.toContain(`${serviceRootInput}/**/*`);
+    expect(project.targets?.[`${serviceTargetPrefix}${ruleId}`]?.inputs, ruleId).toEqual([
+      ...policyRuntimeInputs,
+      gritExecutableInput,
+      ...policyCatalogInputs,
+      ...expectedInputs,
+      subjectObservationInput,
+    ]);
   }
-  const structureInputs = (
-    project.targets?.[`${serviceTargetPrefix}service_v5_structure`]?.inputs ?? []
-  ).filter(
-    (input): input is string => typeof input === "string" && input.startsWith(serviceRootInput)
-  );
-  expect(structureInputs).toEqual([serviceRootInput, `${serviceRootInput}/**/*`]);
+  expect(project.targets?.[`${serviceTargetPrefix}service_v5_structure`]?.inputs).toEqual([
+    ...policyRuntimeInputs,
+    ...policyCatalogInputs,
+    serviceRootInput,
+    `${serviceRootInput}/**/*`,
+    subjectObservationInput,
+  ]);
 
   await writeFile(
     servicePackagePath,

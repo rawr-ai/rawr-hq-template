@@ -2,7 +2,7 @@
 
 ## Purpose
 Define how Habitat policy targets fingerprint exact rule authority and inspected
-corpora while preserving one cacheable owner-selected execution.
+corpora while preserving one owner-selected execution.
 ## Requirements
 ### Requirement: Workspace-root acquisition does not widen coverage
 Each compatibility-policy target that acquires the Nx workspace root SHALL hash
@@ -36,16 +36,17 @@ workspace descendants that cannot be selected by the rule's coverage.
   model
 
 ### Requirement: Owner checks preserve one selected execution
-Each owner SHALL expose one cacheable `check:policy` target whose inputs are the
-ordered union of its focused policy inputs. Its cache identity SHALL also
+Each owner SHALL expose one `check:policy` target with the ordered union of
+its focused filesets and shared runtime inputs. A cacheable owner SHALL
+observe its Git-selected Grit subjects and structure plans together. Its cache identity SHALL also
 include its evaluation mode and any reviewed no-match exceptions for that
 owner. Execution SHALL perform one owner-selected Habitat check without
 scheduling the focused targets.
 
 #### Scenario: Unchanged owner check is inert
-- **WHEN** an owner check repeats with identical rule authority, inspected
+- **WHEN** a cacheable owner check repeats with identical rule authority, inspected
   corpus, acquisition roots, runtime inputs, mode and exceptions
-- **THEN** Nx replays the cached owner result without executing Habitat again
+- **THEN** Nx replays the cached owner result without running the evaluator again
 
 #### Scenario: One focused input invalidates its owner
 - **WHEN** any focused policy input for an owner changes
@@ -64,6 +65,36 @@ scheduling the focused targets.
 - **THEN** the next check rejects the no-match
 - **AND** the change to that permission alone leaves unrelated owners
   eligible for reuse
+
+### Requirement: Git-selected Grit subjects participate in cache identity
+When scheduled, a cacheable v2 Grit rule or v3 Grit rule with root patterns
+and its owner SHALL include the paths and contents selected by the check.
+An incomplete observation SHALL force a fresh evaluation.
+
+#### Scenario: Nx cannot see a selected source
+- **WHEN** a source hidden by `.nxignore` enters or leaves Git selection, or
+  its selected contents change
+- **THEN** the affected rule and owner cannot reuse the previous success
+- **AND** a sibling whose inputs are unchanged remains eligible for reuse
+
+#### Scenario: A direct file is hidden from Nx
+- **WHEN** a scheduled v3 Grit check selects an exact file hidden by an ignore rule
+- **THEN** the file participates in the focused and owner cache keys
+
+#### Scenario: Native Grit scans a directory
+- **WHEN** a v3 Grit rule acquires a direct directory with or without root patterns
+- **THEN** that rule and its owner SHALL run uncached
+- **AND** a focused sibling without a direct directory remains eligible for reuse
+
+### Requirement: Scheduled structure checks observe the admitted topology
+A cacheable structure rule and its owner SHALL include the Git-selected roots,
+direct children and effective path kinds inspected by Habitat. Incomplete
+observation SHALL force a fresh evaluation.
+
+#### Scenario: Git admits a forbidden child hidden from Nx
+- **WHEN** a closed scope gains a Git-visible child excluded by `.nxignore`
+- **THEN** the scheduled rule and owner SHALL report the forbidden child
+- **AND** removing the child restores eligibility for the original cached result
 
 ### Requirement: Grit results follow the installed executable
 A cacheable rule that uses Grit and its owner check SHALL include the current
