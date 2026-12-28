@@ -6,7 +6,7 @@
       "inputs": [
         "production",
         "^production",
-        "typescriptRuntime",
+        "compileToolchain",
         "{workspaceRoot}/.habitat/blueprints/app/**/*",
         "{workspaceRoot}/.habitat/blueprints/plugin-cli-topic/**/*",
         "{workspaceRoot}/.habitat/blueprints/package/**/*",
