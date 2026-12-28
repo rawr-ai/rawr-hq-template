@@ -74,11 +74,13 @@
   owner or focused rule selectors. It shares one Git inventory and reuses
   check preparation without running rules. Each position returns its own
   digest or `null` if the selection cannot be observed completely.
-- That face exposes the complete `serviceRuntimeExport` for managed composition.
-  Its constructor receives filesystem, rule-evaluation and source-inventory
+- The client exports an opaque `serviceRuntimeExport` for managed composition.
+  The private constructor receives filesystem, rule-evaluation and source-inventory
   resource values plus exact workspace scope/policy-pack config and the bounded
   native client assembly. It does not acquire or execute. Explicit `createClient`
-  remains the native Promise caller face outside managed execution.
+  remains the native Promise caller face outside managed execution. The
+  `parseResolveResult` and `parseCheckResult` decoders check unknown native
+  command results with the original Catalog schemas.
 
 ## Routing
 

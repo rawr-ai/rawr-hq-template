@@ -11,27 +11,6 @@ import type { Context } from "./service/base";
 import { contract } from "./service/contract";
 import { router } from "./service/router";
 
-export { type Contract, contract } from "./service/contract";
-export type {
-  CommandStep,
-  Issue,
-  ScratchInput,
-  ScratchReport,
-  Worktree,
-} from "./service/model/dto";
-export type { RepoSyncInput, RepoSyncResult } from "./service/modules/repo/model/dto";
-export type {
-  GraphiteStack,
-  StackDoctorInput,
-  StackDoctorResult,
-  StackDrainInput,
-  StackDrainResult,
-} from "./service/modules/stack/model/dto";
-export type {
-  WorktreeCleanupInput,
-  WorktreeCleanupResult,
-} from "./service/modules/worktree/model/dto";
-
 type RouterInitialContext = InferRouterInitialContext<typeof router>;
 type CallerContext = Partial<Pick<RouterInitialContext, "effect/context">>;
 
@@ -41,9 +20,14 @@ export type CreateClientOptions = Pick<RouterInitialContext, "deps" | "scope" | 
 /** Typed local procedures, with optional native caller Effect context. */
 export type Client = RouterClient<typeof router, CallerContext>;
 
+const createNativeClient = (createRouterClient<typeof router, CallerContext>).bind(
+  undefined,
+  router
+);
+
 /** Constructs the public local client without constructing a runtime or provider. */
 export function createClient({ deps, scope, config }: CreateClientOptions): Client {
-  return createRouterClient(router, {
+  return createNativeClient({
     context: (caller: CallerContext) =>
       ({
         deps,
@@ -57,7 +41,7 @@ export function createClient({ deps, scope, config }: CreateClientOptions): Clie
 }
 
 /** Cold native dependency declaration; command targets are explicit per-invocation inputs. */
-export const definition = defineService({
+const definition = defineService({
   id: "habitat.dev",
   deps: {
     filesystem: resourceDep(FilesystemRuntimeResource),
@@ -81,7 +65,7 @@ export const serviceRuntimeExport = sealService(definition, {
             invocation: {},
             provided: {},
           }) satisfies Context,
-        createNativeClient: (options) => createRouterClient(router, options),
+        createNativeClient,
       }),
   }),
 });

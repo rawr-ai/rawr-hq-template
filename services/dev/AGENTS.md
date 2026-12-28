@@ -1,7 +1,8 @@
 # Development Service
 
 Own the four repository, stack and worktree operation contracts. Inherit the
-service router and select complete service@4 law. Consumers use only `./client`.
+service router. See `habitat.toml` for the selected service policy. Consumers
+use only `./client`.
 
 Native Effect operations consume ready filesystem/path and child-process
 resources. No provider construction, service-side Effect terminal, private

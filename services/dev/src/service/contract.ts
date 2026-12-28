@@ -11,5 +11,5 @@ export const contract = oc
   )
   .router({ repo, stack, worktree });
 
-/** Public development capability contract. */
+/** Private development capability contract. */
 export type Contract = typeof contract;

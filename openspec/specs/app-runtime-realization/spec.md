@@ -433,9 +433,10 @@ id MUST still refuse.
 
 ### Requirement: Service selection retains one complete cold executable export
 
-A runtime-selectable service MUST expose one service-owned complete cold export
-coupling its declaration, canonical callable contract and typed synchronous
-constructor. The service MAY author its upstream declaration before its native
+A runtime-selectable service MUST seal its declaration, private callable
+contract and typed synchronous constructor together. The public cold export
+MUST identify the exact private declaration, contract and constructor by
+reference. The service MAY author its upstream declaration before its native
 implementation, then seal the join at its public boundary. The upstream base
 MUST NOT import its own downstream router to satisfy this contract. Service-use
 and service-dependency selection MUST retain that complete export rather than
@@ -454,6 +455,16 @@ receive the nonportable reference channel explicitly alongside recipes and
 provisioned values. Portable graphs cannot recreate executable capability.
 No app-maintained registry, private router import, string lookup fallback or
 constructor embedded in ProvisionedProcess/resource values is admitted.
+
+The public selection handle MUST keep the declaration, contract and
+constructor private. The SDK MUST preserve the callable client type without
+providing a public aggregate contract type or a contract extraction helper.
+A copied handle MUST NOT authorize construction.
+
+#### Scenario: A consumer selects a sealed service
+- **WHEN** the consumer uses the service as a plugin selection or named dependency
+- **THEN** the runtime retains the original private join and the consumer receives a typed client
+- **AND** the public selection exposes no contract or constructor
 
 #### Scenario: Producer-local authoring variables leave scope
 

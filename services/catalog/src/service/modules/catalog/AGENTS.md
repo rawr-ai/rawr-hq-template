@@ -45,7 +45,8 @@
 - The module middleware derives one request-local current-catalog capability
   from the service base. Terminal curation projects that capability plus the
   evaluator, inventory, filesystem, path, and workspace-root values needed by
-  the separate resolve and check operation leaves.
+  the resolve and check operations. The check and observe operations share
+  one router leaf to keep subject preparation private.
 
 ## Interfaces
 

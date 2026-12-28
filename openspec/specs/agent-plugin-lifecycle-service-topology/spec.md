@@ -50,8 +50,8 @@ packaging, and providers, while operator requests, results, and issues remain
 under the releases module. The package source root MUST contain exactly
 `client.ts` and the private `service/` spine, and the package MUST expose only
 the `/client` specifier. That client face MAY expose client construction, its
-single construction-options type, the service contract, and bounded input
-admission required by callers. The router, host context lanes, schemas, model,
+single construction-options type, the sealed service reference, caller types and bounded input
+admission required by callers. The contract, router, host context lanes, schemas, model,
 modules, module-local handlers, ports, database stores, concrete providers, and
 broad DTO barrels MUST remain private.
 

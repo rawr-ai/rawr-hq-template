@@ -7,14 +7,12 @@ import { useService } from "@habitat-ai/sdk/service";
 import { Effect, FileSystem, Path } from "effect";
 import * as catalog from "../../../../src/client";
 
-test("Catalog selects a cold service and checks unknown results through the client", async () => {
+test("Catalog selects a cold service and checks unknown results without exposing its contract", async () => {
   const root = await mkdtemp(join(tmpdir(), "catalog-runtime-export-"));
   try {
     const { serviceRuntimeExport, createClient, parseResolveResult, parseCheckResult } = catalog;
     expect(Object.keys(catalog).sort()).toEqual([
-      "contract",
       "createClient",
-      "definition",
       "parseCheckResult",
       "parseResolveResult",
       "serviceRuntimeExport",
