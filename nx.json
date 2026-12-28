@@ -57,6 +57,25 @@
       "{workspaceRoot}/packages/core/sdk/habitat-pack.json"
     ],
     "typescriptRuntime": ["bunToolchain", "{workspaceRoot}/tsconfig.base.json"],
+    "compileToolchain": [
+      "{workspaceRoot}/tsconfig.base.json",
+      "{workspaceRoot}/bunfig.toml",
+      {
+        "json": "{workspaceRoot}/package.json",
+        "excludeFields": ["devDependencies.@habitat-ai/cli"]
+      },
+      {
+        "json": "{workspaceRoot}/bun.lock",
+        "excludeFields": [
+          "workspaces..devDependencies.@habitat-ai/cli",
+          "packages.@habitat-ai/cli",
+          "packages.@habitat-ai/cli/@habitat-ai/sdk"
+        ]
+      },
+      { "externalDependencies": ["typescript", "tsdown"] },
+      { "runtime": "node --version" },
+      { "runtime": "bun --version" }
+    ],
     "bunToolchain": [
       "{workspaceRoot}/package.json",
       "{workspaceRoot}/bun.lock",
@@ -89,7 +108,7 @@
     "build": {
       "cache": true,
       "dependsOn": ["^build"],
-      "inputs": ["production", "^production", "typescriptRuntime"],
+      "inputs": ["production", "^production", "compileToolchain"],
       "outputs": ["{projectRoot}/dist"]
     },
     "manifest": {
@@ -136,7 +155,7 @@
     "typecheck": {
       "cache": true,
       "dependsOn": ["check:test", "^build"],
-      "inputs": ["default", "^default", "typescriptRuntime"]
+      "inputs": ["default", "^default", "compileToolchain"]
     },
     "check:test": {
       "cache": true,

@@ -145,6 +145,10 @@ async function writeNxConfig(fixtureRoot: string): Promise<void> {
     namedInputs: {
       default: required(source.namedInputs?.default, "namedInputs.default"),
       production: required(source.namedInputs?.production, "namedInputs.production"),
+      compileToolchain: required(
+        source.namedInputs?.compileToolchain,
+        "namedInputs.compileToolchain"
+      ),
       bunToolchain: required(source.namedInputs?.bunToolchain, "namedInputs.bunToolchain"),
       typescriptRuntime: required(
         source.namedInputs?.typescriptRuntime,

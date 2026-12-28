@@ -73,7 +73,10 @@ test("restores both builds and preserves schema outputs when definition rebuilds
     expect(await readFile(outputPath)).toEqual(expectedOutput);
     expect(await outputHashes(schemaDist)).toEqual(restoredSchema);
 
-    await writeFile(packagePath, `${originalPackage}\n`);
+    // Without the root module type, tsdown emits the ESM bundle as index.mjs.
+    const { type, ...withoutType } = JSON.parse(originalPackage);
+    expect(type).toBe("module");
+    await writeFile(packagePath, JSON.stringify(withoutType));
     await rm(path.dirname(outputPath), { recursive: true, force: false });
     const packageInvalidated = await runBuild(fixtureRoot);
     expect(
@@ -83,7 +86,8 @@ test("restores both builds and preserves schema outputs when definition rebuilds
       exitCode: 0,
     });
     expect(cacheHit(packageInvalidated)).toBe(false);
-    expect(await readFile(outputPath)).toEqual(expectedOutput);
+    expect(await readFile(path.join(ownerRoot, "dist/index.mjs"))).toEqual(expectedOutput);
+    await writeFile(packagePath, originalPackage);
 
     await writeFile(bunfigPath, `${originalBunfig}\n# Nx cache input probe.\n`);
     await rm(path.dirname(outputPath), { recursive: true, force: false });
@@ -192,6 +196,10 @@ async function writeNxConfig(fixtureRoot: string): Promise<void> {
     namedInputs: {
       default: required(source.namedInputs?.default, "namedInputs.default"),
       production: required(source.namedInputs?.production, "namedInputs.production"),
+      compileToolchain: required(
+        source.namedInputs?.compileToolchain,
+        "namedInputs.compileToolchain"
+      ),
       bunToolchain: required(source.namedInputs?.bunToolchain, "namedInputs.bunToolchain"),
       typescriptRuntime: required(
         source.namedInputs?.typescriptRuntime,
