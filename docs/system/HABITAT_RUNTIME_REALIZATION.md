@@ -2467,14 +2467,20 @@ native oRPC operations using handler or the official Effect bridge
 service boundary exports
 ```
 
-A service selected for Habitat-managed execution exports one complete cold
-capability coupling its declaration, canonical callable contract, and typed
-synchronous construction function. The service seals that export at its public
-boundary after its native router exists; its upstream declaration need not
-import its own downstream implementation. A declaration alone is useful during
-authoring but is not a runnable service selection. Section 11.8 owns this
-executable handoff; public helper names and private file organization do not
-create additional service kinds or lifecycle owners.
+A managed service exposes one opaque selection reference. After native
+implementation, the producer supplies its declaration, private contract and
+typed synchronous constructor to `sealService`. The seal checks that the
+contract is present and couples the constructor to its callable type.
+The runtime keeps the original declaration, contract and constructor in
+one private record keyed by the returned reference. Derivation and binding
+use that identity. Neither step reconstructs a contract from a graph or
+requires a consumer to import the producer's implementation.
+
+The public handle contains only `kind` and `serviceId` at runtime. Its static
+type carries the callable view and invocation requirements. A copied record,
+a portable graph or a reference from another independent SDK instance cannot
+select the implementation. Refuse invalid references before acquisition.
+Section 11.8 describes how the process binds a selection.
 
 Runtime realization owns:
 
@@ -2873,14 +2879,17 @@ private carrier spelling below are illustrative, not a new SDK export inventory.
 ```ts
 declare const serviceUseCarrier: unique symbol;
 
-// The implementation preserves the declaration's exact ready deps/scope/config
-// types in TConstruction and the native callable contract in TContract.
-interface ServiceRuntimeExport<TContract, TConstruction = unknown> {
-  readonly definition: ServiceDefinition;
-  readonly contract: TContract;
-  readonly construct: (
-    input: TConstruction,
-  ) => ConstructionBoundServiceClient<TContract>;
+declare const boundClient: unique symbol;
+
+interface ServiceRuntimeExport<
+  TId extends string = string,
+  TClient = unknown,
+  TInvocation = unknown,
+> {
+  readonly kind: "service.runtime-export";
+  readonly serviceId: TId;
+  // Type-only inference. This property is absent at runtime.
+  readonly [boundClient]: ConstructionBoundServiceClient<TClient, TInvocation>;
 }
 
 interface RuntimeConfigRefInput {
@@ -2905,44 +2914,34 @@ interface ServiceUseBindingInput {
   >;
 }
 
-interface ServiceUseCarrier<TContract> {
-  readonly service: ServiceRuntimeExport<TContract, any>;
+interface ServiceUseCarrier<TService extends ServiceRuntimeExport> {
+  readonly service: TService;
   readonly binding?: ServiceUseBindingInput;
 }
 
-export interface ServiceUse<TContract = unknown> {
+export interface ServiceUse<TService extends ServiceRuntimeExport = ServiceRuntimeExport> {
   readonly kind: "service.use";
   readonly serviceId: string;
   readonly serviceInstance?: string;
-  readonly [serviceUseCarrier]: ServiceUseCarrier<TContract>;
+  readonly [serviceUseCarrier]: ServiceUseCarrier<TService>;
 }
 
-export function useService<const TContract>(
-  service: ServiceRuntimeExport<TContract, any>,
+export declare function useService<const TService extends ServiceRuntimeExport>(
+  service: TService,
   options?: {
     readonly instance?: string;
     readonly binding?: ServiceUseBindingInput;
   },
-): ServiceUse<TContract>;
+): ServiceUse<TService>;
 
-export type ServiceUses = Readonly<Record<string, ServiceUse<unknown>>>;
-
-export type ServiceContractOf<TUse> =
-  TUse extends ServiceUse<infer TContract> ? TContract : never;
+export type ServiceUses = Readonly<Record<string, ServiceUse>>;
 ```
 
-`useService(...)` is the sole binding-input insertion point. Its carrier keeps
-the exact complete service export, including its declaration, canonical
-contract, and construction function. No selected cold reference is cloned or
-recursively frozen. It fresh-copies and recursively
-freezes only the authored optional `binding` tree and its nested records before
-freezing the declaration and private carrier. The symbol property is
-non-enumerable and is available only through private runtime-owner accessors;
-the SDK does not export the symbol, the carrier types, or a value-level
-accessor. Therefore the public record remains exactly `kind`, `serviceId`, and
-optional `serviceInstance`; it has no `service`, `definition`, `contract`,
-`binding`, `__contract`, or `alias` payload while `ServiceContractOf` still
-preserves exact client inference.
+`useService(...)` is the sole binding-input insertion point. Its private
+carrier holds the exact sealed reference and a recursively copied and frozen
+binding tree. Cold references retain identity. The carrier is non-enumerable.
+The SDK exposes no reader for the executable inputs or the contract.
+`ServiceClients` infers the callable client for each declared key.
 
 The service-owned construction function receives ready declared dependencies
 and decoded schema-backed scope/config, and returns the construction-bound
@@ -2980,49 +2979,16 @@ service definition's `deps` map. An unknown key or a key naming a
 `serviceInstance`; no authoring `instance` field survives into normalized
 public data.
 
-File: `packages/core/sdk/src/service/service-client.ts`  
-Layer: SDK service client execution shape  
-Exactness: normative for separation between internal Effect execution and external Promise interop.
+The SDK derives the managed client from the selected handle. A plugin
+uses `ServiceClients<typeof services>` for its declared map. A sibling
+receives its client on the declared dependency key. Construction binds ready
+dependencies, scope and config. Calling `.withInvocation(...)` supplies the
+per-call lane before invoking an Effect procedure. Where the bridge already
+provided that lane, callers use the invocation-bound client directly.
 
-```ts
-export interface ConstructionBoundServiceClient<TContract> {
-  readonly kind: "service.client.construction-bound";
-  readonly serviceId: string;
-
-  withInvocation(input: {
-    invocation: unknown;
-  }): InvocationBoundEffectServiceClient<TContract>;
-}
-
-export type InvocationBoundEffectServiceClient<TContract> = ServiceClientMapped<
-  TContract,
-  "effect"
->;
-
-export type ConstructionBoundServiceClients<
-  TServiceUses extends ServiceUses,
-> = {
-  readonly [K in keyof TServiceUses]: ConstructionBoundServiceClient<
-    ServiceContractOf<TServiceUses[K]>
-  >;
-};
-
-export type InvocationBoundEffectServiceClients<
-  TServiceUses extends ServiceUses,
-> = {
-  readonly [K in keyof TServiceUses]: InvocationBoundEffectServiceClient<
-    ServiceContractOf<TServiceUses[K]>
-  >;
-};
-
-export interface ExternalPromiseServiceClient<TContract> {
-  readonly kind: "service.client.external-promise";
-  readonly serviceId: string;
-  readonly procedures: ExternalPromiseProcedureMap<TContract>;
-}
-```
-
-`ServiceClientsOf`-style lane context types are projected statically by SDK type contracts from the plugin `services` map authored with `useService(...)`. Contexts that still need to supply per-call invocation data receive `ConstructionBoundServiceClients<TServiceUses>` and call `.withInvocation(...)`. Contexts whose bridge has already applied invocation data receive `InvocationBoundEffectServiceClients<TServiceUses>` and call service procedures directly. This is type-level backing for `context.clients.workItems`; it is not dynamic service lookup and does not expose broader runtime access.
+An external Promise caller may use the native `createClient` face with ready
+construction inputs. This does not grant a managed binding or a way to
+retrieve the service contract.
 
 Owner-authored execution bodies managed by Habitat compose Effect-facing service clients:
 
@@ -3254,7 +3220,7 @@ A capability that needs both public and trusted internal callable surfaces autho
 Plugin authoring uses
 `useService(service, { instance?, binding? })` to select the complete cold
 service export from §11.8 and produce
-`ServiceUse<TContract>`, the sole cold plugin-to-service relation. `binding` is
+`ServiceUse<TService>`, the sole cold plugin-to-service relation. `binding` is
 private carrier input, not a public `ServiceUse` field. It contains only
 schema-gated `scope` / `config` refs of exact shape
 `{ kind: "runtime.config", key }` and an optional recursively nested
@@ -3270,7 +3236,7 @@ identity, independently of the plugin's local name.
 binding, callback, or any of the five service context lanes. Its private
 non-enumerable carrier retains the exact complete service export and optional
 recursively frozen binding input for private runtime owners, while
-`ServiceContractOf` gives SDK type contracts static lane-context client
+`ServiceClients` gives SDK type contracts static lane-context client
 inference from the same `services` map.
 
 Runtime derivation resolves that private carrier and lowers each selected
@@ -6594,7 +6560,7 @@ export interface RuntimeCompilationReferenceTable {
   readonly kind: "runtime.compilation-reference-table";
 
   getProvider(selectionId: ProviderSelection["selectionId"]): RuntimeProvider;
-  getService(bindingId: ServiceBindingPlan["bindingId"]): ServiceRuntimeExport<any, any>;
+  getService(bindingId: ServiceBindingPlan["bindingId"]): ServiceRuntimeExport;
 
   providerEntries(): readonly (readonly [
     ProviderSelection["selectionId"],
@@ -6602,7 +6568,7 @@ export interface RuntimeCompilationReferenceTable {
   ])[];
   serviceEntries(): readonly (readonly [
     ServiceBindingPlan["bindingId"],
-    ServiceRuntimeExport<any, any>,
+    ServiceRuntimeExport,
   ])[];
 }
 ```
@@ -8842,7 +8808,7 @@ services/work-items
   declares dbPool, clock, logger resource deps
   owns domain contracts and repository writes
   implements native oRPC procedures with the official Effect bridge
-  seals a complete cold declaration/contract/constructor export at its public boundary
+  seals its private implementation and publishes the typed selection reference
 
 plugins/server/api/work-items
   uses workItems service
@@ -9091,7 +9057,7 @@ relation. A `services` map key is a client property only. The public record has
 has no alias or public definition/contract payload. Exact complete service-export
 retention and the optional schema-gated runtime-config binding tree remain on
 the private non-enumerable carrier used by private runtime owners and
-`ServiceContractOf` inference. Carrier `dependencies` keys must name exact
+`ServiceClients` inference. Carrier `dependencies` keys must name exact
 `serviceDep(...)` keys; callbacks, resolvers, schemas, and values are forbidden
 as binding input. The selected complete export separately preserves the
 service-owned construction function, uninvoked until process binding.
@@ -9378,7 +9344,7 @@ Gate families are:
 | Gate family | Required coverage |
 | --- | --- |
 | Static/import gates | no managed runtime construction outside substrate; no manual Effect runner or custom Effect-oRPC bridge; same-realm official `.effect(...)` bootstrap; no operation-leaf `handlerGen`; cold declarations and complete service exports; no sibling internals or app constructor registry; public/private owner and package boundaries |
-| Type gates | `defineService` lane inference, runtime-carried schema inference, `provided` carrier rule, `ServiceContractOf` inference from private-carried `ServiceUse`, non-oRPC descriptor inference, native handler and official bridge inference, `HabitatEffect` yieldability where applicable, literal-preserving `requireResource(...)`, `RuntimeProvider` unknown erasure defaults versus helper-only undefined/never inference, nominal provider-plan anti-forgery, contract errors |
+| Type gates | `defineService` lane inference, runtime-carried schema inference, `provided` carrier rule, `ServiceClients` inference from private-carried `ServiceUse`, non-oRPC descriptor inference, native handler and official bridge inference, `HabitatEffect` yieldability where applicable, literal-preserving `requireResource(...)`, `RuntimeProvider` unknown erasure defaults versus helper-only undefined/never inference, nominal provider-plan anti-forgery, contract errors |
 | Runtime behavior gates | one lazy `ManagedRuntime` forced through `context()` before mount; one `Layer.effectContext(...)` provider adapter; no second root `Scope`; non-oRPC descriptor execution through `ProcessExecutionRuntime`; native oRPC Effect execution through official `.effect(...)` and its internal bridge; `effect/context` and `effect/wrap`; abort/finalizer/resource-release order; single physical bridge/oRPC realm; `EffectRuntimeAccess` internal-only; service binding cache invocation exclusion; provider acquire/release finalization |
 | Registry gates | Effect descriptor table is present; full structural ref lookup returns the exact matching operational descriptor or throws `TypeError`; frozen readonly tuple snapshots use canonical ref order; every Effect ref resolves to one descriptor and one compiled plan; descriptor and plan identities match before invocation; full structural web ref lookup returns the exact preserved loader or throws `TypeError`; frozen web-entry snapshots use `(ownerId, routeId, path)`; web refs never enter `ExecutionRegistry` |
 | Fixture/plan gates | selected identity agreement; process-scoped coverage and inert provider supersets; explicit required-source policy; deduplicated topology with complete named bindings; equal/divergent diamonds and bounded DAG work; deterministic identities/data; distinct Effect/web refs; portable decoder checks; cohesive compiler input with exact complete service references, structural/relation/lowering refusal, and no re-derivation; trusted-data bootgraph shape, dependency order, reverse release, duplicate/dangling/cycle refusal and input non-mutation; no declared executable work in cold phases; real constructor handoff, invocation separation, rollback, and finalization |

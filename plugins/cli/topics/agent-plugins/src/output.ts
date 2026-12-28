@@ -1,21 +1,30 @@
-import type { Contract } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import type { Command } from "@oclif/core";
-import type { InferRouterContractOutputs } from "@orpc/contract";
+import type { Effect } from "effect";
+import type { LifecycleClient as Client } from "./services.js";
 
-type Results = InferRouterContractOutputs<Contract>;
 type ByOperation = {
-  "releases.check": Results["releases"]["check"];
-  "releases.checkRepository": Results["releases"]["checkRepository"];
-  "releases.releaseInputRecord": Results["releases"]["releaseInputRecord"];
-  "releases.refreshReleaseInput": Results["releases"]["refreshReleaseInput"];
-  "governance.currentMainRecord": Results["governance"]["currentMainRecord"];
-  "governance.currentMainSelection": Results["governance"]["currentMainSelection"];
-  "governance.currentMainTransition": Results["governance"]["currentMainTransition"];
-  "packaging.package": Results["packaging"]["package"];
-  "providers.status": Results["providers"]["status"];
-  "providers.sync": Results["providers"]["sync"];
-  "providers.test": Results["providers"]["test"];
-  "vendors.update": Results["vendors"]["update"];
+  "releases.check": Effect.Success<ReturnType<Client["releases"]["check"]>>;
+  "releases.checkRepository": Effect.Success<ReturnType<Client["releases"]["checkRepository"]>>;
+  "releases.releaseInputRecord": Effect.Success<
+    ReturnType<Client["releases"]["releaseInputRecord"]>
+  >;
+  "releases.refreshReleaseInput": Effect.Success<
+    ReturnType<Client["releases"]["refreshReleaseInput"]>
+  >;
+  "governance.currentMainRecord": Effect.Success<
+    ReturnType<Client["governance"]["currentMainRecord"]>
+  >;
+  "governance.currentMainSelection": Effect.Success<
+    ReturnType<Client["governance"]["currentMainSelection"]>
+  >;
+  "governance.currentMainTransition": Effect.Success<
+    ReturnType<Client["governance"]["currentMainTransition"]>
+  >;
+  "packaging.package": Effect.Success<ReturnType<Client["packaging"]["package"]>>;
+  "providers.status": Effect.Success<ReturnType<Client["providers"]["status"]>>;
+  "providers.sync": Effect.Success<ReturnType<Client["providers"]["sync"]>>;
+  "providers.test": Effect.Success<ReturnType<Client["providers"]["test"]>>;
+  "vendors.update": Effect.Success<ReturnType<Client["vendors"]["update"]>>;
 };
 
 /** One service result and its command-local presentation choice, never an aggregate of calls. */

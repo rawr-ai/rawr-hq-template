@@ -7,6 +7,8 @@ import { CompiledProcessPlanSchema } from "../../../compiler/src/compiled-proces
 import { readRuntimeCompilationResourceReferences } from "../../../compiler/src/runtime-compilation-reference-table";
 import type { ResourceRequirement } from "../../../definition/src/resource";
 
+import { readServiceExport } from "../../../definition/src/service";
+
 type Plan = RuntimeCompilationResult["plan"];
 type NormalizedRequirement = Plan["resourceRequirements"][number];
 type ConfigRef = NonNullable<Plan["compiledResources"][number]["configRef"]>;
@@ -193,14 +195,12 @@ export function admitProvisioning(
   if (edgeCount !== plan.providerDependencyGraph.edges.length) refuse();
   for (const binding of bindings.values()) {
     const service = services.get(binding.bindingId)?.[1];
+    if (service === undefined || service !== references.getService(binding.bindingId)) refuse();
+    const { definition } = readServiceExport(service);
     if (
-      service === undefined ||
-      service !== references.getService(binding.bindingId) ||
-      service.kind !== "service.runtime-export" ||
-      service.definition.id !== binding.serviceId ||
-      typeof service.construct !== "function" ||
-      (service.definition.scope === undefined) !== (binding.scopeRef === undefined) ||
-      (service.definition.config === undefined) !== (binding.configRef === undefined)
+      definition.id !== binding.serviceId ||
+      (definition.scope === undefined) !== (binding.scopeRef === undefined) ||
+      (definition.config === undefined) !== (binding.configRef === undefined)
     )
       refuse();
     assertConfigRef(binding.scopeRef, plan.configSources);

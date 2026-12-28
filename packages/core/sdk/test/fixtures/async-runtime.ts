@@ -27,6 +27,7 @@ import { providerFx } from "../../src/runtime/providers/effect/index";
 import { defineRuntimeProvider, type RuntimeResourceMap } from "../../src/runtime/providers/index";
 import { defineRuntimeResource, requireResource } from "../../src/runtime/resources/index";
 import { RuntimeSchema } from "../../src/runtime/schema";
+import type { ServiceClients } from "../../src/service";
 import { freePort, startDevServer, until } from "./async-native/dev-server";
 import { createFileService } from "./server/service/impl";
 
@@ -156,7 +157,7 @@ async function run(mode: "serve" | "connect", enabled: boolean) {
   const services = { file: useService(service) };
   type Context = {
     event: { value: string };
-    clients: { file: ReturnType<typeof service.construct> };
+    clients: ServiceClients<typeof services>;
     resources: RuntimeResourceMap;
     telemetry: unknown;
     execution: { traceId?: string };

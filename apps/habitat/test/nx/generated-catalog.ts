@@ -8,6 +8,7 @@ vi.mock("../../src/nx/workspace.js", () => ({
   resolveForWorkspace: vi.fn(async () => ({
     blueprints: [
       ["service", 5],
+      ["service", 8],
       ["resource", 3],
       ["provider", 1],
       ["plugin-cli-topic", 3],

@@ -92,7 +92,7 @@ describe("Habitat service generator", () => {
     );
     expect(tree.read(`${options.directory}/habitat.toml`, "utf8")).toBe(
       `schemaVersion = 1\nid = "${options.name}"\nownerProject = "${options.name}"\n` +
-        `blueprint = "service"\nblueprintVersion = 5\n\n[roots]\n` +
+        `blueprint = "service"\nblueprintVersion = 8\n\n[roots]\n` +
         `project = "${options.directory}"\n\n[selections]\n`
     );
     expect(tree.read(`${options.directory}/tsconfig.json`, "utf8")).toContain(
@@ -107,6 +107,13 @@ describe("Habitat service generator", () => {
       compilerOptions: { noUnusedLocals: true },
     });
 
+    const base = tree.read(`${options.directory}/src/service/base.ts`, "utf8");
+    expect(base).toContain("export type Context");
+    expect(base).not.toContain("@orpc/server");
+    expect(base).not.toContain("export const base");
+    const client = tree.read(`${options.directory}/src/client.ts`, "utf8");
+    expect(client).toContain('import type { Contract } from "./service/contract.js"');
+    expect(client).not.toContain("export { type Contract, contract }");
     expect(tree.read(`${options.directory}/AGENTS.md`, "utf8")).toMatch(
       new RegExp(`^# ${options.name} Service Router`, "m")
     );

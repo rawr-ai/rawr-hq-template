@@ -56,9 +56,18 @@
 
 ## Interfaces
 
-- Public clients and contracts are consumer interfaces. Host context is the
-  capability input. Module contract indexes and module-root routers are private
-  composition interfaces inside the service.
+- From `service@8`, publish calls through `./client`. Keep the oRPC contract,
+  schemas and router private. Declare a sibling through `serviceDep` or select a
+  service from a plugin through `useService`. Infer caller types from the client.
+- Each projection owns its own request and response. Do not copy another
+  owner's procedure tree or extract fields from its schemas. Choose a package
+  only for a value with independent meaning shared by both owners.
+- If a host must implement a service-owned port, import its type by name
+  from `./service/model/ports/index.js` and use `export type { Port }` in
+  `client.ts`. The sealed factory must require it as a parameter or a callback
+  result. Give the port its own vocabulary so procedure DTOs can change
+  independently. Use an existing resource or protocol owner when it already
+  defines the requirement.
 
 ## Routing
 

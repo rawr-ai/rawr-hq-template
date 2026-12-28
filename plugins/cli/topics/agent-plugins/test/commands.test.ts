@@ -46,7 +46,7 @@ test("cold topic exposes exactly six commands sharing one managed lifecycle use"
   expect(plugin.services.lifecycle).toBe(services.lifecycle);
   expect(Object.keys(plugin.services)).toEqual(["lifecycle"]);
   expect(plugin.resourceRequirements).toEqual([]);
-  expect(services.lifecycle.serviceId).toBe(serviceRuntimeExport.definition.id);
+  expect(services.lifecycle.serviceId).toBe(serviceRuntimeExport.serviceId);
 });
 
 const currentMainText = `${JSON.stringify(currentMainBody, null, 2)}\n`;

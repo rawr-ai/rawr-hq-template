@@ -624,12 +624,12 @@ assert.equal(defineService({ id: "reader", deps: {} }).id, "reader");
       }),
       [`${producer}/src/index.ts`]: `import { defineCliTopicPlugin, useService } from "@habitat-ai/sdk/plugins/cli";
 import { createOclifCommand, type OclifCommandContext } from "@habitat-ai/sdk/plugins/cli/oclif";
-import type { ServiceDefinition, ServiceRuntimeExport } from "@habitat-ai/sdk/service";
+import type { ServiceRuntimeExport } from "@habitat-ai/sdk/service";
 import { Args, Flags, type Interfaces } from "@oclif/core";
-import type { ProcedureContract, Schema } from "@orpc/contract";
+import type { Effect } from "effect";
 
-type Contract = { read: ProcedureContract<Schema<string>, Schema<number>, {}> };
-type Reader = ServiceRuntimeExport<ServiceDefinition<"installed.reader", {}, undefined, undefined, undefined>, Contract>;
+type Operations = { read: (input: string) => Effect.Effect<number, Error> };
+type Reader = ServiceRuntimeExport<"installed.reader", Operations, undefined>;
 // This is the public declaration a sealed service package supplies to its topic.
 declare const reader: Reader;
 const services = { reader: useService(reader) };
@@ -665,10 +665,9 @@ import { echoCommand } from "@habitat-ai/plugin-foundation/commands/echo";
 import { defineCliTopicPlugin, type CliTopicPluginDefinition, type ServiceUses } from "@habitat-ai/sdk/plugins/cli";
 import type { CommandDescriptor } from "@habitat-ai/sdk/plugins/cli/effect";
 import { createOclifCommand, type OclifCommandContext, type OclifParsedInput } from "@habitat-ai/sdk/plugins/cli/oclif";
-import type { ConstructionBoundServiceClient, ServiceDefinition, ServiceRuntimeExport, ServiceUse } from "@habitat-ai/sdk/service";
+import type { ConstructionBoundServiceClient, ServiceRuntimeExport, ServiceUse } from "@habitat-ai/sdk/service";
 import type { ResourceRequirement } from "@habitat-ai/sdk/runtime/resources";
 import type { Interfaces } from "@oclif/core";
-import type { ProcedureContract, Schema } from "@orpc/contract";
 import type { Effect } from "effect";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
@@ -688,8 +687,8 @@ declare const echoInput: Echo[0];
 const numericMessage: typeof echoInput.args.message = 42;
 
 type Input = OclifParsedInput<{ text: Interfaces.Arg<string, Record<string, unknown>> }, { upper: Interfaces.BooleanFlag<boolean> }>;
-type Contract = { read: ProcedureContract<Schema<string>, Schema<number>, {}> };
-type Reader = ServiceRuntimeExport<ServiceDefinition<"installed.reader", {}, undefined, undefined, undefined>, Contract>;
+type Operations = { read: (input: string) => Effect.Effect<number, Error> };
+type Reader = ServiceRuntimeExport<"installed.reader", Operations, undefined>;
 type Actual = Parts<typeof command>;
 type Context = Actual[4];
 type Client = Context["clients"]["reader"];
@@ -703,7 +702,7 @@ type Exact = [
   Assert<Equal<Actual[2], Error>>,
   Assert<Equal<Actual[3], never>>,
   Assert<Equal<keyof Context["clients"], "reader">>,
-  Assert<Equal<Client, ConstructionBoundServiceClient<Contract, undefined>>>,
+  Assert<Equal<Client, ConstructionBoundServiceClient<Operations, undefined>>>,
   Assert<Equal<Parameters<Read>[0], string>>,
   Assert<Equal<ReturnType<Read>, Effect.Effect<number, Error, never>>>,
   Assert<Equal<typeof fixed.id, "cli.topic.reader">>,
@@ -711,7 +710,7 @@ type Exact = [
   Assert<Equal<typeof fixed.resourceRequirements, readonly []>>,
   Assert<Equal<Parameters<typeof createPlugin>, [options: { readonly instance: string }]>>,
   Assert<Equal<Plugin["capability"], "reader">>,
-  Assert<Equal<Plugin["services"], { readonly reader: ServiceUse<Contract, Reader> }>>,
+  Assert<Equal<Plugin["services"], { readonly reader: ServiceUse<Reader> }>>,
   Assert<Equal<Plugin["commands"], readonly [typeof command]>>,
 ];
 // @ts-expect-error A topic exposes a frozen service selection.
@@ -751,10 +750,10 @@ plugin.commands[1];
 // @ts-expect-error The topic must supply the command's declared reader.
 defineCliTopicPlugin({ capability: "missing", services: {}, commands: [command] });
 
-type Writer = ServiceRuntimeExport<ServiceDefinition<"installed.writer", {}, undefined, undefined, undefined>, {
-  write: ProcedureContract<Schema<number>, Schema<string>, {}>;
-}>;
-declare const writer: ServiceUse<Writer["contract"], Writer>;
+type Writer = ServiceRuntimeExport<"installed.writer", {
+  write: (input: number) => Effect.Effect<string, Error>;
+}, undefined>;
+declare const writer: ServiceUse<Writer>;
 // @ts-expect-error A matching alias cannot substitute a different router.
 defineCliTopicPlugin({ capability: "wrong", services: { reader: writer }, commands: [command] });
 

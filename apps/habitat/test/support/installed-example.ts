@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import * as ts from "typescript";
 import { expect } from "vitest";
 import { type CommandResult, consumerNxCache, type RunCommandOptions } from "./run-command.js";
@@ -55,10 +56,75 @@ export async function prepareInstalledExample(input: InstalledExampleInput) {
     expect(cold.stdout, id).toContain(`"ownerProject": "${id}"`);
   }
   return {
+    checkLineage: () => checkExampleLineage(input, environment),
     checkPlacement: () => checkPlacementLimit(input, environment, () => workspace("check")),
     checkGates: () => checkConsumerGates(input, nx, environment, workspace),
     runCommand: () => runInstalledCommand(input, nx, environment),
   };
+}
+
+async function checkExampleLineage(
+  { root, run }: InstalledExampleInput,
+  environment: NodeJS.ProcessEnv
+) {
+  const pin = path.join(root, service, "habitat.toml");
+  const file = path.join(root, service, "src/client.ts");
+  const [manifest, source] = await Promise.all([readFile(pin, "utf8"), readFile(file, "utf8")]);
+  const instanceId = "@example/greeting-service";
+  const ruleId = "service_v8_client_lineage";
+  const check = async (ok: boolean) => {
+    const result = await run(
+      path.join(root, "node_modules/.bin/habitat"),
+      ["check", "--instance", instanceId, "--rule", ruleId],
+      { cwd: root, env: environment }
+    );
+    expect(result.exitCode, output(result)).toBe(ok ? 0 : 1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok,
+      applications: [
+        {
+          instanceId,
+          ruleId,
+          status: ok ? "pass" : "fail",
+          disposition: { kind: "evaluated" },
+          findings: ok
+            ? []
+            : [expect.objectContaining({ path: `${service}/src/client.ts`, severity: "error" })],
+        },
+      ],
+    });
+  };
+  expect(source).toContain("export const greetingService = sealService(");
+  expect(parseToml(manifest).blueprintVersion).toBe(8);
+  try {
+    await check(true);
+    const publicClient = await run(
+      "bun",
+      [
+        "--eval",
+        'import * as client from "@example/greeting-service/client"; console.log(JSON.stringify(Object.keys(client).sort()));',
+      ],
+      { cwd: path.join(root, topic), env: environment }
+    );
+    expect(publicClient.exitCode, output(publicClient)).toBe(0);
+    expect(JSON.parse(publicClient.stdout)).toEqual(["createClient", "greetingService"]);
+    const hello = await run("bun", [`${app}/dist/src/index.js`, "hello"], {
+      cwd: root,
+      env: { ...environment, GREETING_LANGUAGE: "ro" },
+    });
+    expect(hello, output(hello)).toMatchObject({ exitCode: 0, stdout: "Bună\n", stderr: "" });
+    for (const prefix of ["return ", "=> "]) {
+      const swapped = source.replace(
+        `${prefix}createRouterClient(router,`,
+        `${prefix}createRouterClient(other,`
+      );
+      expect(swapped).not.toBe(source);
+      await writeFile(file, `${swapped}\nconst other = { ...router };\n`);
+      await check(false);
+    }
+  } finally {
+    await writeFile(file, source);
+  }
 }
 
 async function runInstalledCommand(
@@ -315,6 +381,11 @@ async function checkResolvedPackages(root: string, version: string) {
   const sdkRequire = createRequire(
     await realpath(appRequire.resolve("@habitat-ai/sdk/package.json"))
   );
+  for (const owner of [app, topic]) {
+    const manifest = JSON.parse(await readFile(path.join(root, owner, "package.json"), "utf8"));
+    expect(manifest, owner).not.toHaveProperty("dependencies.effect");
+    expect(manifest, owner).not.toHaveProperty("devDependencies.effect");
+  }
   const serviceRequire = createRequire(path.join(root, service, "package.json"));
   const effectRequire = createRequire(
     await realpath(cliRequire.resolve("@orpc/effect/extensions/effect"))
@@ -701,7 +772,7 @@ async function checkConsumerGates(
       "--outputStyle=static",
     ]);
     expect(policy.exitCode, output(policy)).not.toBe(0);
-    expect(output(policy)).toMatch(/"ruleId": "service_v5_context_funnel"[^}]*"status": "fail"/u);
+    expect(output(policy)).toMatch(/"ruleId": "service_v8_context_funnel"[^}]*"status": "fail"/u);
   } finally {
     await writeFile(handler, valid);
   }
@@ -791,9 +862,37 @@ async function checkRuntime(
   }
 }
 
+// Even a strict reader can resolve an undeclared package from a workspace ancestor.
+// Scan declaration imports, including inline import("…") types, without a second program.
+async function checkTopicImports(root: string) {
+  const manifest = JSON.parse(await readFile(path.join(root, topic, "package.json"), "utf8"));
+  const dependencies = Object.keys(manifest.dependencies);
+  const leaks: string[] = [];
+  for (const file of ["services.d.ts", "index.d.ts", "commands/hello.d.ts"]) {
+    const text = await readFile(path.join(root, topic, "dist", file), "utf8");
+    const { importedFiles } = ts.preProcessFile(text);
+    const imports = new Set(importedFiles.map(({ fileName }) => fileName));
+    for (const specifier of imports) {
+      const parts = specifier.replaceAll("\\", "/").split("/");
+      const name = parts.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+      const local = specifier.startsWith("./") || specifier.startsWith("../");
+      const physical =
+        parts.some((part) => ["node_modules", ".bun"].includes(part)) ||
+        (local && path.posix.join(path.posix.dirname(file), specifier).startsWith("../"));
+      const privateService =
+        name === "@example/greeting-service" && specifier !== "@example/greeting-service/client";
+      if (physical || privateService || (!local && !dependencies.includes(name))) {
+        leaks.push(`${file}: ${specifier}`);
+      }
+    }
+  }
+  expect(leaks, "Topic declarations must use public, declared dependencies").toEqual([]);
+}
+
 async function checkDeclarationConsumer({
   root,
   run,
+  version,
   assertCandidateLockfile,
 }: InstalledExampleInput) {
   const caller = "apps/greeting-reader";
@@ -832,6 +931,7 @@ async function checkDeclarationConsumer({
       "@example/greeting-topic": "workspace:*",
       "@example/greeting-service": "workspace:*",
       "@example/words": "workspace:*",
+      "@habitat-ai/sdk": version,
       ...pluginDependencies,
     },
   };
@@ -843,6 +943,10 @@ async function checkDeclarationConsumer({
 import { createClient } from "@example/greeting-service/client";
 import { greeting } from "@example/greeting-topic";
 import type { Words } from "@example/words/contract";
+import type { HabitatEffect } from "@habitat-ai/sdk/effect";
+import type { ServiceClients } from "@habitat-ai/sdk/service";
+
+declare const clients: ServiceClients<typeof greeting.services>;
 
 const { id } = await import("@example/reader-server-mcp");
 if (id !== "server/mcp") throw new Error("Missing MCP package");
@@ -854,6 +958,14 @@ const message: string = result.message;
 // @ts-expect-error The result cannot degrade to any.
 const wrong: number = result.message;
 if (false) {
+  const reply = clients.greetings.withInvocation({}).greeting.greet({});
+  const valid: HabitatEffect<{ message: string }, unknown, unknown> = reply;
+  // @ts-expect-error The topic must preserve the service result through its public index.
+  const invalid: HabitatEffect<{ message: number }, unknown, unknown> = reply;
+  // @ts-expect-error The reader must not get an ambient oRPC client from the workspace.
+  await import("@orpc/client");
+  // @ts-expect-error The service contract is private.
+  await import("@example/greeting-service/contract");
   // @ts-expect-error The dictionary is required.
   createClient({ deps: {}, scope: {}, config: {} });
   // @ts-expect-error Only the client is public.
@@ -891,6 +1003,7 @@ console.log(message);
     ],
     { cwd: root, timeoutMs: 60_000 }
   );
+  await checkTopicImports(root);
   expect(checked.exitCode, checked.stderr || checked.stdout).toBe(0);
   const files = checked.stdout.replaceAll("\\", "/").split(/\r?\n/u);
   for (const producer of ["services/greeting", "plugins/cli/topics/greeting", "resources/words"]) {

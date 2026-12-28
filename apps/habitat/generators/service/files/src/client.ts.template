@@ -1,10 +1,8 @@
 import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
 import type { Context } from "./service/base.js";
-import { type Contract, contract } from "./service/contract.js";
+import type { Contract } from "./service/contract.js";
 import { router } from "./service/router.js";
-
-export { type Contract, contract };
 
 /** Host-supplied ready capabilities used by service operations. */
 export type Deps = Context["deps"];
@@ -18,7 +16,7 @@ export type Config = Context["config"];
 /** Public construction boundary for one in-process client. */
 export type CreateClientOptions = Pick<Context, "deps" | "scope" | "config">;
 
-/** Typed caller surface derived from the public contract. */
+/** Typed caller surface derived from the private contract. */
 export type Client = RouterContractClient<Contract>;
 
 /** Constructs the sole public client over the private service router. */

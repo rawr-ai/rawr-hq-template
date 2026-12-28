@@ -60,7 +60,7 @@ test("qualified native overlay admits public projection and rejects ownership pe
       ".habitat/index.json": JSON.stringify({ schemaVersion: 2, ownerRoots: { [owner]: topic } }),
       [`${topic}/project.json`]: JSON.stringify({ name: owner }),
       [`${topic}/src/allowed.ts`]: [
-        'import type { Client, Contract } from "@habitat-ai/agent-plugin-lifecycle-service/client";',
+        'import type { Client } from "@habitat-ai/agent-plugin-lifecycle-service/client";',
         'import { parsePluginId as admit } from "@habitat-ai/agent-plugin-lifecycle-service/client";',
         'const note = "@habitat-ai/agent-plugin-lifecycle-service/private";',
         'void import("effect", { with: { note: "@habitat-ai/agent-plugin-lifecycle-service/private" } });',

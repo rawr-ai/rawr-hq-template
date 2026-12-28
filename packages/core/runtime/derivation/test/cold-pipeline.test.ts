@@ -3,7 +3,6 @@ import { createEffectClient, type WithEffectContext } from "@orpc/effect";
 import { createRouterClient, implement } from "@orpc/server";
 import { Context, Effect as NativeEffect } from "effect";
 import { Type } from "typebox";
-
 import {
   type AppRole,
   defineApp,
@@ -35,6 +34,7 @@ import {
   serviceDep,
   useService,
 } from "../../definition/src/index";
+import { readServiceExport } from "../../definition/src/service";
 import { RuntimeSchema, standard } from "../../schema/src/index";
 import { canonicalJson } from "../src/identity-policy";
 import {
@@ -273,7 +273,12 @@ describe("selected cold executable handoff", () => {
       configurable: false,
     });
     // The producer scope is gone; the exact retained export is still natively callable.
-    const client = fixture.service.construct({ clients, deps: { value: "retained" } });
+    const client = readServiceExport(fixture.service).construct({
+      clients,
+      deps: { value: "retained" },
+      scope: undefined,
+      config: undefined,
+    });
     const operation = client.withInvocation({}).echo("hello");
     expect(NativeEffect.isEffect(operation)).toBe(true);
     expect(calls.procedure).toBe(0);
@@ -558,7 +563,7 @@ describe("named service recipes and convergence", () => {
   test("bounds equal layered-DAG work by distinct declarations rather than paths", () => {
     const definitions = new WeakSet<object>();
     let service: ServiceRuntimeExport = coldService(defineService({ id: "dag.0", deps: {} }));
-    definitions.add(service.definition.deps);
+    definitions.add(readServiceExport(service).definition.deps);
     const depth = 14;
     for (let index = 1; index <= depth; index += 1) {
       const deps: Record<string, ServiceDependencyDeclaration> = {
@@ -566,7 +571,7 @@ describe("named service recipes and convergence", () => {
         right: serviceDep(service),
       };
       service = coldService(defineService({ id: `dag.${index}`, deps }));
-      definitions.add(service.definition.deps);
+      definitions.add(readServiceExport(service).definition.deps);
     }
     const input = selectedInput({ plugins: [server({ root: useService(service) })] });
     const originalKeys = Object.keys;
@@ -620,7 +625,7 @@ describe("named service recipes and convergence", () => {
 
   test("refuses conflicting exact leaf exports even when their ids and plans would match", () => {
     const leaf = coldService(defineService({ id: "conflict.leaf", deps: {} }));
-    const duplicate = coldService(leaf.definition);
+    const duplicate = coldService(readServiceExport(leaf).definition);
     const left = coldService(
       defineService({ id: "conflict.left", deps: { leaf: serviceDep(leaf) } })
     );

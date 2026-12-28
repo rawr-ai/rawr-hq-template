@@ -4,7 +4,7 @@ import { parse } from "dotenv";
 
 import type { RuntimeCompilationResult } from "../../../compiler/src/compile-runtime-plan";
 import type { RuntimeProvider } from "../../../definition/src/provider";
-import type { ServiceRuntimeExport } from "../../../definition/src/service";
+import { readServiceExport } from "../../../definition/src/service";
 
 type ConfigSchema = NonNullable<RuntimeProvider["configSchema"]>;
 type SourcePolicy = RuntimeCompilationResult["plan"]["configSources"];
@@ -190,9 +190,7 @@ export async function preflightConfig(
     providers.set(resource.selectionId, decode(resource.configRef, provider.configSchema, sources));
   }
   for (const binding of compilation.plan.serviceBindings) {
-    const definition: ServiceRuntimeExport["definition"] = compilation.references.getService(
-      binding.bindingId
-    ).definition;
+    const { definition } = readServiceExport(compilation.references.getService(binding.bindingId));
     services.set(
       binding.bindingId,
       Object.freeze({

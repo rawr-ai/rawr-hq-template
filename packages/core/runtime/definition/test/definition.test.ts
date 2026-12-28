@@ -16,7 +16,7 @@ import type {
   RuntimeProvider,
   RuntimeResource,
   RuntimeResourceMap,
-  ServiceContractOf,
+  ServiceClients,
   ServiceDefinition,
   ServiceUses,
 } from "../src";
@@ -45,6 +45,7 @@ import {
   providerFx,
   providerSelection,
   RuntimeObservationRecordSchema,
+  readServiceExport,
   readServiceUse,
   requireResource,
   resourceDep,
@@ -701,7 +702,9 @@ describe("runtime definition", () => {
     expect(providerSelectionTypeMatches).toBe(true);
     expect(providerSelection(reusable)).toEqual(selectedProvider);
     expect(plugin.services.workItems.serviceId).toBe(service.id);
-    expect(readServiceUse(plugin.services.workItems).service.definition).toBe(service);
+    expect(readServiceExport(readServiceUse(plugin.services.workItems).service).definition).toBe(
+      service
+    );
     expect(provider.configSchema?.redaction).toEqual({ paths: ["zone"] });
     expect(profile.providers[0]).toBe(selectedProvider);
     expect(Object.keys(defaultProviderSelection)).toEqual(["provider", "resource"]);
@@ -855,9 +858,9 @@ describe("runtime definition", () => {
       workItems: defaultUse,
       replicatedWorkItems: replicaUse,
     } as const satisfies ServiceUses;
-    const contractMatches: TypesEqual<
-      ServiceContractOf<(typeof services)["workItems"]>,
-      typeof contract
+    const clientMatches: TypesEqual<
+      keyof ReturnType<ServiceClients<typeof services>["workItems"]["withInvocation"]>,
+      "list"
     > = true;
     const mapKeysMatch: TypesEqual<keyof typeof services, "workItems" | "replicatedWorkItems"> =
       true;
@@ -869,7 +872,7 @@ describe("runtime definition", () => {
     const defaultCarrier = readServiceUse(defaultUse);
     const replicaCarrier = readServiceUse(replicaUse);
 
-    expect(contractMatches).toBe(true);
+    expect(clientMatches).toBe(true);
     expect(mapKeysMatch).toBe(true);
     expect(publicFieldsMatch).toBe(true);
     expect(discriminantMatches).toBe(true);
@@ -898,8 +901,8 @@ describe("runtime definition", () => {
       enumerable: false,
       writable: false,
     });
-    expect(defaultCarrier.service.definition).toBe(service);
-    expect(defaultCarrier.service.contract).toBe(contract);
+    expect(readServiceExport(defaultCarrier.service).definition).toBe(service);
+    expect(defaultCarrier.service).not.toHaveProperty("contract");
     expect(defaultCarrier.binding).toEqual(binding);
     expect(defaultCarrier.binding).not.toBe(binding);
     expect(defaultCarrier.binding?.scope).not.toBe(binding.scope);
@@ -913,8 +916,8 @@ describe("runtime definition", () => {
       binding.dependencies.query.dependencies
     );
     expect(defaultCarrier.binding?.scope?.key).toBe(" work.scope ");
-    expect(replicaCarrier.service.definition).toBe(service);
-    expect(replicaCarrier.service.contract).toBe(contract);
+    expect(readServiceExport(replicaCarrier.service).definition).toBe(service);
+    expect(replicaCarrier.service).not.toHaveProperty("contract");
     expect(Object.hasOwn(replicaCarrier, "binding")).toBe(false);
     expect(Object.isFrozen(defaultCarrier)).toBe(true);
     expect(Object.isFrozen(defaultCarrier.binding)).toBe(true);
@@ -1064,8 +1067,8 @@ describe("runtime definition", () => {
       readonly [{ workspaceId: string }, { readOnly: boolean }, { traceId: string }]
     > = true;
     const dependencyIdentityMatches: TypesEqual<
-      typeof billing.deps.accounts.service.definition,
-      typeof accounts
+      typeof billing.deps.accounts.service.serviceId,
+      typeof accounts.id
     > = true;
     let middlewareRuns = 0;
     const contract = accounts.oc
@@ -1082,7 +1085,7 @@ describe("runtime definition", () => {
 
     expect(schemaChannelsMatch).toBe(true);
     expect(dependencyIdentityMatches).toBe(true);
-    expect(billing.deps.accounts.service.definition).toBe(accounts);
+    expect(readServiceExport(billing.deps.accounts.service).definition).toBe(accounts);
     expect(middlewareRuns).toBe(0);
     expect(procedure).toHaveProperty("~orpc");
 
@@ -1091,7 +1094,7 @@ describe("runtime definition", () => {
       serviceDep("accounts");
 
       // @ts-expect-error The sibling service literal identity remains available.
-      const wrongSiblingId: "users" = billing.deps.accounts.service.definition.id;
+      const wrongSiblingId: "users" = billing.deps.accounts.service.serviceId;
       void wrongSiblingId;
 
       const wrongScope: ServiceSchemaChannels<typeof accounts>[0] = {
@@ -1425,7 +1428,9 @@ describe("runtime definition", () => {
     expect(api.services.workItems).toBe(services.workItems);
     expect(internal.services.workItems).toBe(services.workItems);
     expect(api.services.workItems.serviceId).toBe(service.id);
-    expect(readServiceUse(api.services.workItems).service.definition).toBe(service);
+    expect(readServiceExport(readServiceUse(api.services.workItems).service).definition).toBe(
+      service
+    );
     expect(api.api()).toBe(nativeHandler);
     expect(apiRuns).toBe(1);
     expect(Object.isFrozen(api)).toBe(true);

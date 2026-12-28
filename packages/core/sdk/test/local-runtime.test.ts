@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { expect, test } from "vitest";
 
 test.each([
+  ["procedure-policy", "procedure policy complete"],
   ["local-runtime", "local fixture complete"],
   ["shared-local-runtime", "shared local fixture complete"],
 ])(

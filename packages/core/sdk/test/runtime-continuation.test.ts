@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
+import type { ServiceClients } from "../src/service";
 import "@orpc/effect/extensions/effect";
 import { createRouterClient, implement } from "@orpc/server";
 import { Effect, Exit } from "effect";
@@ -94,7 +95,9 @@ async function start(root: string) {
       };
     },
   });
-  let leaked: ReturnType<ReturnType<typeof child.construct>["withInvocation"]> | undefined;
+  const children = { child: useService(child) };
+  type ChildClients = ServiceClients<typeof children>;
+  let leaked: ReturnType<ChildClients["child"]["withInvocation"]> | undefined;
   const parentDefinition = defineService({
     id: "continuation.parent",
     deps: { child: serviceDep(child) },
@@ -140,13 +143,10 @@ async function start(root: string) {
   const plugin = defineServerApiPlugin.factory()({
     capability: "continuation",
     routeBase: "/continuation",
-    services: { parent: useService(parent), child: useService(child) },
+    services: { parent: useService(parent), ...children },
     api: () => ({}),
   })();
-  type StepContext = AsyncStepExecutionContext<
-    unknown,
-    { child: ReturnType<typeof child.construct> }
-  >;
+  type StepContext = AsyncStepExecutionContext<unknown, ChildClients>;
   const step = defineAsyncStepEffect({
     id: "call-child",
     policy: {},
@@ -159,7 +159,7 @@ async function start(root: string) {
   });
   const asyncPlugin = defineAsyncSchedulePlugin.factory()({
     capability: "continuation-step",
-    services: { child: useService(child) },
+    services: children,
     schedules: [
       defineSchedule({
         id: "child-tick",

@@ -90,6 +90,15 @@ spine. Modules own domain branches and curate the context used by their
 procedure handlers. Router leaves are procedure-authoring sites. Model law
 stays with its nearest semantic owner.
 
+Starting with `service@8`, the service publishes a callable client and may
+publish a sealed reference for managed selection. The oRPC contract, its
+aggregate type, module schemas and router stay inside the service. The client
+lineage rule checks authored exports. A service can name a port the host
+must supply to its factory, directly or as a callback result. The service
+owns that port. A separate protocol owner publishes its own types. The public face rule closes package
+subpaths. The SDK owns the shape and identity of the reference. Earlier
+packets retain their original requirements for consumers pinned to them.
+
 Optional persistence remains service-owned and closed around migrations,
 physical schema, stores, and root middleware projection. Modules consume the
 resulting capabilities through context; they do not reach into database or

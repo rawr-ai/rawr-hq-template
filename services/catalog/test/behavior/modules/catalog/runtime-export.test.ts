@@ -3,35 +3,33 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import type { ServiceClientAssembly } from "@habitat-ai/sdk/service";
-import { createEffectClient } from "@orpc/effect";
-import { Context, Effect, FileSystem, Path } from "effect";
-import { contract, definition, serviceRuntimeExport } from "../../../../src/client";
+import { useService } from "@habitat-ai/sdk/service";
+import { Effect, FileSystem, Path } from "effect";
+import * as catalog from "../../../../src/client";
 
-test("catalog complete export stays cold and uses supplied native client assembly", async () => {
+test("Catalog selects a cold service and checks unknown results through the client", async () => {
   const root = await mkdtemp(join(tmpdir(), "catalog-runtime-export-"));
   try {
-    let binds = 0;
+    const { serviceRuntimeExport, createClient, parseResolveResult, parseCheckResult } = catalog;
+    expect(Object.keys(catalog).sort()).toEqual([
+      "contract",
+      "createClient",
+      "definition",
+      "parseCheckResult",
+      "parseResolveResult",
+      "serviceRuntimeExport",
+    ]);
+    expect(Reflect.ownKeys(serviceRuntimeExport).sort()).toEqual(["kind", "serviceId"]);
+    expect(useService(serviceRuntimeExport).serviceId).toBe("habitat.catalog");
     let operations = 0;
-    const clients: ServiceClientAssembly = {
-      bind: ({ context, createNativeClient }) => {
-        binds++;
-        return createEffectClient(
-          createNativeClient({
-            context: () => ({ ...context(), "effect/context": Context.empty() }),
-          })
-        );
-      },
-    };
     const filesystem = await Effect.runPromise(
       Effect.gen(function* () {
         return { fileSystem: yield* FileSystem.FileSystem, path: yield* Path.Path };
       }).pipe(Effect.provide(NodeServices.layer))
     );
-    const client = serviceRuntimeExport.construct({
-      clients,
+    const client = createClient({
       deps: {
-        filesystem,
+        ...filesystem,
         ruleEvaluation: {
           evaluate: () => {
             operations++;
@@ -54,15 +52,18 @@ test("catalog complete export stays cold and uses supplied native client assembl
         },
       },
     });
-    expect(serviceRuntimeExport.definition).toBe(definition);
-    expect(serviceRuntimeExport.contract).toBe(contract);
-    expect(binds).toBe(0);
     expect(operations).toBe(0);
-    const invocation = client.withInvocation({});
-    expect(binds).toBe(1);
-    expect(operations).toBe(0);
-    const result = await Effect.runPromise(invocation.catalog.resolve({}));
-    expect(result._tag).toBe("Rejected");
+    const resolution = await client.catalog.resolve({});
+    expect(resolution._tag).toBe("Rejected");
+    expect(await parseResolveResult(resolution)).toEqual(resolution);
+    const check = await client.catalog.check({});
+    expect(await parseCheckResult(check)).toEqual(check);
+    await expect(parseResolveResult(check)).rejects.toThrow(TypeError);
+    await expect(parseCheckResult(resolution)).rejects.toThrow(TypeError);
+    await expect(parseResolveResult({ ...resolution, issues: [] })).rejects.toThrow(TypeError);
+    await expect(parseCheckResult({ ...check, extra: true })).rejects.toThrow(TypeError);
+    expect(parseResolveResult).not.toHaveProperty("schema");
+    expect(parseCheckResult).not.toHaveProperty("schema");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { type TSchema } from "typebox";
 import { Check } from "typebox/value";
+import { readServiceExport } from "../../definition/src/service";
 import { executionDescriptorRefTuple } from "../../derivation/src/execution-descriptor-ref";
 import { readRuntimeDerivationHandoff } from "../../derivation/src/index";
 import { workflowAdmissionFixture } from "../../derivation/test/helpers/workflow-admission-fixture";
@@ -157,8 +158,8 @@ test("fresh frozen DTOs neither mutate input nor deep-freeze cold references", (
   }
   for (const [id, s] of handoff.services) {
     expect(a.references.getService(id)).toBe(s);
-    expect(Object.isFrozen(s.construct)).toBe(false);
-    expect(Object.isFrozen(s.contract)).toBe(false);
+    expect(Object.isFrozen(readServiceExport(s).construct)).toBe(false);
+    expect(s).not.toHaveProperty("contract");
   }
   expect(Object.isFrozen(a.references.providerEntries())).toBe(true);
   expect(Object.isFrozen(a.references.providerEntries()[0])).toBe(true);
