@@ -21,7 +21,6 @@ export {
   defineServerInternalPlugin,
 } from "../../../../runtime/definition/src/plugin";
 export type {
-  ServiceContractOf,
   ServiceUse,
   ServiceUses,
 } from "../../../../runtime/definition/src/service";

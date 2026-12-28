@@ -23,7 +23,7 @@ import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { defineRuntimeResource, requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
-import { defineService, resourceDep, sealService } from "@habitat-ai/sdk/service";
+import { defineService, resourceDep, sealService, serviceDep } from "@habitat-ai/sdk/service";
 import { ORPCError } from "@orpc/client";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
@@ -60,6 +60,7 @@ async function makeFixture(
   const interactiveHeld = Promise.withResolvers<void>();
   const finishInteractive = Promise.withResolvers<void>();
   let constructions = 0;
+  let bindings = 0;
   const lease = { open: false, subscribed: false, queue };
   const resource = defineRuntimeResource<"local.lease", typeof lease>({
     id: "local.lease",
@@ -109,6 +110,8 @@ async function makeFixture(
   const service = sealService(definition, {
     contract,
     construct: ({ clients, deps }) => {
+      assert.equal(deps.lease, lease);
+      assert(deps.lease.open);
       constructions++;
       const lock = Semaphore.makeUnsafe(1);
       const native = implement(contract).$context<Actor & WithEffectContext<never>>();
@@ -155,15 +158,19 @@ async function makeFixture(
       return {
         kind: "service.client.construction-bound",
         serviceId: definition.id,
-        withInvocation: ({ invocation }) =>
-          clients.bind({
+        withInvocation: ({ invocation }) => {
+          bindings++;
+          return clients.bind({
             context: () => ({ actor: invocation.actor }),
             createNativeClient: (clientOptions) => createRouterClient(router, clientOptions),
-          }),
+          });
+        },
       };
     },
   });
   const services = { writer: useService(service) };
+  assert.equal(serviceDep(service).service, service);
+  assert.equal(services.writer.serviceId, service.serviceId);
   const local = defineServerLocalPlugin({
     capability: "reconcile",
     instance: "fixture",
@@ -325,6 +332,7 @@ async function makeFixture(
       });
     }
     assert.deepEqual(events, []);
+    assert.equal(constructions, 0);
     const started = await startApp(
       defineEntrypoint({
         id: selection,
@@ -359,6 +367,7 @@ async function makeFixture(
     lease,
     start,
     constructions: () => constructions,
+    bindings: () => bindings,
     subscriptionStarted,
     firstHeld,
     finishFirst,
@@ -571,6 +580,8 @@ async function testPendingAndExcluded() {
     await pending.subscriptionStarted.promise;
     assert.notEqual(await localStatus(started, localId, "liveness"), "passing");
     assert.notEqual(await localStatus(started, localId, "readiness"), "passing");
+    assert.equal(pending.constructions(), 1);
+    assert.equal(pending.bindings(), 0);
     assert.deepEqual(pending.passes, []);
   } finally {
     await started.stop();

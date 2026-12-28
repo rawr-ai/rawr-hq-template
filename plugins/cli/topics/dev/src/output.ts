@@ -1,13 +1,11 @@
-import type { Contract } from "@habitat-ai/dev-service/client";
+import type { Client } from "@habitat-ai/dev-service/client";
 import type { Command } from "@oclif/core";
-import type { InferRouterContractOutputs } from "@orpc/contract";
 
-type Results = InferRouterContractOutputs<Contract>;
 type ByOperation = {
-  "repo.syncUpstream": Results["repo"]["syncUpstream"];
-  "stack.doctor": Results["stack"]["doctor"];
-  "stack.drain": Results["stack"]["drain"];
-  "worktree.cleanup": Results["worktree"]["cleanup"];
+  "repo.syncUpstream": Awaited<ReturnType<Client["repo"]["syncUpstream"]>>;
+  "stack.doctor": Awaited<ReturnType<Client["stack"]["doctor"]>>;
+  "stack.drain": Awaited<ReturnType<Client["stack"]["drain"]>>;
+  "worktree.cleanup": Awaited<ReturnType<Client["worktree"]["cleanup"]>>;
 };
 
 /** One exact service outcome with command-local presentation controls. */

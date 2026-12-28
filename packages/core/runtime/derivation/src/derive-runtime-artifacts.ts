@@ -16,6 +16,7 @@ import type {
   RuntimeResource,
 } from "../../definition/src/resource";
 import {
+  readServiceExport,
   readServiceUse,
   type ServiceDefinition,
   type ServiceDependencyDeclaration,
@@ -426,14 +427,7 @@ function registerServiceExport(
   service: ServiceRuntimeExport,
   serviceExports: Map<string, ServiceRuntimeExport>
 ): ServiceDefinition {
-  if (
-    service.kind !== "service.runtime-export" ||
-    service.definition.kind !== "service.definition" ||
-    typeof service.construct !== "function"
-  ) {
-    throw new TypeError("A selected service requires its complete cold export.");
-  }
-  const definition = service.definition;
+  const { definition } = readServiceExport(service);
   const existing = serviceExports.get(definition.id);
   if (existing !== undefined && existing !== service) {
     throw new TypeError("One service id resolved to divergent complete exports.");
@@ -461,14 +455,14 @@ function normalizeServiceRelations(
         const dependencyId = serviceDependencyId({
           serviceId: definition.id,
           localName,
-          dependencyServiceId: dependency.service.definition.id,
+          dependencyServiceId: dependency.service.serviceId,
         });
         const normalized = Object.freeze({
           kind: "normalized.service-dependency" as const,
           dependencyId,
           serviceId: definition.id,
           localName,
-          dependencyServiceId: dependency.service.definition.id,
+          dependencyServiceId: dependency.service.serviceId,
         });
         const existing = serviceDependencies.get(dependencyId);
         if (existing !== undefined && canonicalJson(existing) !== canonicalJson(normalized)) {
@@ -1273,7 +1267,7 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
       const serviceUse = definition.services[localName];
       if (serviceUse === undefined) throw new TypeError("A plugin service use is absent.");
       const carrier = readServiceUse(serviceUse);
-      if (carrier === undefined || serviceUse.serviceId !== carrier.service.definition.id) {
+      if (carrier === undefined || serviceUse.serviceId !== carrier.service.serviceId) {
         throw new TypeError("A service-use carrier disagrees with its public relation.");
       }
       normalizeServiceRelations(
@@ -1286,7 +1280,7 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
       const useId = serviceUseId({
         pluginOwnerId: ownerId,
         localName,
-        serviceId: carrier.service.definition.id,
+        serviceId: carrier.service.serviceId,
         ...(serviceUse.serviceInstance === undefined
           ? {}
           : { serviceInstance: serviceUse.serviceInstance }),
@@ -1296,7 +1290,7 @@ export function deriveRuntimeArtifacts(input: RuntimeDerivationInput): RuntimeDe
         useId,
         pluginOwnerId: ownerId,
         localName,
-        serviceId: carrier.service.definition.id,
+        serviceId: carrier.service.serviceId,
         ...(serviceUse.serviceInstance === undefined
           ? {}
           : { serviceInstance: serviceUse.serviceInstance }),

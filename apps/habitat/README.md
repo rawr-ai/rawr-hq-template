@@ -795,19 +795,48 @@ and installed Grit executable, even for explicit files. Prefer those targets.
 If a custom target wraps `habitat check`, run it uncached unless its inputs
 also cover those inputs and the files the rule actually checks.
 
-**Older service policies**
+**Service policy upgrades**
 
-The CLI/SDK upgrade preserves the selected service policy. For the bundled
-service blueprint, change the service's own `habitat.toml` from version 3
-to 5, or from 4 to 6, preserving its existing base policy. Select version 7
-explicitly for stores without SQL migrations. It keeps version 6's optional
-base. Only SQL files belong in `db/migrations/`. The generator still selects
-version 5.
+When upgrading from 0.37.x, update explicit service maps before running
+`bun run check`. Nx leaves topic source unchanged. In the greeting example,
+edit `plugins/cli/topics/greeting/src/services.ts`. The same edit applies
+to the 0.28.2 example.
+
+```diff
+-import { type Contract, greetingService } from "@example/greeting-service/client";
++import { greetingService } from "@example/greeting-service/client";
+
+-type Services = { greetings: ServiceUse<Contract, typeof greetingService> };
++type Services = { greetings: ServiceUse<typeof greetingService> };
+```
+
+Keep `useService(greetingService)` as the value. The new type takes the
+service handle even if the service still selects an older blueprint.
+
+New services and the greeting example select version 8. Existing manifests
+keep their selections during installation. Rebuild services and consumers
+together when you upgrade. In each service's `habitat.toml`, select
+`blueprintVersion = 8` alongside the change that removes public contract,
+schema and module DTO exports. Keep only the `./client` entry. Use the
+sealed service for managed calls and give each transport its own contract.
+See “Migrate a service and its consumers to version 8” in the SDK README.
+
+If `service_v8_client_lineage` flags a host type, check the factory signature.
+For a service-owned requirement, import the type from
+`./service/model/ports/index.js`, use it directly as a parameter or callback
+result and write `export type { Port }` under the same name in `src/client.ts`.
+Keep independent protocol types with their owner. Remove DTO re-exports,
+barrels and aliases that extract a port from the factory signature. See
+“Name a capability the host supplies” in the SDK README.
+
+Versions 7 and 8 allow stores without SQL migrations. Only SQL files belong
+in `db/migrations/`. Version 8 also checks direct raw context reads in
+router leaves and whole-context spreads in module projections.
 
 From the workspace root, run `habitat resolve --json`, then
-`habitat check --owner <project> --json`. Look for the evaluated
-`service_v5_effect_bridge`, `service_v6_effect_bridge` or
-`service_v7_effect_bridge` rule for your selection.
+`habitat check --owner <project> --json`. Confirm that
+`service_v8_client_lineage`, `service_v8_public_face`,
+`service_v8_effect_bridge` and `service_v8_context_funnel` were evaluated.
 A pass on the older rule does not cover the renamed bridge. Align any
 direct native dependencies with the selected SDK; a single physical oRPC
 and Effect installation is required. Plain handlers need no bootstrap;

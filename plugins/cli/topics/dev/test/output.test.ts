@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import type {
-  RepoSyncResult,
-  StackDoctorResult,
-  StackDrainResult,
-  WorktreeCleanupResult,
-} from "@habitat-ai/dev-service/client";
+import type { Client } from "@habitat-ai/dev-service/client";
 import { type DevOutcome, exitCode, formatOutcome } from "../src/output.js";
+
+type RepoSyncResult = Awaited<ReturnType<Client["repo"]["syncUpstream"]>>;
+type StackDoctorResult = Awaited<ReturnType<Client["stack"]["doctor"]>>;
+type StackDrainResult = Awaited<ReturnType<Client["stack"]["drain"]>>;
+type WorktreeCleanupResult = Awaited<ReturnType<Client["worktree"]["cleanup"]>>;
 
 const common = {
   repositoryRoot: "/repository",

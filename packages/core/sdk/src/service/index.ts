@@ -6,7 +6,6 @@ export type {
   ServiceClientAssembly,
   ServiceClients,
   ServiceConstructorInput,
-  ServiceContractOf,
   ServiceDefinition,
   ServiceDependency,
   ServiceDependencyDeclaration,

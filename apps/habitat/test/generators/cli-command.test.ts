@@ -53,9 +53,9 @@ describe("official CLI command generator", () => {
   it("uses the installed CLI's Effect version when the topic has no pin", () => {
     const tree = fixture();
     createCliCommand(tree, { topic: "foundation", name: "echo" });
-    expect(readJson(tree, `${root}/package.json`).devDependencies.effect).toBe(
-      installedGeneratorVersions().effectVersion
-    );
+    const manifest = readJson(tree, `${root}/package.json`);
+    expect(manifest.devDependencies.effect).toBe(installedGeneratorVersions().effectVersion);
+    expect(manifest).not.toHaveProperty("dependencies.effect");
   });
 
   it("preserves established test workflows and dependency ranges", () => {
@@ -196,6 +196,7 @@ describe("official CLI command generator", () => {
     tree.write(path, edited);
     const firstCommand = tree.read(`${root}/src/commands/echo.ts`, "utf8");
     const firstTest = tree.read(`${root}/test/commands/echo.test.ts`, "utf8");
+    const manifest = tree.read(`${root}/package.json`, "utf8");
     createCliCommand(tree, { topic: "foundation", name: "ping" });
     expect(tree.read(path, "utf8")).toBe(
       edited
@@ -204,6 +205,8 @@ describe("official CLI command generator", () => {
     );
     expect(tree.read(`${root}/src/commands/echo.ts`, "utf8")).toBe(firstCommand);
     expect(tree.read(`${root}/test/commands/echo.test.ts`, "utf8")).toBe(firstTest);
+    expect(tree.read(`${root}/package.json`, "utf8")).toBe(manifest);
+    expect(tree.read(`${root}/test/commands/ping.test.ts`, "utf8")).toContain('from "effect"');
     const after = snapshot(tree);
     for (const name of ["echo", "ping"]) createCliCommand(tree, { topic: "foundation", name });
     expect(snapshot(tree)).toEqual(after);

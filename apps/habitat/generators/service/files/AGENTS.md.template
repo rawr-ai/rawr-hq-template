@@ -16,7 +16,13 @@
 
 ## Flow
 
-- The public contract descends through one native oRPC implementation lineage.
+- Keep the aggregate contract, module schemas and DTOs private. Export the typed client from
+  `./client`. A managed consumer selects the sealed service. Each transport declares its own
+  request, response and error schemas.
+- When the host implements a service requirement, declare the port in `src/service/model/ports/`.
+  Import its type from `./service/model/ports/index.js` in `src/client.ts`. Use the name as a factory
+  parameter type or callback result and publish that name with `export type { Port }`.
+  Import independent protocols from their owner. Keep operation DTOs out of port signatures.
 - The module projects its named dependency into the direct handler vocabulary, and its router leaf
   authors `<%= operationName %>`.
 - Native oRPC retains inherited context additively; the direct projection narrows authorship rather

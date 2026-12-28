@@ -1,4 +1,9 @@
-import { type Client, contract, createClient } from "@habitat-ai/catalog-service/client";
+import {
+  type Client,
+  createClient,
+  parseCheckResult,
+  parseResolveResult,
+} from "@habitat-ai/catalog-service/client";
 import { runHabitatProcess } from "../cli.js";
 import { localCatalogDeps } from "../runtime/profiles/local.js";
 import { runtimeSources } from "../runtime/sources.js";
@@ -28,13 +33,7 @@ export async function resolveCatalogForWorkspace(
   { placement = false } = {}
 ): Promise<Awaited<ReturnType<Client["catalog"]["resolve"]>>> {
   const value = await invoke(input, placement ? ["resolve", "--placement"] : ["resolve"]);
-  const schemas = contract.catalog.resolve["~orpc"].outputSchemas;
-  if (schemas?.length !== 1 || schemas[0] === undefined)
-    throw new TypeError("Catalog resolve must declare its output schema.");
-  const result = await schemas[0]["~standard"].validate(value);
-  if (result.issues !== undefined)
-    throw new TypeError("Native catalog invocation returned an invalid result.");
-  return result.value;
+  return parseResolveResult(value);
 }
 
 /** Observe all requested selections in one local Catalog request without command discovery. */
@@ -57,13 +56,7 @@ export async function checkOwnerForWorkspace(
   owner: string
 ): Promise<Awaited<ReturnType<Client["catalog"]["check"]>>> {
   const value = await invoke(input, ["check", "--owner", owner]);
-  const schemas = contract.catalog.check["~orpc"].outputSchemas;
-  if (schemas?.length !== 1 || schemas[0] === undefined)
-    throw new TypeError("Catalog check must declare its output schema.");
-  const result = await schemas[0]["~standard"].validate(value);
-  if (result.issues !== undefined)
-    throw new TypeError("Native catalog check returned an invalid result.");
-  return result.value;
+  return parseCheckResult(value);
 }
 
 function invoke(input: Omit<ExecuteHabitatOptions, "args">, args: readonly string[]) {

@@ -96,7 +96,7 @@ export default async function createExample(tree: Tree): Promise<GeneratorCallba
     tree,
     join(templates, "files"),
     ".",
-    { cliVersion, sdkVersion: dependencies["@habitat-ai/sdk"], effectVersion, oclifVersion },
+    { cliVersion, sdkVersion: dependencies["@habitat-ai/sdk"], oclifVersion },
     { overwriteStrategy: OverwriteStrategy.ThrowIfExisting }
   );
   // Only customize files just created on this Tree. The destination was empty at entry.

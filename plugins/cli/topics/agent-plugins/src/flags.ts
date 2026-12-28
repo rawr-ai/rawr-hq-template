@@ -18,6 +18,7 @@ import {
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import { Flags } from "@oclif/core";
 import { Deferred, Effect } from "effect";
+import type { LifecycleClient } from "./services.js";
 
 function scalar(parse: (value: unknown) => string | undefined) {
   return Flags.custom<string>({
@@ -397,8 +398,9 @@ export const CHECK_MODES = [
   "current-main-transition",
 ] as const;
 type ModeName = (typeof CHECK_MODES)[number];
+type CurrentMainInput = Parameters<LifecycleClient["governance"]["currentMainRecord"]>[0];
 type ReleaseRecordInput = Parameters<Client["releases"]["releaseInputRecord"]>[0];
-type ParsedMode =
+export type ParsedMode =
   | { readonly kind: Exclude<ModeName, "release-input-record"> }
   | { readonly kind: "release-input-record"; readonly input: ReleaseRecordInput };
 
@@ -628,7 +630,7 @@ export const checkFlags = {
   plugin: pluginFlag({ exclusive: ["complete-set"] }),
   "complete-set": Flags.boolean({ exclusive: ["plugin"] }),
   member: pluginFlag({ multiple: true, multipleNonGreedy: true }),
-  "current-main-body-json": Flags.custom<Parameters<Client["governance"]["currentMainRecord"]>[0]>({
+  "current-main-body-json": Flags.custom<CurrentMainInput>({
     allowStdin: false,
     exclusive: ["current-main-record-json"],
     async parse(value) {
@@ -638,9 +640,7 @@ export const checkFlags = {
       return input;
     },
   })(),
-  "current-main-record-json": Flags.custom<
-    Parameters<Client["governance"]["currentMainRecord"]>[0]
-  >({
+  "current-main-record-json": Flags.custom<CurrentMainInput>({
     allowStdin: false,
     exclusive: ["current-main-body-json"],
     async parse(value) {

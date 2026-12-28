@@ -11,8 +11,7 @@
     "@example/words": "workspace:*",
     "@habitat-ai/cli": "<%= cliVersion %>",
     "@habitat-ai/sdk": "<%= sdkVersion %>",
-    "@oclif/core": "<%= oclifVersion %>",
-    "effect": "<%= effectVersion %>"
+    "@oclif/core": "<%= oclifVersion %>"
   },
   "oclif": {
     "bin": "greeting",

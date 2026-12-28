@@ -24,14 +24,8 @@ import type {
   EffectExecutionExit,
   ProcedureExecutionContext,
 } from "../src/execution";
-import type {
-  ServiceContractOf as AsyncServiceContractOf,
-  ServiceUses as AsyncServiceUses,
-} from "../src/plugins/async";
-import type {
-  ServiceContractOf as ServerServiceContractOf,
-  ServiceUses as ServerServiceUses,
-} from "../src/plugins/server";
+import type { ServiceUses as AsyncServiceUses } from "../src/plugins/async";
+import type { ServiceUses as ServerServiceUses } from "../src/plugins/server";
 import type { ServerLocalPluginInput } from "../src/plugins/server/local";
 import type {
   WebAppPluginBuilder,
@@ -53,7 +47,7 @@ import type {
   ProviderRelease,
 } from "../src/runtime/providers/effect";
 import type { RuntimeResource, RuntimeResourceValue } from "../src/runtime/resources";
-import type { ServiceContractOf, ServiceUses } from "../src/service";
+import type { ServiceClients, ServiceUses } from "../src/service";
 
 type TypesEqual<TLeft, TRight> =
   (<T>() => T extends TLeft ? 1 : 2) extends <T>() => T extends TRight ? 1 : 2
@@ -691,17 +685,17 @@ describe("runtime authoring public faces", () => {
     const services = { workItems: serviceUse } as const satisfies ServiceUses;
     const serverServices = services satisfies ServerServiceUses;
     const asyncServices = services satisfies AsyncServiceUses;
-    const contractIsExact: TypesEqual<
-      ServiceContractOf<(typeof services)["workItems"]>,
-      typeof contract
+    const clientIsExact: TypesEqual<
+      keyof ReturnType<ServiceClients<typeof services>["workItems"]["withInvocation"]>,
+      "read"
     > = true;
-    const serverContractIsExact: TypesEqual<
-      ServerServiceContractOf<(typeof serverServices)["workItems"]>,
-      typeof contract
+    const serverClientIsExact: TypesEqual<
+      keyof ReturnType<ServiceClients<typeof serverServices>["workItems"]["withInvocation"]>,
+      "read"
     > = true;
-    const asyncContractIsExact: TypesEqual<
-      AsyncServiceContractOf<(typeof asyncServices)["workItems"]>,
-      typeof contract
+    const asyncClientIsExact: TypesEqual<
+      keyof ReturnType<ServiceClients<typeof asyncServices>["workItems"]["withInvocation"]>,
+      "read"
     > = true;
     const serviceKeyIsExact: TypesEqual<keyof typeof services, "workItems"> = true;
 
@@ -714,9 +708,9 @@ describe("runtime authoring public faces", () => {
     expect(selectedServiceUse.serviceInstance).toBe("secondary");
     expect(Object.isFrozen(serviceUse)).toBe(true);
     expect(Object.isFrozen(selectedServiceUse)).toBe(true);
-    expect(contractIsExact).toBe(true);
-    expect(serverContractIsExact).toBe(true);
-    expect(asyncContractIsExact).toBe(true);
+    expect(clientIsExact).toBe(true);
+    expect(serverClientIsExact).toBe(true);
+    expect(asyncClientIsExact).toBe(true);
     expect(serviceKeyIsExact).toBe(true);
 
     for (const face of [server, serverEffect, asyncPlugin, asyncEffect]) {

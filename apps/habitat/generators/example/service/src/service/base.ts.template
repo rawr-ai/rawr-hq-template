@@ -1,5 +1,4 @@
 import type { Words } from "@example/words/contract";
-import { os } from "@orpc/server";
 
 type EmptyContextLane = Readonly<Record<PropertyKey, never>>;
 
@@ -12,5 +11,3 @@ export type Context = {
   readonly invocation: EmptyContextLane;
   readonly provided: EmptyContextLane;
 };
-
-export const base = os.$context<Context>();

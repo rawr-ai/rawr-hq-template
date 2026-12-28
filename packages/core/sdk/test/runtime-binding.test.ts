@@ -92,7 +92,7 @@ test("validates decoded invocation values without decoding again or replacing th
   const { fixture, runtime } = await start(root);
   try {
     const binding = fixture.compilation.plan.serviceBindings.find(
-      (item) => item.serviceId === fixture.dateService.definition.id
+      (item) => item.serviceId === fixture.dateService.serviceId
     );
     if (!binding) throw new Error("Missing date binding");
     expect(fixture.invocationCalls).toEqual({ decode: 0, validate: 0 });
@@ -158,7 +158,7 @@ test("binds named children, swapped slots and equal diamonds to exact native cac
     ).toBe("P:d:x|P:d:x");
     expect(new Set(fixture.contexts).size).toBe(10);
     const primary = fixture.compilation.plan.serviceBindings.find(
-      (item) => item.serviceId === fixture.child.definition.id && item.serviceInstance === "primary"
+      (item) => item.serviceId === fixture.child.serviceId && item.serviceInstance === "primary"
     );
     if (!primary) throw new Error("Missing primary child");
     const child = runtime
@@ -212,7 +212,7 @@ test("drains an interrupted native finalizer before releasing the process lease"
   const { fixture, runtime } = await start(root);
   try {
     const primary = fixture.compilation.plan.serviceBindings.find(
-      (item) => item.serviceId === fixture.child.definition.id && item.serviceInstance === "primary"
+      (item) => item.serviceId === fixture.child.serviceId && item.serviceInstance === "primary"
     );
     if (!primary) throw new Error("Missing primary child");
     const child = runtime

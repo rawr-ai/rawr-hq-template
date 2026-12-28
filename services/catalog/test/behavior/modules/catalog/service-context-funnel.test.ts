@@ -108,7 +108,7 @@ test("service@5 still requires the base value while service@6 permits an author-
   expect(await checkLaw(6, files)).toEqual([]);
 }, 30_000);
 
-test.each([4, 6] as const)(
+test.each([4, 6, 8] as const)(
   "service@%i keeps all five lanes mandatory and qualifies every present native base",
   async (version) => {
     const files: Record<string, string> = {
@@ -158,8 +158,73 @@ test.each([4, 6] as const)(
   30_000
 );
 
+test("service@8 rejects direct raw context reads in either terminal and whole-context projection", async () => {
+  const files: Record<string, string> = {};
+  const leaf = "src/service/modules/records/router/read.ts";
+  const module = "src/service/modules/records/module.ts";
+  for (const terminal of ["handler", "effect"]) {
+    const operation = (params: string, body: string) => {
+      const callback = terminal === "handler" ? `(${params}) =>` : `function* (${params})`;
+      return `export const read = module.read.${terminal}(${callback} { ${body}; return {}; });`;
+    };
+    for (const lane of contextLanes) {
+      const cases = {
+        dot: `void context.${lane}`,
+        quoted: `void context["${lane}"]`,
+        optional: `void context?.['${lane}']`,
+        shorthand: `const { ${lane} } = context`,
+        rename: `const { records, ${lane}: local } = context`,
+        assignment: `let local; ({ ${lane}: local } = context)`,
+        fallback: `const { ${lane} = {} } = context`,
+      };
+      for (const [name, body] of Object.entries(cases)) {
+        files[`invalid-${terminal}-${lane}-${name}/${leaf}`] = operation("{ context }", body);
+      }
+      for (const [index, field] of [lane, `${lane}: local`, `'${lane}': local`].entries()) {
+        files[`invalid-${terminal}-${lane}-param-${index}/${leaf}`] = operation(
+          `{ input, context: { records, ${field} } }`,
+          "void input"
+        );
+      }
+      files[`valid-${terminal}-${lane}/${leaf}`] = operation(
+        "{ context, input }",
+        `void context.records.${lane}; void input.${lane}; const { ${lane}: value } = context.records`
+      );
+    }
+    files[`invalid-${terminal}-sibling/${leaf}`] = [
+      operation("{ context }", "void context.records"),
+      operation("{ context }", 'void context["scope"]').replaceAll("read", "write"),
+    ].join("\n");
+    files[`valid-${terminal}-helper/${leaf}`] = operation(
+      "{ input }",
+      "const normalize = ({ context: { deps } }) => deps; void normalize(input)"
+    );
+  }
+  for (const [name, fields] of Object.entries({
+    "invalid-spread": "...context",
+    "invalid-first": "...context, records",
+    "invalid-last": "records, ...context",
+    "valid-group": "records: { deps: context.deps.records }, ...curated",
+    "valid-lane": "...context.deps",
+  })) {
+    files[`${name}/${module}`] = `
+      import { service } from "../../impl.js";
+      export const module = service.records.use(({ context, next }) => next({ context: { ${fields} } }));
+    `;
+  }
+  files["valid-root/src/service/middleware/auth.ts"] = `
+    import { base } from "../base.js";
+    export const middleware = base.middleware(({context, next}) => next({context: { records: context.deps.records }}));
+  `;
+  expect(await checkLaw(8, files)).toEqual(
+    Object.keys(files)
+      .filter((file) => file.startsWith("invalid-"))
+      .sort()
+  );
+}, 30_000);
+
 async function checkLaw(
-  version: 1 | 3 | 4 | 5 | 6,
+  version: 1 | 3 | 4 | 5 | 6 | 8,
   files: Readonly<Record<string, string>>
 ): Promise<string[]> {
   const ruleId = `service_v${version}_context_funnel`;

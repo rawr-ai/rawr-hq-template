@@ -39,7 +39,10 @@ export const resourceDep = <const TResource extends RuntimeResource>(
 
 export const serviceDep = <const TService extends ServiceRuntimeExport>(
   service: TService
-): ServiceDependency<TService> => Object.freeze({ kind: "service.dependency.service", service });
+): ServiceDependency<TService> => {
+  readServiceExport(service);
+  return Object.freeze({ kind: "service.dependency.service", service });
+};
 
 export const semanticDep = (adapterId: string): SemanticDependency =>
   Object.freeze({ kind: "service.dependency.semantic", adapterId });
@@ -100,7 +103,7 @@ export type ServiceConstructorInput<TDefinition extends ServiceDefinition> = {
     >
       ? RuntimeResourceValue<R>
       : TDefinition["deps"][K] extends ServiceDependency<infer S>
-        ? ReturnType<S["construct"]>
+        ? BoundClientOf<S>
         : unknown;
   };
 } & ConstructionLane<
@@ -131,34 +134,47 @@ export type InvocationBoundEffectServiceClient<TContract extends RouterContract>
   RouterContractClient<TContract>
 >;
 
-export interface ConstructionBoundServiceClient<
-  TContract extends RouterContract = RouterContract,
-  TInvocation = unknown,
-> {
+export interface ConstructionBoundServiceClient<TClient = unknown, TInvocation = unknown> {
   readonly kind: "service.client.construction-bound";
   readonly serviceId: string;
-  withInvocation(
-    input: ConstructionLane<"invocation", TInvocation>
-  ): InvocationBoundEffectServiceClient<TContract>;
+  withInvocation(input: ConstructionLane<"invocation", TInvocation>): TClient;
 }
 
 type ServiceInvocation<TDefinition extends ServiceDefinition> =
   TDefinition extends ServiceDefinition<string, infer _D, infer _S, infer _C, infer I> ? I : never;
 
-/** The service-owned cold join, sealed only after its native implementation exists. */
+declare const boundClient: unique symbol;
+
+/** The opaque selection carries only the caller's typed invocation and operations. */
 export interface ServiceRuntimeExport<
-  TDefinition extends ServiceDefinition = ServiceDefinition,
-  TContract extends RouterContract = RouterContract,
+  TId extends string = string,
+  TClient = unknown,
+  TInvocation = unknown,
 > {
   readonly kind: "service.runtime-export";
-  readonly definition: TDefinition;
-  readonly contract: TContract;
-  construct(
-    input: ServiceConstructorInput<TDefinition>
-  ): ConstructionBoundServiceClient<TContract, ServiceInvocation<TDefinition>>;
+  readonly serviceId: TId;
+  readonly [boundClient]: ConstructionBoundServiceClient<TClient, TInvocation>;
 }
 
+export type BoundClientOf<S extends ServiceRuntimeExport> = S[typeof boundClient];
+
 export type ServiceOf<TDefinition extends ServiceDefinition> = TDefinition;
+
+interface SealedService<S extends ServiceRuntimeExport = ServiceRuntimeExport> {
+  readonly definition: ServiceDefinition;
+  readonly contract: RouterContract;
+  construct(input: ServiceConstructorInput<ServiceDefinition>): BoundClientOf<S>;
+}
+
+// A copied handle cannot select an implementation. No payload lives on a discoverable symbol.
+const sealedServices = new WeakMap<ServiceRuntimeExport, SealedService>();
+
+/** Private runtime access. Never project this reader through a public SDK entry. */
+export function readServiceExport<S extends ServiceRuntimeExport>(service: S): SealedService<S> {
+  const sealed = sealedServices.get(service);
+  if (sealed === undefined) throw new TypeError("Expected a service sealed by this SDK instance.");
+  return sealed as SealedService<S>;
+}
 
 export function sealService<
   const TDefinition extends ServiceDefinition,
@@ -169,14 +185,34 @@ export function sealService<
     readonly contract: TContract;
     readonly construct: (
       input: ServiceConstructorInput<TDefinition>
-    ) => ConstructionBoundServiceClient<TContract, ServiceInvocation<TDefinition>>;
+    ) => ConstructionBoundServiceClient<
+      InvocationBoundEffectServiceClient<TContract>,
+      ServiceInvocation<TDefinition>
+    >;
   }
-): ServiceRuntimeExport<TDefinition, TContract> {
-  return Object.freeze({
+): ServiceRuntimeExport<
+  TDefinition["id"],
+  InvocationBoundEffectServiceClient<TContract>,
+  ServiceInvocation<TDefinition>
+> {
+  const { contract, construct } = input;
+  if (
+    definition.kind !== "service.definition" ||
+    contract == null ||
+    typeof construct !== "function"
+  ) {
+    throw new TypeError("A service requires its definition, callable contract and constructor.");
+  }
+  const handle = Object.freeze({
     kind: "service.runtime-export",
-    definition,
-    ...input,
-  });
+    serviceId: definition.id,
+  }) as ServiceRuntimeExport<
+    TDefinition["id"],
+    InvocationBoundEffectServiceClient<TContract>,
+    ServiceInvocation<TDefinition>
+  >;
+  sealedServices.set(handle, Object.freeze({ definition, contract, construct }) as SealedService);
+  return handle;
 }
 
 const serviceUseCarrier = Symbol("habitat.service-use.carrier");
@@ -199,31 +235,26 @@ interface ServiceUseBindingInput {
   readonly dependencies?: Readonly<Record<string, ServiceDependencyBindingInput>>;
 }
 
-interface ServiceUseCarrier<TContract, TService extends ServiceRuntimeExport> {
-  readonly service: TService & { readonly contract: TContract };
+interface ServiceUseCarrier<TService extends ServiceRuntimeExport> {
+  readonly service: TService;
   readonly binding?: ServiceUseBindingInput;
 }
 
-export interface ServiceUse<
-  TContract = unknown,
-  TService extends ServiceRuntimeExport = ServiceRuntimeExport,
-> {
+export interface ServiceUse<TService extends ServiceRuntimeExport = ServiceRuntimeExport> {
   readonly kind: "service.use";
   readonly serviceId: string;
   readonly serviceInstance?: string;
-  readonly [serviceUseCarrier]: ServiceUseCarrier<TContract, TService>;
+  readonly [serviceUseCarrier]: ServiceUseCarrier<TService>;
 }
 
 export type ServiceUses = Readonly<Record<string, ServiceUse>>;
 
 // A declared alias is required. An index signature can describe a map with no entries.
 export type ServiceClients<TUses extends ServiceUses> = {
-  readonly [TKey in keyof TUses]: TUses[TKey] extends ServiceUse<unknown, infer TService>
-    ? ReturnType<TService["construct"]> | ({} extends Record<TKey, unknown> ? undefined : never)
+  readonly [TKey in keyof TUses]: TUses[TKey] extends ServiceUse<infer TService>
+    ? BoundClientOf<TService> | ({} extends Record<TKey, unknown> ? undefined : never)
     : never;
 };
-
-export type ServiceContractOf<TUse> = TUse extends ServiceUse<infer TContract> ? TContract : never;
 
 const bindingKeys = new Set(["scope", "config", "dependencies"]);
 const dependencyBindingKeys = new Set(["instance", "scope", "config", "dependencies"]);
@@ -296,7 +327,11 @@ function copyDependencyBindings(
 
       bindings.push([
         key,
-        copyServiceDependencyBinding(value[key], dependency.service.definition, active),
+        copyServiceDependencyBinding(
+          value[key],
+          readServiceExport(dependency.service).definition,
+          active
+        ),
       ]);
     }
 
@@ -386,14 +421,14 @@ export function useService<const TService extends ServiceRuntimeExport>(
     readonly instance?: string;
     readonly binding?: ServiceUseBindingInput;
   } = {}
-): ServiceUse<TService["contract"], TService> {
+): ServiceUse<TService> {
   if (
     options.instance !== undefined &&
     (typeof options.instance !== "string" || options.instance.length === 0)
   ) {
     throw new TypeError("A service instance must be a nonempty string.");
   }
-  const serviceDefinition = service.definition;
+  const serviceDefinition = readServiceExport(service).definition;
   const binding =
     options.binding === undefined
       ? undefined
@@ -414,11 +449,11 @@ export function useService<const TService extends ServiceRuntimeExport>(
     writable: false,
   });
 
-  return Object.freeze(serviceUse) as ServiceUse<TService["contract"], TService>;
+  return Object.freeze(serviceUse) as ServiceUse<TService>;
 }
 
-export function readServiceUse<TContract, TService extends ServiceRuntimeExport>(
-  serviceUse: ServiceUse<TContract, TService>
-): ServiceUseCarrier<TContract, TService> {
+export function readServiceUse<TService extends ServiceRuntimeExport>(
+  serviceUse: ServiceUse<TService>
+): ServiceUseCarrier<TService> {
   return serviceUse[serviceUseCarrier];
 }

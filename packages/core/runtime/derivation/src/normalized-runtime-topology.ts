@@ -9,6 +9,7 @@ import {
 } from "../../definition/src/app";
 import type { PluginDefinition } from "../../definition/src/plugin";
 import {
+  readServiceExport,
   readServiceUse,
   type ServiceDefinition,
   type ServiceDependencyDeclaration,
@@ -282,7 +283,7 @@ function dependencyEdge(
       return {
         kind: "service.service",
         serviceId: service.id,
-        dependencyServiceId: dependency.service.definition.id,
+        dependencyServiceId: dependency.service.serviceId,
       };
     case "service.dependency.resource":
       return {
@@ -418,7 +419,7 @@ export function resolveRuntimeTopology(input: RuntimeTopologyInput): {
 
     for (const serviceUse of Object.values(plugin.services)) {
       const carrier = readServiceUse(serviceUse);
-      if (carrier === undefined || serviceUse.serviceId !== carrier.service.definition.id) {
+      if (carrier === undefined || serviceUse.serviceId !== carrier.service.serviceId) {
         refuse("service-use identity mismatch");
       }
       serviceRoots.push(carrier.service);
@@ -431,7 +432,7 @@ export function resolveRuntimeTopology(input: RuntimeTopologyInput): {
   while (pendingServices.length > 0) {
     const serviceExport = pendingServices.pop();
     if (serviceExport === undefined) continue;
-    const service = serviceExport.definition;
+    const service = readServiceExport(serviceExport).definition;
     const prior = servicesById.get(service.id);
     if (prior !== undefined) {
       if (prior !== serviceExport) refuse("conflicting complete service export");

@@ -6,7 +6,7 @@ import type {
   ResourceRequirement as AuthoredResourceRequirement,
   RuntimeResource,
 } from "../../definition/src/resource";
-import type { ServiceRuntimeExport } from "../../definition/src/service";
+import { readServiceExport, type ServiceRuntimeExport } from "../../definition/src/service";
 import { readRuntimeDerivationHandoff } from "../../derivation/src/derivation-handoff";
 import type { RuntimeDerivationResult } from "../../derivation/src/derive-runtime-artifacts";
 import {
@@ -475,18 +475,12 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
   const constructionIdentities = new Set<string>();
   for (const binding of bindings.values()) {
     const service = required(services, binding.bindingId, "service reference");
-    if (
-      service.kind !== "service.runtime-export" ||
-      typeof service.construct !== "function" ||
-      service.definition.kind !== "service.definition" ||
-      service.definition.id !== binding.serviceId ||
-      service.contract === undefined
-    )
-      refuse("complete service reference");
+    const { definition } = readServiceExport(service);
+    if (definition.id !== binding.serviceId) refuse("complete service reference");
     if (!roles.has(binding.role)) refuse("service role");
     if (
-      (service.definition.scope !== undefined) !== (binding.scopeRef !== undefined) ||
-      (service.definition.config !== undefined) !== (binding.configRef !== undefined)
+      (definition.scope !== undefined) !== (binding.scopeRef !== undefined) ||
+      (definition.config !== undefined) !== (binding.configRef !== undefined)
     )
       refuse("service lane presence");
     const prior = coldServiceIds.get(binding.serviceId);
@@ -507,7 +501,7 @@ export function compileRuntimePlan(input: RuntimeCompilationInput): RuntimeCompi
     const expectedServices: string[] = [];
     const expectedResources: string[] = [];
     const expectedSemantics: string[] = [];
-    for (const [localName, dependency] of Object.entries(service.definition.deps)) {
+    for (const [localName, dependency] of Object.entries(definition.deps)) {
       if (dependency.kind === "service.dependency.service") {
         expectedServices.push(localName);
         const assignment = binding.serviceDependencies.find((slot) => slot.localName === localName);

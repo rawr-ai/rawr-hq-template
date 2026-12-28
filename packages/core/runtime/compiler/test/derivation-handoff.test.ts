@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createEffectClient } from "@orpc/effect";
 import { Context, Effect } from "effect";
 import { requireResource, type ServiceClientAssembly } from "../../definition/src/index";
+import { readServiceExport } from "../../definition/src/service";
 import {
   executionDescriptorId,
   resourceRequirementId,
@@ -47,7 +48,7 @@ test("nonempty native service/provider handoff survives producer locals without 
   expect(plan.surfaces.flatMap((s) => s.webRouteModuleRefs)).toHaveLength(1);
   for (const [id, service] of handoff.services) {
     expect(references.getService(id)).toBe(service);
-    expect(references.getService(id).construct).toBe(service.construct);
+    expect(readServiceExport(references.getService(id))).toBe(readServiceExport(service));
   }
   for (const [id, provider] of handoff.providers) expect(references.getProvider(id)).toBe(provider);
   expect(counters).toEqual(zeroCalls);
@@ -56,7 +57,7 @@ test("nonempty native service/provider handoff survives producer locals without 
     (s) => s.serviceId === "child" && s.serviceInstance === "alpha"
   )!;
   const service = references.getService(child.bindingId);
-  const client = service.construct({
+  const client = readServiceExport(service).construct({
     clients,
     deps: { resource: {} },
     scope: undefined,
@@ -65,11 +66,11 @@ test("nonempty native service/provider handoff survives producer locals without 
   const call = client.withInvocation({ invocation: undefined });
   expect(typeof call).toBe("function");
   const selected = handoff.services.find(([id]) => id === child.bindingId)![1];
-  expect(selected.contract).toHaveProperty("read");
+  expect(selected).toBe(service);
   expect(counters.construct).toBe(1);
   expect(counters.operation).toBe(0);
   // Native recursive clients are callable proxies; this reference table erases named client types.
-  const read: unknown = Reflect.get(call, "read");
+  const read: unknown = Reflect.get(call as object, "read");
   if (typeof read !== "function") throw new Error("Missing native fixture operation");
   const operation = read("input");
   expect(Effect.isEffect(operation)).toBe(true);
@@ -179,8 +180,7 @@ const corruptions: readonly [string, Parameters<typeof alterHandoff>[1]][] = [
     (h) => ({
       ...h,
       services: h.services.map(
-        ([id, s], i) =>
-          [id, i === 0 ? { ...s, definition: { ...s.definition, id: "wrong" } } : s] as const
+        ([id, s], i) => [id, i === 0 ? { ...s, serviceId: "wrong" } : s] as const
       ),
     }),
   ],
@@ -192,9 +192,7 @@ const corruptions: readonly [string, Parameters<typeof alterHandoff>[1]][] = [
         ([id, s]) =>
           [
             id,
-            id === h.services.find(([, item]) => item.definition.id === "child")?.[0]
-              ? { ...s }
-              : s,
+            id === h.services.find(([, item]) => item.serviceId === "child")?.[0] ? { ...s } : s,
           ] as const
       ),
     }),

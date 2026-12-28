@@ -7,8 +7,6 @@ import type { Context } from "./service/base.js";
 import { type Contract, contract } from "./service/contract.js";
 import { router } from "./service/router.js";
 
-export { type Contract, contract };
-
 export type Deps = Context["deps"];
 export type Scope = Context["scope"];
 export type Config = Context["config"];

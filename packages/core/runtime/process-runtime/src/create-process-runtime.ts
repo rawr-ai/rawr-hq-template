@@ -16,6 +16,7 @@ import type {
   ServiceDefinition,
   ServiceRuntimeExport,
 } from "../../definition/src/service";
+import { type BoundClientOf, readServiceExport } from "../../definition/src/service";
 import type { StartupPort } from "../../definition/src/startup";
 import type { ExecutionDescriptorTable } from "../../derivation/src/derive-execution-descriptor-table";
 import type { WebRouteModuleTable } from "../../derivation/src/web-route-module-table";
@@ -47,10 +48,7 @@ export interface ProcessRuntime {
   readonly access: RuntimeAccess;
   readonly registry: ExecutionRegistry;
   readonly execution: ProcessExecutionRuntime;
-  binding<S extends ServiceRuntimeExport>(
-    bindingId: string,
-    service: S
-  ): ReturnType<S["construct"]>;
+  binding<S extends ServiceRuntimeExport>(bindingId: string, service: S): BoundClientOf<S>;
   lower<T>(
     surface: CompiledSurfacePlan,
     adapter: SurfaceAdapter<CompiledSurfacePlan, T>
@@ -122,7 +120,7 @@ export async function createProcessRuntime(
         key: { identity: plan.identity, profileId: plan.profileId, bindingId: binding.bindingId },
         plan: binding,
         create() {
-          const service = references.getService(binding.bindingId);
+          const service = readServiceExport(references.getService(binding.bindingId));
           if (service.definition.id !== binding.serviceId)
             throw new TypeError("Service export and compiled binding disagree.");
           const entries: [string, unknown][] = [];
@@ -348,15 +346,12 @@ export async function createProcessRuntime(
       execution,
       lower,
       prepareMounts,
-      binding<S extends ServiceRuntimeExport>(
-        bindingId: string,
-        service: S
-      ): ReturnType<S["construct"]> {
+      binding<S extends ServiceRuntimeExport>(bindingId: string, service: S): BoundClientOf<S> {
         admission.assertOpen();
         const client = bound.get(bindingId);
         if (client === undefined || references.getService(bindingId) !== service)
           throw new TypeError("Service binding is outside this process.");
-        return client as ReturnType<S["construct"]>;
+        return client as BoundClientOf<S>;
       },
       stop,
     });

@@ -24,7 +24,6 @@ export {
 } from "../../../../runtime/definition/src/async-plugin";
 export type { PluginServiceUses } from "../../../../runtime/definition/src/plugin";
 export type {
-  ServiceContractOf,
   ServiceUse,
   ServiceUses,
 } from "../../../../runtime/definition/src/service";

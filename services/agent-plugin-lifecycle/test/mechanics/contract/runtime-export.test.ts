@@ -1,34 +1,35 @@
 import type { ContentWorkspaceFailure } from "@habitat-ai/resource-content-workspace";
-import type { ServiceClientAssembly } from "@habitat-ai/sdk/service";
-import { createEffectClient } from "@orpc/effect";
-import { Clock, Effect } from "effect";
+import { useService } from "@habitat-ai/sdk/service";
+import { Clock, Effect, Logger } from "effect";
 import { expect, it } from "vitest";
 
-import { contract, definition, serviceRuntimeExport } from "../../../src/client";
+import * as lifecycle from "../../../src/client";
 import { testRequest } from "../../support/modules/providers/fixture";
 import {
   clockInvocation,
-  unavailableChildProcess,
+  createLifecycleTestClient,
   unavailableContentWorkspace,
-  unavailablePackageOutput,
-  unavailableProviderResources,
-  unavailableVersionedContent,
 } from "../../support/service/client";
+import { runManagedLifecycle } from "../../support/service/managed";
 
-it("retains supplied native assembly and distinct per-invocation Effect contexts through service construction", async () => {
-  let bindings = 0;
-  let wraps = 0;
-  let finalizers = 0;
-  const contexts: object[] = [];
+it("offers a cold handle without construction or contract data", () => {
+  const { serviceRuntimeExport } = lifecycle;
+  expect(Reflect.ownKeys(serviceRuntimeExport).sort()).toEqual(["kind", "serviceId"]);
+  expect(useService(serviceRuntimeExport).serviceId).toBe("habitat.agent-plugin-lifecycle");
+  expect(() => useService({ ...serviceRuntimeExport })).toThrow();
+});
+
+const failure: ContentWorkspaceFailure = {
+  _tag: "ContentWorkspaceFailure",
+  operation: "inspect-git-workspace",
+  reason: "GitFailed",
+  detail: "No native provider mutation is needed for the context proof",
+};
+
+it("keeps simultaneous caller clocks distinct through native operations", async () => {
   const readings: { before: number; after?: number }[] = [];
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const failure: ContentWorkspaceFailure = {
-    _tag: "ContentWorkspaceFailure",
-    operation: "inspect-git-workspace",
-    reason: "GitFailed",
-    detail: "No native provider mutation is needed for the context proof",
-  };
   const contentWorkspace = {
     ...unavailableContentWorkspace(),
     inspectGitWorkspace: () =>
@@ -43,73 +44,17 @@ it("retains supplied native assembly and distinct per-invocation Effect contexts
         return yield* Effect.fail(failure);
       }),
   };
-  // This is a constructor-contract proof using native options, not process acquisition.
-  const clients: ServiceClientAssembly = {
-    bind: ({ context, createNativeClient }) => {
-      const instant = ++bindings * 1_000;
-      const effectContext = clockInvocation(() => new Date(instant)).context["effect/context"];
-      return createEffectClient(
-        createNativeClient({
-          context: () => {
-            const lanes = context();
-            contexts.push(lanes);
-            return {
-              ...lanes,
-              "effect/context": effectContext,
-              "effect/wrap": (program) => {
-                wraps++;
-                return Effect.ensuring(
-                  program,
-                  Effect.sync(() => {
-                    finalizers++;
-                  })
-                );
-              },
-            };
-          },
-        })
-      );
-    },
-  };
-  const { nativeProviders } = unavailableProviderResources();
-  const bound = serviceRuntimeExport.construct({
-    clients,
-    deps: {
-      childProcess: unavailableChildProcess(),
-      contentWorkspace,
-      versionedContent: unavailableVersionedContent(),
-      packageOutput: unavailablePackageOutput(),
-      codex: nativeProviders.codex,
-      claude: nativeProviders.claude,
-      antigravity: nativeProviders.antigravity,
-    },
-  });
-  expect(serviceRuntimeExport.definition).toBe(definition);
-  expect(serviceRuntimeExport.contract).toBe(contract);
-  expect(Object.keys(definition.deps).sort()).toEqual([
-    "antigravity",
-    "childProcess",
-    "claude",
-    "codex",
-    "contentWorkspace",
-    "packageOutput",
-    "versionedContent",
-  ]);
-  expect(bindings).toBe(0);
+  const client = createLifecycleTestClient({ contentWorkspace });
   expect(readings).toEqual([]);
-  const first = bound.withInvocation({}).providers.test(testRequest);
-  const second = bound.withInvocation({}).providers.test(testRequest);
-  expect(Effect.isEffect(first)).toBe(true);
-  expect(Effect.isEffect(second)).toBe(true);
-  expect(bindings).toBe(2);
-  expect(contexts).toEqual([]);
-  expect(wraps).toBe(0);
-  expect(readings).toEqual([]);
-
-  const callerContext = clockInvocation(() => new Date(9_000)).context["effect/context"];
   const completion = Promise.all([
-    Effect.runPromise(Effect.provide(first, callerContext)),
-    Effect.runPromise(Effect.provide(second, callerContext)),
+    client.providers.test(
+      testRequest,
+      clockInvocation(() => new Date(1_000))
+    ),
+    client.providers.test(
+      testRequest,
+      clockInvocation(() => new Date(2_000))
+    ),
   ]);
   let results: Awaited<typeof completion>;
   try {
@@ -120,17 +65,6 @@ it("retains supplied native assembly and distinct per-invocation Effect contexts
       }),
     ]);
     expect(readings).toEqual([{ before: 1_000 }, { before: 2_000 }]);
-    expect(wraps).toBe(2);
-    expect(finalizers).toBe(0);
-    expect(contexts).toHaveLength(2);
-    expect(contexts[0]).not.toBe(contexts[1]);
-    expect(contexts[0]).toMatchObject({
-      deps: { contentWorkspace, nativeProviders },
-      scope: {},
-      config: {},
-      invocation: {},
-      provided: {},
-    });
   } finally {
     resume.resolve();
     results = await completion;
@@ -140,5 +74,48 @@ it("retains supplied native assembly and distinct per-invocation Effect contexts
     { before: 1_000, after: 1_000 },
     { before: 2_000, after: 2_000 },
   ]);
-  expect(finalizers).toBe(2);
+});
+
+it("keeps the managed stderr preference per binding across overlapping calls", async () => {
+  type Reading = { locator: string; before: boolean; after?: boolean };
+  const readings: Reading[] = [];
+  const bothEntered = Promise.withResolvers<void>();
+  const workspace = {
+    ...unavailableContentWorkspace(),
+    inspectGitWorkspace: ({ locator }: { locator: string }) =>
+      Effect.gen(function* () {
+        const reading: Reading = { locator, before: yield* Logger.LogToStderr };
+        readings.push(reading);
+        if (readings.length === 2) bothEntered.resolve();
+        yield* Effect.promise(() => bothEntered.promise).pipe(
+          Effect.timeout("3 seconds"),
+          Effect.orDie
+        );
+        reading.after = yield* Logger.LogToStderr;
+        return yield* Effect.fail(failure);
+      }),
+  };
+
+  await runManagedLifecycle(workspace, (client) =>
+    Effect.gen(function* () {
+      // Bind with opposite preferences, then execute both in the same ambient context.
+      const bind = (locator: string, stderr: boolean) =>
+        Effect.sync(() =>
+          client.withInvocation({}).providers.test({
+            ...testRequest,
+            contentWorkspace: { ...testRequest.contentWorkspace, locator },
+          })
+        ).pipe(Effect.provideService(Logger.LogToStderr, stderr));
+      const first = yield* bind("/tmp/first", true);
+      const second = yield* bind("/tmp/second", false);
+      expect(Effect.isEffect(first)).toBe(true);
+      expect(Effect.isEffect(second)).toBe(true);
+      expect(readings).toEqual([]);
+      const results = yield* Effect.all([first, second], { concurrency: "unbounded" });
+      expect(results.map(({ classification }) => classification)).toEqual(["Blocked", "Blocked"]);
+    })
+  );
+  expect(readings).toHaveLength(2);
+  expect(readings).toContainEqual({ locator: "/tmp/first", before: true, after: true });
+  expect(readings).toContainEqual({ locator: "/tmp/second", before: false, after: false });
 });

@@ -20,15 +20,14 @@ checks. Run the example generator only where its names and directories are
 available. Use the workspace CLI. Check the [Grit installation](../../apps/habitat/README.md#run-policy-checks-offline)
 if the first evaluation reports a setup failure.
 
-In `services/greeting/habitat.toml`, change `blueprintVersion = 5` to
-`blueprintVersion = 6`. This selects the version 6 rules used in this
-example. Keep the generated source and all other manifests. The
-overlay adds a separate rule to the service owner.
+Keep the generated service's `blueprintVersion = 8` selection in
+`services/greeting/habitat.toml`. The overlay adds a separate rule to the
+service owner. The service keeps its contract private.
 
 | Project root | Selected SDK definition |
 | --- | --- |
 | `apps/greeting` | `app@2` |
-| `services/greeting` | `service@6` |
+| `services/greeting` | `service@8` |
 | `resources/words` | `resource@3` |
 | `resources/words/providers/dictionary` | `provider@1` |
 | `plugins/cli/topics/greeting` | `plugin-cli-topic@3` |
@@ -260,8 +259,7 @@ For each required rule, look for `status` equal to `pass` and
 `disposition.kind` equal to `evaluated`. A `not-applicable` row means
 the rule did not evaluate any file.
 
-With CLI and SDK 0.28.0, the full example evaluates 16 SDK rules and two
-local rules. To narrow the check, use the project name with `--owner`.
+To narrow the check, use the project name with `--owner`.
 The service owner has ten results. The service instance has nine because
 the overlay belongs to the owner.
 
@@ -276,14 +274,14 @@ and undo each change before the next one.
 
 | Change | Expected failure |
 | --- | --- |
-| Inside `createClient`, assign `const delegate = createRouterClient` before the return and call `delegate(router, …)` there | `service_v6_client_lineage` |
+| Add `export { contract as api };` to `services/greeting/src/client.ts` | `service_v8_client_lineage` |
 | Replace `"Hello."` with `"Hello!"` in the tool | `copy_no_exclaim` |
 | Add `console.debug("trace")` in `services/greeting/src/client.ts` | `no_debug` |
 
 ## Keep coverage through an upgrade
 
 Try removing `.habitat/index.json` temporarily. The direct command can
-still pass the remaining 17 rules. The workspace check should name the
+still pass the remaining rules. The workspace check should name the
 service's missing overlay. Restore the index. In `services/greeting/project.json`,
 temporarily replace `"..."` in `targets.check.dependsOn` with the entries
 from `nx.json` under `targetDefaults.check.dependsOn` except `check:boundaries`.

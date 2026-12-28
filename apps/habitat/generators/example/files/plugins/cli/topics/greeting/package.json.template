@@ -9,8 +9,7 @@
   "dependencies": {
     "@example/greeting-service": "workspace:*",
     "@habitat-ai/sdk": "<%= sdkVersion %>",
-    "@oclif/core": "<%= oclifVersion %>",
-    "effect": "<%= effectVersion %>"
+    "@oclif/core": "<%= oclifVersion %>"
   },
   "exports": {
     ".": {

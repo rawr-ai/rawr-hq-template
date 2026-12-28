@@ -22,7 +22,7 @@ const effectExecutionTerminals = [
   "runSyncExitWith",
 ] as const;
 
-test.each([3, 4, 5, 6] as const)(
+test.each([3, 4, 5, 6, 8] as const)(
   "service@%i admits only the SDK Effect bootstrap at the service implementation",
   async (version) => {
     const selectedVendorReaches = {
@@ -58,6 +58,20 @@ test.each([3, 4, 5, 6] as const)(
       "valid-exact-names/src/service/modules/records/router/read.ts": `
       import { ManagedRuntimeFactory, runPromiseLater } from "effect";
       export { ManagedRuntimeFactory, runPromiseLater };
+    `,
+      "valid-comment/src/service/router.ts": `
+      import { Effect } from "effect";
+      // Effect.runSync is only mentioned here.
+      export const ok = Effect.succeed(1);
+    `,
+      "valid-string/src/service/router.ts": 'export const note = "ManagedRuntime";',
+      "valid-unrelated-terminal/src/service/router.ts": `
+      import * as E from "./other-lib";
+      export const read = E.runSync;
+    `,
+      "valid-longer-terminal/src/service/router.ts": `
+      import { Effect as E } from "effect";
+      export const read = E.runSynchronously;
     `,
       "valid-unrelated-handler/src/service/modules/records/router/read.ts": `
       import { handlerGen } from "@example/effect-bridge";
@@ -191,6 +205,12 @@ test.each([3, 4, 5, 6] as const)(
     `,
       ...Object.fromEntries(
         effectExecutionTerminals.map((terminal) => [
+          `invalid-named-import-${terminal}/src/service/router.ts`,
+          `import { ${terminal} as execute } from "effect/Effect"; export { execute };`,
+        ])
+      ),
+      ...Object.fromEntries(
+        effectExecutionTerminals.map((terminal) => [
           `invalid-exact-terminal-${terminal}/src/service/modules/records/router/read.ts`,
           `import { Effect } from "effect"; export const read = () => Effect.${terminal}(program);`,
         ])
@@ -236,6 +256,9 @@ test.each([3, 4, 5, 6] as const)(
         "invalid-vendor-subpath/src/service/modules/records/router/read.ts",
         ...(version >= 5 ? Object.keys(selectedVendorReaches) : []),
         ...effectExecutionTerminals.map(
+          (terminal) => `invalid-named-import-${terminal}/src/service/router.ts`
+        ),
+        ...effectExecutionTerminals.map(
           (terminal) =>
             `invalid-exact-terminal-${terminal}/src/service/modules/records/router/read.ts`
         ),
@@ -246,7 +269,7 @@ test.each([3, 4, 5, 6] as const)(
 );
 
 async function checkLaw(
-  version: 3 | 4 | 5 | 6,
+  version: 3 | 4 | 5 | 6 | 8,
   files: Readonly<Record<string, string>>
 ): Promise<string[]> {
   const ruleId = `service_v${version}_effect_bridge`;
@@ -292,7 +315,15 @@ async function checkLaw(
     if (timedOut) throw new Error(`Grit timed out for ${ruleId}`);
     if (exitCode !== 0) throw new Error(`Grit failed for ${ruleId}: ${stderr || stdout}`);
     const report = parseReport(ruleId, stderr, stdout) as { results: readonly { path: string }[] };
-    return [...new Set(report.results.map((result) => result.path))].sort();
+    const paths = report.results.map((result) => result.path);
+    if (version === 8) {
+      const isTerminalFixture = (file: string) =>
+        file.startsWith("invalid-exact-terminal-") || file.startsWith("invalid-named-import-");
+      expect(paths.filter(isTerminalFixture).sort()).toEqual(
+        Object.keys(files).filter(isTerminalFixture).sort()
+      );
+    }
+    return [...new Set(paths)].sort();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

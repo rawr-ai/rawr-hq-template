@@ -43,6 +43,7 @@ import {
 import { globalChildPath } from "./support/global-child-path.js";
 import { verifyInstalledAntigravity } from "./support/installed-antigravity.js";
 import { prepareInstalledExample } from "./support/installed-example.js";
+import { prepareInstalledServicePorts } from "./support/installed-service-ports.js";
 import {
   buildNativeRuntimeFixture,
   nativeRuntimeScenarios,
@@ -229,7 +230,7 @@ const EXPECTED_PACK_GROUPS = [
   },
   {
     id: "service",
-    versions: [1, 2, 3, 4, 5, 6, 7],
+    versions: [1, 2, 3, 4, 5, 6, 7, 8],
     placement: { roots: ["services/*", "services/*/*"] },
   },
   { id: "terminal-sdk", versions: [1], placement: { roots: ["packages/core/sdk"] } },
@@ -1102,12 +1103,14 @@ describe("installed Habitat products", () => {
     };
     try {
       await selectVersion(3);
+      const legacyClient = originalClient + '\nexport { contract } from "./service/contract.js";\n';
+      await writeFile(clientPath, legacyClient);
       await checkFile(true);
-      const detached = originalClient.replace(
+      const detached = legacyClient.replace(
         "createRouterClient(router,",
         "createRouterClient(preview,"
       );
-      expect(detached).not.toBe(originalClient);
+      expect(detached).not.toBe(legacyClient);
       await writeFile(clientPath, detached);
       await checkFile(false);
 
@@ -1161,13 +1164,122 @@ describe("installed Habitat products", () => {
     }
   }, 120_000);
 
+  it("checks each packed service@8 procedure and its selected local policy", async () => {
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const instancePath = path.join(consumerRoot, "services/greeting/habitat.toml");
+    const root = "services/greeting/src/service/modules/greeting";
+    const leaf = root + "/router/greet.ts";
+    const target = path.join(consumerRoot, leaf);
+    const original = await readFile(instancePath, "utf8");
+    const source = await readFile(target, "utf8");
+    const check = async (rule: "router_composition" | "context_funnel", paths: string[]) => {
+      const ruleId = "service_v8_" + rule;
+      const result = await run(
+        habitat,
+        ["check", "--instance", "@fixture/greeting-service", "--rule", ruleId],
+        { cwd: consumerRoot }
+      );
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: paths.length ? 1 : 0,
+        stderr: "",
+      });
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        _tag: "Completed",
+        ok: paths.length === 0,
+        applications: [
+          {
+            ruleId,
+            runner: "grit",
+            disposition: { kind: "evaluated" },
+            status: paths.length ? "fail" : "pass",
+          },
+        ],
+      });
+      expect(
+        report.applications[0].findings.map((item: { path: string }) => item.path).sort()
+      ).toEqual([...paths].sort());
+    };
+    // Syntax controls only. The SDK local harness exercises the managed calls.
+    const imports = 'import { os } from "@orpc/server";\nimport { module } from "../module";';
+    const policy = "const allow = os.$context<Selected>().middleware(({context,next}) => next());";
+    const read = "export const read = module.read.use(allow).handler(({ input }) => input);";
+    const save =
+      "export const save = module.save.use(allow).effect(function* ({ input }) { return input; });";
+    const direct = "export const greet = module.greet.handler(() => ({}));";
+    const valid = [imports, policy, read, save, direct].join("\n");
+    const faults = {
+      replay: valid.replace("os.$context<Selected>()", "module"),
+      origin: valid.replace("@orpc/server", "./other"),
+      branch: valid.replace("module.save", "module.read"),
+      shadow: valid.replace(policy, "function decoy() { " + policy + " }"),
+      alias:
+        valid.replace("export const read", "const wrong").replace("module.read", "module.save") +
+        "\nexport {wrong as read};",
+      decoy: valid
+        .replace(policy, policy + "\nconst other = module.middleware(({next})=>next());")
+        .replace("save.use(allow)", "save.use(other)"),
+      detached: valid.replace("module.read", "foreign.read"),
+      catalog: valid.replace(policy, 'import { allow } from "../middleware";'),
+      chained: valid.replace("save.use(allow)", "save.use(allow).use(allow)"),
+      callback: valid.replace("({ input }) => input", "detached"),
+      generator: valid.replace("function* ({ input }) { return input; }", "detached"),
+    };
+    const catalog = path.join(consumerRoot, root, "middleware");
+    const extra = Object.entries(faults).map(([name, text]) => ({
+      path: root + "/router/" + name + ".ts",
+      text,
+    }));
+    await mkdir(catalog);
+    try {
+      await writeFile(instancePath, stringifyToml({ ...parseToml(original), blueprintVersion: 8 }));
+      await writeFile(path.join(catalog, "index.ts"), 'export { before, allow } from "./mixed";');
+      await writeFile(
+        path.join(catalog, "mixed.ts"),
+        [
+          "export const before = base.middleware(({context,next})=>next({context:{actor:context.invocation.actor}}));",
+          "export const allow = module.middleware(({next})=>next());",
+        ].join("\n")
+      );
+      await writeFile(
+        target,
+        valid.replace("export const save", "const write") + "\nexport { write as save };"
+      );
+      await check("router_composition", []);
+      await Promise.all(
+        extra.map(({ path: file, text }) => writeFile(path.join(consumerRoot, file), text))
+      );
+      await check(
+        "router_composition",
+        extra.map((item) => item.path)
+      );
+      const mixed = valid.replace(
+        policy,
+        policy +
+          "\n" +
+          policy.replace("allow", "unused").replace("{context,next}", "{context:{deps},next}")
+      );
+      await writeFile(target, mixed);
+      await check("context_funnel", []);
+      await writeFile(target, mixed.replace("read.use(allow)", "read.use(unused)"));
+      await check("context_funnel", [leaf]);
+    } finally {
+      await Promise.all([
+        writeFile(target, source),
+        rm(catalog, { recursive: true, force: true }),
+        writeFile(instancePath, original),
+        ...extra.map(({ path: file }) => rm(path.join(consumerRoot, file), { force: true })),
+      ]);
+    }
+  }, 120_000);
+
   it("qualifies the packed service@7 stores-only database structure", async () => {
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
     const instanceId = "@fixture/greeting-service";
     const instancePath = path.join(consumerRoot, "services/greeting/habitat.toml");
     const originalInstance = await readFile(instancePath, "utf8");
     const instance = parseToml(originalInstance);
-    expect(instance.blueprintVersion).toBe(5);
+    expect(instance.blueprintVersion).toBe(8);
     const db = "services/greeting/src/service/db";
     const dbPath = path.join(consumerRoot, db);
     const check = async (
@@ -1223,6 +1335,7 @@ describe("installed Habitat products", () => {
         ].join("\n")
       );
 
+      await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion: 5 }));
       await check(5, [{ code: "missing-required-child", path: db }]);
       await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion: 6 }));
       await check(6, [{ code: "missing-required-child", path: db }]);
@@ -1255,6 +1368,278 @@ describe("installed Habitat products", () => {
     }
   }, 120_000);
 
+  it("qualifies the packed service@8 native client for one or both audiences", async () => {
+    const root = path.join(consumerRoot, "services/greeting");
+    const instancePath = path.join(root, "habitat.toml");
+    const clientPath = path.join(root, "src/client.ts");
+    const implPath = path.join(root, "src/service/impl.ts");
+    const basePath = path.join(root, "src/service/base.ts");
+    const [original, client, impl, base] = await Promise.all([
+      readFile(instancePath, "utf8"),
+      readFile(clientPath, "utf8"),
+      readFile(implPath, "utf8"),
+      readFile(basePath, "utf8"),
+    ]);
+    const instanceId = "@fixture/greeting-service";
+    const manifestPath = path.join(root, "package.json");
+    const manifest = await readFile(manifestPath, "utf8");
+    const check = async (source: string, ok: boolean, ruleId = "service_v8_client_lineage") => {
+      await writeFile(clientPath, source);
+      if (ok) {
+        const typed = await run(
+          path.join(consumerRoot, "node_modules/.bin/tsc"),
+          ["-p", root, "--noEmit", "--strict", "--exactOptionalPropertyTypes"],
+          { cwd: consumerRoot }
+        );
+        expect(typed, typed.stderr || typed.stdout).toMatchObject({ exitCode: 0 });
+      }
+      const result = await run(
+        path.join(consumerRoot, "node_modules/.bin/habitat"),
+        ["check", "--instance", instanceId, "--rule", ruleId],
+        { cwd: consumerRoot }
+      );
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: ok ? 0 : 1,
+        stderr: "",
+      });
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        _tag: "Completed",
+        ok,
+        applications: [
+          {
+            instanceId,
+            ruleId,
+            runner: "grit",
+            remediate: expect.stringContaining(
+              ruleId === "service_v8_public_face"
+                ? "Declare exactly ./client"
+                : "Return decoded values from parsers."
+            ),
+            disposition: { kind: "evaluated" },
+            status: ok ? "pass" : "fail",
+            findings: ok
+              ? []
+              : [
+                  expect.objectContaining({
+                    path:
+                      ruleId === "service_v8_public_face"
+                        ? "services/greeting/package.json"
+                        : "services/greeting/src/client.ts",
+                    severity: "error",
+                    baselined: false,
+                  }),
+                ],
+          },
+        ],
+      });
+    };
+    const carrier = 'import type { EffectContext } from "@habitat-ai/sdk/effect/context";';
+    const factory = "const createNativeClient = (build<typeof router>).bind(undefined, router);";
+    const shared = [
+      'import { defineService, sealService } from "@habitat-ai/sdk/service";',
+      'import { createRouterClient as build } from "@orpc/server";',
+      'import type { Context } from "./service/base.js";',
+      'import { contract } from "./service/contract.js";',
+      'import { router } from "./service/router.js";',
+      factory,
+      'const definition = defineService({ id: "fixture.greeting", deps: {} });',
+      "export const serviceRuntimeExport = sealService(definition, {",
+      "  contract,",
+      "  construct: ({ clients }) => ({",
+      '    kind: "service.client.construction-bound",',
+      "    serviceId: definition.id,",
+      "    withInvocation: () => clients.bind({",
+      "      context: (): Context => ({ deps: { greeting: undefined }, scope: {}, config: {}, invocation: {}, provided: {} }),",
+      "      createNativeClient,",
+      "    }),",
+      "  }),",
+      "});",
+    ].join("\n");
+    const dual = [
+      carrier,
+      shared,
+      'export function createClient(options: Pick<Context, "deps" | "scope" | "config">, native: EffectContext<never>) {',
+      '  return createNativeClient({ context: { ...options, invocation: {}, provided: {}, "effect/context": native } });',
+      "}",
+    ].join("\n");
+    try {
+      await writeFile(instancePath, stringifyToml({ ...parseToml(original), blueprintVersion: 8 }));
+      await check(client, true);
+      await writeFile(
+        implPath,
+        [
+          'import "@habitat-ai/sdk/plugins/server/effect";',
+          carrier,
+          impl
+            .replace("import type { Context }", "import type { Context as Base }")
+            .replace(
+              "export const impl",
+              'type Context = Base & { readonly "effect/context": EffectContext<never> };\nexport const impl'
+            ),
+        ].join("\n")
+      );
+      await check(shared, true);
+      await check(dual, true);
+      await writeFile(
+        basePath,
+        base.replace("invocation: EmptyContextLane", "invocation: { actor: string }")
+      );
+      const actor = [
+        'import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";',
+        'import { Type } from "typebox";',
+        shared
+          .replace(
+            "deps: {}",
+            "deps: {}, invocation: RuntimeSchema.fromTypeBox(Type.Object({ actor: Type.String() }))"
+          )
+          .replace("withInvocation: ()", "withInvocation: ({ invocation })")
+          .replace("invocation: {}", "invocation"),
+      ].join("\n");
+      await check(actor, true);
+      await check(
+        actor
+          .replace(factory, "")
+          .replace(
+            "      createNativeClient,",
+            "      createNativeClient: (options) => build(router, options),"
+          ),
+        true
+      );
+      await writeFile(basePath, base);
+      await check(
+        dual.replace("createRouterClient as build", "createRouterClient, call as build"),
+        false
+      );
+      await check(dual.replace("return createNativeClient(", "return wrong("), false);
+      await check(
+        dual.replace("      createNativeClient,", "      createNativeClient: wrong,"),
+        false
+      );
+      await check(dual + "\nexport { contract as api };", false);
+      await check(
+        dual + "\nexport function parseGreeting() { return contract.greeting.greet; }",
+        false
+      );
+      await check(
+        dual + '\nexport type { Contract as Shape } from "./service/contract.js";',
+        false
+      );
+      await check(dual + '\nexport * from "./service/contract.js";', false);
+      const alternate = JSON.parse(manifest);
+      alternate.exports["./types"] = { types: "./dist/service/contract.d.ts" };
+      await writeFile(manifestPath, JSON.stringify(alternate));
+      await check(client, false, "service_v8_public_face");
+    } finally {
+      await Promise.all([
+        writeFile(manifestPath, manifest),
+        writeFile(instancePath, original),
+        writeFile(clientPath, client),
+        writeFile(implPath, impl),
+        writeFile(basePath, base),
+      ]);
+    }
+  }, 120_000);
+
+  it("qualifies the packed service@8 context rule on a generated greeting", async () => {
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const instanceId = "@fixture/greeting-service";
+    const instancePath = path.join(consumerRoot, "services/greeting/habitat.toml");
+    const root = "services/greeting/src/service/modules/greeting";
+    const leaf = `${root}/router/greet.ts`;
+    const projection = `${root}/module.ts`;
+    const routePath = path.join(consumerRoot, leaf);
+    const modulePath = path.join(consumerRoot, projection);
+    const implPath = path.join(consumerRoot, "services/greeting/src/service/impl.ts");
+    const [original, route, moduleSource, impl] = await Promise.all([
+      readFile(instancePath, "utf8"),
+      readFile(routePath, "utf8"),
+      readFile(modulePath, "utf8"),
+      readFile(implPath, "utf8"),
+    ]);
+    const instance = parseToml(original);
+    expect(instance.blueprintVersion).toBe(8);
+    const check = async (blueprintVersion: 7 | 8, paths: string[]) => {
+      await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion }));
+      const ruleId = `service_v${blueprintVersion}_context_funnel`;
+      const result = await run(habitat, ["check", "--instance", instanceId, "--rule", ruleId], {
+        cwd: consumerRoot,
+      });
+      const ok = paths.length === 0;
+      expect(result, result.stderr || result.stdout).toMatchObject({
+        exitCode: ok ? 0 : 1,
+        stderr: "",
+      });
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        _tag: "Completed",
+        ok,
+        applications: [
+          {
+            instanceId,
+            ruleId,
+            runner: "grit",
+            disposition: { kind: "evaluated" },
+            status: ok ? "pass" : "fail",
+          },
+        ],
+      });
+      expect(report.applications[0].findings).toHaveLength(paths.length);
+      for (const path of paths) {
+        expect(report.applications[0].findings).toContainEqual(
+          expect.objectContaining({ path, severity: "error", baselined: false })
+        );
+      }
+    };
+    try {
+      await writeFile(
+        modulePath,
+        moduleSource.replace("context: { greeting:", "context: { ...context, greeting:")
+      );
+      await writeFile(
+        routePath,
+        route.replace("void context.greeting;", 'void context["deps"].greeting;')
+      );
+      await check(7, []);
+      await check(8, [leaf, projection]);
+      await writeFile(modulePath, moduleSource);
+      await writeFile(implPath, `import "@habitat-ai/sdk/plugins/server/effect";\n${impl}`);
+      await writeFile(
+        routePath,
+        route
+          .replace(".handler(({ context }) =>", ".effect(function* ({ context: { deps: raw } })")
+          .replace("void context.greeting;", "void raw.greeting;")
+      );
+      const typed = await run(
+        path.join(consumerRoot, "node_modules/.bin/tsc"),
+        ["-p", "services/greeting", "--noEmit", "--strict", "--exactOptionalPropertyTypes"],
+        { cwd: consumerRoot }
+      );
+      expect(typed, typed.stderr || typed.stdout).toMatchObject({ exitCode: 0 });
+      await check(8, [leaf]);
+      await writeFile(implPath, impl);
+      await writeFile(routePath, route);
+      await check(8, []);
+      const projected = await run(
+        path.join(consumerRoot, "node_modules/.bin/nx"),
+        ["show", "project", instanceId, "--json"],
+        { cwd: consumerRoot }
+      );
+      expect(projected, projected.stderr || projected.stdout).toMatchObject({ exitCode: 0 });
+      expect(JSON.parse(projected.stdout).targets).toMatchObject({
+        check: { dependsOn: expect.arrayContaining(["diagnostics:effect"]) },
+        "diagnostics:effect": expect.any(Object),
+        [`habitat:application:${instanceId}:service_v8_context_funnel`]: expect.any(Object),
+      });
+    } finally {
+      await Promise.all([
+        writeFile(instancePath, original),
+        writeFile(implPath, impl),
+        writeFile(modulePath, moduleSource),
+        writeFile(routePath, route),
+      ]);
+    }
+  }, 120_000);
+
   it("checks the documented generated service context with TypeScript and packed policies", async () => {
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
     const instanceId = "@fixture/greeting-service";
@@ -1283,11 +1668,16 @@ describe("installed Habitat products", () => {
     if (literal === undefined || context === undefined) {
       throw new Error("Expected the installed SDK README to document a generated Context literal.");
     }
-    const plain = literal.replace(context, context.replace(/^(\s+)readonly /gmu, "$1"));
-    expect(plain).not.toBe(literal);
+    const withBase = [
+      'import { os } from "@orpc/server";',
+      literal,
+      "export const base = os.$context<Context>();",
+    ].join("\n");
+    const plain = withBase.replace(context, context.replace(/^(\s+)readonly /gmu, "$1"));
+    expect(plain).not.toBe(withBase);
     const alias =
       'import type { ServiceBoundaryContext } from "@habitat-ai/sdk/service";\n' +
-      literal.replace(
+      withBase.replace(
         context,
         "export type Context = ServiceBoundaryContext<Deps, Empty, Empty, Empty, Empty>;"
       );
@@ -1301,15 +1691,16 @@ describe("installed Habitat products", () => {
     );
     expect(route).not.toBe(originalRoute);
     const instance = parseToml(originalInstance);
-    expect(instance.blueprintVersion).toBe(5);
+    expect(instance.blueprintVersion).toBe(8);
 
-    const withoutBase = literal
-      .replace('import { os } from "@orpc/server";', "")
-      .replace("export const base = os.$context<Context>();", "");
+    const clientPath = path.join(consumerRoot, serviceRoot, "src/client.ts");
+    const privateClient = await readFile(clientPath, "utf8");
+    // Frozen revisions require a public aggregate even in a context-only comparison.
+    const legacyClient = privateClient + '\nexport { contract } from "./service/contract.js";\n';
     const variants = [
-      { name: "readonly literal", source: literal, versions: [5, 6, 7] },
-      { name: "plain literal", source: plain, versions: [5, 6, 7] },
-      { name: "literal without base", source: withoutBase, versions: [6, 7] },
+      { name: "readonly literal with base", source: withBase, versions: [5, 6, 7, 8] },
+      { name: "plain literal with base", source: plain, versions: [5, 6, 7, 8] },
+      { name: "documented literal", source: literal, versions: [6, 7, 8] },
       { name: "SDK alias", source: alias, versions: [] },
     ];
     const proofPath = path.join(consumerRoot, serviceRoot, "src", "context-shape.ts");
@@ -1339,11 +1730,12 @@ describe("installed Habitat products", () => {
         }
         if (source === literal) await checkDocumentedClient();
 
-        for (const blueprintVersion of [5, 6, 7]) {
+        for (const blueprintVersion of [5, 6, 7, 8]) {
           await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion }));
+          await writeFile(clientPath, blueprintVersion === 8 ? privateClient : legacyClient);
           const ruleId = `service_v${blueprintVersion}_context_funnel`;
           const valid = versions.includes(blueprintVersion);
-          const checkAll = valid && (blueprintVersion < 7 || source === withoutBase);
+          const checkAll = valid && (blueprintVersion < 7 || source === literal);
           const args = checkAll
             ? ["check", "--owner", instanceId, "--json"]
             : ["check", "--instance", instanceId, "--rule", ruleId];
@@ -1375,6 +1767,7 @@ describe("installed Habitat products", () => {
     } finally {
       await Promise.all([
         writeFile(basePath, originalBase),
+        writeFile(clientPath, privateClient),
         writeFile(routePath, originalRoute),
         writeFile(instancePath, originalInstance),
       ]);
@@ -1395,6 +1788,14 @@ describe("installed Habitat products", () => {
           caller,
           [
             'import { createClient } from "@fixture/greeting-service/client";',
+            'import * as service from "@fixture/greeting-service/client";',
+            "// @ts-expect-error The aggregate is private even as a type.",
+            'type Leaked = import("@fixture/greeting-service/client").Contract;',
+            "// @ts-expect-error A consumer cannot select a service procedure contract.",
+            "void (() => service.contract);",
+            "// @ts-expect-error Internal contract paths are not package entrypoints.",
+            'type Alternate = import("@fixture/greeting-service/service/contract").Contract;',
+            'if (Object.keys(service).join(",") !== "createClient") throw new Error("Unexpected service exports");',
             "let calls = 0;",
             "const deps = { greeting: { record: () => { calls += 1; } } };",
             "const client = createClient({ deps, scope: {}, config: {} });",
@@ -2099,6 +2500,8 @@ describe("installed Habitat products", () => {
         assertCandidateLockfile,
       }));
 
+    it("checks both service@8 clients while the generated greetingService runs", async () =>
+      (await example()).checkLineage());
     it("reports and repairs 101 placement findings across the installed commands", async () =>
       (await example()).checkPlacement());
     it("rejects broken checks and verifies repairs with a warm graph", async () =>
@@ -2858,6 +3261,9 @@ describe("installed Habitat products", () => {
         )
       );
     }
+    const topicSource = "plugins/cli/topics/greeting/src/services.ts";
+    const originalTopic = await readFile(path.join(root, topicSource), "utf8");
+    untouchedFiles.push(topicSource);
     const serviceSource = path.join(service.directory, "src");
     untouchedFiles.push(
       ...(await listFiles(path.join(root, serviceSource))).map((file) =>
@@ -2952,16 +3358,6 @@ describe("installed Habitat products", () => {
     const applyArguments = ["nx", "migrate", "--run-migrations=migrations.json", "--agentic=false"];
     const savedPlan = "saved-migrations.json";
     const resumeArguments = ["nx", "migrate", `--run-migrations=${savedPlan}`, "--agentic=false"];
-    const guide = await readFile(
-      path.join(consumerRoot, "node_modules/@habitat-ai/cli/README.md"),
-      "utf8"
-    );
-    const guideLines = guide.split(/\r?\n/u);
-    for (const args of [planArguments, applyArguments, resumeArguments]) {
-      expect(guideLines).toContain(
-        `NX_USE_LOCAL=${migrationEnvironment.NX_USE_LOCAL} bunx ${args.join(" ")}`
-      );
-    }
     const planned = await run("bunx", planArguments, migrateOptions);
     expect(planned, planned.stderr || planned.stdout).toMatchObject({ exitCode: 0 });
     expect(JSON.parse(await readFile(packagePath, "utf8"))).toEqual(plannedPackage);
@@ -2977,6 +3373,13 @@ describe("installed Habitat products", () => {
     expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
     await assertMigrationVersions(root, installVersion, CURRENT_NX_VERSION);
 
+    const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
+    const guideLines = guide.split(/\r?\n/u);
+    for (const args of [planArguments, applyArguments, resumeArguments]) {
+      expect(guideLines).toContain(
+        `NX_USE_LOCAL=${migrationEnvironment.NX_USE_LOCAL} bunx ${args.join(" ")}`
+      );
+    }
     const stateFiles = [
       "package.json",
       "nx.json",
@@ -3088,6 +3491,25 @@ describe("installed Habitat products", () => {
     expect(
       await realpath(path.dirname(serviceRequire.resolve("@habitat-ai/sdk/package.json")))
     ).toBe(cliSdk);
+    // The pin migration preserved the app. Now apply the two edits in the installed guide.
+    let updatedTopic = originalTopic;
+    for (const [before, after] of [
+      [
+        'import { type Contract, greetingService } from "@example/greeting-service/client";',
+        'import { greetingService } from "@example/greeting-service/client";',
+      ],
+      [
+        "type Services = { greetings: ServiceUse<Contract, typeof greetingService> };",
+        "type Services = { greetings: ServiceUse<typeof greetingService> };",
+      ],
+    ] as const) {
+      expect(guideLines).toContain(`-${before}`);
+      expect(guideLines).toContain(`+${after}`);
+      expect(originalTopic).toContain(before);
+      updatedTopic = updatedTopic.replace(before, after);
+    }
+    await writeFile(path.join(root, topicSource), updatedTopic);
+
     // Native package migrations leave the repository foundation alone. Reapply the
     // preset once to upgrade its generated Biome configuration and shared Nx target.
     await assertInstalledVersions(root, { "@biomejs/biome": "2.5.15" });
@@ -4236,6 +4658,7 @@ describe("installed Habitat products", () => {
       "service/versions/5/structure.toml",
       "service/versions/6/structure.toml",
       "service/versions/7/structure.toml",
+      "service/versions/8/structure.toml",
     ]);
     const nestedBlueprintResidue = blueprintInventory.filter((relativePath) => {
       const filename = relativePath.split("/").at(-1);
@@ -4625,7 +5048,7 @@ describe("installed Habitat products", () => {
           }),
           expect.objectContaining({
             blueprint: "service",
-            blueprintVersion: 5,
+            blueprintVersion: 8,
             id: "@fixture/greeting-service",
             ownerProject: "@fixture/greeting-service",
           }),
@@ -4887,6 +5310,19 @@ describe("installed Habitat products", () => {
             packageRelativePath: "dist/blueprints/service/versions/7/blueprint.toml",
           }),
         }),
+        expect.objectContaining({
+          definition: expect.objectContaining({
+            id: "service",
+            version: 8,
+            rules: expect.arrayContaining([
+              expect.objectContaining({ id: "service_v8_structure" }),
+            ]),
+          }),
+          provenance: expect.objectContaining({
+            kind: "policy-pack",
+            packageRelativePath: "dist/blueprints/service/versions/8/blueprint.toml",
+          }),
+        }),
       ])
     );
     expect(resolvedCatalog.catalog.compatibility.rules).toEqual(
@@ -4995,13 +5431,13 @@ describe("installed Habitat products", () => {
         }),
         expect.objectContaining({
           instanceId: "@fixture/greeting-service",
-          ruleId: "service_v5_client_lineage",
+          ruleId: "service_v8_client_lineage",
           runner: "grit",
           status: "pass",
         }),
         expect.objectContaining({
           instanceId: "@fixture/greeting-service",
-          ruleId: "service_v5_effect_bridge",
+          ruleId: "service_v8_effect_bridge",
           runner: "grit",
           status: "pass",
           findings: [],
@@ -5049,7 +5485,7 @@ describe("installed Habitat products", () => {
     const serviceInstancePath = path.join(consumerRoot, "services/greeting/habitat.toml");
     const originalInstance = await readFile(serviceInstancePath, "utf8");
     const generatedInstance = parseToml(originalInstance);
-    expect(generatedInstance.blueprintVersion).toBe(5);
+    expect(generatedInstance.blueprintVersion).toBe(8);
     const selectBridge = (version: number) =>
       writeFile(
         serviceInstancePath,
@@ -5105,8 +5541,8 @@ describe("installed Habitat products", () => {
           `import { handlerGen } from "${bridge}";`,
         ]),
       ];
-      for (const version of [5, 6, 7]) {
-        if (version !== 5) await selectBridge(version);
+      for (const version of [5, 6, 7, 8]) {
+        await selectBridge(version);
         if (version === 6) {
           await writeFile(path.join(consumerRoot, serviceRoutePath), originalRoute);
           await checkBridge(version);
@@ -5115,6 +5551,14 @@ describe("installed Habitat products", () => {
         await writeFile(path.join(consumerRoot, serviceRoutePath), officialRoute);
         await checkBridge(version);
         await writeFile(path.join(consumerRoot, serviceImplPath), originalImpl);
+        if (version === 8) {
+          const terminal = 'import { Effect as Native } from "effect"; void Native.runSync;';
+          await writeFile(
+            path.join(consumerRoot, serviceRoutePath),
+            `${terminal}\n${originalRoute}`
+          );
+          await checkBridge(version, terminal);
+        }
         for (const reach of version === 5 ? forbiddenBridgeReaches : [currentRawBridge]) {
           await writeFile(path.join(consumerRoot, serviceRoutePath), `${reach}\n${originalRoute}`);
           await checkBridge(version, reach);
@@ -6982,37 +7426,37 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   const serviceRootInput = "{workspaceRoot}/services/greeting";
   const serviceTargetPrefix = "habitat:application:@fixture/greeting-service:";
   const expectedServiceInputsByRule = {
-    service_v5_client_lineage: [`${serviceRootInput}/src/client.ts`],
-    service_v5_context_funnel: [
+    service_v8_client_lineage: [`${serviceRootInput}/src/client.ts`],
+    service_v8_context_funnel: [
       `${serviceRootInput}/src/service/base.ts`,
       `${serviceRootInput}/src/service/impl.ts`,
       `${serviceRootInput}/src/service/middleware/*.ts`,
       `${serviceRootInput}/src/service/modules/*/module.ts`,
       `${serviceRootInput}/src/service/modules/*/router/*.ts`,
     ],
-    service_v5_contract_authority: [`${serviceRootInput}/src/service/modules/*/contract/*.ts`],
-    service_v5_contract_composition: [
+    service_v8_contract_authority: [`${serviceRootInput}/src/service/modules/*/contract/*.ts`],
+    service_v8_contract_composition: [
       `${serviceRootInput}/src/service/contract.ts`,
       `${serviceRootInput}/src/service/modules/*/contract/index.ts`,
     ],
-    service_v5_effect_bridge: [
+    service_v8_effect_bridge: [
       `${serviceRootInput}/src/client.ts`,
       `${serviceRootInput}/src/service/**/*.ts`,
     ],
-    service_v5_public_face: [`${serviceRootInput}/package.json`],
-    service_v5_router_composition: [
+    service_v8_public_face: [`${serviceRootInput}/package.json`],
+    service_v8_router_composition: [
       `${serviceRootInput}/src/service/modules/*/router.ts`,
       `${serviceRootInput}/src/service/modules/*/router/*.ts`,
       `${serviceRootInput}/src/service/router.ts`,
     ],
-    service_v5_source_boundary: [
+    service_v8_source_boundary: [
       `${serviceRootInput}/src/client.ts`,
       `${serviceRootInput}/src/service/**/*.ts`,
     ],
   } as const;
   const expectedServiceTargets = [
     ...Object.keys(expectedServiceInputsByRule).map((ruleId) => `${serviceTargetPrefix}${ruleId}`),
-    `${serviceTargetPrefix}service_v5_structure`,
+    `${serviceTargetPrefix}service_v8_structure`,
   ].sort();
   const habitatLeafTargets = Object.entries(project.targets ?? {}).filter(([target]) =>
     target.startsWith("habitat:")
@@ -7028,7 +7472,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       subjectObservationInput,
     ]);
   }
-  expect(project.targets?.[`${serviceTargetPrefix}service_v5_structure`]?.inputs).toEqual([
+  expect(project.targets?.[`${serviceTargetPrefix}service_v8_structure`]?.inputs).toEqual([
     ...policyRuntimeInputs,
     ...policyCatalogInputs,
     serviceRootInput,
@@ -7190,9 +7634,9 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
     [
       'import type { oc as NativeOc } from "@orpc/contract";',
       'import { type as schemaType } from "@orpc/contract";',
-      'import { Context, Effect as NativeEffect } from "effect";',
+      'import { Effect as NativeEffect } from "effect";',
       'import { createRouterClient, implement as NativeImplement, type os as NativeOs } from "@orpc/server";',
-      'import { createEffectClient, type WithEffectContext } from "@orpc/effect";',
+      'import type { WithEffectContext } from "@orpc/effect";',
       'import type { HabitatEffect } from "@habitat-ai/sdk/effect";',
       'import type { EffectContext } from "@habitat-ai/sdk/effect/context";',
       'import type { EffectWrap } from "@habitat-ai/sdk/effect/wrap";',
@@ -7213,7 +7657,13 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       'import { defineService, sealService, serviceDep, useService, type ServiceClientAssembly } from "@habitat-ai/sdk/service";',
       "// @ts-expect-error Executable handoff authority is not a public SDK export.",
       'import type { readRuntimeDerivationHandoff } from "@habitat-ai/sdk/runtime/derivation";',
-      'import type { ServiceBoundaryContext, ServiceContractOf, ServiceModuleContextProjection, ServiceUse, ServiceUses } from "@habitat-ai/sdk/service";',
+      "// @ts-expect-error A service selection carries caller operations only.",
+      'import type { ServiceContractOf } from "@habitat-ai/sdk/service";',
+      "// @ts-expect-error Server selection has no aggregate extractor.",
+      'import type { ServiceContractOf as ServerContract } from "@habitat-ai/sdk/plugins/server";',
+      "// @ts-expect-error Async selection has no aggregate extractor.",
+      'import type { ServiceContractOf as AsyncContract } from "@habitat-ai/sdk/plugins/async";',
+      'import type { ServiceBoundaryContext, ServiceClients, ServiceConstructorInput, ServiceModuleContextProjection, ServiceUse, ServiceUses } from "@habitat-ai/sdk/service";',
       'import { RuntimeSchema, type RuntimeSchemaValue } from "@habitat-ai/sdk/runtime/schema";',
       'import { Type } from "typebox";',
       "// @ts-expect-error ProviderEffectPlan is isolated to the provider Effect face.",
@@ -7240,7 +7690,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       'type WrapSlot = Assert<Equal<EffectWrap, NonNullable<WithEffectContext<never>["effect/wrap"]>>>;',
       "type NativeExitSlot = Assert<Equal<EffectExecutionExit<string, Error>, Exit.Exit<string, Error>>>;",
       "type ExecutionSlots = Assert<Equal<ProcedureExecutionContext<string, { readonly trace: string }>, { readonly input: string; readonly context: { readonly trace: string }; readonly execution: EffectBoundaryContext; readonly telemetry: BoundaryTelemetry }>>;",
-      'const installedClients: ServiceClientAssembly = { bind: ({ context, createNativeClient }) => createEffectClient(createNativeClient({ context: () => ({ ...context(), "effect/context": Context.empty() }) })) };',
+      "declare const installedClients: ServiceClientAssembly;",
       'type InstalledProcessDefaults = NonNullable<RuntimeDerivationResult["graph"]["profile"]["processDefaults"]>;',
       "type InstalledNestedProcessDefaults = Extract<",
       "  InstalledProcessDefaults[string],",
@@ -7351,15 +7801,17 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "    };",
       "  },",
       "});",
-      "const constructedSibling = siblingExport.construct({ clients: installedClients, deps: {}, scope: { workspaceId: 'ready' }, config: { readOnly: true } });",
-      "const invokedSibling = constructedSibling.withInvocation({ invocation: { traceId: 'trace' } });",
-      "const typedResult: NativeEffect.Effect<string, unknown> = invokedSibling.read('input');",
-      "void typedResult;",
       "const dependent = defineService({",
       '  id: "dependent",',
       "  deps: { sibling: serviceDep(siblingExport) },",
       "});",
+      "declare const constructedSibling: ServiceConstructorInput<typeof dependent>['deps']['sibling'];",
+      "const invokedSibling = constructedSibling.withInvocation({ invocation: { traceId: 'trace' } });",
+      "const typedResult: NativeEffect.Effect<string, unknown> = invokedSibling.read('input');",
+      "void typedResult;",
       "const siblingUse = useService(siblingExport);",
+      "type Selected = typeof siblingUse extends ServiceUse<infer S> ? S : never;",
+      'type Caller = Selected extends import("@habitat-ai/sdk/service").ServiceRuntimeExport<string, infer C, infer _I> ? C : never;',
       "const selectedSiblingUse = useService(siblingExport, {",
       '  instance: "secondary",',
       "});",
@@ -7398,7 +7850,13 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "  // @ts-expect-error The predecessor alias field is not part of the cold relation.",
       '  useService(sibling, { contract: siblingContract, alias: "legacy" });',
       "  // @ts-expect-error Schema-backed construction lanes are required.",
-      "  siblingExport.construct({ clients: installedClients, deps: {} });",
+      "  const incomplete: ServiceConstructorInput<typeof sibling> = { clients: installedClients, deps: {} };",
+      "  // @ts-expect-error Consumers cannot construct a selected sibling directly.",
+      "  siblingExport.construct;",
+      "  // @ts-expect-error The cold definition and its schemas stay private.",
+      "  siblingExport.definition;",
+      "  // @ts-expect-error No public contract handle.",
+      "  siblingExport.contract;",
       "  // @ts-expect-error Invocation schemas preserve their exact output type.",
       "  constructedSibling.withInvocation({ invocation: { traceId: 42 } });",
       "  // @ts-expect-error Native procedure input is preserved.",
@@ -7518,12 +7976,18 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "  Assert<Equal<typeof sibling.oc, typeof NativeOc>>,",
       "  Assert<Equal<typeof sibling.createMiddleware, typeof NativeOs.middleware>>,",
       "  Assert<Equal<typeof sibling.createImplementer, typeof NativeImplement>>,",
-      "  Assert<Equal<ServiceContractOf<typeof siblingUse>, typeof siblingContract>>,",
+      '  Assert<Equal<Extract<keyof typeof siblingExport, string>, "kind" | "serviceId">>,',
+      "  Assert<Equal<typeof siblingExport.serviceId, typeof sibling.id>>,",
+      "  Assert<Equal<Selected, typeof siblingExport>>,",
+      "  Assert<Equal<Caller, typeof invokedSibling>>,",
+      '  Assert<Equal<keyof Caller["read"], never>>,',
+      '  Assert<Equal<Extract<keyof typeof dependent.deps.sibling.service, "contract" | "definition" | "construct">, never>>,',
+      "  Assert<Equal<ServiceClients<typeof siblingUses>['workItems'], typeof constructedSibling>>,",
       '  Assert<Equal<keyof typeof siblingUses, "workItems">>,',
       '  Assert<Equal<Extract<keyof ServiceUse, string>, "kind" | "serviceId" | "serviceInstance">>,',
       '  Assert<Equal<typeof siblingUse.kind, "service.use">>,',
       "  Assert<Equal<typeof selectedSiblingUse.serviceInstance, string | undefined>>,",
-      '  Assert<Equal<Extract<keyof ServiceValues, "readServiceUse">, never>>,',
+      '  Assert<Equal<Extract<keyof ServiceValues, "readServiceUse" | "readServiceExport">, never>>,',
       '  Assert<Equal<PackedWebDefinition["id"], "web.app.installed-web">>,',
       '  Assert<Equal<PackedWebDefinition["role"], "web">>,',
       '  Assert<Equal<PackedWebDefinition["surface"], "web/app">>,',
@@ -7554,8 +8018,8 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "",
       'import { oc, type as schemaType } from "@orpc/contract";',
       'import { createRouterClient, implement as nativeImplement } from "@orpc/server";',
-      'import { Context, Effect as NativeEffect } from "effect";',
-      'import { createEffectClient, type WithEffectContext } from "@orpc/effect";',
+      'import { Effect as NativeEffect, Queue } from "effect";',
+      'import type { WithEffectContext } from "@orpc/effect";',
       'import { Type } from "typebox";',
       'import { Effect as HabitatEffect } from "@habitat-ai/sdk/effect";',
       "import {",
@@ -7566,7 +8030,6 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "  defineSchedule,",
       "  defineWorkflow,",
       "  useService as useAsyncService,",
-      "  type ServiceContractOf as AsyncServiceContractOf,",
       "  type ServiceUses as AsyncServiceUses,",
       '} from "@habitat-ai/sdk/plugins/async";',
       'import { defineAsyncStepEffect, type AsyncStepExecutionContext } from "@habitat-ai/sdk/plugins/async/effect";',
@@ -7580,12 +8043,11 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "  type ServerPluginContext,",
       "  type WorkflowDispatchResult,",
       "  type WorkflowEventSender,",
-      "  type ServiceContractOf as ServerServiceContractOf,",
       "  type ServiceUses as ServerServiceUses,",
       '} from "@habitat-ai/sdk/plugins/server";',
       'import { defineRuntimeResource, requireResource } from "@habitat-ai/sdk/runtime/resources";',
       'import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";',
-      'import { defineService, sealService, useService as useServiceFace, type ServiceUse, type ServiceClientAssembly } from "@habitat-ai/sdk/service";',
+      'import { defineService, sealService, useService as useServiceFace, type ServiceUse, type ServiceClients } from "@habitat-ai/sdk/service";',
       "",
       "type Equal<TLeft, TRight> =",
       "  (<T>() => T extends TLeft ? 1 : 2) extends",
@@ -7602,7 +8064,10 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "let serviceBodyCalls = 0;",
       'const consumedService = defineService({ id: "installed-service", deps: {} });',
       "const consumedContract = oc.router({ read: oc.input(schemaType<string>()).output(schemaType<string>()) });",
-      'const installedClients: ServiceClientAssembly = { bind: ({ context, createNativeClient }) => createEffectClient(createNativeClient({ context: () => ({ ...context(), "effect/context": Context.empty() }) })) };',
+      'import { defineApp, defineProcessCatalog, defineEntrypoint, startApp } from "@habitat-ai/sdk/app";',
+      'import { defineRuntimeProfile } from "@habitat-ai/sdk/runtime/profiles";',
+      'import { defineServerLocalPlugin } from "@habitat-ai/sdk/plugins/server/local";',
+      'import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";',
       "const serviceImplementation = nativeImplement(consumedContract).$context<WithEffectContext<never>>();",
       "const serviceRouter = serviceImplementation.router({ read: serviceImplementation.read.handler(({ input }) => { serviceBodyCalls++; return 'native:' + input; }) });",
       "const consumedExport = sealService(consumedService, {",
@@ -7620,11 +8085,31 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       '  instance: "secondary",',
       "});",
       "const serviceColdCalls = [serviceConstructCalls, serviceBodyCalls];",
-      "const serviceClient = consumedExport.construct({ clients: installedClients, deps: {} }).withInvocation({});",
-      "const serviceEffect = serviceClient.read('installed');",
-      "const serviceLazyCalls = [serviceConstructCalls, serviceBodyCalls];",
-      "if (!NativeEffect.isEffect(serviceEffect)) throw new Error('SDK service value is not native Effect');",
-      "const serviceNativeResult = await NativeEffect.runPromise(NativeEffect.map(serviceEffect, (value) => value));",
+      "const completion = Promise.withResolvers<string>();",
+      "let serviceLazyCalls: number[] = [];",
+      "const probe = defineServerLocalPlugin({",
+      "  capability: 'installed', services: { selected: useServerService(consumedExport) },",
+      "  subscribe: () => NativeEffect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),",
+      "  run: ({ clients }) => NativeEffect.gen(function* () {",
+      "    const call = clients.selected.withInvocation({}).read('installed');",
+      "    serviceLazyCalls = [serviceConstructCalls, serviceBodyCalls];",
+      "    if (!NativeEffect.isEffect(call)) throw new Error('SDK service value is not native Effect');",
+      "    completion.resolve(yield* call);",
+      "  }),",
+      "});",
+      "const app = defineApp({ id: 'installed', plugins: [probe] });",
+      "const { server } = defineProcessCatalog({ server: { id: 'server', roles: ['server'], harness: 'local' } });",
+      "const entrypoint = defineEntrypoint({ id: 'probe', app, process: server,",
+      "  profile: defineRuntimeProfile({ id: 'local', providers: [] }),",
+      "  identity: { app: app.id, process: server.id, entrypoint: 'probe', deployment: 'installed', source: 'test' },",
+      "});",
+      "const started = await startApp(entrypoint, {",
+      "  sources: { appRoot: process.cwd() },",
+      "  integrations: [{ surface: 'server/local', harness: createLocalHarness({ id: 'local' }) }],",
+      "  finalization: { policy: 'waitForNativeStop', deadlineMs: 1000 },",
+      "});",
+      "const deadline = setTimeout(() => completion.reject(new Error('Installed service did not run')), 5000);",
+      "const serviceNativeResult = await completion.promise.finally(async () => { clearTimeout(deadline); await started.stop(); });",
       "const services = { workItems: serviceUse } as const satisfies",
       "  ServerServiceUses & AsyncServiceUses;",
       "const publicContract = oc.router({ sync: oc, promise: oc, effect: oc });",
@@ -7781,14 +8266,14 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       '  Assert<Equal<typeof serviceUse.kind, "service.use">>,',
       "  Assert<",
       "    Equal<",
-      "      ServerServiceContractOf<typeof serverApiPlugin.services.workItems>,",
-      "      typeof consumedContract",
+      "      keyof ReturnType<ServiceClients<typeof serverApiPlugin.services>['workItems']['withInvocation']>,",
+      "      'read'",
       "    >",
       "  >,",
       "  Assert<",
       "    Equal<",
-      "      AsyncServiceContractOf<typeof workflowPlugin.services.workItems>,",
-      "      typeof consumedContract",
+      "      keyof ReturnType<ServiceClients<typeof workflowPlugin.services>['workItems']['withInvocation']>,",
+      "      'read'",
       "    >",
       "  >,",
       "];",
@@ -7813,7 +8298,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "      implementServerApiPlugin === nativeImplement &&",
       "      implementServerInternalPlugin === nativeImplement,",
       "    operationOutcomes,",
-      "    sealedService: { coldCalls: serviceColdCalls, lazyCalls: serviceLazyCalls, finalCalls: [serviceConstructCalls, serviceBodyCalls], result: serviceNativeResult, definitionRetained: consumedExport.definition === consumedService, contractRetained: consumedExport.contract === consumedContract },",
+      "    sealedService: { coldCalls: serviceColdCalls, lazyCalls: serviceLazyCalls, finalCalls: [serviceConstructCalls, serviceBodyCalls], result: serviceNativeResult, keys: Reflect.ownKeys(consumedExport).map(String).sort(), frozen: Object.isFrozen(consumedExport) },",
       "    serviceUse: {",
       "      frozen: Object.isFrozen(serviceUse),",
       "      helperIdentity:",
@@ -7843,11 +8328,12 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "",
     ].join("\n")
   );
+  const portsFixture = await prepareInstalledServicePorts(serviceRoot, sdkReadme);
   const typechecked = await run(
     nx,
     ["run", "@fixture/greeting-service:typecheck", "--outputStyle=static"],
     { cwd: consumerRoot, env: { PATH: fixturePath }, timeoutMs: 120_000 }
-  );
+  ).finally(() => rm(portsFixture, { recursive: true, force: true }));
   const constructedPlugins = await run("bun", [pluginImplementationConsumerPath], {
     cwd: serviceRoot,
     timeoutMs: 60_000,
@@ -7904,8 +8390,8 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       lazyCalls: [1, 0],
       finalCalls: [1, 1],
       result: "native:installed",
-      definitionRetained: true,
-      contractRetained: true,
+      keys: ["kind", "serviceId"],
+      frozen: true,
     },
     serviceUse: {
       frozen: true,

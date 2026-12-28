@@ -20,7 +20,7 @@ test("cold topic exposes exactly four native sources sharing one managed service
   ]);
   expect(Object.keys(plugin.services)).toEqual(["dev"]);
   expect(plugin.services.dev).toBe(services.dev);
-  expect(services.dev.serviceId).toBe(serviceRuntimeExport.definition.id);
+  expect(services.dev.serviceId).toBe(serviceRuntimeExport.serviceId);
   expect(plugin.resourceRequirements).toEqual([]);
   for (const command of plugin.commands) {
     const source = readOclifCommandSource(command.source);

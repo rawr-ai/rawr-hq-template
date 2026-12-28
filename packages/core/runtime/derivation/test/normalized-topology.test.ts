@@ -739,7 +739,7 @@ describe("normalized runtime topology", () => {
       services[2]!.deps = { next: serviceDep(exports[0]!) };
       const ordered = [exports[first]!, exports[second]!, exports[third]!];
       const uses = Object.fromEntries(
-        ordered.map((service) => [service.definition.id, useService(service)])
+        ordered.map((service) => [service.serviceId, useService(service)])
       );
       const entrypoint = makeEntrypoint([
         makePlugin({ id: `cycle.${first}${second}${third}`, services: uses }),

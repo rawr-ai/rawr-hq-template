@@ -95,3 +95,29 @@ export const serviceRuntimeExport = sealService(definition, {
       }),
   }),
 });
+
+/** Check an unknown host result against the private resolve output. */
+export async function parseResolveResult(
+  value: unknown
+): Promise<Awaited<ReturnType<Client["catalog"]["resolve"]>>> {
+  const schemas = contract.catalog.resolve["~orpc"].outputSchemas;
+  if (schemas?.length !== 1 || schemas[0] === undefined)
+    throw new TypeError("Catalog resolve must declare its output schema.");
+  const result = await schemas[0]["~standard"].validate(value);
+  if (result.issues !== undefined)
+    throw new TypeError("Native catalog invocation returned an invalid result.");
+  return result.value;
+}
+
+/** Check an unknown host result against the private check output. */
+export async function parseCheckResult(
+  value: unknown
+): Promise<Awaited<ReturnType<Client["catalog"]["check"]>>> {
+  const schemas = contract.catalog.check["~orpc"].outputSchemas;
+  if (schemas?.length !== 1 || schemas[0] === undefined)
+    throw new TypeError("Catalog check must declare its output schema.");
+  const result = await schemas[0]["~standard"].validate(value);
+  if (result.issues !== undefined)
+    throw new TypeError("Native catalog invocation returned an invalid result.");
+  return result.value;
+}

@@ -85,6 +85,15 @@ describe("Habitat greeting example", () => {
       blueprint: "plugin-cli-topic",
       version: 3,
     });
+    const service = policy.owners.find((row) => row.owner === "@example/greeting-service");
+    expect(service?.instance).toMatchObject({
+      blueprint: "service",
+      version: 8,
+    });
+    const base = tree.read("services/greeting/src/service/base.ts", "utf8");
+    expect(base).toContain("export type Context");
+    expect(base).not.toContain("@orpc/server");
+    expect(base).not.toContain("export const base");
     const pins = cli.dependencies;
     expect(readJson(tree, "services/greeting/package.json").dependencies).toEqual({
       "@example/words": "workspace:*",

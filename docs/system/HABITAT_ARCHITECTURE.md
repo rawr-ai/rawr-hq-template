@@ -712,7 +712,7 @@ The assembly law is:
 - resources declare capability contracts but do not implement or acquire themselves;
 - providers implement resource contracts but do not become service truth;
 - service cores depend on packages and resource descriptors but never on plugins or apps;
-- plugins depend on service contracts, service boundary exports, resource descriptors, and support matter but do not become truth owners;
+- plugins depend on service clients, sealed service references, resource descriptors, and support matter but do not become truth owners;
 - apps select plugins, one runtime profile containing its provider selections
   and ordered config-source declarations, and entrypoints but do not redefine
   service truth;
@@ -1300,11 +1300,11 @@ Runtime realization §§11.8 and 15.6 own the detailed contracts.
 - service-owned policy vocabulary;
 - service-local oRPC authoring helpers.
 
-A runnable service seals one complete cold export coupling this declaration,
-its canonical callable contract, and a typed synchronous construction function
-after its native implementation exists. The upstream declaration does not
-import its own downstream router. Service-owned public boundary construction,
-not app registries or private router imports, connects meaning to execution.
+A runnable service calls `sealService` once its native implementation exists.
+The declaration, canonical callable contract and synchronous construction
+function meet there. The contract checks the producer's callable shape.
+The runtime keeps those three original references together behind one
+opaque handle. The service owns the router and its contract throughout.
 
 Derivation normalizes the selected process's named service/resource/semantic
 relations without config resolution or client construction. Compilation lowers
@@ -1319,6 +1319,37 @@ A service declaration may depend on resource contracts from `resources/*`. It mu
 ### 6.7 Service procedure contracts
 
 Service callable contracts are service-owned schema-backed contracts. They may be expressed through oRPC primitives. oRPC owns procedure and transport mechanics; the service owns the meaning.
+
+From `service@8`, the public client exposes calls. The aggregate contract,
+its type, private DTOs, schemas and router stay in the service. A service
+uses `serviceDep` for a sibling and a plugin uses `useService`. Both call the
+bound client. Neither takes apart a service contract to build its own.
+
+A managed dependency binds inside the selected process. It cannot reach
+a service in another process. When a process boundary is necessary, the
+receiving application selects an explicit transport and owns its exposed
+operations. A caller uses that transport's client. Sharing a package or an
+Nx dependency cannot select a running service or authorize a call.
+
+A host that implements a service requirement needs a name for that
+requirement. When the service owns it, the client may name the port that
+the host supplies to a sealed service factory, either directly or as the
+result of a callback. For example, a records adapter can promise an atomic
+write without depending on the shape of a save request. Changes to a
+private procedure should leave the host implementation alone. When a
+resource or an independent protocol already owns the requirement, import
+the type from that owner.
+
+A projection chooses what its caller can request and observe. Even a route
+with one service call owns its exposure, authorization and result mapping.
+Its own public API can publish a transport contract. A shared package is
+appropriate when the owners deliberately share a domain value and agree on
+its evolution. Similar fields alone do not establish that relationship.
+
+Validate each decision where it belongs. A typed call does not need another
+copy of the callee's validation. A native host returning unknown data may
+require a narrow decoder at that boundary. A durable record belongs to the
+owner responsible for reading it after a dependency changes.
 
 Native `.handler(...)` is the authoring terminal for synchronous and
 Promise-returning oRPC operations. An Effect-backed oRPC operation uses the
@@ -1796,7 +1827,7 @@ A capability that needs both public and trusted first-party callable surfaces au
 ### 8.4 Service use and resource requirements inside plugins
 
 Plugin authoring uses `useService(...)` to select a complete cold service export
-and produce the sole cold plugin-to-service relation, `ServiceUse<TContract>`.
+and produce the sole cold plugin-to-service relation, `ServiceUse<TService>`.
 A plugin's `services` map key names its injected client, not an independent
 service, binding, or instance identity. Explicit nonempty instance names request
 distinct construction identities; equal configuration does not negate that
@@ -1810,11 +1841,11 @@ authoring refs plus the recursive `serviceDep` override tree. Override paths use
 the declaring service's exact `deps`-map keys. Each child inherits the nearest
 parent ref for a lane it declares unless its path-local override replaces that
 ref; a child without that lane schema receives no ref. The public SDK uses
-`ServiceContractOf` solely for TypeScript client inference. The private carrier
+`ServiceClients` to infer callable interfaces from the selected references. The private carrier
 does not grant authors a second service definition, public binding record, or
 runtime lookup surface. Binding-input data contains no callback, executable
-resolver, acquired provider, or live value; the separate exact cold export
-includes its uninvoked service-owned construction function.
+resolver, acquired provider, or live value; the opaque reference
+identifies the private declaration, contract and uninvoked constructor.
 
 Complete private `runtime-derivation` traverses each selected `ServiceUse` and
 its transitive `serviceDep` closure, normalizes the effective refs, and emits

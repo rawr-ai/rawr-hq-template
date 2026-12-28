@@ -3,6 +3,7 @@ import type { WithEffectContext } from "@orpc/effect";
 import { createRouterClient, implement } from "@orpc/server";
 import { Effect as NativeEffect } from "effect";
 import { expect, test } from "vitest";
+import { readServiceExport } from "../../runtime/definition/src/service";
 
 import { createInvocationTracker } from "../../runtime/process-runtime/src/invocation-tracker";
 import { createServiceClientAssembly } from "../../runtime/process-runtime/src/service-client-assembly";
@@ -39,9 +40,11 @@ test("curated effects compose natively through a complete service without early 
     },
   });
   expect(calls).toEqual({ construct: 0, body: 0, authored: 0 });
-  const client = service
+  const client = readServiceExport(service)
     .construct({
       deps: {},
+      scope: undefined,
+      config: undefined,
       clients: createServiceClientAssembly(createInvocationTracker()),
     })
     .withInvocation({});
