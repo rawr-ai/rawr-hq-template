@@ -660,11 +660,13 @@ const originalRegistryEnvironment = new Map(
 const installVersion = publishedRegistryVersion ?? CANDIDATE_VERSION;
 const CURRENT_NX_VERSION = "24.2.1";
 const policyRuntimeInputs = [
+  { runtime: expect.stringContaining("GIT_INDEX_FILE") },
   { externalDependencies: ["@habitat-ai/cli"] },
   "{workspaceRoot}/bun.lock",
   "{workspaceRoot}/package.json",
   { env: "HABITAT_COMMAND_TIMEOUT_MS" },
   { env: "NX_WORKSPACE_ROOT_PATH" },
+  { env: "HABITAT/observation" },
 ];
 const policyCatalogInputs = [
   "{workspaceRoot}/**/habitat.toml",
@@ -673,11 +675,9 @@ const policyCatalogInputs = [
   "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
   "{workspaceRoot}/.habitat/index.json",
 ];
-const gritExecutableInput = {
-  runtime: expect.stringContaining("@habitat-ai/cli/dist/grit-input.js"),
-};
+const gritExecutableInput = { env: "HABITAT/grit" };
 const subjectObservationInput = {
-  runtime: expect.stringContaining("@habitat-ai/cli/dist/subject-input.js"),
+  env: expect.stringMatching(/^HABITAT\/subject\/[a-f0-9]+$/),
 };
 
 aroundEach((runTest, { signal }) => commandSignal.run(signal, runTest));
@@ -3896,7 +3896,7 @@ describe("installed Habitat products", () => {
     });
     expect(JSON.parse(coldCli.stdout)).toEqual({
       command: ["HabitatCommand"],
-      plugin: ["createNodes"],
+      plugin: ["createNodes", "preTasksExecution"],
     });
 
     const coldSdkEntrypoint = path.join(generatedServiceRoot, "cold-habitat-sdk.mjs");

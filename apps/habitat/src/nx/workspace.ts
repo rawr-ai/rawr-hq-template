@@ -1,5 +1,6 @@
 import { resolveCatalogForWorkspace } from "../application.js";
 import { cliPackageRoot } from "../product-version.js";
+import { GRAPH_INPUT } from "./policy-inputs.js";
 import { type HabitatNxBinding, requireCatalog } from "./projection.js";
 
 export function workspaceOptions(workspaceRoot: string) {
@@ -21,4 +22,5 @@ export const runtimeInputs: HabitatNxBinding["runtimeInputs"] = [
   "{workspaceRoot}/package.json",
   { env: "HABITAT_COMMAND_TIMEOUT_MS" },
   { env: "NX_WORKSPACE_ROOT_PATH" },
+  GRAPH_INPUT,
 ];

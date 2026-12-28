@@ -340,21 +340,23 @@ function resolvedCatalog(
   };
 }
 
-const runtimeInputs: HabitatNxBinding["runtimeInputs"] = [
+const configuredInputs: HabitatNxBinding["runtimeInputs"] = [
   { externalDependencies: ["@habitat-ai/cli"] },
   "{workspaceRoot}/bun.lock",
   "{workspaceRoot}/package.json",
   { env: "HABITAT_COMMAND_TIMEOUT_MS" },
   { env: "NX_WORKSPACE_ROOT_PATH" },
 ];
-const gritInput = { runtime: expect.stringContaining("@habitat-ai/cli/dist/grit-input.js") };
+const guard = { runtime: expect.stringContaining("HABITAT_NX_BATCH_") };
+const runtimeInputs = [guard, ...configuredInputs];
+const gritInput = { env: "HABITAT/grit" };
 function localFile(path: string) {
   return { fileset: `{workspaceRoot}/${path}`, includeIgnored: true };
 }
 
 function subjectInput(selection: object) {
-  const token = Buffer.from(JSON.stringify(selection)).toString("base64url");
-  return { runtime: expect.stringContaining(`subjectInput('${token}')`) };
+  const token = Buffer.from(JSON.stringify(selection)).toString("hex");
+  return { env: `HABITAT/subject/${token}` };
 }
 
 function createHandler(
@@ -362,7 +364,7 @@ function createHandler(
 ): CreateNodesFunction<undefined> {
   const plugin = createHabitatNxPlugin({
     resolveForWorkspace: async (root) => (await clientForWorkspace(root)).catalog.resolve({}),
-    runtimeInputs,
+    runtimeInputs: configuredInputs,
   });
   expect("name" in plugin).toBe(false);
   expect(plugin.createNodes[0]).toBe(
@@ -420,6 +422,7 @@ describe("Habitat Nx projection", () => {
     });
     expect(serviceLeaf?.command).not.toContain("nx");
     expect(serviceLeaf?.inputs).toEqual([
+      guard,
       { externalDependencies: ["@habitat-ai/cli"] },
       "{workspaceRoot}/bun.lock",
       "{workspaceRoot}/package.json",
@@ -452,6 +455,7 @@ describe("Habitat Nx projection", () => {
     const pluginTargets = projects["plugins/b"]?.targets;
     const structureLeaf = pluginTargets?.["habitat:application:@scope/plugin-b:plugin-structure"];
     expect(structureLeaf?.inputs).toEqual([
+      guard,
       { externalDependencies: ["@habitat-ai/cli"] },
       "{workspaceRoot}/bun.lock",
       "{workspaceRoot}/package.json",
@@ -638,9 +642,13 @@ describe("Habitat Nx projection", () => {
       expect(targets?.[name]?.cache).toBe(cache);
       if (cache)
         expect(targets?.[name]?.inputs).toContainEqual(localFile("services/a/package.json"));
+      expect(targets?.[name]?.inputs).toContainEqual(gritInput);
       expect(
         targets?.[name]?.inputs?.filter((input) => typeof input === "object" && "runtime" in input)
-      ).toEqual([gritInput]);
+      ).toEqual([guard]);
+      expect(targets?.[name]?.inputs).not.toContainEqual({
+        env: expect.stringMatching(/^HABITAT\/subject\//),
+      });
     }
   });
 
@@ -680,6 +688,7 @@ describe("Habitat Nx projection", () => {
     });
     expect(gritLeaf?.command).not.toContain("--instance");
     expect(gritLeaf?.inputs).toEqual([
+      guard,
       { externalDependencies: ["@habitat-ai/cli"] },
       "{workspaceRoot}/bun.lock",
       "{workspaceRoot}/package.json",
@@ -723,6 +732,7 @@ describe("Habitat Nx projection", () => {
       options: { cwd: "{workspaceRoot}" },
     });
     expect(structureLeaf?.inputs).toEqual([
+      guard,
       { externalDependencies: ["@habitat-ai/cli"] },
       "{workspaceRoot}/bun.lock",
       "{workspaceRoot}/package.json",

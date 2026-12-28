@@ -8,6 +8,7 @@ import {
   type TargetConfiguration,
 } from "@nx/devkit";
 import { ownerOptions } from "./owner-check.js";
+import { GRIT_INPUT, policyGuard, type Selection, subjectInput } from "./policy-inputs.js";
 import { policyFile, type RequiredPolicy, readPolicy } from "./required-policy.js";
 
 const HABITAT_CATALOG_PATHS = [
@@ -22,21 +23,6 @@ const HABITAT_AUTHORITY_GLOB = `{${[...HABITAT_CATALOG_PATHS, policyFile].join("
 const DEFAULT_CHECK_TARGET = "check:policy";
 const HABITAT_EXECUTABLE = "habitat";
 const PORTABLE_OWNER_PROJECT = /^[A-Za-z0-9@][A-Za-z0-9@._/+:-]*$/u;
-// Nx hashes output even on failure. Return a fresh key for either an inconclusive
-// observation or a failed launch, including a missing or truncated probe.
-const GRIT_INPUT = {
-  runtime: `bun --no-install --no-env-file -p "await require('./node_modules/@habitat-ai/cli/dist/grit-input.js').gritInput() || crypto.randomUUID()" || node -p "crypto.randomUUID()"`,
-} as const;
-
-type Selection = Parameters<Client["catalog"]["observe"]>[0];
-
-function subjectInput(selection: Selection) {
-  // Keep all repository-provided identities out of the shell syntax.
-  const token = Buffer.from(JSON.stringify(selection)).toString("base64url");
-  return {
-    runtime: `bun --no-install --no-env-file -p "const d=await require('./node_modules/@habitat-ai/cli/dist/subject-input.js').subjectInput('${token}'); typeof d==='string' && /^[a-f0-9]{64}$/.test(d) ? d : crypto.randomUUID()" || node -p "crypto.randomUUID()"`,
-  };
-}
 
 type ResolveCatalogResult = Awaited<ReturnType<Client["catalog"]["resolve"]>>;
 export type ResolvedCatalog = Extract<ResolveCatalogResult, { _tag: "Resolved" }>["catalog"];
@@ -199,7 +185,7 @@ export function projectCatalogOwners(
           required.owners.find((row) => row.owner === owner)?.allowNoMatch ?? []
         )
       : undefined;
-    // Collect ordinary filesets before adding selection-specific runtime commands.
+    // Give the owner one selection of its own, independent of the focused keys.
     const inputs = ownerInputs(project.targets, runtimeInputs) ?? [];
     const leaves = Object.values(project.targets);
     const cache = leaves.every((target) => target.cache);
@@ -218,6 +204,9 @@ export function projectCatalogOwners(
       options
     );
   }
+  const targets = [...projects.values()].flatMap((project) => Object.values(project.targets));
+  const guard = policyGuard(targets);
+  for (const target of targets) target.inputs?.unshift(guard);
   return projects;
 }
 
