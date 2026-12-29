@@ -13,6 +13,6 @@
 
 ## 3. Release and adoption
 
-- [ ] 3.1 Publish the matching CLI and SDK and verify the registry pair and installed files.
-- [ ] 3.2 Adopt the pair and service@9 in the three Habitat services and run their checks.
-- [ ] 3.3 Confirm Jobs and Editions against the published pair and record any application-owned limits.
+- [x] 3.1 Publish the matching CLI and SDK and verify the registry pair and installed files.
+- [x] 3.2 Adopt the pair and service@9 in the three Habitat services and run their checks.
+- [x] 3.3 Confirm Jobs and Editions against the published pair and record any application-owned limits.
