@@ -3340,7 +3340,9 @@ Habitat's bounded diagnostic projection does not sanitize vendor spans.
 The native context supplies a Web `Request`. Apply
 [oRPC middleware](https://orpc.dev/docs/middleware) to the matched
 procedures that require it. A request may pass several candidate routers.
-The public OpenAPI document bypasses procedure middleware.
+The public OpenAPI document bypasses procedure middleware. For one source
+check before all ordinary HTTP dispatch, including discovery, use the
+listener's `admitHttp` described in §21.1.
 
 Here the application supplies `verifyRequest` in `access.ts`. It observes
 `request.signal` and returns a verified actor or no actor. The route binds
@@ -7976,22 +7978,40 @@ The native companion face `@habitat-ai/sdk/runtime/harnesses/elysia` exposes
 inside the selected native mount. The SDK delegates this factory and defines
 no host-selection enum, registry, native implementation or live-handle accessor.
 
-Configuration explicitly supplies the selected harness ID, hostname and port;
-when public API payloads are selected, it also supplies one document pathname
-and native OpenAPI information metadata. The document contains exactly the
-selected public API projection; internal RPC contributes nothing to it.
+Configuration supplies the selected harness ID, hostname and port.
+Public API payloads require an explicit `publicDocument` choice. Provide a
+pathname and native OpenAPI information metadata to publish the selected
+public projection, or select `false` to omit generation and its endpoint.
+Internal RPC contributes nothing to the document.
 Native oRPC owns default paths, prefixes, schemas and component construction.
 Document-only contract projection must not replace executable routers or alter
 their native paths. Before listening, refuse conflicting actual method/path
 ownership, including the document endpoint; equal routeBase alone is not a
-collision. Internal classification is not authentication or network isolation.
+collision. The same ownership checks apply when discovery is off. Internal
+classification is not authentication or network isolation.
+
+The optional `admitHttp(request, signal)` runs once per ordinary request
+before compiled Elysia dispatch, even on an HTTP-only host. It covers the
+document, internal and public routes, and misses. A Response ends the
+request. Only literal `true` permits routing. The last cancellation check
+and delivery of the original Request to Elysia share one synchronous turn.
+Keep the request body available to the handler. The check grants no domain
+authority. Client disconnect or stop signals pending checks. Stop joins
+them, including cancellation of late refusal bodies, even if native stop
+settles first or fails.
 
 The optional `webSocket` declaration on a public API adds a separate native
 oRPC factory. Mount requires both a selected socket and a host policy, or
 neither. Each literal upgrade path is exclusive across sockets, the document
 and matching public and internal routes. Socket operations do not enter
 OpenAPI. An HTTP request for a different protocol on an unrelated route
-continues through Elysia.
+continues through ordinary HTTP admission and Elysia. An attempted
+WebSocket upgrade takes only the socket path, including on refusal.
+
+The selected browser `origin` fixes both Origin and Host. A proxy must
+preserve that public authority. For a direct literal loopback bind,
+`origin: "listener"` uses the bound URL, including the port Bun chose.
+Habitat derives no authority from forwarding headers or the incoming Host.
 
 The same Bun listener checks the upgrade path, authority, Origin and
 handshake before invoking the verifier with a signal for disconnect or
@@ -8003,6 +8023,9 @@ The process starts the optional `webSocket.open` Effect only on native
 open. It supplies the admitted caller, declared capabilities, a connection
 signal and a synchronous `withdraw` function. The scope belongs to one
 peer. Its result becomes `context.connection` on that peer’s calls.
+An application can return a verified `handoff` string next to the caller.
+The connector consumes it once at open. Keep private recheck data inside
+the scoped watcher. Only return state the procedures need.
 
 One stable peer receives native oRPC messages in wire order. Before lazy
 route matching, a routing interceptor claims a slot or returns
@@ -8016,8 +8039,13 @@ retains each dispatch until it settles.
 
 Withdrawal removes the exact peer from dispatch and delivery before
 triggering cancellation. The host checks the same peer immediately before
-native send, after encoding. Native message and buffer limits apply per
-peer. A queued reply is never sent again on drain. A dropped or oversized
+native send, after encoding. If the app supplies `canSend(connection)`,
+require a live binding and synchronous `true` even for an early error.
+Recheck peer identity after the callback in case it withdrew the peer.
+`maxPayloadLength` bounds incoming messages. `maxReplyBytes` bounds each
+encoded envelope and defaults to the input limit. Call slots and the native
+backpressure threshold are independent of both. A queued reply is never
+sent again on drain. A dropped or oversized
 reply closes that peer. Applications still need to bound peer counts and
 their own memory use. A lost response leaves the service's decision intact.
 

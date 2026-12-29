@@ -8,6 +8,7 @@ import type {
   HarnessMountInput,
 } from "../src/index";
 import { assertRequiredResourcesReady, createOwnerStop } from "../src/native-contract";
+import { createListenerLifetime } from "./lifetime";
 import { prepareServerRoutes } from "./public-document";
 import { socketPolicy, type WebSocketPolicy, webSocketOwner } from "./websocket";
 
@@ -19,18 +20,26 @@ export interface ElysiaHarnessConfig {
   readonly port: number;
   /** Receives a fresh copy of the bound listener URL once per successful bind. */
   readonly onListening?: (url: URL) => void | Promise<void>;
+  /** Run once before ordinary HTTP dispatch, including discovery and misses. Only true allows it. */
+  readonly admitHttp?: (
+    request: Request,
+    signal: AbortSignal
+  ) => true | Response | Promise<true | Response>;
   readonly webSocket?: WebSocketPolicy;
-  readonly publicDocument?: {
-    readonly path: string;
-    readonly info: OpenAPIV3_1.InfoObject;
-  };
+  /** Required for a public API. Select false to serve it without a discovery endpoint. */
+  readonly publicDocument?:
+    | false
+    | {
+        readonly path: string;
+        readonly info: OpenAPIV3_1.InfoObject;
+      };
 }
 
 /** Capture cold host configuration; the optional native host loads only during mount. */
 export function createElysiaHarness(
   config: ElysiaHarnessConfig
 ): HarnessDescriptor<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>> {
-  const { id, hostname, port, onListening } = config;
+  const { id, hostname, port, onListening, admitHttp, publicDocument, webSocket } = config;
   if (
     typeof id !== "string" ||
     id.length === 0 ||
@@ -40,16 +49,18 @@ export function createElysiaHarness(
     port < 0 ||
     port > 65535 ||
     (onListening !== undefined && typeof onListening !== "function") ||
-    (config.publicDocument !== undefined &&
-      (typeof config.publicDocument.path !== "string" ||
-        !config.publicDocument.path.startsWith("/") ||
-        /[?#*{}:]/.test(config.publicDocument.path) ||
-        typeof config.publicDocument.info?.title !== "string" ||
-        typeof config.publicDocument.info?.version !== "string"))
+    (admitHttp !== undefined && typeof admitHttp !== "function") ||
+    (publicDocument !== undefined &&
+      publicDocument !== false &&
+      (typeof publicDocument?.path !== "string" ||
+        !publicDocument.path.startsWith("/") ||
+        /[?#*{}:]/.test(publicDocument.path) ||
+        typeof publicDocument.info?.title !== "string" ||
+        typeof publicDocument.info?.version !== "string"))
   )
     throw new TypeError("Elysia requires explicit host and publication configuration.");
-  const policy = config.webSocket === undefined ? undefined : socketPolicy(config.webSocket);
-  const publication = structuredClone(config.publicDocument);
+  const policy = webSocket === undefined ? undefined : socketPolicy(webSocket, hostname);
+  const publication = structuredClone(publicDocument);
   return Object.freeze({
     id,
     roles: Object.freeze(["server"] as const),
@@ -75,7 +86,7 @@ export function createElysiaHarness(
         import("elysia/error"),
       ]);
       const app = new Elysia();
-      if (document !== undefined && publication !== undefined)
+      if (document !== undefined && publication)
         app.get(
           publication.path,
           () =>
@@ -94,22 +105,33 @@ export function createElysiaHarness(
         },
         { parse: "none" }
       );
-      const http = app.compile().fetch;
-      const sockets = policy === undefined ? undefined : webSocketOwner(upgrades, policy, http);
-      let closing = false;
+      const lifetime = createListenerLifetime();
+      const dispatch = app.compile().fetch;
+      const http =
+        admitHttp === undefined
+          ? dispatch
+          : (request: Request) =>
+              lifetime.admit(
+                request,
+                (signal) => admitHttp(request, signal),
+                (allowed) =>
+                  allowed === true ? dispatch(request) : new Response(null, { status: 500 })
+              );
+      const sockets =
+        policy === undefined ? undefined : webSocketOwner(upgrades, policy, http, lifetime);
       const nativeStop = createOwnerStop(() =>
-        sockets === undefined ? server.stop(false) : sockets.stop(() => server.stop(false))
+        (sockets ?? lifetime).stop(() => server.stop(false))
       );
       const health = async (kind: HarnessHealthKind): Promise<HarnessHealthReport> => ({
         launchIdentity: input.launchIdentity,
         harnessId: id,
         kind,
-        status: closing ? "failing" : "passing",
+        status: lifetime.signal.aborted ? "failing" : "passing",
         findings: [],
       });
       const mounted = Object.freeze({
         stop() {
-          closing = true;
+          lifetime.end();
           return nativeStop();
         },
         readiness: () => health("readiness"),

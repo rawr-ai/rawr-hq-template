@@ -34,6 +34,7 @@ const receipts = new Map<string, string>();
 // The plugin keeps live controls here. The service only receives the verified actor.
 const peers = new Map<number, () => void>();
 const released: number[] = [];
+let expired: number | undefined;
 let opened = 0;
 const store = defineRuntimeResource<"counter.store", typeof receipts>({
   id: "counter.store",
@@ -170,9 +171,10 @@ const plugin = defineServerApiPlugin.factory()({
         await verify.promise;
       }
       verified++;
-      return { caller: { actor, session } };
+      return { caller: { actor, session }, handoff: `source-for-${actor}` };
     },
-    open({ withdraw }) {
+    open({ caller, handoff, withdraw }) {
+      assert.equal(handoff, `source-for-${caller.actor}`);
       return Effect.acquireRelease(
         Effect.sync(() => {
           const id = ++opened;
@@ -185,6 +187,9 @@ const plugin = defineServerApiPlugin.factory()({
             released.push(id);
           })
       );
+    },
+    canSend(connection) {
+      return connection.id !== expired;
     },
     router(rpc) {
       projections++;
@@ -200,6 +205,8 @@ const plugin = defineServerApiPlugin.factory()({
           };
         }),
         challenge: rpc.handler(({ context }) => {
+          assert(!("handoff" in context));
+          assert(!("handoff" in context.caller));
           assert(Object.isFrozen(context.caller));
           assert(Object.isFrozen(context.caller.session.grants));
           return { ...context.caller, link: context.connection.id };
@@ -270,15 +277,17 @@ const entry = defineEntrypoint({
     source: "fixture",
   },
 });
-const start = () =>
+const start = (listener = harness) =>
   startApp(entry, {
     sources: { appRoot: process.cwd() },
-    integrations: [{ surface: "server/api", harness }],
+    integrations: [{ surface: "server/api", harness: listener }],
     finalization: { policy: "waitForNativeStop", deadlineMs: 100 },
   });
 
-function connect(authorization: string) {
-  const ws = new WebSocket(address, { headers: { origin, authorization } });
+function connect(authorization: string, browserOrigin = origin) {
+  const ws = new WebSocket(address, {
+    headers: { host: new URL(browserOrigin).host, origin: browserOrigin, authorization },
+  });
   const closed = Promise.withResolvers<CloseEvent>();
   ws.addEventListener("close", (event) => closed.resolve(event), { once: true });
   const client: Client = createORPCClient(
@@ -395,10 +404,43 @@ try {
   assert.deepEqual(active.finalization(), { state: "settled", deadlineExceeded: true });
   assert.deepEqual(events, ["acquire", "accepted", "read settled", "write settled", "release"]);
 
-  const restarted = await start();
+  const browser = "https://counter.example:8443";
+  const checking = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  const allow = Promise.withResolvers<true>();
+  let httpChecks = 0;
+  const restarted = await start(
+    createElysiaHarness({
+      id: harness.id,
+      hostname,
+      port,
+      publicDocument: false,
+      admitHttp(request, signal) {
+        httpChecks++;
+        if (!grants.has(request.headers.get("authorization") ?? ""))
+          return new Response("denied", { status: 403 });
+        if (request.headers.has("x-hold")) {
+          checking.resolve();
+          signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+          return allow.promise;
+        }
+        return true;
+      },
+      webSocket: {
+        origin: browser,
+        maxPayloadLength: 2048,
+        maxReplyBytes: 4096,
+      },
+    })
+  );
   try {
     const verifiedBeforeRestart = verified;
-    const current = connect(writerKey);
+    const headers = { authorization: readerKey };
+    assert.equal((await fetch(origin + "/api/name")).status, 403);
+    assert.equal((await fetch(origin + "/openapi.json", { headers })).status, 404);
+    assert.equal(await fetch(origin + "/api/name", { headers }).then((r) => r.json()), "counter");
+    assert.equal(httpChecks, 3);
+    const current = connect(writerKey, browser);
     const reverified = await current.client.challenge();
     assert.equal(verified, verifiedBeforeRestart + 1);
     assert.equal(opened, 5);
@@ -406,13 +448,22 @@ try {
     assert.deepEqual(reverified.session.grants, ["list", "new"]);
     assert.equal(await current.client.lookup(), "receipt");
 
+    // Delivery permission ends separately for two connections with identical claims.
+    const other = connect(writerKey, browser);
+    expired = (await other.client.challenge()).link;
+    await assert.rejects(other.client.lookup(), { name: "ConnectionClosedError" });
+    assert.equal((await other.closed).code, 1008);
+    assert.equal(await current.client.lookup(), "receipt");
+    assert.equal(events.filter((event) => event === "accepted").length, 1);
+
     // An unsuccessful upgrade still owns an HTTP body, even after the caller has gone.
     const abort = new AbortController();
     const denial = await fetch(origin + "/live", {
       keepalive: false,
       signal: abort.signal,
       headers: {
-        origin,
+        origin: browser,
+        host: new URL(browser).host,
         Connection: "Upgrade",
         Upgrade: "websocket",
         "Sec-WebSocket-Version": "13",
@@ -424,19 +475,26 @@ try {
     assert.equal(new TextDecoder().decode((await denial.body!.getReader().read()).value), "denied");
     abort.abort();
     await cancellingDenial.promise;
+    assert.equal(httpChecks, 3);
+    const held = fetch(origin + "/api/name", { headers: { ...headers, "x-hold": "true" } });
+    await checking.promise;
     const stopping = restarted.stop();
+    await aborted.promise;
     assert.equal((await current.closed).code, 1001);
     await Bun.sleep(125);
     assert.equal(restarted.finalization().state, "draining");
     assert.deepEqual(events.slice(5), ["acquire"]);
     finishDenial.resolve();
+    allow.resolve(true);
+    assert.equal((await held).status, 503);
     await stopping;
   } finally {
+    allow.resolve(true);
     finishDenial.resolve();
     await restarted.stop();
   }
   assert.equal(projections, 2);
-  assert.equal(opened, 5); // The refused handshake never acquired a resource.
+  assert.equal(opened, 6); // The refused handshake never acquired a resource.
   assert.equal(released.length, opened);
   assert.deepEqual(events.slice(5), ["acquire", "refusal settled", "release"]);
   assert.equal(process.listenerCount("beforeExit"), callbacks);

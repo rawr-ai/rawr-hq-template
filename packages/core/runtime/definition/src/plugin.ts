@@ -145,11 +145,12 @@ export type ServerWebSocketOpenContext<
   TServices extends ServiceUses = ServiceUses,
   TCaller extends object = object,
   TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
+  THandoff extends string = never,
 > = Pick<ServerPluginContext<TServices, TWorkflows>, "clients" | "resources" | "workflows"> & {
   readonly caller: CallerSnapshot<TCaller>;
   readonly signal: AbortSignal;
   readonly withdraw: (close: { readonly code: number; readonly reason: string }) => void;
-};
+} & ([THandoff] extends [never] ? {} : { readonly handoff: THandoff });
 
 /** Each call gets fresh capabilities and the peer's immutable claims from admission. */
 export type ServerWebSocketContext<
@@ -161,14 +162,30 @@ export type ServerWebSocketContext<
   readonly caller: CallerSnapshot<TCaller>;
 } & (unknown extends TConnection ? {} : { readonly connection: TConnection });
 
-type Admission<TCaller> = Response | { readonly caller: TCaller };
+type Admit<TSuccess> = (
+  request: Request,
+  signal: AbortSignal
+) => Response | TSuccess | Promise<Response | TSuccess>;
+
+// Infer the handoff from admission. Once selected, require it on every success.
+type Admission<TCaller, THandoff extends string> = {
+  readonly caller: TCaller;
+  readonly handoff?: THandoff;
+} & ([THandoff] extends [never] ? {} : { readonly handoff: THandoff });
 
 // The optional property supplies contextual typing even before TypeScript infers the binding.
-// Once a procedure can read a concrete binding, every selection must provide its hook.
-type SocketSetup<TConnection, TOpen> = {
+// A binding or a handoff requires setup, even if the router never reads the binding.
+type SocketSetup<TConnection, THandoff extends string, TOpen> = {
   /** Run once after native open. Calls share its result until this peer closes. */
   readonly open?: TOpen;
-} & (unknown extends TConnection ? {} : { readonly open: TOpen });
+  /** Synchronous, per-peer check after encoding and immediately before enqueuing a reply. */
+  readonly canSend?: (
+    connection: NoInfer<TConnection>
+  ) => [TConnection] extends [NonNullable<TConnection>] ? boolean : never;
+} & (
+  | { readonly open: TOpen }
+  | ([unknown, THandoff] extends [TConnection, never] ? { readonly canSend?: never } : never)
+);
 
 /** A public, browser-initiated unary projection. Only these procedures can be called on the socket. */
 export type ServerWebSocket<
@@ -177,13 +194,11 @@ export type ServerWebSocket<
   TSocket extends AnyRouter = AnyRouter,
   TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
   TConnection = unknown,
+  THandoff extends string = never,
 > = {
   readonly path: `/${string}`;
-  /** Return a refusal or a small plain data record. Keep live sessions and grants in the service. */
-  readonly admit: (
-    request: Request,
-    signal: AbortSignal
-  ) => Admission<TCaller> | Promise<Admission<TCaller>>;
+  /** Return a refusal or verified caller claims. Only open receives the optional handoff string. */
+  readonly admit: Admit<Admission<TCaller, THandoff>>;
   readonly router: (
     rpc: ReturnType<
       typeof os.$context<
@@ -193,13 +208,23 @@ export type ServerWebSocket<
   ) => TSocket;
 } & SocketSetup<
   TConnection,
+  THandoff,
   (
-    context: ServerWebSocketOpenContext<TServices, TCaller, TWorkflows>
+    context: ServerWebSocketOpenContext<TServices, TCaller, TWorkflows, NoInfer<THandoff>>
   ) => Effect.Effect<TConnection, unknown, Scope.Scope>
 >;
 
-function snapshotWebSocket(socket: ServerWebSocket) {
-  const { path, admit, open, router } = socket;
+/** Private projection after the factory has checked the relationships between callbacks. */
+export type RuntimeServerWebSocket = Pick<ServerWebSocket, "path" | "router"> & {
+  readonly admit: Admit<{ readonly caller: object; readonly handoff?: string }>;
+  readonly open?: (
+    context: ServerWebSocketOpenContext & { readonly handoff?: string }
+  ) => Effect.Effect<unknown, unknown, Scope.Scope>;
+  readonly canSend?: (connection: unknown) => boolean;
+};
+
+function snapshotWebSocket(socket: RuntimeServerWebSocket) {
+  const { path, admit, open, canSend, router } = socket;
   if (
     typeof path !== "string" ||
     !path.startsWith("/") ||
@@ -214,7 +239,16 @@ function snapshotWebSocket(socket: ServerWebSocket) {
   if (open !== undefined && typeof open !== "function") {
     throw new TypeError("A public WebSocket open hook must be a function.");
   }
-  return Object.freeze({ path, admit, ...(open === undefined ? {} : { open }), router });
+  if (canSend !== undefined && (typeof canSend !== "function" || open === undefined)) {
+    throw new TypeError("A public WebSocket canSend check requires a function and an open hook.");
+  }
+  return Object.freeze({
+    path,
+    admit,
+    ...(open === undefined ? {} : { open }),
+    ...(canSend === undefined ? {} : { canSend }),
+    router,
+  });
 }
 
 type ServerApiBase<
@@ -317,7 +351,7 @@ function buildServerApiPlugin<
   const TWorkflows extends WorkflowDispatcherUses,
 >(
   input: ServerApiBase<TCapability, TServices, TApi, TResources, TWorkflows> & {
-    readonly webSocket?: ServerWebSocket;
+    readonly webSocket?: RuntimeServerWebSocket;
   }
 ): ServerApiPluginDefinition<TCapability, TServices, TApi, TResources, TWorkflows> {
   assertNoPluginClassificationFields(input);
@@ -419,6 +453,7 @@ interface ServerApiSelection<TOptions, Configured extends boolean> {
     const TResources extends readonly ResourceRequirement[] = readonly [],
     const TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
     TConnection = unknown,
+    THandoff extends string = never,
   >(
     input: ServerApiOptions<
       TOptions,
@@ -437,14 +472,22 @@ interface ServerApiSelection<TOptions, Configured extends boolean> {
               >
             >,
           TWorkflows,
-          TConnection
+          TConnection,
+          THandoff
         >;
       }
     >
   ): PluginFactory<
     TOptions,
     ServerApiPluginDefinition<TCapability, TServices, TApi, TResources, TWorkflows> & {
-      readonly webSocket: ServerWebSocket<TServices, TCaller, TSocket, TWorkflows, TConnection>;
+      readonly webSocket: ServerWebSocket<
+        TServices,
+        TCaller,
+        TSocket,
+        TWorkflows,
+        TConnection,
+        THandoff
+      >;
     }
   >;
   <

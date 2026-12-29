@@ -20,7 +20,7 @@ export async function prepareServerRoutes(
   const hasPublic = records.some((record) => record.payload.kind === "server/api");
   if (hasPublic && publication === undefined)
     throw new TypeError("Public server surfaces require explicit publication configuration.");
-  if (hasPublic && publication !== undefined) {
+  if (hasPublic && publication) {
     for (const { payload } of records) {
       if (await payload.matches("GET", publication.path as `/${string}`))
         throw new TypeError("The publication path is claimed by a native handler.");
@@ -33,7 +33,10 @@ export async function prepareServerRoutes(
     }
     const socket = record.payload.webSocket;
     if (socket) {
-      if (upgrades.has(socket.path) || publication?.path.replace(/\/$/, "") === socket.path)
+      if (
+        upgrades.has(socket.path) ||
+        (publication && publication.path.replace(/\/$/, "") === socket.path)
+      )
         throw new TypeError(
           "WebSocket upgrade paths must be distinct from each other and publication."
         );
@@ -67,7 +70,7 @@ export async function prepareServerRoutes(
       }
     }
   }
-  if (!hasPublic || publication === undefined) return { upgrades, document: undefined };
+  if (!hasPublic || !publication) return { upgrades, document: undefined };
   // Preserve the previously published document version across the native default change.
   const document = await new OpenAPIGenerator().generate(contracts, {
     version: "3.1.2",

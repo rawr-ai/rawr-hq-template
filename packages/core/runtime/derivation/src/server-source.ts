@@ -1,8 +1,8 @@
 import type {
   PluginDefinition,
+  RuntimeServerWebSocket,
   ServerApiPluginDefinition,
   ServerInternalPluginDefinition,
-  ServerWebSocket,
 } from "../../definition/src/plugin";
 import type { ServerMcpPluginDefinition } from "../../definition/src/server-mcp-plugin";
 import { readServerMcpRuntime } from "../../definition/src/server-mcp-runtime";
@@ -19,7 +19,7 @@ export type RuntimeServerSource =
       readonly kind: "server/api";
       readonly routeBase: `/${string}`;
       readonly createRouter: ServerApiPluginDefinition["api"];
-      readonly webSocket?: ServerWebSocket;
+      readonly webSocket?: RuntimeServerWebSocket;
     }
   | {
       readonly kind: "server/internal";
@@ -79,7 +79,9 @@ export function readServerSource(
       !plugin.routeBase.startsWith("/")
     )
       throw new TypeError("Server API source requires its native factory and route base.");
-    const source = plugin as ServerApiPluginDefinition & { readonly webSocket?: ServerWebSocket };
+    const source = plugin as ServerApiPluginDefinition & {
+      readonly webSocket?: RuntimeServerWebSocket;
+    };
     return Object.freeze({
       kind: "server/api",
       routeBase: source.routeBase,

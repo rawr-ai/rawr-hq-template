@@ -1,3 +1,4 @@
+import type { InferClientError } from "@orpc/client";
 import type { RouterClient } from "@orpc/server";
 import { os } from "@orpc/server";
 import { Effect } from "effect";
@@ -64,6 +65,8 @@ const selected = create({
       expectTypeOf(context.withdraw({ code: 4001, reason: "Replaced" })).toBeVoid();
       // @ts-expect-error Admission consumed the request.
       void context.request;
+      // @ts-expect-error Plain admission supplies no setup evidence.
+      void context.handoff;
       // @ts-expect-error Only the declared services are available.
       void context.clients.other;
       // @ts-expect-error No workflow dispatchers are declared.
@@ -179,6 +182,81 @@ const bound = os.$context<Bound>().handler(({ context }) => context.connection.n
 const open = () => Effect.succeed({ name: "peer" });
 declare const enabled: boolean;
 const optionalSetup = enabled ? { open } : {};
+const gated = create({
+  ...api,
+  webSocket: {
+    path: "/gated",
+    async admit(request, signal) {
+      if (signal.aborted || !request.headers.has("cookie"))
+        return new Response(null, { status: 403 });
+      return { caller: { actor: "reader" }, handoff: "verified" };
+    },
+    open({ caller, handoff }) {
+      expectTypeOf(caller).toEqualTypeOf<{ readonly actor: string }>();
+      expectTypeOf(handoff).toEqualTypeOf<"verified">();
+      // @ts-expect-error Setup evidence is separate from caller claims.
+      void caller.handoff;
+      return Effect.succeed({ name: caller.actor, current: (): boolean => true });
+    },
+    canSend(connection) {
+      expectTypeOf(connection).toEqualTypeOf<{ name: string; current: () => boolean }>();
+      // @ts-expect-error The predicate receives only the open result.
+      void connection.handoff;
+      return connection.current();
+    },
+    router: (rpc) => ({
+      inspect: rpc.errors({ FORBIDDEN: {} }).handler(({ context }) => {
+        expectTypeOf(context.caller).toEqualTypeOf<{ readonly actor: string }>();
+        expectTypeOf(context.connection.name).toEqualTypeOf<string>();
+        // @ts-expect-error Calls do not receive setup evidence.
+        void context.handoff;
+        return context.connection.name;
+      }),
+    }),
+  },
+})();
+type Guarded = RouterClient<ReturnType<typeof gated.webSocket.router>>;
+declare const guarded: Guarded;
+expectTypeOf(guarded.inspect()).resolves.toEqualTypeOf<string>();
+type Failure = Extract<InferClientError<Guarded["inspect"]>, { code: string }>;
+expectTypeOf<Failure["code"]>().toEqualTypeOf<"FORBIDDEN">();
+const verified = () => ({ caller: { actor: "reader" }, handoff: "verified" });
+const configuredGate = defineServerApiPlugin.factory<Settings>()((settings: Settings) => ({
+  ...api,
+  webSocket: {
+    ...socket,
+    admit: () => ({ caller: { actor: settings.actor }, handoff: settings.actor }),
+    open: ({ handoff }) => Effect.succeed({ valid: handoff.length > 0 }),
+    canSend: (connection) => connection.valid,
+  },
+}))({ actor: "reader" });
+expectTypeOf(configuredGate.webSocket.open).toBeFunction();
+function partialAdmission() {
+  if (enabled) return { caller: { actor: "reader" } };
+  return { caller: { actor: "reader" }, handoff: "verified" };
+}
+// @ts-expect-error A successful branch cannot omit selected setup evidence.
+create({ ...api, webSocket: { ...socket, admit: partialAdmission, open } });
+const invalidAdmission = () => ({ caller: { actor: "reader" }, handoff: { token: "private" } });
+// @ts-expect-error Setup accepts only one immutable string.
+create({ ...api, webSocket: { ...socket, admit: invalidAdmission, open } });
+// @ts-expect-error A handoff has no consumer without open.
+create({ ...api, webSocket: { ...socket, admit: verified } });
+// @ts-expect-error An optional hook can drop admitted evidence.
+create({ ...api, webSocket: { ...socket, admit: verified, ...optionalSetup } });
+// @ts-expect-error Only a real binding can support the send predicate.
+create({ ...api, webSocket: { ...socket, canSend: () => true } });
+// @ts-expect-error A conditional setup cannot guarantee a binding.
+create({ ...api, webSocket: { ...socket, ...optionalSetup, canSend: () => true } });
+// @ts-expect-error A void hook still runs but supplies no value to check.
+create({ ...api, webSocket: { ...socket, open: () => Effect.void, canSend: () => true } });
+// @ts-expect-error Null supplies no value to check.
+create({ ...api, webSocket: { ...socket, open: () => Effect.succeed(null), canSend: () => true } });
+// @ts-expect-error No asynchronous work may intervene between the check and enqueue.
+create({ ...api, webSocket: { ...socket, open, canSend: async () => true } });
+const requiresId = (value: { id: number }) => value.id > 0;
+// @ts-expect-error A predicate cannot require a different connection.
+create({ ...api, webSocket: { ...socket, open, canSend: requiresId } });
 create({ ...api, webSocket: { ...socket, open, router: () => ({ bound }) } });
 // @ts-expect-error A conditional spread can omit the hook that supplies the binding.
 create({ ...api, webSocket: { ...socket, ...optionalSetup, router: () => ({ bound }) } });

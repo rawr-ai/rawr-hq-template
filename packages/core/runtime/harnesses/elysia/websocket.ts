@@ -3,40 +3,49 @@ import type {
   WebSocketCalls,
   WebSocketProjection,
 } from "../../process-runtime/src/adapters/websocket";
+import { createListenerLifetime } from "./lifetime";
 
 /** Exact public origin and per-peer limits for browser-initiated unary calls. */
 export interface WebSocketPolicy {
+  /** Exact HTTP origin, or "listener" for the native URL of a direct loopback bind. */
   readonly origin: string;
   /** Concurrent procedures including unfinished descendants. Defaults to 16. */
   readonly maxInFlight?: number;
-  /** Maximum bytes in either direction per message. Defaults to 1 MiB. */
+  /** Maximum incoming message bytes before decoding. Defaults to 1 MiB. */
   readonly maxPayloadLength?: number;
+  /** Maximum bytes per encoded reply. Defaults to the resolved maxPayloadLength. */
+  readonly maxReplyBytes?: number;
   /** Native Bun backpressure threshold in bytes. Defaults to 1 MiB. */
   readonly backpressureLimit?: number;
 }
 
-export function socketPolicy(input: WebSocketPolicy) {
-  const origin = new URL(input.origin);
-  if (
+export function socketPolicy(input: WebSocketPolicy, hostname?: string) {
+  const {
+    origin: selected,
+    maxInFlight = 16,
+    maxPayloadLength = 1024 * 1024,
+    maxReplyBytes = maxPayloadLength,
+    backpressureLimit = 1024 * 1024,
+  } = input;
+  const origin = selected === "listener" ? undefined : new URL(selected);
+  if (!origin) {
+    if (hostname !== "127.0.0.1" && hostname !== "::1")
+      throw new TypeError("Listener origin requires a direct literal loopback binding.");
+  } else if (
     !["http:", "https:"].includes(origin.protocol) ||
-    origin.origin !== input.origin ||
+    origin.origin !== selected ||
     origin.host.includes("*")
   )
     throw new TypeError("WebSocket intake requires an exact public HTTP origin.");
-  const {
-    maxInFlight = 16,
-    maxPayloadLength = 1024 * 1024,
-    backpressureLimit = 1024 * 1024,
-  } = input;
-  for (const limit of [maxInFlight, maxPayloadLength, backpressureLimit]) {
+  for (const limit of [maxInFlight, maxPayloadLength, maxReplyBytes, backpressureLimit]) {
     if (!Number.isInteger(limit) || limit <= 0 || limit > 0x7fffffff)
       throw new TypeError("WebSocket limits must be positive 32-bit integers.");
   }
   return {
-    origin: origin.origin,
-    host: origin.host,
+    authority: origin && { origin: origin.origin, host: origin.host },
     maxInFlight,
     maxPayloadLength,
+    maxReplyBytes,
     backpressureLimit,
   };
 }
@@ -66,19 +75,12 @@ function closeDetails(details: CloseDetails) {
 export function webSocketOwner(
   routes: ReadonlyMap<string, WebSocketProjection>,
   policy: ReturnType<typeof socketPolicy>,
-  http: (request: Request) => Response | Promise<Response>
+  http: (request: Request) => Response | Promise<Response>,
+  lifetime = createListenerLifetime()
 ) {
-  const ending = new AbortController();
+  const { signal: ending, retain } = lifetime;
   const peers = new Map<Socket, WebSocketCalls>();
-  const tasks = new Set<Promise<unknown>>();
   let closeFailure: { error: unknown } | undefined;
-
-  function retain<T>(task: Promise<T>) {
-    tasks.add(task);
-    const settled = () => tasks.delete(task);
-    void task.then(settled, settled);
-    return task;
-  }
 
   async function closePeer(peer: WebSocketCalls) {
     try {
@@ -108,16 +110,27 @@ export function webSocketOwner(
     backpressureLimit: policy.backpressureLimit,
     closeOnBackpressureLimit: true,
     open(socket) {
-      if (ending.signal.aborted) return socket.close(1001);
+      if (ending.aborted) return socket.close(1001);
       const peer: WebSocketCalls = socket.data(
         {
           send(data) {
-            if (Buffer.byteLength(data) > policy.maxPayloadLength)
+            if (ending.aborted || peers.get(socket) !== peer) return;
+            if (Buffer.byteLength(data) > policy.maxReplyBytes)
               return disconnect(socket, peer, { code: 1009, reason: "" });
             try {
+              if (peer.canSend) {
+                const decision: unknown = peer.canSend();
+                if (decision !== true) {
+                  if (decision === false)
+                    return disconnect(socket, peer, { code: 1008, reason: "" });
+                  // An untyped async predicate cannot authorize a send. Observe its rejection.
+                  void Promise.resolve(decision).catch(() => {});
+                  return disconnect(socket, peer, internalError);
+                }
+              }
+              // A synchronous decision can itself withdraw the peer.
+              if (ending.aborted || peers.get(socket) !== peer) return;
               // Bun has already queued -1. Replaying on drain would duplicate the reply.
-              // A withdrawal can happen during native oRPC encoding, after the call returned.
-              if (peers.get(socket) !== peer) return;
               if (socket.send(data) === 0) disconnect(socket, peer, internalError);
             } catch {
               disconnect(socket, peer, internalError);
@@ -152,9 +165,10 @@ export function webSocketOwner(
     },
   };
 
-  async function upgrade(request: Request, server: Server<Connect>, route: WebSocketProjection) {
+  function upgrade(request: Request, server: Server<Connect>, route: WebSocketProjection) {
     const headers = request.headers;
-    if (headers.get("host") !== policy.host || headers.get("origin") !== policy.origin)
+    const { host, origin } = policy.authority ?? server.url;
+    if (headers.get("host") !== host || headers.get("origin") !== origin)
       return new Response(null, { status: 403 });
     if (
       request.method !== "GET" ||
@@ -168,25 +182,18 @@ export function webSocketOwner(
       !/^[A-Za-z0-9+/]{22}==$/.test(headers.get("sec-websocket-key") ?? "")
     )
       return new Response(null, { status: 400 });
-    const signal = AbortSignal.any([request.signal, ending.signal]);
-    try {
-      const result = await route.admit(request, signal, policy.maxInFlight);
-      if (signal.aborted) {
-        if (result instanceof Response) await result.body?.cancel();
-        return new Response(null, { status: 503 });
-      }
-      if (result instanceof Response) return result;
-      if (!server.upgrade(request, { data: result })) return new Response(null, { status: 400 });
-      return undefined;
-    } catch {
-      return new Response(null, { status: signal.aborted ? 503 : 500 });
-    }
+    return lifetime.admit(
+      request,
+      (signal) => route.admit(request, signal, policy.maxInFlight),
+      (result) =>
+        server.upgrade(request, { data: result }) ? undefined : new Response(null, { status: 400 })
+    );
   }
 
   return {
     websocket,
     fetch(request: Request, server: Server<Connect>) {
-      if (ending.signal.aborted) return new Response(null, { status: 503 });
+      if (ending.aborted) return new Response(null, { status: 503 });
       const protocol = request.headers.get("upgrade");
       if (protocol === null) return http(request);
       const url = new URL(request.url);
@@ -199,19 +206,13 @@ export function webSocketOwner(
           .includes("websocket")
       )
         return http(request);
-      if (!route || url.search) return new Response(null, { status: 404 });
-      return retain(upgrade(request, server, route));
+      if (!route || url.href.includes("?")) return new Response(null, { status: 404 });
+      return upgrade(request, server, route);
     },
     async stop(native: () => Promise<void>) {
-      ending.abort();
-      const stopped = Promise.resolve().then(native);
-      for (const [socket, peer] of peers) disconnect(socket, peer, { code: 1001, reason: "" });
-      // Closing a native peer cancels pending IDs. Their procedures can still be finalizing.
-      try {
-        await stopped;
-      } finally {
-        await Promise.allSettled(tasks);
-      }
+      await lifetime.stop(native, () => {
+        for (const [socket, peer] of peers) disconnect(socket, peer, { code: 1001, reason: "" });
+      });
       if (closeFailure !== undefined) throw closeFailure.error;
     },
   };
