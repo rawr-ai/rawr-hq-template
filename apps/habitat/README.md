@@ -481,10 +481,101 @@ The generator leaves app selection alone.
 
 ## Curated Agent Plugins
 
-`habitat agent plugins check|package|status|sync|test|vendors update` projects
+`habitat agent plugins check|list|package|status|sync|test|vendors update` projects
 the platform lifecycle service. Use each command's native `--help` for its
 closed request shape. Content repositories, immutable Git identities, provider
 homes and package outputs are explicit inputs, not executable plugin discovery.
+
+### Inspect local registrations
+
+Run `list` from any directory. Supply one provider and its canonical absolute
+home. Use `codex`, `claude` or `antigravity`. No content checkout, channel,
+SSH destination or release selection is needed.
+
+The result describes the selected home. Claude and Codex run in that home.
+Antigravity runs in its dedicated `.gemini` directory. A native scope such as
+`project` describes a registration. It does not establish which plugins are
+enabled in the project where you invoked Habitat.
+
+Codex requires macOS, the system `/usr/bin/sandbox-exec` write guard and an
+existing canonical user home. If the guard cannot be established, the command
+reports unavailable coverage without running an unguarded Codex query.
+
+```sh
+habitat agent plugins list --target "codex=$HOME/.codex"
+habitat agent plugins list --target "claude=$HOME/.claude" --json
+```
+
+For example, a local result with a disabled registration and a malformed entry
+might look like this.
+
+```text
+claude · local partial · remote not checked
+calendar@daily  disabled  scope user  reported 1.2.3
+note: ProtocolFailed
+```
+
+The first line gives the provider, local coverage and remote scope. Each
+following registration shows its name, marketplace or origin, enabled state,
+native scope and reported version. A disabled plugin is still registered.
+A plugin from Git or npm can belong to a local marketplace.
+[Codex 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/cli/src/plugin_cmd.rs#L555-L556)
+reports `installed_version` when present and falls back to `local_version`.
+That number alone cannot verify the installed bytes or tell you which
+package a running session loaded.
+
+With `--json`, read `operation` (`providers.listLocal`) and `result` even on
+exit 1. Version 1 has `schemaVersion: 1`, `scope: "local"`, `remote: "not-checked"`,
+`provider`, `coverage`, `marketplaces`, `registrations` and `issues`.
+
+Habitat uses the provider executable on `PATH`. Keep the selected host, client
+binary, private profile, observation time and request ID with each result on
+the caller side. If two Codex homes share a host and the user switches from
+A to B, show only B’s current request. A late or partial response for A must
+never replace B’s result.
+
+| Exit | Coverage | What the caller can conclude |
+| --- | --- | --- |
+| 0 | `complete` | An empty registrations array means no local registrations were found. |
+| 1 | `partial` | Keep the rows. Other registrations may be missing, even when the array is empty. |
+| 1 | `unavailable` | No usable observation was obtained. Inspect the issues. |
+| 2 | Usage error | Correct the arguments before expecting a report. |
+
+Keep separate rows for distinct scopes or duplicate observations. A row has
+`name`, `marketplace`, `origin`, `scope`, `version` and `enabled`. A null value
+means unknown. Only `false` means disabled. Marketplace names show discovery,
+not successful coverage of each source. An issue carries a `code` and optional
+identity through nullable `marketplace` and `name` fields. `ConfigurationOnly`
+describes a configured choice without a matching observed registration.
+`LimitExceeded` means the report may omit entries. The CLI retains whole rows
+within 1 MiB, including the final newline.
+
+Codex registrations may include a `codex` object in JSON. Keep these two
+observations separate from the native `enabled` state and marketplace origin.
+
+- `codex.preference` is `enabled` or `disabled` only when the selected home
+  explicitly sets that choice for the plugin selector. `unset` means the
+  settings were stable and no explicit choice was present. A missing,
+  interrupted or changed observation gives `null`. Habitat compares the
+  relevant marketplace and preference settings, so this check cannot attest
+  to every byte of the configuration file.
+- `codex.pluginSource` describes the plugin source in the marketplace.
+  `local-directory` means Habitat verified that source directory exists.
+  `local-missing` means it verified the directory is absent. Other sources
+  report `git`, `git-subdir`, `npm` or `null` when unknown. The installed
+  cache can be empty even when the marketplace directory exists and Codex
+  reports a version.
+
+For Antigravity, `list` keeps `marketplace` null because the native listing
+alone cannot verify a marketplace identity. An omitted or null source gives
+`origin: "unknown"`. An explicit empty source gives `"unmanaged-local"`.
+The full release inventory groups both cases under `"unmanaged-local"` and
+uses separate evidence for marketplace identity.
+
+### Compare or change a release
+
+Always run the ordinary `status` or `sync` preflight for release decisions.
+Local registration evidence cannot establish convergence or authorize a write.
 
 Current-main consumes `.habitat/agent-plugin-lifecycle/channels/current-main.json`
 and the selected commit's `.habitat/release-input.json`. Older `.rawr` paths are

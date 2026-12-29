@@ -1,7 +1,7 @@
 # Agent Plugin CLI Topic
 
 ## Scope
-This private topic projects exactly check, package, status, sync, test, and vendors update.
+This private topic projects exactly check, list, package, status, sync, test, and vendors update.
 
 ## Boundaries
 - Native Oclif owns one parse, mode relationships, scalar admission and bounded stdin transport.

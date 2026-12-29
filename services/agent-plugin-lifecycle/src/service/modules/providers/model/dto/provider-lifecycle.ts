@@ -3,6 +3,7 @@ import {
   MAX_NATIVE_PROVIDER_MCP_SERVERS,
   MAX_NATIVE_PROVIDER_PLUGINS,
   NativeAgentProviderIdSchema,
+  NativeLocalPluginListSchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { ReadonlyObject, type Static, Type } from "typebox";
 import { ContentWorkspacePolicySchema } from "../../../../model/dto/content-workspace";
@@ -99,6 +100,17 @@ export const LocalProviderTargetSchema = ReadonlyObject(
     provider: ProviderIdSchema,
     home: ProviderHomeSchema,
   }),
+  { additionalProperties: false }
+);
+
+/** A single native home can be inspected without selecting a content release. */
+export const ProviderListLocalRequestSchema = ReadonlyObject(
+  Type.Object({ target: LocalProviderTargetSchema }),
+  { additionalProperties: false }
+);
+
+export const ProviderListLocalResultSchema = ReadonlyObject(
+  Type.Object({ schemaVersion: Type.Literal(1), ...NativeLocalPluginListSchema.properties }),
   { additionalProperties: false }
 );
 

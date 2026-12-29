@@ -164,7 +164,7 @@ function parseProviderName(value: string): LocalTarget["provider"] | undefined {
   return value === "codex" || value === "claude" || value === "antigravity" ? value : undefined;
 }
 
-/** Local-only tuple parser used by disposable provider tests. */
+/** Local-only tuple parser for list and disposable provider tests. */
 export const targetFlag = Flags.custom<LocalTarget>({
   allowStdin: false,
   async parse(value) {

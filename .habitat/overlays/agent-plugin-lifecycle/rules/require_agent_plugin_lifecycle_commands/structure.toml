@@ -5,7 +5,7 @@ name = "agent-plugin-lifecycle-commands"
 root = "plugins/cli/topics/agent-plugins/src/commands"
 kind = "directory"
 mode = "closed"
-required = ["check.ts", "package.ts", "status.ts", "sync.ts", "test.ts", "vendors"]
+required = ["check.ts", "list.ts", "package.ts", "status.ts", "sync.ts", "test.ts", "vendors"]
 allowed = []
 
 [[scopes]]

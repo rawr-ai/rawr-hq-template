@@ -64,7 +64,7 @@ pair.
 - Marketplace owns the closed curated agent-plugin content set and its governance records.
 - External Oclif extensions live only under `habitat plugins`.
 - Curated agent-plugin lifecycle belongs to `habitat agent plugins
-  check|package|status|sync|test|vendors update`, projected by the app-selected
+  check|list|package|status|sync|test|vendors update`, projected by the app-selected
   private `@habitat-ai/plugin-agent-plugins` topic through its one managed
   service.
 - No Rawr alias for either channel is admitted.

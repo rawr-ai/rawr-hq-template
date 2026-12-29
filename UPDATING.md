@@ -45,7 +45,7 @@ custom installer, or cross-repository Git ancestry.
 ## Command Surfaces
 
 - `habitat plugins ...` is operational for external Oclif extensions.
-- `habitat agent plugins check|package|status|sync|test|vendors update` is
+- `habitat agent plugins check|list|package|status|sync|test|vendors update` is
   operational for the curated agent-plugin lifecycle.
 - No Rawr alias for either command surface is supported.
 

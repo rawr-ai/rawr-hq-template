@@ -296,7 +296,7 @@ export async function verifyAgentPluginNativeLifecycle(input: {
     const selection = { commandId: `agent:plugins:${command}`, procedure };
     const result = await runAgentPluginCommand({
       cliRoot: input.cliRoot,
-      cwd: fixture.workspaceRoot,
+      cwd: command === "list" ? fixture.root : fixture.workspaceRoot,
       env: { ...env, HABITAT_TELEMETRY: telemetry.configuration(selection) },
       args: ["agent", "plugins", ...command.split(":"), ...flags],
       stdin,
@@ -750,6 +750,24 @@ export async function verifyAgentPluginNativeLifecycle(input: {
       };
     };
     const independent = await registration(sibling.selector);
+    const local = await json("list", "providers.listLocal", ["--target", `claude=${homes.claude}`]);
+    expect(local).toMatchObject({
+      schemaVersion: 1,
+      provider: "claude",
+      scope: "local",
+      remote: "not-checked",
+      coverage: "complete",
+      registrations: expect.arrayContaining([
+        expect.objectContaining({
+          name: "independent",
+          marketplace: "unrelated-market",
+          scope: "user",
+          enabled: false,
+          version: independent.version,
+        }),
+      ]),
+    });
+    expect(await registration(sibling.selector)).toEqual(independent);
     const data = join(homes.claude, "plugins", "data", selector.replace("@", "-"), "sentinel");
     await mkdir(dirname(data), { recursive: true });
     await writeFile(data, "fixture-data");
@@ -972,7 +990,15 @@ export async function verifyAgentPluginNativeLifecycle(input: {
     );
     expect(await git(["status", "--porcelain"])).toBe("");
     expect(receipts.map((receipt) => receipt.command)).toEqual(
-      expect.arrayContaining(["check", "package", "status", "sync", "test", "vendors:update"])
+      expect.arrayContaining([
+        "check",
+        "list",
+        "package",
+        "status",
+        "sync",
+        "test",
+        "vendors:update",
+      ])
     );
     return Object.freeze({ receipts: Object.freeze(receipts), processInstances: instances.size });
   } finally {

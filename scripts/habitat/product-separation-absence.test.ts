@@ -303,6 +303,7 @@ const FORBIDDEN_COMMAND_IDS = [
 // These retained responsibilities now belong to fresh managed Habitat topics.
 const REAUTHORED_COMMAND_IDS = new Set([
   "agent:plugins:check",
+  "agent:plugins:list",
   "agent:plugins:package",
   "agent:plugins:status",
   "agent:plugins:sync",

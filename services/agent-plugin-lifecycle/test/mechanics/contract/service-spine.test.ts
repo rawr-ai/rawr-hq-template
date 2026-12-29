@@ -25,6 +25,12 @@ describe("agent plugin lifecycle oRPC service spine", () => {
   it("constructs provider selection from the raw content-workspace host port", async () => {
     let selectionCalls = 0;
     let nativeCalls = 0;
+    const unexpectedRead = () =>
+      Effect.sync(() => {
+        nativeCalls += 1;
+        throw new Error("Unexpected native provider call");
+      });
+    const native = { acquire: unexpectedRead, listLocalPlugins: unexpectedRead };
     const client = createLifecycleTestClient({
       contentWorkspace: {
         ...unavailableContentWorkspace(),
@@ -39,29 +45,7 @@ describe("agent plugin lifecycle oRPC service spine", () => {
             } satisfies ContentWorkspaceFailure);
           }),
       },
-      nativeProviders: Object.freeze({
-        codex: Object.freeze({
-          acquire: () =>
-            Effect.sync(() => {
-              nativeCalls += 1;
-              throw new Error("Unexpected native provider acquisition");
-            }),
-        }),
-        claude: Object.freeze({
-          acquire: () =>
-            Effect.sync(() => {
-              nativeCalls += 1;
-              throw new Error("Unexpected native provider acquisition");
-            }),
-        }),
-        antigravity: Object.freeze({
-          acquire: () =>
-            Effect.sync(() => {
-              nativeCalls += 1;
-              throw new Error("Unexpected native provider acquisition");
-            }),
-        }),
-      }),
+      nativeProviders: { codex: native, claude: native, antigravity: native },
     });
     const releaseInputPath = parseReleaseRelativePath(
       ".habitat/release-input.json",
@@ -84,7 +68,7 @@ describe("agent plugin lifecycle oRPC service spine", () => {
     });
     expect(selectionCalls).toBe(1);
     expect(nativeCalls).toBe(0);
-    expect(Object.keys(router.providers).sort()).toEqual(["status", "sync", "test"]);
+    expect(Object.keys(router.providers).sort()).toEqual(["listLocal", "status", "sync", "test"]);
   });
 
   it("runs a pure Effect-backed procedure without synthetic telemetry dependencies", async () => {

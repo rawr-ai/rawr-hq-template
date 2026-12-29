@@ -575,6 +575,112 @@ export const ClaudePluginRegistrationScopeSchema = Type.Union([
   Type.Literal("managed"),
 ]);
 
+/** Local reads have no disposable root or mutation options. */
+export const NativeLocalPluginInputSchema = ReadonlyObject(
+  Type.Object({ home: NativeProviderHomeSchema }),
+  { additionalProperties: false }
+);
+export type NativeLocalPluginInput = Static<typeof NativeLocalPluginInputSchema>;
+
+/** Caps issues in one local report, including the notice when issues are truncated. */
+export const MAX_NATIVE_LOCAL_PLUGIN_ISSUES = 256;
+
+/** Validates the spelling of a reported marketplace name before provider-specific scope checks. */
+export const NativeLocalMarketplaceNameSchema = Type.String({
+  pattern: "^[A-Za-z0-9_-]+$",
+  maxLength: 128,
+});
+const LocalPluginNameSchema = Type.String({
+  pattern: "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028-\\u202e\\u2066-\\u2069@/\\\\]{1,256}$",
+  minLength: 1,
+  maxLength: 256,
+});
+const LocalMarketplaceSchema = Type.Union([NativeLocalMarketplaceNameSchema, Type.Null()]);
+
+const LocalCodexEvidenceSchema = ReadonlyObject(
+  Type.Object({
+    preference: Type.Union([
+      Type.Literal("enabled"),
+      Type.Literal("disabled"),
+      Type.Literal("unset"),
+      Type.Null(),
+    ]),
+    pluginSource: Type.Union([
+      Type.Literal("local-directory"),
+      Type.Literal("local-missing"),
+      Type.Literal("git"),
+      Type.Literal("git-subdir"),
+      Type.Literal("npm"),
+      Type.Null(),
+    ]),
+  }),
+  { additionalProperties: false }
+);
+
+/** Facts reported by a native list. Version does not attest to installed bytes. */
+export const NativeLocalPluginRegistrationSchema = ReadonlyObject(
+  Type.Object({
+    name: LocalPluginNameSchema,
+    marketplace: LocalMarketplaceSchema,
+    origin: Type.Union([
+      Type.Literal("marketplace"),
+      Type.Literal("imported-claude-code"),
+      Type.Literal("imported-gemini-cli"),
+      Type.Literal("unmanaged-local"),
+      Type.Literal("unknown"),
+    ]),
+    scope: Type.Union([ClaudePluginRegistrationScopeSchema, Type.Null()]),
+    codex: Type.Optional(LocalCodexEvidenceSchema),
+    version: NullablePluginVersionSchema,
+    enabled: Type.Union([Type.Boolean(), Type.Null()]),
+  }),
+  { additionalProperties: false }
+);
+export type NativeLocalPluginRegistration = Static<typeof NativeLocalPluginRegistrationSchema>;
+
+/** Only validated identifiers and fixed codes may cross the local inspection boundary. */
+export const NativeLocalPluginIssueSchema = ReadonlyObject(
+  Type.Object({
+    code: Type.Union([
+      NativeAgentProviderFailureReasonSchema,
+      Type.Literal("Duplicate"),
+      Type.Literal("ConfigurationChanged"),
+      Type.Literal("ConfigurationOnly"),
+      Type.Literal("MissingSource"),
+      Type.Literal("Uninitialized"),
+    ]),
+    marketplace: LocalMarketplaceSchema,
+    name: Type.Union([LocalPluginNameSchema, Type.Null()]),
+  }),
+  { additionalProperties: false }
+);
+export type NativeLocalPluginIssue = Static<typeof NativeLocalPluginIssueSchema>;
+
+/** Local observations cannot stand in for full release inventory or active session state. */
+export const NativeLocalPluginListSchema = ReadonlyObject(
+  Type.Object({
+    provider: NativeAgentProviderIdSchema,
+    scope: Type.Literal("local"),
+    remote: Type.Literal("not-checked"),
+    coverage: Type.Union([
+      Type.Literal("complete"),
+      Type.Literal("partial"),
+      Type.Literal("unavailable"),
+    ]),
+    marketplaces: Type.Readonly(
+      Type.Array(NativeLocalMarketplaceNameSchema, { maxItems: MAX_NATIVE_PROVIDER_MARKETPLACES })
+    ),
+    registrations: Type.Readonly(
+      Type.Array(NativeLocalPluginRegistrationSchema, { maxItems: MAX_NATIVE_PROVIDER_PLUGINS })
+    ),
+    issues: Type.Readonly(
+      Type.Array(NativeLocalPluginIssueSchema, { maxItems: MAX_NATIVE_LOCAL_PLUGIN_ISSUES })
+    ),
+  }),
+  { additionalProperties: false }
+);
+export type NativeLocalPluginList = Static<typeof NativeLocalPluginListSchema>;
+
 /**
  * Validates one plugin entry from live native-provider inventory.
  * Installation, enablement, version, and root evidence feed status, sync, and disposable test
@@ -1331,6 +1437,9 @@ export type NativeAgentProviderSession =
  * runtime environment in the Effect requirement channel.
  */
 export type NativeAgentProviderResource<Session, R = never> = Readonly<{
+  listLocalPlugins: (
+    input: NativeLocalPluginInput
+  ) => Effect.Effect<NativeLocalPluginList, NativeAgentProviderFailure, R>;
   acquire: (
     input: NativeProviderSessionInput
   ) => Effect.Effect<Session, NativeAgentProviderFailure, R>;

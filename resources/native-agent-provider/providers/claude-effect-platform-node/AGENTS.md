@@ -63,6 +63,11 @@
 
 ## Behavior
 
+- For `listLocalPlugins`, use only `claude plugin list --json` with the existing
+  user-home rules. Keep each reported registration and its native scope.
+  Preserve explicit false and unknown metadata. Report duplicate selectors
+  while retaining both rows. The full inventory uniqueness check still applies
+  to release operations.
 - The provider resolves the ordinary `claude` command for one explicit home,
   decodes its marketplace, plugin, ledger, and conditional user-scope MCP
   inventory, serializes requested marketplace, plugin, and user-scope HTTP MCP

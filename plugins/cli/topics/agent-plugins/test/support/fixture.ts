@@ -3,6 +3,7 @@ import { readOclifCommandSource } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Parser } from "@oclif/core";
 import { Context, Effect } from "effect";
 import { checkCommand } from "../../src/commands/check.js";
+import { listCommand } from "../../src/commands/list.js";
 import { packageCommand } from "../../src/commands/package.js";
 import { statusCommand } from "../../src/commands/status.js";
 import { syncCommand } from "../../src/commands/sync.js";
@@ -11,6 +12,7 @@ import { vendorsUpdateCommand } from "../../src/commands/vendors/update.js";
 
 export const commands = [
   checkCommand,
+  listCommand,
   packageCommand,
   statusCommand,
   syncCommand,
@@ -117,6 +119,7 @@ export function recordingBoundary(failure?: Error) {
     },
     packaging: { package: procedure("packaging.package") },
     providers: {
+      listLocal: procedure("providers.listLocal"),
       status: procedure("providers.status"),
       sync: procedure("providers.sync"),
       test: procedure("providers.test"),

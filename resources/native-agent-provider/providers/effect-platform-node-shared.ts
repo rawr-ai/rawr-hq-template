@@ -10,6 +10,10 @@ import type {
   NativeAgentProviderFailure,
   NativeAgentProviderId,
   NativeAgentProviderOperation,
+  NativeLocalPluginInput,
+  NativeLocalPluginIssue,
+  NativeLocalPluginList,
+  NativeLocalPluginRegistration,
   NativeManagedMcpServerRecord,
   NativeMarketplaceSource,
   NativePluginRuntimeObservation,
@@ -32,6 +36,11 @@ import type {
 } from "../contract";
 import {
   CanonicalGitRepositoryUrlSchema,
+  MAX_NATIVE_LOCAL_PLUGIN_ISSUES,
+  MAX_NATIVE_PROVIDER_MARKETPLACES,
+  MAX_NATIVE_PROVIDER_PLUGINS,
+  NativeLocalPluginInputSchema,
+  NativeLocalPluginRegistrationSchema,
   NativeMarketplaceSourceSchema,
   NativeProviderInventoryOptionsSchema,
   NativeProviderMarketplaceIdentityInputSchema,
@@ -41,6 +50,7 @@ import {
   NativeProviderPluginFilesReadInputSchema,
   NativeProviderPluginSelectorInputSchema,
   NativeProviderSessionInputSchema,
+  PluginVersionSchema,
 } from "../contract";
 import {
   observePluginRuntime,
@@ -105,6 +115,7 @@ type NativeCommandWrapper = Readonly<{
 /** Host environment and launch configuration supplied by a concrete Node provider. */
 export interface EffectPlatformNodeProviderAcquireOptions {
   readonly hostUserHome?: string;
+  readonly localOutput?: LocalOutputBudget;
   readonly acquireCommandWrapper?: (
     home: string
   ) => Effect.Effect<
@@ -198,6 +209,149 @@ export type EffectPlatformNodeProviderKernel = Readonly<{
   ) => Effect.Effect<void, NativeAgentProviderFailure>;
   homePath: (...segments: readonly string[]) => string;
 }>;
+
+interface LocalOutputBudget {
+  remaining: number;
+}
+
+// Leave room inside eight seconds for group termination, reaping and final projection.
+const LOCAL_READ_TIMEOUT = "6500 millis";
+const LOCAL_OUTPUT_BYTES = 3 * 1_024 * 1_024;
+
+/** One execution retains observations across independent native scopes and interruption. */
+export class LocalPluginObservations {
+  private readonly markets = new Set<string>();
+  private readonly selectors = new Set<string>();
+  private readonly registrations: NativeLocalPluginRegistration[] = [];
+  private readonly issues: NativeLocalPluginIssue[] = [];
+  private usable = false;
+  private issueCount = 0;
+  activeMarketplace: string | null = null;
+
+  get atCapacity(): boolean {
+    return this.registrations.length >= MAX_NATIVE_PROVIDER_PLUGINS;
+  }
+
+  get problems(): number {
+    return this.issueCount;
+  }
+
+  completed(): void {
+    this.usable = true;
+  }
+
+  issue(
+    code: NativeLocalPluginIssue["code"],
+    marketplace: string | null = this.activeMarketplace,
+    name: string | null = null
+  ): void {
+    this.issueCount++;
+    if (this.issues.length < MAX_NATIVE_LOCAL_PLUGIN_ISSUES) {
+      this.issues.push({ code, marketplace, name });
+    } else if (this.issueCount === MAX_NATIVE_LOCAL_PLUGIN_ISSUES + 1) {
+      this.issues[MAX_NATIVE_LOCAL_PLUGIN_ISSUES - 1] = {
+        code: "LimitExceeded",
+        marketplace: null,
+        name: null,
+      };
+    }
+  }
+
+  marketplace(name: string): void {
+    if (this.markets.size < MAX_NATIVE_PROVIDER_MARKETPLACES) this.markets.add(name);
+    else if (!this.markets.has(name)) this.issue("LimitExceeded", null);
+  }
+
+  register(row: NativeLocalPluginRegistration): boolean {
+    const version =
+      row.version === null || Value.Check(PluginVersionSchema, row.version) ? row.version : null;
+    const registration = { ...row, version };
+    if (
+      row.name === "." ||
+      row.name === ".." ||
+      !Value.Check(NativeLocalPluginRegistrationSchema, registration)
+    ) {
+      this.issue("ProtocolFailed");
+      return false;
+    }
+    if (this.atCapacity) {
+      this.issue("LimitExceeded");
+      return false;
+    }
+    const { name, marketplace } = registration;
+    if (version !== row.version) this.issue("ProtocolFailed", marketplace, name);
+    if (marketplace !== null) this.marketplace(marketplace);
+    const key = JSON.stringify([marketplace, name]);
+    if (this.selectors.has(key)) this.issue("Duplicate", marketplace, name);
+    this.selectors.add(key);
+    this.registrations.push(registration);
+    this.completed();
+    return true;
+  }
+
+  result(provider: NativeAgentProviderId): NativeLocalPluginList {
+    if (!this.usable && this.issueCount === 0) this.issue("ProtocolFailed");
+    return {
+      provider,
+      scope: "local",
+      remote: "not-checked",
+      coverage: !this.usable ? "unavailable" : this.issueCount === 0 ? "complete" : "partial",
+      marketplaces: [...this.markets].sort(compareText),
+      registrations: this.registrations.sort(
+        (a, b) =>
+          compareText(a.marketplace ?? "", b.marketplace ?? "") ||
+          compareText(a.name, b.name) ||
+          compareText(a.scope ?? "", b.scope ?? "") ||
+          compareText(a.origin, b.origin) ||
+          compareText(a.version ?? "", b.version ?? "") ||
+          compareText(String(a.enabled), String(b.enabled)) ||
+          compareText(a.codex?.pluginSource ?? "", b.codex?.pluginSource ?? "")
+      ),
+      issues: this.issues.sort(
+        (a, b) =>
+          compareText(a.marketplace ?? "", b.marketplace ?? "") ||
+          compareText(a.name ?? "", b.name ?? "") ||
+          compareText(a.code, b.code)
+      ),
+    };
+  }
+}
+
+/** Acquisition, queueing, configuration reads and every subprocess share this boundary. */
+export function readLocalPlugins(
+  provider: NativeAgentProviderId,
+  command: string,
+  input: NativeLocalPluginInput,
+  options: EffectPlatformNodeProviderAcquireOptions,
+  observe: (
+    kernel: EffectPlatformNodeProviderKernel,
+    observations: LocalPluginObservations
+  ) => Effect.Effect<void, NativeAgentProviderFailure>
+): Effect.Effect<
+  NativeLocalPluginList,
+  NativeAgentProviderFailure,
+  EffectPlatformNodeRequirements
+> {
+  return Effect.suspend(() => {
+    const observations = new LocalPluginObservations();
+    if (!Value.Check(NativeLocalPluginInputSchema, input)) {
+      observations.issue("InvalidInput");
+      return Effect.succeed(observations.result(provider));
+    }
+    return acquireEffectPlatformNodeProvider(provider, command, input, {
+      ...options,
+      localOutput: { remaining: LOCAL_OUTPUT_BYTES },
+    }).pipe(
+      Effect.flatMap((kernel) => kernel.serialized("inventory", observe(kernel, observations))),
+      Effect.timeoutOrElse({
+        duration: LOCAL_READ_TIMEOUT,
+        orElse: () => Effect.sync(() => observations.issue("CommandTimedOut")),
+      }),
+      Effect.catch((error) => Effect.sync(() => observations.issue(error.reason))),
+      Effect.map(() => observations.result(provider))
+    );
+  });
+}
 
 /**
  * Acquires the bounded Node kernel used by one provider session.
@@ -337,6 +491,7 @@ export function acquireEffectPlatformNodeProvider(
         fs,
         paths,
         spawner,
+        localOutput: options.localOutput,
         wrapper,
       });
 
@@ -914,6 +1069,7 @@ export function requireGitMarketplaceSource(
 }
 
 interface CommandRunInput {
+  readonly localOutput?: LocalOutputBudget;
   readonly wrapper: NativeCommandWrapper | undefined;
   readonly provider: NativeAgentProviderId;
   readonly operation: NativeAgentProviderOperation;
@@ -927,6 +1083,7 @@ interface CommandRunInput {
 }
 
 interface BoundedSpawnInput {
+  readonly localOutput?: LocalOutputBudget;
   readonly provider: NativeAgentProviderId;
   readonly operation: NativeAgentProviderOperation;
   readonly command: string;
@@ -988,6 +1145,7 @@ function runCommand(
       cwd,
       env: { ...env, ...input.wrapper?.env },
       spawner: input.spawner,
+      localOutput: input.localOutput,
       runTimeout: nativeCommandRunTimeout(input.provider, input.args),
     });
   });
@@ -1133,12 +1291,22 @@ function requireNoAncestorAgentsDirectory(
 function spawnBoundedCommand(
   input: BoundedSpawnInput
 ): Effect.Effect<NativeCommandOutput, NativeAgentProviderFailure> {
+  if (input.localOutput !== undefined && input.localOutput.remaining <= 0) {
+    return fail(
+      input.provider,
+      input.operation,
+      "LimitExceeded",
+      "not-started",
+      undefined,
+      "Local listing exhausted its cumulative command output limit"
+    );
+  }
   const command = ChildProcess.make(input.command, input.args, {
     cwd: input.cwd,
     env: input.env,
     extendEnv: false,
     stdin: "ignore",
-    forceKillAfter: PROCESS_FORCE_KILL_AFTER,
+    forceKillAfter: input.localOutput === undefined ? PROCESS_FORCE_KILL_AFTER : "250 millis",
   });
   return Effect.scoped(
     input.spawner.spawn(command).pipe(
@@ -1167,8 +1335,20 @@ function spawnBoundedCommand(
       Effect.flatMap((process) =>
         Effect.all(
           [
-            collectBoundedOutput(process.stdout, input.provider, input.operation, "started"),
-            collectBoundedOutput(process.stderr, input.provider, input.operation, "started"),
+            collectBoundedOutput(
+              process.stdout,
+              input.provider,
+              input.operation,
+              "started",
+              input.localOutput
+            ),
+            collectBoundedOutput(
+              process.stderr,
+              input.provider,
+              input.operation,
+              "started",
+              input.localOutput
+            ),
             process.exitCode.pipe(
               Effect.mapError((cause) =>
                 platformFailure(
@@ -1218,7 +1398,8 @@ function collectBoundedOutput(
   stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
   provider: NativeAgentProviderId,
   operation: NativeAgentProviderOperation,
-  phase: NativeProviderCommandPhase
+  phase: NativeProviderCommandPhase,
+  localOutput?: LocalOutputBudget
 ): Effect.Effect<string, NativeAgentProviderFailure> {
   type OutputState = Readonly<{ chunks: readonly Uint8Array[]; bytes: number }>;
   const initial: OutputState = Object.freeze({ chunks: Object.freeze([]), bytes: 0 });
@@ -1231,7 +1412,9 @@ function collectBoundedOutput(
     () => initial,
     (state, chunk): Effect.Effect<OutputState, NativeAgentProviderFailure> => {
       const bytes = state.bytes + chunk.byteLength;
-      return bytes > MAX_PROCESS_OUTPUT_BYTES
+      if (localOutput !== undefined) localOutput.remaining -= chunk.byteLength;
+      return bytes > MAX_PROCESS_OUTPUT_BYTES ||
+        (localOutput !== undefined && localOutput.remaining < 0)
         ? fail(
             provider,
             operation,

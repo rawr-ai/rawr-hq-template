@@ -4,6 +4,7 @@ import {
   formatOmittedMcpNotices,
   formatOutcome,
   type LifecycleOutcome,
+  preparePresentation,
   present,
 } from "../src/output.js";
 import { clean, currentMainBody } from "./support/fixture.js";
@@ -761,4 +762,123 @@ test("omitted Antigravity MCP server facts preserve exit code 0 and format conci
   expect(remoteNotice).toBe(
     'note [antigravity="ssh://alice@mac-pro:2222/Users/dev/.gemini/antigravity"]: omitted MCP server "local-bus" in plugin "agent-bus" (unsupported-transport)\n'
   );
+});
+
+const local = {
+  operation: "providers.listLocal",
+  json: false,
+  result: {
+    schemaVersion: 1,
+    provider: "claude",
+    scope: "local",
+    remote: "not-checked",
+    coverage: "complete",
+    marketplaces: ["calendar"],
+    registrations: [],
+    issues: [],
+  },
+} satisfies LifecycleOutcome;
+
+test("only complete local coverage establishes an empty home", () => {
+  expect(formatOutcome(local)).toBe(
+    "claude · local complete · remote not checked\nNo local registrations.\n"
+  );
+  expect(exitCode(local)).toBe(0);
+  for (const coverage of ["partial", "unavailable"] as const) {
+    const result = {
+      ...local.result,
+      coverage,
+      issues: [{ code: "CommandTimedOut", marketplace: "calendar", name: null } as const],
+    };
+    const outcome = { ...local, result };
+    expect(formatOutcome(outcome)).toContain("installed set is unknown");
+    expect(formatOutcome(outcome)).toContain("note: CommandTimedOut @calendar");
+    expect(exitCode(outcome)).toBe(1);
+    expect(JSON.parse(String(formatOutcome({ ...outcome, json: true })))).toEqual({
+      operation: local.operation,
+      result,
+    });
+  }
+});
+
+test("one line per registration preserves false, unknowns and terminal safety", () => {
+  const row = {
+    name: "calendar\u200b",
+    origin: "marketplace",
+    marketplace: "daily",
+    enabled: false,
+    scope: "user",
+    version: "1.2.3",
+  } as const;
+  const result = {
+    ...local.result,
+    registrations: [row, { ...row, enabled: null, version: null, scope: null }],
+  };
+  expect(formatOutcome({ ...local, result })).toBe(
+    "claude · local complete · remote not checked\n" +
+      '"calendar\\u200b"@daily  disabled  scope user  reported 1.2.3\n' +
+      '"calendar\\u200b"@daily  enabled unknown  scope unknown  reported unknown\n'
+  );
+});
+
+test("Codex JSON preserves home preference and plugin source independently of native state", () => {
+  const input = {
+    ...local,
+    result: {
+      ...local.result,
+      provider: "codex",
+      registrations: [
+        {
+          name: "daily",
+          marketplace: "calendar",
+          origin: "marketplace",
+          enabled: false,
+          scope: null,
+          version: "local",
+          codex: { preference: "unset", pluginSource: "git-subdir" },
+        },
+      ],
+    },
+  } satisfies LifecycleOutcome;
+  const { outcome, output } = preparePresentation({ ...input, json: true });
+  expect(JSON.parse(String(output))).toEqual({ operation: input.operation, result: input.result });
+  expect(exitCode(outcome)).toBe(0);
+  expect(preparePresentation(input).output).toBe(
+    "codex · local complete · remote not checked\n" +
+      "daily@calendar  disabled  scope unknown  reported local\n"
+  );
+});
+
+test("bound the exact UTF-8 presentation and classify that same outcome", () => {
+  const registrations = Array.from({ length: 4096 }, (_, index) => ({
+    name: `p${index}${"測".repeat(100)}`,
+    marketplace: "calendar",
+    origin: "marketplace" as const,
+    enabled: false,
+    scope: null,
+    version: null,
+  }));
+  for (const json of [true, false]) {
+    const { outcome, output } = preparePresentation({
+      ...local,
+      json,
+      result: { ...local.result, registrations },
+    });
+    if (outcome.operation !== "providers.listLocal") throw new Error("Unexpected operation");
+    const { result } = outcome;
+    expect(Buffer.byteLength(output)).toBeLessThanOrEqual(1024 * 1024);
+    expect(String(output).endsWith("\n")).toBe(true);
+    expect(result.coverage).toBe("partial");
+    expect(exitCode(outcome)).toBe(1);
+    expect(result.registrations.length).toBeGreaterThan(0);
+    expect(result.registrations.length).toBeLessThan(registrations.length);
+    expect(result.registrations).toEqual(registrations.slice(0, result.registrations.length));
+    expect(result.issues).toEqual([{ code: "LimitExceeded", marketplace: null, name: null }]);
+    if (json) {
+      expect(JSON.parse(String(output))).toEqual({ operation: local.operation, result });
+    } else {
+      expect(String(output).startsWith("claude · local partial · remote not checked")).toBe(true);
+      expect(String(output).endsWith("note: LimitExceeded\n")).toBe(true);
+    }
+  }
 });

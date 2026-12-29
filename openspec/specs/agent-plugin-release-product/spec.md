@@ -143,7 +143,7 @@ Release derivation MUST remain owned by the lifecycle `releases` module and
 become operator-reachable only through `habitat agent plugins check`. Packaging
 and providers MAY consume its ready service-level derivation capability without
 making release procedures or module internals reachable. The retained typed
-`check|package|status|sync|test|vendors update` procedures MUST be projected
+`check|list|package|status|sync|test|vendors update` procedures MUST be projected
 only at their exact `habitat agent plugins` commands through the final
 app-selected Habitat topic. Export, undo, source creation, direct module-router
 imports, runtime scans, aliases, aggregate projections, compatibility fallbacks,
@@ -156,6 +156,13 @@ and external content executable code MUST remain absent.
   lifecycle-service procedure
 - **AND** no aggregate, external Oclif extension, app composition, artifact
   store, or external content implementation becomes an alternate path
+
+#### Scenario: Local registration evidence stays separate from release decisions
+
+- **WHEN** a caller lists one explicit local provider home without a checkout
+- **THEN** `providers.listLocal` reports native registrations and coverage with remote checks excluded
+- **AND** incomplete observations retain usable rows and exit nonzero
+- **AND** status and sync still require their own release selection and native preflight
 
 ### Requirement: Digest identities have exact non-circular preimages
 

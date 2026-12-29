@@ -112,7 +112,7 @@ Cross-repository acceptance is protocol compatibility, not Git integration:
 ## Command Boundaries
 
 - `habitat plugins ...` owns external Oclif extension operations.
-- `habitat agent plugins check|package|status|sync|test|vendors update` projects
+- `habitat agent plugins check|list|package|status|sync|test|vendors update` projects
   the generic managed lifecycle service. Explicit content locators never select
   executable sources or transfer Marketplace release authority. No Rawr alias
   is admitted.

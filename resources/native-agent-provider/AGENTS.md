@@ -42,6 +42,17 @@
 
 ## Behavior
 
+- Use the resource's `listLocalPlugins({ home })` for a local registration
+  report. One read covers acquisition, the existing home queue and all native
+  calls. It allows 6.5 seconds for observation and reserves the rest of an
+  eight-second target for scoped cleanup and projection. Native stdout and
+  stderr share 3 MiB across commands. Return at most 1,024 marketplace names,
+  4,096 registrations and 256 safe issues, including a notice on truncation.
+- Only complete coverage with zero registrations establishes local emptiness.
+  Preserve successful scopes, including empty scopes, on partial failure.
+  Unavailable means no usable observation. Hosted coverage stays unchecked.
+  Keep full inventory for release checks. A local report cannot establish
+  loaded session state, verified plugin bytes or permission to write.
 - A session probes provider capabilities, reports live marketplace, plugin, and
   user-scope MCP inventory alongside the provider home's host-MCP ownership
   ledger (`<home>/.habitat-host-mcp-ledger.json` on Claude and Codex, or
