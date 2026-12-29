@@ -92,6 +92,13 @@ when Nx skips every task. For example, Nx ignores a tracked file matching
 `vcs.useIgnoreFile` to `false`. Merge groups and pushes to `main` run
 `bun run ci`, which includes workspace lint once.
 
+When a pull request affects the SDK, `ci:affected` selects
+`@habitat-ai/sdk:acceptance:packed-runtime`. It depends on
+`runtime-harnesses:acceptance:packed-runtime`, which groups the five installed
+checks. SDK-only changes run those checks without the harness unit suite.
+Full CI reaches the same checks through `runtime-harnesses:test`.
+For focused SDK unit tests, use `bunx nx run @habitat-ai/sdk:test`.
+
 Shared dependencies, cache inputs, and outputs belong in
 `nx.json#targetDefaults`. Keep an explicit project target only when it declares
 real graph behavior that differs from the shared kind. Otherwise let Nx infer
