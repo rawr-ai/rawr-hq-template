@@ -16,7 +16,7 @@ import {
   parseSelectionPin,
   parseSshDestination,
 } from "@habitat-ai/agent-plugin-lifecycle-service/client";
-import { Flags } from "@oclif/core";
+import { Errors, Flags } from "@oclif/core";
 import { Deferred, Effect } from "effect";
 import type { LifecycleClient } from "./services.js";
 
@@ -171,10 +171,16 @@ export const targetFlag = Flags.custom<LocalTarget>({
     const separator = value.indexOf("=");
     const provider = parseProviderName(value.slice(0, separator));
     const home = value.slice(separator + 1);
-    if (separator < 1 || provider === undefined)
-      throw new Error("Expected provider=absolute-home with codex, claude, or antigravity.");
+    if (separator < 1 || provider === undefined) {
+      throw new Errors.CLIError(
+        "Expected provider=absolute-home with codex, claude, or antigravity.",
+        { exit: 2 }
+      );
+    }
     const parsedHome = absolutePath(home);
-    if (parsedHome === undefined) throw new Error("Expected an absolute provider home.");
+    if (parsedHome === undefined) {
+      throw new Errors.CLIError("Expected an absolute provider home.", { exit: 2 });
+    }
     return { provider, home: parsedHome };
   },
 });
