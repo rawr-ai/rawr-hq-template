@@ -6199,6 +6199,18 @@ describe("installed Habitat products", () => {
       consumerRoot,
       "tools/root-pattern-acceptance/src/included.ts"
     );
+    if (process.platform !== "win32") {
+      // Keep the violation last. Repeating even a short checkout prefix for this
+      // many files would exceed the 28,672-unit limit before Grit could run.
+      await Promise.all(
+        Array.from({ length: 128 }, (_, index) =>
+          writeFile(
+            path.join(path.dirname(includedSubjectPath), `a${index}-${"x".repeat(174)}.ts`),
+            "allowed();\n"
+          )
+        )
+      );
+    }
     await writeFile(includedSubjectPath, "forbidden();\n");
     const evaluatedRootPattern = await run(
       habitat,

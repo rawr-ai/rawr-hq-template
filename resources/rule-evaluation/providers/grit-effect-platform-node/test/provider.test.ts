@@ -51,6 +51,255 @@ afterEach(async () => {
 });
 
 describe("grit-effect-platform-node rule evaluation", () => {
+  test.skipIf(process.platform === "win32")(
+    "scopes real Grit filenames to the entire workspace suffix and finds the last selected file",
+    async () => {
+      const fixture = await makeFixture();
+      const workspaceRoot = path.join(fixture, "long checkout ".repeat(10));
+      const directory = path.join(workspaceRoot, "src", "nested");
+      await mkdir(directory, { recursive: true });
+      const files = Array.from({ length: 147 }, (_, index) =>
+        path.join(directory, "clean-" + index + ".ts")
+      );
+      const last = path.join(directory, 'z雪 "quoted"\\literal.ts');
+      await Promise.all(files.map((file) => writeFile(file, "allowed();\n")));
+      await writeFile(last, "forbidden();\n");
+      await writeFile(path.join(directory, "unselected.ts"), "forbidden();\n");
+      const catalogs = await observeCatalogs();
+      const program = [
+        "language js(typescript)",
+        '`forbidden()` where { $filename <: r"^w/src/nested/.*\\.ts$" }',
+      ].join("\n");
+      const result = await Effect.runPromise(
+        catalogs.observe(
+          makeGritRuleEvaluationResource(gritProviderConfig()).evaluate({
+            workspaceRoot,
+            subjectPaths: [...files, last],
+            programs: [
+              { id: "all", program: "language js(typescript)\n`forbidden()`" },
+              { id: "scoped", program },
+            ],
+          })
+        )
+      );
+      expect(result.results.map(({ findings }) => findings.map(({ path }) => path))).toEqual([
+        [last],
+        [last],
+      ]);
+      await expectCatalogsRemoved(catalogs.roots, 2);
+      expect(await readFile(last, "utf8")).toBe("forbidden();\n");
+    },
+    60_000
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "distinguishes absolute and scoped Grit filename anchors while preserving suffix matches",
+    async () => {
+      const workspaceRoot = await makeFixture();
+      const directory = path.join(workspaceRoot, "selected");
+      await mkdir(directory);
+      const subject = path.join(directory, "untracked.ts");
+      await writeFile(subject, "forbidden();\n");
+      await writeFile(path.join(workspaceRoot, ".gitignore"), "selected/untracked.ts\n");
+      const programs = [
+        { id: "absolute", pattern: "^/.*" },
+        { id: "scoped", pattern: "^w/.*" },
+        { id: "suffix", pattern: "^(?:.*/)?selected/untracked\\.ts$" },
+      ].map(({ id, pattern }) => ({
+        id,
+        program: 'language js(typescript)\n`forbidden()` where { $filename <: r"' + pattern + '" }',
+      }));
+      const resource = makeNodeGritRuleEvaluationResource(gritProviderConfig());
+      const request = { programs, subjectPaths: [subject] };
+      const absolute = await Effect.runPromise(resource.evaluate(request));
+      const scoped = await Effect.runPromise(resource.evaluate({ ...request, workspaceRoot }));
+      expect(absolute.results.map(({ findings }) => findings.map(({ path }) => path))).toEqual([
+        [subject],
+        [],
+        [subject],
+      ]);
+      expect(scoped.results.map(({ findings }) => findings.map(({ path }) => path))).toEqual([
+        [],
+        [subject],
+        [subject],
+      ]);
+    },
+    60_000
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "keeps mixed Grit directories and files absolute and refuses scoped directories before launch",
+    async () => {
+      const workspaceRoot = await makeFixture();
+      const directory = path.join(workspaceRoot, "selected");
+      const link = path.join(workspaceRoot, "alias");
+      await mkdir(directory);
+      await symlink(directory, link);
+      const child = path.join(directory, "untracked.ts");
+      const file = path.join(workspaceRoot, "explicit.ts");
+      const other = path.join(workspaceRoot, "unselected.ts");
+      for (const subject of [child, file, other]) await writeFile(subject, "forbidden();\n");
+      const program = "language js(typescript)\n`forbidden()`";
+      const result = await Effect.runPromise(
+        makeNodeGritRuleEvaluationResource(gritProviderConfig()).evaluate(
+          evaluationRequest("mixed", program, [file, directory])
+        )
+      );
+      expect(result.results[0]?.findings.map(({ path }) => path)).toEqual([file, child]);
+
+      const { capture, resource } = await captureGritArguments(workspaceRoot);
+      const catalogs = await observeCatalogs();
+      for (const subjects of [[workspaceRoot], [directory], [file, directory], [link]]) {
+        const rejected = await evaluationFailure(
+          catalogs.observe(
+            resource.evaluate({
+              ...evaluationRequest("directory", program, subjects),
+              workspaceRoot,
+            })
+          )
+        );
+        expect(rejected.reason).toBe("InvalidInput");
+      }
+      expect(catalogs.roots).toEqual([]);
+      expect(await readdir(workspaceRoot)).not.toContain(path.basename(capture));
+    },
+    60_000
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "refuses lexical and physical escapes before launching Grit",
+    async () => {
+      const workspaceRoot = await makeFixture();
+      const outside = await makeFixture();
+      const { script, capture, resource } = await captureGritArguments(outside);
+      const link = path.join(workspaceRoot, "link");
+      await symlink(outside, link);
+      for (const subject of [
+        script,
+        path.join(link, path.basename(script)),
+        workspaceRoot + "/../other.ts",
+      ]) {
+        const rejected = await evaluationFailure(
+          resource
+            .evaluate({
+              ...evaluationRequest("escape", "rule", [subject]),
+              workspaceRoot,
+            })
+            .pipe(Effect.provide(NodeServices.layer))
+        );
+        expect(rejected.reason).toBe("InvalidInput");
+      }
+      expect(await readdir(outside)).not.toContain(path.basename(capture));
+    }
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "refuses a clean report when Grit could not read a selected file as UTF-8",
+    async () => {
+      const workspaceRoot = await makeFixture();
+      const clean = path.join(workspaceRoot, "clean.ts");
+      const missing = path.join(workspaceRoot, "unreadable.ts");
+      await writeFile(clean, "allowed();\n");
+      await writeFile(missing, new Uint8Array([0xff, 0xfe]));
+      const failure = await evaluationFailure(
+        makeNodeGritRuleEvaluationResource(gritProviderConfig()).evaluate({
+          ...evaluationRequest("coverage", "language js(typescript)\n`forbidden()`", [
+            clean,
+            missing,
+          ]),
+          workspaceRoot,
+        })
+      );
+      expect(failure.reason).toBe("InvalidOutput");
+      expect(failure.detail).toContain("w/unreadable.ts");
+    },
+    60_000
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "rejects out-of-selection, ambiguous and escaped findings",
+    async () => {
+      const workspaceRoot = await makeFixture();
+      const subject = path.join(workspaceRoot, "selected.ts");
+      await writeFile(subject, "allowed();\n");
+      const unexpected = await writeReportExecutable(workspaceRoot, "unexpected-grit", {
+        paths: ["w/unselected.ts"],
+        results: [],
+      });
+      const failure = await evaluationFailure(
+        makeNodeGritRuleEvaluationResource({
+          command: unexpected,
+          args: [],
+          timeoutMs: 1_000,
+        }).evaluate({ ...evaluationRequest("unselected", "rule", [subject]), workspaceRoot })
+      );
+      expect(failure.reason).toBe("InvalidOutput");
+      for (const name of [
+        "w/selected.ts/child",
+        "w/selected.tsx",
+        "w/../outside",
+        "w/./selected.ts",
+        subject,
+      ]) {
+        const executable = await writeReportExecutable(workspaceRoot, "bad-grit", {
+          paths: ["w/selected.ts"],
+          results: [
+            {
+              check_id: "#habitat_rule_evaluation_0/js",
+              local_name: "habitat_rule_evaluation_0",
+              path: name,
+              start: { line: 1, col: 1, offset: 0 },
+              end: { line: 1, col: 2, offset: 1 },
+              extra: { message: null, severity: "error" },
+            },
+          ],
+        });
+        const rejected = await evaluationFailure(
+          makeNodeGritRuleEvaluationResource({
+            command: executable,
+            args: [],
+            timeoutMs: 1_000,
+          }).evaluate({
+            ...evaluationRequest("escape", "rule", [subject]),
+            workspaceRoot,
+          })
+        );
+        expect(rejected.reason).toBe("InvalidOutput");
+      }
+    }
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "fails setup and removes the catalog if the workspace link cannot be made",
+    async () => {
+      const workspaceRoot = await makeFixture();
+      const { script, resource } = await captureGritArguments(workspaceRoot);
+      const catalogs = await observeCatalogs();
+      const rejected = await evaluationFailure(
+        catalogs.observe(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            return yield* resource
+              .evaluate({
+                ...evaluationRequest("link", "rule", [script]),
+                workspaceRoot,
+              })
+              .pipe(
+                Effect.provideService(FileSystem.FileSystem, {
+                  ...fs,
+                  symlink: (target, link) => fs.symlink(target, path.dirname(link)),
+                })
+              );
+          })
+        )
+      );
+      expect(rejected.reason).toBe("SetupFailed");
+      expect(rejected.detail).toContain("Failed to link Grit workspace");
+      expect(await readdir(workspaceRoot)).toEqual([path.basename(script)]);
+      await expectCatalogsRemoved(catalogs.roots, 1);
+    }
+  );
+
   test("returns clean and finding results from the real Grit executable", async () => {
     const fixture = await makeFixture();
     const subject = path.join(fixture, "subject.ts");
@@ -181,6 +430,18 @@ describe("grit-effect-platform-node rule evaluation", () => {
       )
     );
     expect(JSON.parse(await readFile(capture, "utf8"))).toEqual(posix);
+    const win = "C:\\work\\literal.ts";
+    await Effect.runPromise(
+      withSubjectPathDialect(
+        resource.evaluate({
+          ...evaluationRequest("scoped-win32", program, [win]),
+          workspaceRoot: "C:\\work",
+        }),
+        path.win32,
+        (fs, original) => fs.stat(original === win ? script : original)
+      )
+    );
+    expect(JSON.parse(await readFile(capture, "utf8"))).toEqual(["C:/work/literal.ts"]);
   });
 
   test("rejects Windows directory and mixed subjects before launching Grit, including directory links", async () => {
@@ -750,6 +1011,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
             { id: "timeout-a", program: "language js(typescript)\n`first()`" },
             { id: "timeout-b", program: "language js(typescript)\n`second()`" },
           ],
+          workspaceRoot: fixture,
           subjectPaths: [subject],
         })
       )
@@ -757,6 +1019,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
     expect(timedOut.reason).toBe("TimedOut");
     expect(timedOut.detail).toContain("50ms timeout");
     await expectCatalogsRemoved(timeoutCatalogs.roots, 1);
+    expect(await readFile(subject, "utf8")).toBe("allowed();\n");
   });
 
   test("retains bounded output independently for each program", async () => {
@@ -885,9 +1148,10 @@ process.stderr.write(JSON.stringify({ paths: subjects, results: [] }));
     const foreignRoots = new Set<string>();
     const fiber = Effect.runFork(
       catalogs.observe(
-        resource.evaluate(
-          evaluationRequest("interrupted", "language js(typescript)\n`forbidden()`", [subject])
-        )
+        resource.evaluate({
+          ...evaluationRequest("interrupted", "language js(typescript)\n`forbidden()`", [subject]),
+          workspaceRoot: fixture,
+        })
       )
     );
 
@@ -911,6 +1175,9 @@ process.stderr.write(JSON.stringify({ paths: subjects, results: [] }));
       const pid = await waitForPid(pidPath);
       expect(catalogs.roots).toEqual([root]);
       expect((await lstat(root)).isDirectory()).toBe(true);
+      if (process.platform !== "win32") {
+        expect(await readFile(path.join(root, "w", "subject.ts"), "utf8")).toBe("allowed();\n");
+      }
 
       await rm(disappearing, { recursive: true, force: true });
       foreignRoots.delete(disappearing);
@@ -925,6 +1192,7 @@ process.stderr.write(JSON.stringify({ paths: subjects, results: [] }));
       expect(exit.cause.reasons.some(Cause.isInterruptReason)).toBe(true);
       await waitForProcessExit(pid);
       await expectCatalogsRemoved(catalogs.roots, 1);
+      expect(await readFile(subject, "utf8")).toBe("allowed();\n");
       expect(await readFile(marker, "utf8")).toBe("foreign evaluation");
     } finally {
       try {
@@ -1001,7 +1269,7 @@ console.error(JSON.stringify({ paths, results: [] }));
 
 function withSubjectPathDialect<A, E>(
   evaluation: Effect.Effect<A, E, Layer.Success<typeof NodeServices.layer>>,
-  dialect: Pick<Path.Path, "isAbsolute" | "sep">,
+  dialect: Pick<Path.Path, "isAbsolute" | "sep" | "relative">,
   stat?: (fs: FileSystem.FileSystem, subject: string) => ReturnType<FileSystem.FileSystem["stat"]>
 ) {
   return Effect.gen(function* () {
@@ -1012,6 +1280,7 @@ function withSubjectPathDialect<A, E>(
       Effect.provideService(Path.Path, {
         ...nativePath,
         isAbsolute: dialect.isAbsolute,
+        relative: dialect.relative,
         sep: dialect.sep,
       }),
       Effect.provideService(FileSystem.FileSystem, stat ? { ...fs, stat: (p) => stat(fs, p) } : fs)

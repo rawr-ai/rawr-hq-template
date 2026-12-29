@@ -31,9 +31,12 @@
   version 2 compatibility rules, then evaluates both through the same Grit and
   native Habitat structure paths. Compatibility Grit acquisition is narrowed
   to live regular files matching its exact-path coverage. Grit applications
-  batch only when those final ordered prepared subject paths are exactly equal;
-  provider results are accepted only at matching cardinality, identity, and
-  request order.
+  batch only when the ordered absolute subject paths and workspace scope
+  match. For a root-pattern union, inspect direct subjects before pricing.
+  If any is a directory, price and send the whole union as absolute paths.
+  Otherwise pass the workspace root and use the evaluation resource's
+  `scopedSubjectPath` for both check and observation. Provider results must match
+  the requested cardinality, identity and order.
 
 ## Concepts
 

@@ -1,6 +1,8 @@
-import type {
-  RuleEvaluationFinding,
-  RuleEvaluationProgramResult,
+import {
+  type RuleEvaluationFinding,
+  type RuleEvaluationProgramResult,
+  type RuleEvaluationRequest,
+  scopedSubjectPath,
 } from "@habitat-ai/resource-rule-evaluation";
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
 import { Effect, type FileSystem, type Path, type PlatformError, Result } from "effect";
@@ -69,7 +71,7 @@ type ReadyGritEvaluation = {
   readonly programId: string;
   readonly program: string;
   readonly subjects: readonly ResolvedSubject[];
-  readonly subjectPaths: readonly string[];
+  readonly batch: Pick<RuleEvaluationRequest, "subjectPaths" | "workspaceRoot">;
 };
 type SourceInventoryPreparation =
   | { readonly kind: "not-required" }
@@ -307,14 +309,17 @@ export const check = module.check.effect(function* ({ context, input }) {
       reports[applicationIndex] = notApplicableApplication(application);
       continue;
     }
-    const subjects = subjectPreparation.subjects;
+    const { subjects, workspaceRoot } = subjectPreparation;
     readyGritEvaluations.push({
       applicationIndex,
       application,
       programId: `application-${applicationIndex}`,
       program: program.program,
       subjects,
-      subjectPaths: subjects.map((subject) => subject.absolutePath),
+      batch: {
+        subjectPaths: subjects.map((subject) => subject.absolutePath),
+        ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      },
     });
   }
 
@@ -326,7 +331,7 @@ export const check = module.check.effect(function* ({ context, input }) {
     const evaluation = yield* Effect.result(
       context.ruleEvaluation.evaluate({
         programs: evaluations.map(({ programId, program }) => ({ id: programId, program })),
-        subjectPaths: first.subjectPaths,
+        ...first.batch,
       })
     );
     if (evaluation._tag === "Failure") {
@@ -519,7 +524,11 @@ type ResolvedSubject = {
 };
 
 type GritSubjectPreparation =
-  | { readonly kind: "ready"; readonly subjects: readonly ResolvedSubject[] }
+  | {
+      readonly kind: "ready";
+      readonly subjects: readonly ResolvedSubject[];
+      readonly workspaceRoot?: string;
+    }
   | { readonly kind: "not-applicable" }
   | { readonly kind: "failed"; readonly detail: string };
 type GritAcquisitionEntry = GritCheckApplication["runner"]["acquisition"]["entries"][number];
@@ -537,7 +546,7 @@ function groupGritEvaluations(
 ): readonly (readonly ReadyGritEvaluation[])[] {
   const groups = new Map<string, ReadyGritEvaluation[]>();
   for (const evaluation of evaluations) {
-    const key = JSON.stringify(evaluation.subjectPaths);
+    const key = JSON.stringify(evaluation.batch);
     const group = groups.get(key);
     if (group === undefined) groups.set(key, [evaluation]);
     else group.push(evaluation);
@@ -788,14 +797,35 @@ function prepareRootPatternSubjects(
       };
     }
 
-    const subjects = new Map(
-      resolvedSubjects(application, workspaceRoot, path).map(
-        (subject): readonly [string, ResolvedSubject] => [subject.absolutePath, subject]
-      )
-    );
-    const directLimitDetail = rootPatternSubjectLimitDetail(subjects.values());
-    if (directLimitDetail !== undefined) {
-      return { kind: "failed" as const, detail: directLimitDetail };
+    const direct = resolvedSubjects(application, workspaceRoot, path);
+    // Grit applies ignore rules while walking a directory. Keep the entire union in
+    // its original namespace so a scoped spelling cannot change that traversal.
+    const scope = direct.some((subject) => subject.kind === "directory")
+      ? undefined
+      : workspaceRoot;
+    const subjects = new Map<string, ResolvedSubject>();
+    let commandLineUnits = 0;
+    function addSubject(subject: ResolvedSubject): string | undefined {
+      if (subjects.has(subject.absolutePath)) return;
+      if (subjects.size >= MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS) {
+        return `Root-pattern acquisition produced more than ${MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS} final subjects.`;
+      }
+      const argument =
+        scope === undefined
+          ? subject.absolutePath
+          : scopedSubjectPath(scope, subject.absolutePath, path);
+      if (argument === undefined) {
+        return "Root-pattern acquisition could not scope a subject to the workspace.";
+      }
+      commandLineUnits += quotedCommandLineArgumentUnits(argument);
+      if (commandLineUnits > MAX_ROOT_PATTERN_ACQUISITION_COMMAND_LINE_UNITS) {
+        return `Root-pattern acquisition final subjects exceed the ${MAX_ROOT_PATTERN_ACQUISITION_COMMAND_LINE_UNITS} UTF-16 code-unit command-line contribution limit.`;
+      }
+      subjects.set(subject.absolutePath, subject);
+    }
+    for (const subject of direct) {
+      const detail = addSubject(subject);
+      if (detail !== undefined) return { kind: "failed" as const, detail };
     }
 
     const trackedNonFiles = new Set(inventory.trackedNonFilePaths);
@@ -868,11 +898,8 @@ function prepareRootPatternSubjects(
         };
       }
       if (statAttempt.success.type === "File") {
-        subjects.set(absolutePath, { absolutePath, kind: "file" });
-        const limitDetail = rootPatternSubjectLimitDetail(subjects.values());
-        if (limitDetail !== undefined) {
-          return { kind: "failed" as const, detail: limitDetail };
-        }
+        const detail = addSubject({ absolutePath, kind: "file" });
+        if (detail !== undefined) return { kind: "failed" as const, detail };
       }
     }
 
@@ -884,27 +911,12 @@ function prepareRootPatternSubjects(
     }
     return {
       kind: "ready" as const,
+      workspaceRoot: scope,
       subjects: [...subjects.values()].sort((left, right) =>
         left.absolutePath < right.absolutePath ? -1 : left.absolutePath > right.absolutePath ? 1 : 0
       ),
     };
   });
-}
-
-function rootPatternSubjectLimitDetail(subjects: Iterable<ResolvedSubject>): string | undefined {
-  let count = 0;
-  let commandLineUnits = 0;
-  for (const subject of subjects) {
-    count += 1;
-    if (count > MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS) {
-      return `Root-pattern acquisition produced more than ${MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS} final subjects.`;
-    }
-    commandLineUnits += quotedCommandLineArgumentUnits(subject.absolutePath);
-    if (commandLineUnits > MAX_ROOT_PATTERN_ACQUISITION_COMMAND_LINE_UNITS) {
-      return `Root-pattern acquisition final subjects exceed the ${MAX_ROOT_PATTERN_ACQUISITION_COMMAND_LINE_UNITS} UTF-16 code-unit command-line contribution limit.`;
-    }
-  }
-  return undefined;
 }
 
 function quotedCommandLineArgumentUnits(argument: string): number {
