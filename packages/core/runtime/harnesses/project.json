@@ -18,21 +18,27 @@
     "test": {
       "executor": "nx:run-commands",
       "parallelism": false,
+      "dependsOn": ["^build", "acceptance:packed-runtime"],
+      "options": { "command": "bun test packages/core/runtime/harnesses/test" }
+    },
+    "acceptance:packed-runtime": {
+      "executor": "nx:noop",
       "dependsOn": [
-        "^build",
         "acceptance:server-native-telemetry",
         "acceptance:async-native-telemetry",
         "acceptance:process-isolation",
         "acceptance:workflow-admission",
         "acceptance:web"
-      ],
-      "options": { "command": "bun test packages/core/runtime/harnesses/test" }
+      ]
     },
     "acceptance:server": {
       "executor": "nx:run-commands",
       "cache": false,
       "parallelism": false,
-      "dependsOn": ["^build", { "projects": ["@habitat-ai/sdk"], "target": "build" }],
+      "dependsOn": [
+        "^build",
+        { "projects": ["@habitat-ai/sdk", "@habitat-ai/resource-telemetry"], "target": "build" }
+      ],
       "options": {
         "command": "bun packages/core/sdk/test/fixtures/server-runtime.ts"
       }
@@ -41,7 +47,10 @@
       "executor": "nx:run-commands",
       "cache": false,
       "parallelism": false,
-      "dependsOn": ["^build", { "projects": ["@habitat-ai/sdk"], "target": "build" }],
+      "dependsOn": [
+        "^build",
+        { "projects": ["@habitat-ai/sdk", "@habitat-ai/resource-telemetry"], "target": "build" }
+      ],
       "options": {
         "command": "bun packages/core/sdk/test/fixtures/server-runtime.ts"
       }
@@ -50,7 +59,10 @@
       "executor": "nx:run-commands",
       "cache": false,
       "parallelism": false,
-      "dependsOn": ["^build", { "projects": ["@habitat-ai/sdk"], "target": "build" }],
+      "dependsOn": [
+        "^build",
+        { "projects": ["@habitat-ai/sdk", "@habitat-ai/resource-telemetry"], "target": "build" }
+      ],
       "options": {
         "command": "bun packages/core/sdk/test/fixtures/async-runtime.ts"
       }

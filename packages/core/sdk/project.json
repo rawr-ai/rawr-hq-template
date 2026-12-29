@@ -29,6 +29,10 @@
         "{workspaceRoot}/.habitat/blueprints/terminal-sdk/**/*"
       ]
     },
+    "acceptance:packed-runtime": {
+      "executor": "nx:noop",
+      "dependsOn": [{ "projects": ["runtime-harnesses"], "target": "acceptance:packed-runtime" }]
+    },
     "check": {
       "executor": "nx:noop"
     }
