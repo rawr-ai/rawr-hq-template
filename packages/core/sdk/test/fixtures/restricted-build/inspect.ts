@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { isBuiltin } from "node:module";
-import { dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
+
+import { digest } from "./check-release.js";
 
 export const markers = { peer: "aurora-21a5", writer: "sol-163d" } as const;
 const scan = new Bun.Transpiler({ loader: "js", target: "bun" });
@@ -53,17 +55,22 @@ export async function inspect(build: Bun.BuildOutput, dir: string, id: keyof typ
   assert.equal(entry.length, 1);
   const main = entry[0];
   assert(main);
+  const files: Record<string, string> = {};
   for (const file of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, file.name);
     if (!file.isFile() || !expected.delete(path)) {
       problems.add("unexpected file");
       continue;
     }
-    const data = await readFile(path, "utf8");
+    const bytes = await readFile(path);
+    if (path === schedule || scripts.has(path)) files[file.name] = digest(bytes);
+    const data = bytes.toString("utf8");
     if (data.includes("habitat.native-invocation")) problems.add("workflow middleware");
     const leaks = data.toLowerCase().includes(markers[other]);
     if (path === schedule) {
-      if (data.trim() !== "asset-" + markers[id]) problems.add("copied asset");
+      const source = await readFile(join(import.meta.dirname, "assets", id + ".txt"));
+      if (!bytes.equals(source) || data.trim() !== "asset-" + markers[id])
+        problems.add("copied asset");
     } else if (scripts.has(path)) {
       if (leaks) problems.add(path === main.path ? "entry" : "lazy chunk");
       // An external import can survive in the emitted JavaScript but not the metafile.
@@ -87,5 +94,5 @@ export async function inspect(build: Bun.BuildOutput, dir: string, id: keyof typ
     }
   }
   if (expected.size) problems.add("missing file");
-  return [...problems].sort();
+  return { problems: [...problems].sort(), entry: basename(main.path), files };
 }

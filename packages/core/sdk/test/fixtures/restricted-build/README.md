@@ -6,22 +6,58 @@ A selector controls which plugin starts. Bun controls which code ships.
 
 ## Try the example
 
-Copy this directory outside any workspace. Use Bun 1.5.0 in the copy. The
-commands create one package and two output directories.
+Copy this directory outside any workspace. From the copy, use Bun 1.5.0
+to build both processes. Here `B` stands for an immutable build ID. Use
+your release system's ID in both commands and a fresh output directory for
+each build. Keep the lockfile to repeat the install.
 
 ```sh
-bun add --exact --ignore-scripts @habitat-ai/sdk@0.26.0 @orpc/contract@2.0.0-beta.54 @orpc/server@2.0.0-beta.54 effect@4.2.2
-bun --no-install build.ts dist
-bun --no-install dist/peer/server.js
-bun --no-install dist/writer/dev.js
-bun --no-install verify.ts
+bun add --exact --ignore-scripts @habitat-ai/sdk@0.38.1 @orpc/contract@2.0.0-beta.54 @orpc/server@2.0.0-beta.54 effect@4.2.2
+bun --no-env-file --no-install build.ts dist B
+bun --no-env-file --no-install verify.ts
 ```
 
-Neither local process needs Inngest. The peer prints a preview with
-`ASSET-AURORA-21A5`. The writer prints a draft with `asset-sol-163d`.
-Use a fresh destination on each build. Publish only the selected directory
-after the build and checks succeed. The maps here contain fixture source.
-Treat maps as source code when deciding who can receive them.
+Neither process needs Inngest or the Habitat CLI. After the checks pass,
+review `dist/peer.json` for the peer. It names the release, entry, Bun
+version, OS and architecture, and gives the SHA-256 of each script and
+`schedule.txt`. The inspector compares the schedule with
+[`assets/peer.txt`](assets/peer.txt) byte for byte. It checks source maps
+before the build removes them. Treat any retained maps as source code.
+
+## Verify the peer before launch
+
+Approve the record from the trusted build. Deliver it and
+[`check-release.ts`](check-release.ts) through a trusted channel independent
+of the staged files. Never regenerate approval from what arrived. These
+commands simulate the two transfers to a fresh directory on the same host.
+
+```sh
+host=$(mktemp -d)
+cp check-release.ts dist/peer.json "$host/"
+cp -R dist/peer "$host/staged"
+chmod -R a-w "$host/staged"
+cd "$host"
+bun --no-env-file --no-install check-release.ts peer.json staged B server.js &&
+  bun --no-env-file --no-install ./staged/server.js
+```
+
+The checker takes the approved record, staged directory, expected release
+and expected entry. Take the ID and entry from the approved release decision.
+Run the checker from a trusted working directory with stock Bun.
+Keep staging read-only and unchanged from the start of verification through
+launch. The checker reads files as data and rejects extra paths, missing
+files, changed bytes, links and directories. It never loads the candidate.
+A successful launch prints
+
+```text
+acquire-aurora-21a5
+preview-aurora-21a5 provider-aurora-21a5 dependency-aurora-21a5 ASSET-AURORA-21A5
+```
+
+On refusal, leave release A in place. For a writer target use the separate
+`writer.json`, `writer/` and `dev.js`. The example ends with a one-shot
+service call. Your deployment system owns approval authenticity, supervised
+activation, health checks and rollback.
 
 ## Keep one source of membership
 
@@ -71,9 +107,16 @@ output, or copy the asset beside the nested executable.
 checks an unminified build. It runs the outputs outside the source tree with
 automatic installs disabled. It compares the selected graph and portable
 artifact with the full app's result. Selecting the missing instance fails
-before a provider starts. Seven deliberately faulty variants on each side
+before a provider starts. Eight deliberately faulty variants on each side
 still launch, including one with a workflow middleware marker. The
 inspection must reject each for the intended reason.
+
+The target rehearsal stages B beside a verified A whose handler prints
+`previous-aurora-21a5` instead of `preview-aurora-21a5`. It tries a missing
+schedule even with a regenerated inventory, a symlink, changed data and
+code, an unused writer executable, and mismatched release, entry and host
+settings. After each refusal it verifies and calls A again. Only a verified
+B gets the final preview call.
 
 Public instance names may still appear in the catalog. They confer no right
 to invoke a service. Enforce caller permissions in the application and
