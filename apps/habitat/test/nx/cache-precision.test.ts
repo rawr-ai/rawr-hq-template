@@ -1,8 +1,11 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   chmod,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   realpath,
   rm,
@@ -56,17 +59,19 @@ describe("Habitat native Nx cache precision", () => {
   ])(
     "tracks the nested Claude implementation in %s",
     async (target) => {
-      const result = await runCommand(
-        process.execPath,
-        [nxCli, "show", "target", "inputs", target, "--json"],
-        {
-          cwd: repositoryRoot,
-          env: { ...process.env, NX_DAEMON: "false", NX_ISOLATE_PLUGINS: "false" },
-          timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS,
-        }
-      );
-      expect(result.exitCode, result.stderr).toBe(0);
-      const { files }: { files: string[] } = JSON.parse(result.stdout);
+      // Nx exits immediately after printing JSON. A pipe can lose the tail of large input lists.
+      const output = path.join(await createFixtureRoot(), "inputs.json");
+      await using handle = await open(output, "wx");
+      const child = spawn(process.execPath, [nxCli, "show", "target", "inputs", target, "--json"], {
+        cwd: repositoryRoot,
+        env: { ...process.env, NX_DAEMON: "false", NX_ISOLATE_PLUGINS: "false" },
+        stdio: ["ignore", handle.fd, "inherit"],
+        timeout: NATIVE_NX_COMMAND_TIMEOUT_MS,
+      });
+      const [exitCode] = await once(child, "close");
+      const stdout = await readFile(output, "utf8");
+      expect(exitCode, stdout).toBe(0);
+      const { files }: { files: string[] } = JSON.parse(stdout);
       const claude = "resources/native-agent-provider/providers/claude-effect-platform-node";
       expect(files).toContain(`${claude}/marketplace-ref.ts`);
       expect(files).not.toContain(`${claude}/test/provider.test.ts`);
@@ -380,9 +385,14 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
   }, 60_000);
 });
 
-async function createFixture(): Promise<NxFixture> {
+async function createFixtureRoot(): Promise<string> {
   const root = await realpath(await mkdtemp(path.join(temporaryParent, FIXTURE_PREFIX)));
   fixtureRoots.push(root);
+  return root;
+}
+
+async function createFixture(): Promise<NxFixture> {
+  const root = await createFixtureRoot();
   const invocationLog = path.join(root, "invocations.jsonl");
 
   await writeFixtureFile(
