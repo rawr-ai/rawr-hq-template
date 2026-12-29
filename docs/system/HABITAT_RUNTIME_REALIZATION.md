@@ -2969,6 +2969,13 @@ One selected service id must resolve to one exact complete export. Conflicting
 definitions or complete exports for that id refuse before acquisition, even
 when some of their contract/schema fields appear structurally equal.
 
+Several complete exports can share a package and a private implementation.
+Derivation follows the dependencies of each selected export. A different
+instance of the same export can change its bindings while preserving its
+operations. To change the available operations, select a distinct complete
+export with its own service ID. Each call still carries its own invocation
+and passes through the selected procedure's authorization checks.
+
 `RuntimeConfigRefInput.key` is an opaque, nonempty, case-sensitive ECMAScript
 string. No environment-variable identifier grammar, trimming, case folding,
 dot-path parsing, or separator semantics apply. Each `dependencies` key must

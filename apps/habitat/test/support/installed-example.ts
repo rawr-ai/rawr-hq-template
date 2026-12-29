@@ -71,7 +71,7 @@ async function checkExampleLineage(
   const file = path.join(root, service, "src/client.ts");
   const [manifest, source] = await Promise.all([readFile(pin, "utf8"), readFile(file, "utf8")]);
   const instanceId = "@example/greeting-service";
-  const ruleId = "service_v8_client_lineage";
+  const ruleId = "service_v9_client_lineage";
   const check = async (ok: boolean) => {
     const result = await run(
       path.join(root, "node_modules/.bin/habitat"),
@@ -95,7 +95,7 @@ async function checkExampleLineage(
     });
   };
   expect(source).toContain("export const greetingService = sealService(");
-  expect(parseToml(manifest).blueprintVersion).toBe(8);
+  expect(parseToml(manifest).blueprintVersion).toBe(9);
   try {
     await check(true);
     const publicClient = await run(
@@ -463,6 +463,7 @@ async function checkResolvedPackages(root: string, version: string) {
     expect(manifest, owner).not.toHaveProperty("devDependencies.effect");
   }
   const serviceRequire = createRequire(path.join(root, service, "package.json"));
+  expect(serviceRequire("./package.json").dependencies["@orpc/client"]).toBe(orpcVersion);
   const effectRequire = createRequire(
     await realpath(cliRequire.resolve("@orpc/effect/extensions/effect"))
   );
@@ -848,7 +849,7 @@ async function checkConsumerGates(
       "--outputStyle=static",
     ]);
     expect(policy.exitCode, output(policy)).not.toBe(0);
-    expect(output(policy)).toMatch(/"ruleId": "service_v8_context_funnel"[^}]*"status": "fail"/u);
+    expect(output(policy)).toMatch(/"ruleId": "service_v9_context_funnel"[^}]*"status": "fail"/u);
   } finally {
     await writeFile(handler, valid);
   }

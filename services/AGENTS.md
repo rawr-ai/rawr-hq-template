@@ -59,6 +59,9 @@
 - From `service@8`, publish calls through `./client`. Keep the oRPC contract,
   schemas and router private. Declare a sibling through `serviceDep` or select a
   service from a plugin through `useService`. Infer caller types from the client.
+- From `service@9`, give each restricted service its own ID and dependencies.
+  Use one private selection of explicit router paths for its contract and
+  native client. Test the exact operations each caller should receive.
 - Each projection owns its own request and response. Do not copy another
   owner's procedure tree or extract fields from its schemas. Choose a package
   only for a value with independent meaning shared by both owners.

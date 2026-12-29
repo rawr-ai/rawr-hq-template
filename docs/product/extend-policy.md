@@ -20,14 +20,14 @@ checks. Run the example generator only where its names and directories are
 available. Use the workspace CLI. Check the [Grit installation](../../apps/habitat/README.md#run-policy-checks-offline)
 if the first evaluation reports a setup failure.
 
-Keep the generated service's `blueprintVersion = 8` selection in
+Keep the generated service's `blueprintVersion = 9` selection in
 `services/greeting/habitat.toml`. The overlay adds a separate rule to the
 service owner. The service keeps its contract private.
 
 | Project root | Selected SDK definition |
 | --- | --- |
 | `apps/greeting` | `app@2` |
-| `services/greeting` | `service@8` |
+| `services/greeting` | `service@9` |
 | `resources/words` | `resource@3` |
 | `resources/words/providers/dictionary` | `provider@1` |
 | `plugins/cli/topics/greeting` | `plugin-cli-topic@3` |
@@ -274,7 +274,7 @@ and undo each change before the next one.
 
 | Change | Expected failure |
 | --- | --- |
-| Add `export { contract as api };` to `services/greeting/src/client.ts` | `service_v8_client_lineage` |
+| Add `export { contract as api };` to `services/greeting/src/client.ts` | `service_v9_client_lineage` |
 | Replace `"Hello."` with `"Hello!"` in the tool | `copy_no_exclaim` |
 | Add `console.debug("trace")` in `services/greeting/src/client.ts` | `no_debug` |
 

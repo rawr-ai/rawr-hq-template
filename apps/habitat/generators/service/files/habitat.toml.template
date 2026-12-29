@@ -2,7 +2,7 @@ schemaVersion = 1
 id = <%- nameLiteral %>
 ownerProject = <%- nameLiteral %>
 blueprint = "service"
-blueprintVersion = 8
+blueprintVersion = 9
 
 [roots]
 project = <%- directoryLiteral %>
