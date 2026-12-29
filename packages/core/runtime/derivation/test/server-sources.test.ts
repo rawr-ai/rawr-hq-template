@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { os } from "@orpc/server";
-import { Layer } from "effect";
+import { Effect, Layer } from "effect";
 
 import {
   defineRuntimeResource,
@@ -75,6 +75,33 @@ test("selected native server factories and route bases remain exact, cold and no
   const sibling = deriveServerFixture(plugins, ["cli"]);
   expect(readRuntimeDerivationHandoff(sibling).serverSources).toEqual([]);
   expect({ factories, bodies }).toEqual({ factories: 0, bodies: 0 });
+});
+
+test("socket acquisition stays cold and private through server selection", () => {
+  let opens = 0;
+  const open = () => {
+    opens++;
+    return Effect.succeed("connected");
+  };
+  const plugin = defineServerApiPlugin.factory()({
+    capability: "socket",
+    services: {},
+    routeBase: "/api",
+    api: () => ({}),
+    webSocket: {
+      path: "/live",
+      admit: () => ({ caller: {} }),
+      open,
+      router: (rpc) => ({ read: rpc.handler(({ context }) => context.connection) }),
+    },
+  })();
+  const result = deriveServerFixture([plugin]);
+  const source = readRuntimeDerivationHandoff(result).serverSources[0]?.[1];
+  if (source?.kind !== "server/api") throw new Error("Expected a public API source.");
+  expect(source.webSocket?.open).toBe(open);
+  expect(JSON.stringify(result.portableArtifact)).not.toContain("/live");
+  expect(result.executionDescriptorTable.entries()).toEqual([]);
+  expect(opens).toBe(0);
 });
 
 test("MCP retains its exact selected registration and ordinary capability references", () => {

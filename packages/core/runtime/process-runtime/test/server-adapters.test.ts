@@ -105,6 +105,7 @@ function lowerFixture(
         continuation,
       });
     const requests = createNativeServerRequestAssembly({
+      runSocket: Effect.runPromiseExit,
       identity: compilation.plan.identity,
       surface,
       admission,

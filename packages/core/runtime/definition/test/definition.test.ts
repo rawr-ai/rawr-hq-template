@@ -1480,12 +1480,15 @@ describe("runtime definition", () => {
     );
   });
 
-  test("captures only the public socket declaration without verifying or constructing a router", () => {
+  test("captures the public socket declaration without verifying, opening or building a router", () => {
     class Selection {
       path: `/${string}` = "/counter/live";
       unused = "private";
       admit(): never {
         throw new Error("early admission");
+      }
+      open(): never {
+        throw new Error("early open");
       }
       router(): never {
         throw new Error("early router");
@@ -1493,17 +1496,25 @@ describe("runtime definition", () => {
     }
     const webSocket = new Selection();
     const common = { capability: "counter", services: {}, routeBase: "/counter" as const };
+    const api = { ...common, api: () => ({}) };
     const create = defineServerApiPlugin.factory();
-    const select = create({ ...common, api: () => ({}), webSocket });
+    const select = create({ ...api, webSocket });
     const first = select();
     webSocket.path = "/counter/other";
     expect(first.webSocket).toEqual({
       path: "/counter/live",
       admit: webSocket.admit,
+      open: webSocket.open,
       router: webSocket.router,
     });
     expect(Object.isFrozen(first.webSocket)).toBe(true);
     expect(select().webSocket.path).toBe("/counter/other");
+    const { path, admit, router } = webSocket;
+    const plain = create({ ...api, webSocket: { path, admit, router } })();
+    expect(Object.hasOwn(plain.webSocket, "open")).toBe(false);
+    // @ts-expect-error JavaScript callers can pass a malformed hook.
+    const malformed = create({ ...api, webSocket: { path, admit, open: 1, router } });
+    expect(malformed).toThrow(/open hook/);
     for (const path of [
       "/",
       "/one/",

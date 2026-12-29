@@ -1901,13 +1901,16 @@ It may own:
 
 A public plugin can also select a native oRPC router for browser-initiated
 unary WebSocket calls. This is a second projection of the same plugin.
-The plugin owns the literal upgrade path, verification and procedure
-selection. The app opts into upgrades and sets the public origin and limits
-on its existing Elysia harness. The service owns authorization, ordering
-and recovery after a lost reply. Selecting a public HTTP route or a trusted
-internal router grants no socket exposure.
+The plugin owns the literal upgrade path, verification, procedure selection
+and any resource it acquires in `webSocket.open`. The process scopes that
+resource to one opened connection. Several peers may share the same caller.
+The application can withdraw one of them, including an idle peer.
 
-It does not own service invariants.
+The app opts into upgrades and sets the public origin and limits on its
+existing Elysia harness. The host checks the exact peer before sending
+each reply. The service owns authorization, ordering and recovery after
+a lost reply. Selecting an HTTP route or a trusted internal router grants
+no socket exposure.
 
 ### 8.6 Trusted server internal projection
 

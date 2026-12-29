@@ -1,5 +1,6 @@
 import type { RouterClient } from "@orpc/server";
 import { os } from "@orpc/server";
+import { Effect } from "effect";
 import { expectTypeOf } from "vitest";
 import {
   defineServerApiPlugin,
@@ -7,7 +8,9 @@ import {
   type ServerApiPluginDefinition,
   type ServerApiPluginInput,
   type ServerPluginContext,
+  type ServerWebSocket,
   type ServerWebSocketContext,
+  type ServerWebSocketOpenContext,
   useService,
 } from "../src/plugins/server";
 import "../src/plugins/server/effect";
@@ -52,13 +55,44 @@ const selected = create({
         return new Response(null, { status: 403 });
       return { caller: { actor: "reader", session: { grants: ["list"] } } };
     },
+    open(context) {
+      expectTypeOf(context).toMatchTypeOf<
+        ServerWebSocketOpenContext<typeof services, { actor: string }>
+      >();
+      expectTypeOf(context.caller.actor).toEqualTypeOf<string>();
+      expectTypeOf(context.signal).toEqualTypeOf<AbortSignal>();
+      expectTypeOf(context.withdraw({ code: 4001, reason: "Replaced" })).toBeVoid();
+      // @ts-expect-error Admission consumed the request.
+      void context.request;
+      // @ts-expect-error Only the declared services are available.
+      void context.clients.other;
+      // @ts-expect-error No workflow dispatchers are declared.
+      void context.workflows.other;
+      // @ts-expect-error The runtime owns the connection scope.
+      void context.scope;
+      // @ts-expect-error The service accepts no live socket controls.
+      context.clients.file.withInvocation({ invocation: context.withdraw });
+      // @ts-expect-error Admission claims remain immutable during setup.
+      context.caller.session.grants.push("write");
+      return Effect.acquireRelease(
+        context.clients.file
+          .withInvocation({ invocation: undefined })
+          .read()
+          .pipe(Effect.map((name) => ({ name }))),
+        () => Effect.void
+      );
+    },
     router: (rpc) => ({
       shared,
+      name: rpc.handler(({ context }) => context.connection.name),
       read: rpc.effect(function* ({ context, signal }) {
         expectTypeOf(context.caller).toEqualTypeOf<{
           readonly actor: string;
           readonly session: { readonly grants: readonly string[] };
         }>();
+        expectTypeOf(context.connection).toEqualTypeOf<{ name: string }>();
+        // @ts-expect-error Calls cannot withdraw the peer through their context.
+        void context.withdraw;
         // @ts-expect-error Only admission can establish the peer's caller.
         context.caller.actor = "writer";
         // @ts-expect-error Nested claims are immutable across overlapping calls.
@@ -75,9 +109,11 @@ const selected = create({
     }),
   },
 })();
+expectTypeOf(selected.webSocket.open).toBeFunction();
 type Client = RouterClient<ReturnType<typeof selected.webSocket.router>>;
 declare const live: Client;
 declare const published: RouterClient<ReturnType<typeof selected.api>>;
+expectTypeOf(live.name()).resolves.toEqualTypeOf<string>();
 expectTypeOf(live.read()).resolves.toEqualTypeOf<string>();
 expectTypeOf(live.shared()).resolves.toEqualTypeOf<boolean>();
 expectTypeOf(published.shared()).resolves.toEqualTypeOf<boolean>();
@@ -105,10 +141,12 @@ const dynamic = defineServerApiPlugin.factory<Settings>()((settings: Settings) =
   webSocket: {
     path: "/configured",
     admit: () => ({ caller: { actor: settings.actor } }),
+    open: ({ caller }) => Effect.log(caller.actor),
     router: (rpc) => ({
       who: rpc.handler(({ context }) => {
         expectTypeOf(context.caller.actor).toEqualTypeOf<string>();
         expectTypeOf(context.clients.file).not.toBeAny();
+        expectTypeOf(context.connection).toBeVoid();
         return context.caller.actor;
       }),
     }),
@@ -118,6 +156,48 @@ declare const scoped: RouterClient<ReturnType<typeof dynamic.webSocket.router>>;
 expectTypeOf(scoped.who()).resolves.toEqualTypeOf<string>();
 declare const configured: RouterClient<ReturnType<typeof withOptions.webSocket.router>>;
 expectTypeOf(configured.route()).resolves.toEqualTypeOf<string>();
+create({
+  ...api,
+  webSocket: {
+    ...socket,
+    router: (rpc) => ({
+      who: rpc.handler(({ context }) => {
+        // @ts-expect-error No open hook provided a binding.
+        void context.connection;
+        return context.caller.actor;
+      }),
+    }),
+  },
+});
+declare const dependency: Effect.Effect<void, never, { readonly unrelated: string }>;
+// @ts-expect-error The connection scope supplies no arbitrary dependencies.
+create({ ...api, webSocket: { ...socket, open: () => dependency } });
+// @ts-expect-error Setup returns an Effect, never a Promise.
+create({ ...api, webSocket: { ...socket, open: async () => ({ name: "peer" }) } });
+type Bound = ServerWebSocketContext<typeof services, { actor: string }, {}, { name: string }>;
+const bound = os.$context<Bound>().handler(({ context }) => context.connection.name);
+const open = () => Effect.succeed({ name: "peer" });
+declare const enabled: boolean;
+const optionalSetup = enabled ? { open } : {};
+create({ ...api, webSocket: { ...socket, open, router: () => ({ bound }) } });
+// @ts-expect-error A conditional spread can omit the hook that supplies the binding.
+create({ ...api, webSocket: { ...socket, ...optionalSetup, router: () => ({ bound }) } });
+// @ts-expect-error A prebuilt route cannot require a binding without an open hook.
+create({ ...api, webSocket: { ...socket, router: () => ({ bound }) } });
+// @ts-expect-error A prebuilt route must accept the actual binding.
+create({ ...api, webSocket: { ...socket, open: () => Effect.void, router: () => ({ bound }) } });
+// @ts-expect-error An explicit binding also requires an open hook.
+const typedSocket: ServerWebSocket<
+  typeof services,
+  { actor: string },
+  { route: typeof route },
+  {},
+  { name: string }
+> = socket;
+const privileged = (_: ServerWebSocketOpenContext<typeof services, { admin: boolean }>) =>
+  Effect.void;
+// @ts-expect-error Setup must accept the claims returned by admission.
+create({ ...api, webSocket: { ...socket, open: privileged } });
 // @ts-expect-error A true value alone does not establish an identity.
 create({ ...api, webSocket: { ...socket, admit: () => true } });
 // @ts-expect-error The selected procedure requires a string actor.

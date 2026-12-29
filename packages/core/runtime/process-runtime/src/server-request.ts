@@ -3,7 +3,7 @@ import type { WithEffectContext } from "@orpc/effect";
 import { ORPCError, ValidationError } from "@orpc/server";
 import type { StandardHandlerOptions } from "@orpc/server/standard";
 import { isAsyncIteratorObject } from "@orpc/shared";
-import { Cause, Context, Effect, Exit } from "effect";
+import { Cause, Context, Effect, Exit, Logger } from "effect";
 
 import type { CompiledSurfacePlan } from "../../compiler/src/compiled-process-plan";
 import type { RuntimeLaunchIdentity } from "../../definition/src/app";
@@ -12,6 +12,7 @@ import type {
   ServerPluginContext,
   ServerWebSocket,
   ServerWebSocketContext,
+  ServerWebSocketOpenContext,
 } from "../../definition/src/plugin";
 import type { RuntimeResourceMap } from "../../definition/src/provider";
 import type {
@@ -20,6 +21,7 @@ import type {
 } from "../../definition/src/workflow-dispatcher-use";
 import {
   type Continuation,
+  type InvocationGroup,
   type InvocationTracker,
   invocationContinuationContext,
 } from "./invocation-tracker";
@@ -28,7 +30,7 @@ import type { BoundServiceBindingMap } from "./surface-adapter";
 
 export type NativeServerRequestContext = ServerPluginContext;
 
-export type NativeSocketContext = ServerWebSocketContext;
+export type NativeSocketContext = ServerWebSocketContext & { readonly connection?: unknown };
 type ProcedureInterceptor<C extends object> = NonNullable<
   StandardHandlerOptions<C>["clientInterceptors"]
 >[number];
@@ -39,6 +41,11 @@ export interface NativeServerRequestAssembly {
     request: Request,
     signal: AbortSignal
   ): Promise<Response | NativeSocketContext>;
+  openSocket(
+    open: NonNullable<ServerWebSocket["open"]>,
+    peer: Pick<ServerWebSocketOpenContext, "caller" | "signal" | "withdraw">,
+    callsDrained: Promise<void>
+  ): { ready: Promise<{ connection: unknown }>; done: Promise<void> };
   readonly socketProcedure: ProcedureInterceptor<NativeSocketContext>;
   context(request: Request): NativeServerRequestContext;
   readonly clientInterceptors: NonNullable<
@@ -48,6 +55,10 @@ export interface NativeServerRequestAssembly {
 
 /** The native procedure boundary, before serialization, retains returned streams on its own lease. */
 export function createNativeServerRequestAssembly(input: {
+  readonly runSocket: (
+    program: Effect.Effect<void, unknown>,
+    options: { signal: AbortSignal }
+  ) => Promise<Exit.Exit<void, unknown>>;
   readonly identity: RuntimeLaunchIdentity;
   readonly surface: CompiledSurfacePlan;
   readonly admission: InvocationTracker;
@@ -80,6 +91,53 @@ export function createNativeServerRequestAssembly(input: {
         ...base,
         "effect/context": Context.empty(),
       };
+    },
+    openSocket(open, peer, callsDrained) {
+      let owner: InvocationGroup;
+      try {
+        owner = input.admission.group();
+      } catch (error) {
+        // Process admission closed between upgrade and native open.
+        return { ready: Promise.reject(error), done: Promise.resolve() };
+      }
+      const ready = Promise.withResolvers<{ connection: unknown }>();
+      const { signal } = peer;
+      async function serve(lease: Continuation) {
+        // Install the peer in the host before an authored withdrawal can run.
+        await Promise.resolve();
+        if (signal.aborted) return;
+        const program = Effect.gen(function* () {
+          const connection = yield* open({
+            ...peer,
+            workflows: Object.freeze({}),
+            ...input.capabilities(lease),
+          });
+          // Calls may still use this value in their finalizers. Publish only
+          // once their drain is protected against interruption.
+          yield* Effect.uninterruptible(
+            Effect.promise(() => {
+              if (!signal.aborted) ready.resolve({ connection });
+              return callsDrained;
+            })
+          );
+        }).pipe(
+          // A failed acquisition closes the peer even if rollback is still running.
+          Effect.onError((cause) => Effect.sync(() => ready.reject(Cause.squash(cause)))),
+          Effect.scoped,
+          Effect.updateContext((context: Context.Context<never>) =>
+            Context.merge(
+              Context.pick(Logger.LogToStderr)(context),
+              invocationContinuationContext(lease)
+            )
+          )
+        );
+        const exit = await input.runSocket(program, { signal });
+        if (Exit.isFailure(exit) && Cause.hasDies(exit.cause)) throw Cause.squash(exit.cause);
+      }
+      // Scoped watchers must be interrupted before joining their native descendants.
+      const done = owner.run(serve).finally(owner.closeAndDrain);
+      void done.then(() => ready.reject(signal.reason), ready.reject);
+      return { ready: ready.promise, done };
     },
     async socketProcedure(options) {
       options.signal?.throwIfAborted();
