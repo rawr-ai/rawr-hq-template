@@ -68,6 +68,28 @@ const overlay = {
   ruleId: "source",
   lane: "enforced",
 } satisfies Report;
+const finding = {
+  code: "root-missing",
+  path: "src",
+  message: "Missing source.",
+  severity: "advisory",
+  baselined: false,
+} as const;
+const failedSource = {
+  ...overlay,
+  status: "fail",
+  findings: [
+    {
+      path: 'src/a "quote"\nfile.ts',
+      start: { line: 1, column: 1, offset: 0 },
+      end: { line: 2, column: 1, offset: 12 },
+      severity: "error",
+      baselined: false,
+      message: null,
+    },
+  ],
+} satisfies Report;
+
 const selected = ownerOptions(catalog, "app", []);
 const options: OwnerOptions = {
   applications: [
@@ -115,15 +137,11 @@ it("rejects empty selections, empty results and a failed aggregate", () => {
 });
 
 it("accepts evaluated advisory findings only with evidence on an advisory lane", () => {
-  const finding = {
-    code: "root-missing",
-    path: "src",
-    message: "Missing source.",
-    severity: "advisory",
-    baselined: false,
-  } as const;
   const advisory = { ...layout, status: "advisory-findings", findings: [finding] } satisfies Report;
   expect(check([advisory], selected)).toEqual([]);
+  expect(check([advisory, failedSource], options, false)).toEqual(
+    check([failedSource, layout], options, false)
+  );
   expect(check([{ ...advisory, findings: [] }], selected)).toHaveLength(1);
   expect(
     check([{ ...advisory, findings: [{ ...finding, severity: "error" }] }], selected)
@@ -144,4 +162,31 @@ it("excuses only an explicitly selected compatibility Grit no-match", () => {
     expect.stringContaining("missing result for source")
   );
   expect(check([layout, { ...skipped, status: "error" }], optional)).toHaveLength(1);
+});
+
+it("keeps the failed rule and quoted path on one line after a later pass", () => {
+  expect(check([failedSource, layout], options, false)).toEqual([
+    'app: source failed at "src/a \\"quote\\"\\nfile.ts". See the full task log.',
+  ]);
+});
+
+it("shows the first failure in report order and counts applications, not individual findings", () => {
+  const error = {
+    ...overlay,
+    status: "error",
+    disposition: { kind: "failed", reason: "SetupFailed", detail: "setup details" },
+  } satisfies Report;
+  const missing = { ...finding, severity: "error" } as const;
+  const structure = {
+    ...layout,
+    lane: "enforced",
+    status: "fail",
+    findings: [missing, { ...missing, path: "test" }],
+  } satisfies Report;
+  expect(check([error, structure], options, false)).toEqual([
+    "app: source failed (SetupFailed) (+1 more). See the full task log.",
+  ]);
+  expect(check([structure, error], options, false)).toEqual([
+    'app: layout failed at "src" (+1 more). See the full task log.',
+  ]);
 });
