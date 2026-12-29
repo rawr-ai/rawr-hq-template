@@ -312,6 +312,7 @@ export async function createProcessRuntime(
                 nativeServer: {
                   source: serverSource,
                   requests: createNativeServerRequestAssembly({
+                    runSocket: input.provisioned.managedRuntime.runExit,
                     identity: plan.identity,
                     surface,
                     admission,

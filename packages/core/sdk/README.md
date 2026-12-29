@@ -1156,7 +1156,7 @@ and middleware. A socket does not inherit either.
 
 ### Select the callable procedures
 
-Keep the CLI and SDK on 0.40.1 and the native oRPC packages on the same
+Keep the CLI and SDK on 0.41.0 and the native oRPC packages on the same
 version. The server package uses `elysia@1.4.34`, `effect@4.2.2` and
 `@orpc/server`, `@orpc/openapi`, `@orpc/contract` and `@orpc/effect` at
 `2.0.0-beta.54`. The browser uses `@orpc/client@2.0.0-beta.54`.
@@ -1172,8 +1172,11 @@ or `undefined`. Pass the signal through to any I/O.
 import { defineServerApiPlugin, useService } from "@habitat-ai/sdk/plugins/server";
 import { os, type RouterClient } from "@orpc/server";
 import { openapi } from "@orpc/openapi";
+import { Effect } from "effect";
 import { counter } from "./counter";
 import { verifySession } from "./session";
+
+const peers = new Map<string, () => void>();
 
 export const counters = defineServerApiPlugin.factory()({
   capability: "counter",
@@ -1189,7 +1192,20 @@ export const counters = defineServerApiPlugin.factory()({
       if (!actor) return new Response(null, { status: 401 });
       return { caller: { actor } };
     },
+    open({ withdraw }) {
+      return Effect.acquireRelease(
+        Effect.sync(() => {
+          const id = crypto.randomUUID();
+          peers.set(id, () => withdraw({ code: 4001, reason: "Replaced" }));
+          return { id };
+        }),
+        ({ id }) => Effect.sync(() => {
+          peers.delete(id);
+        })
+      );
+    },
     router: rpc => ({
+      peerId: rpc.handler(({ context }) => context.connection.id),
       lookup: rpc.effect(function* ({ context }) {
         return yield* context.clients.counter
           .withInvocation({ invocation: context.caller })
@@ -1211,9 +1227,43 @@ can supply procedure input. It cannot establish the caller.
 
 `lookup` receives fresh service clients and cancellation for its call.
 There is no HTTP `request` in this context. An HTTP-only procedure such as
-`name` stays off the socket. For configured factories with an inline socket
-router, type the outer options parameter so TypeScript can infer the
-declared services inside the router.
+`name` stays off the socket.
+
+If you add `open`, put it between `admit` and `router`. TypeScript infers
+`caller` from `admit` and `context.connection` from the success value of
+`open`. For a configured factory, type the outer options parameter so the
+inline router can also infer the declared services.
+
+### Keep a resource for one connection
+
+Omit `open` and `peerId` if every call stands alone. Otherwise, Habitat runs
+the Effect returned by `open` once after the socket opens. Calls wait for
+setup within the usual in-flight limit. If setup fails, the host closes
+that peer. Calls share the result as `context.connection`. If a procedure
+reads that value, provide `open` in every configuration. A conditional
+spread can leave the procedure without its resource. Return an Effect
+that succeeds with `void` if setup only needs cleanup.
+
+`open` receives the verified `caller`, the plugin's `clients`, `resources`
+and `workflows`, a connection `signal` and a synchronous `withdraw` function.
+Keep the callback in the plugin. Pass only the data the service needs in
+its invocation and use each call's own clients and signal.
+
+Here the plugin registers each peer under a fresh ID. After your application
+decides to replace a peer, call `peers.get(id)?.()` in the same process.
+Knowing an ID grants no permission to close a peer. Withdrawal immediately
+stops new calls and replies on that connection, even while idle. It cannot
+recall bytes already queued by Bun. A replacement gets a new ID and a new
+callback, even for the same caller.
+
+Keep the close reason short and public. [Bun](https://bun.com/reference/bun/ServerWebSocket/close)
+truncates it at a UTF-8 character boundary to fit 123 bytes. Use the close
+code for decisions that must survive truncation.
+
+On withdrawal, disconnect or shutdown, Habitat signals cancellation and
+waits for active calls and their cleanup before releasing the connection
+resource. The finalizer removes only that peer's entry. Leave the scope
+open for Habitat by returning the Effect directly from `open`.
 
 ### Enable the listener
 
@@ -1316,11 +1366,11 @@ before switching traffic back.
 ### Run the socket example in Bun
 
 The [standalone fixture](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/test/fixtures/server-websocket.ts)
-starts its own listener and tests overlapping calls, cancellation,
-lost-reply recovery and restart. Save it as `server-websocket.ts` in a
-standalone directory. Install the SDK, Elysia, Effect and oRPC packages
-above with Bun. The example also uses `typebox@1.4.9`, `typescript@5.9.3`,
-`bun-types@1.5.0` and `@types/node@26.6.12`.
+starts its own listener and tests overlapping calls, idle peer replacement,
+connection cleanup, cancellation, lost-reply recovery and restart. Save it
+as `server-websocket.ts` in a standalone directory. Install the SDK, Elysia,
+Effect and oRPC packages above with Bun. The example also uses
+`typebox@1.4.9`, `typescript@5.9.3`, `bun-types@1.5.0` and `@types/node@26.6.12`.
 
 The fixture uses [Bun's WebSocket headers](https://bun.com/reference/globals/bun/WebSocketOptionsHeaders)
 to simulate different callers. Typecheck this file with Bun globals.
@@ -1488,7 +1538,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.40.1 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.41.0 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

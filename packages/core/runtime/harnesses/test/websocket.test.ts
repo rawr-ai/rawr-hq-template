@@ -1,0 +1,449 @@
+import { expect, spyOn, test } from "bun:test";
+import { type as schema } from "@orpc/contract";
+import { os } from "@orpc/server";
+import { RPCHandler } from "@orpc/server/websocket";
+import type { ServerWebSocket } from "bun";
+import { Effect } from "effect";
+import {
+  lowerWebSocket,
+  type WebSocketProjection,
+} from "../../process-runtime/src/adapters/websocket";
+import { createInvocationTracker } from "../../process-runtime/src/invocation-tracker";
+import { createNativeServerRequestAssembly } from "../../process-runtime/src/server-request";
+import { socketPolicy, webSocketOwner } from "../elysia/websocket";
+import { createOwnerStop } from "../src/native-contract";
+import { freePort } from "./fixtures/elysia-mount";
+
+type Connect = Exclude<Awaited<ReturnType<WebSocketProjection["admit"]>>, Response>;
+type Withdraw = Parameters<Connect>[1];
+const replaced = { code: 4001, reason: "Replaced" };
+const request = JSON.stringify({ id: "1", kind: "request", json: { url: "/reply" } });
+
+function scoped(
+  hooks: Pick<Parameters<typeof lowerWebSocket>[0], "open" | "router">,
+  admission = createInvocationTracker()
+) {
+  const requests = createNativeServerRequestAssembly({
+    admission,
+    identity: {
+      app: "app",
+      process: "server",
+      entrypoint: "main",
+      deployment: "test",
+      source: "test",
+    },
+    surface: {
+      kind: "compiled.surface-plan",
+      surfacePlanId: "surface",
+      pluginOwnerId: "plugin",
+      role: "server",
+      surface: "server/api",
+      capability: "test",
+      serviceBindings: [],
+      resources: [],
+      workflowDispatcherIds: [],
+      executionDescriptorRefs: [],
+      webRouteModuleRefs: [],
+    },
+    runSocket: Effect.runPromiseExit,
+    capabilities: () => ({
+      clients: {},
+      resources: {
+        has: () => false,
+        get(): never {
+          throw Error("No resources selected");
+        },
+      },
+    }),
+  });
+  return lowerWebSocket(
+    { path: "/live", admit: () => ({ caller: { id: "same" } }), ...hooks },
+    requests
+  );
+}
+
+async function listen(connect: Connect | WebSocketProjection) {
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const route: WebSocketProjection =
+    typeof connect === "function" ? { path: "/live", admit: async () => connect } : connect;
+  const owner = webSocketOwner(
+    new Map([[route.path, route]]),
+    socketPolicy({ origin, maxInFlight: 1 }),
+    () => new Response()
+  );
+  const opened: ServerWebSocket<Connect>[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port,
+    fetch: owner.fetch,
+    websocket: {
+      ...owner.websocket,
+      open(socket) {
+        opened.push(socket);
+        return owner.websocket.open!(socket);
+      },
+    },
+  });
+  const nativeStopped = Promise.withResolvers<void>();
+  return {
+    origin,
+    nativeStopped: nativeStopped.promise,
+    server,
+    async dial() {
+      const client = new WebSocket(`ws://127.0.0.1:${port}/live`, { headers: { Origin: origin } });
+      const closed = new Promise<CloseEvent>((resolve) =>
+        client.addEventListener("close", resolve, { once: true })
+      );
+      await new Promise<void>((resolve, reject) => {
+        client.addEventListener("open", () => resolve(), { once: true });
+        client.addEventListener("error", reject, { once: true });
+      });
+      const socket = opened.shift()!;
+      return {
+        client,
+        closed,
+        socket,
+        drain: () => owner.websocket.drain?.(socket),
+        lateClose: () => owner.websocket.close?.(socket, 1000, ""),
+      };
+    },
+    stop: createOwnerStop(() =>
+      owner.stop(() => server.stop(false).finally(nativeStopped.resolve))
+    ),
+  };
+}
+
+test.each(["before", "after"] as const)(
+  "withdrawing %s native enqueue preserves the number of accepted oRPC replies",
+  async (when) => {
+    const encoding = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const dispatched = Promise.withResolvers<void>();
+    let computed = 0;
+    class Reply extends Blob {
+      override async arrayBuffer() {
+        encoding.resolve();
+        await resume.promise;
+        return super.arrayBuffer();
+      }
+    }
+    const results = new Map<string, number>();
+    const released: number[] = [];
+    let count = 0;
+    let withdraw!: Withdraw;
+    const projection = scoped({
+      open: (peer) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            if (++count === 1) withdraw = peer.withdraw;
+            return count;
+          }),
+          (id) => Effect.sync(() => released.push(id))
+        ),
+      router: (rpc) => ({
+        reply: rpc.input(schema<string>()).handler(({ input }) => {
+          results.set(input, ++computed);
+          return new Reply(["result"]);
+        }),
+        lookup: rpc.input(schema<string>()).handler(({ input }) => results.get(input)),
+      }),
+    });
+    let encoded = 0;
+    let first = true;
+    const host = await listen({
+      ...projection,
+      async admit(...args) {
+        const connect = await projection.admit(...args);
+        if (connect instanceof Response || !first) return connect;
+        first = false;
+        return (peer, revoke) => {
+          const calls = connect(
+            {
+              send(data) {
+                encoded++;
+                return peer.send(data);
+              },
+            },
+            revoke
+          );
+          return { ...calls, message: (data) => calls.message(data).finally(dispatched.resolve) };
+        };
+      },
+    });
+    const frame = (url: string) =>
+      JSON.stringify({
+        id: "1",
+        kind: "request",
+        json: { url, body: { json: "receipt" } },
+      });
+    async function lookup(client: WebSocket) {
+      const reply = Promise.withResolvers<string>();
+      client.addEventListener("message", ({ data }) => reply.resolve(data), { once: true });
+      client.send(frame("/lookup"));
+      expect(JSON.parse(await reply.promise)).toMatchObject({
+        kind: "response",
+        json: { body: { json: 1 } },
+      });
+    }
+    try {
+      const old = await host.dial();
+      const sibling = await host.dial();
+      const send = spyOn(old.socket, "send").mockReturnValue(-1);
+      try {
+        old.client.send(frame("/reply"));
+        await encoding.promise;
+        expect(computed).toBe(1);
+        expect(send).not.toHaveBeenCalled();
+        await lookup(sibling.client);
+        if (when === "before") withdraw(replaced);
+        resume.resolve();
+        await dispatched.promise;
+        if (when === "after") withdraw(replaced);
+        await old.drain();
+        expect(await old.closed).toMatchObject(replaced);
+        // Both cases got past the native encoder and reached the same send gate.
+        expect(encoded).toBe(1);
+        expect(send).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+      } finally {
+        send.mockRestore();
+      }
+      const replacement = await host.dial();
+      withdraw(replaced);
+      await old.lateClose();
+      await lookup(sibling.client);
+      await lookup(replacement.client);
+      expect(computed).toBe(1);
+    } finally {
+      resume.resolve();
+      await host.stop();
+    }
+    expect(released.sort()).toEqual([1, 2, 3]);
+  }
+);
+
+test("withdrawal during open snapshots the first close before abort listeners run", async () => {
+  const details = { ...replaced };
+  const host = await listen(
+    scoped({
+      open: ({ withdraw, signal }) =>
+        Effect.sync(() => {
+          signal.addEventListener("abort", () => {
+            details.code = 4002;
+            details.reason = "Changed";
+            withdraw({ code: 4003, reason: "Nested" });
+          });
+          withdraw(details);
+        }),
+      router: () => ({}),
+    })
+  );
+  try {
+    const peer = await host.dial();
+    const { code, reason } = await peer.closed;
+    expect({ code, reason }).toEqual(replaced);
+    expect(details.code).toBe(4002);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("shutdown interrupts a pending open and joins its late release defect", async () => {
+  const admission = createInvocationTracker();
+  const started = Promise.withResolvers<void>();
+  const releasing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const failure = Error("release failed");
+  let calls = 0;
+  const host = await listen(
+    scoped(
+      {
+        open: () =>
+          Effect.gen(function* () {
+            yield* Effect.addFinalizer(() =>
+              Effect.gen(function* () {
+                releasing.resolve();
+                yield* Effect.promise(() => finish.promise);
+                return yield* Effect.die(failure);
+              })
+            );
+            started.resolve();
+            return yield* Effect.never;
+          }),
+        router: (rpc) => ({ reply: rpc.handler(() => ++calls) }),
+      },
+      admission
+    )
+  );
+  try {
+    const peer = await host.dial();
+    await started.promise;
+    // The excess call proves the first one reached the readiness wait before stop.
+    const busy = Promise.withResolvers<string>();
+    peer.client.addEventListener("message", ({ data }) => busy.resolve(data), { once: true });
+    peer.client.send(request);
+    peer.client.send(JSON.stringify({ id: "2", kind: "request", json: { url: "/reply" } }));
+    expect(await busy.promise).toContain("TOO_MANY_REQUESTS");
+    let drained = false;
+    const drain = admission.closeAndDrain().then(() => {
+      drained = true;
+    });
+    const stop = host.stop();
+    expect(host.stop()).toBe(stop);
+    await releasing.promise;
+    expect((await peer.closed).code).toBe(1001);
+    await host.nativeStopped;
+    expect(drained).toBe(false);
+    finish.resolve();
+    await expect(stop).rejects.toBe(failure);
+    await drain;
+    expect(calls).toBe(0);
+  } finally {
+    finish.resolve();
+    await host.stop().catch(() => {});
+  }
+});
+
+test("failed native upgrade never opens a connection", async () => {
+  let opens = 0;
+  const host = await listen(() => {
+    opens++;
+    throw Error("unexpected connection");
+  });
+  const upgrade = spyOn(host.server, "upgrade").mockReturnValue(false);
+  try {
+    const response = await fetch(host.origin + "/live", {
+      headers: {
+        Origin: host.origin,
+        Upgrade: "websocket",
+        Connection: "Upgrade",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+      },
+    });
+    expect(response.status).toBe(400);
+    expect(upgrade).toHaveBeenCalledTimes(1);
+    expect(opens).toBe(0);
+  } finally {
+    upgrade.mockRestore();
+    await host.stop();
+  }
+});
+
+test("failed open closes only its peer and shutdown joins a late open after client close", async () => {
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const closing = Promise.withResolvers<void>();
+  let opens = 0;
+  let closes = 0;
+  const host = await listen(() => {
+    const ready = (++opens === 1 ? first : second).promise;
+    return {
+      ready,
+      message: async () => ({ matched: true }),
+      async close() {
+        if (++closes === 2) closing.resolve();
+      },
+    };
+  });
+  try {
+    const failed = await host.dial();
+    const pending = await host.dial();
+    first.reject(Error("open failed"));
+    expect((await failed.closed).code).toBe(1011);
+    expect(closes).toBe(1);
+    expect(pending.client.readyState).toBe(WebSocket.OPEN);
+    pending.client.close();
+    await closing.promise;
+    let stopped = false;
+    const stop = host.stop().then(() => {
+      stopped = true;
+    });
+    await pending.closed;
+    await host.nativeStopped;
+    await Bun.sleep(0);
+    expect(stopped).toBe(false);
+    second.resolve();
+    await stop;
+    expect(closes).toBe(2);
+  } finally {
+    first.resolve();
+    second.resolve();
+    await host.stop();
+  }
+});
+
+test.each(["invalid code", "throwing reason"] as const)(
+  "%s cannot bypass withdrawal or re-enter the send path during teardown",
+  async (fault) => {
+    let withdraw!: () => void;
+    let closes = 0;
+    const host = await listen((peer, revoke) => {
+      withdraw = () =>
+        revoke({
+          code: fault === "invalid code" ? 1006 : 4001,
+          get reason() {
+            peer.send("reason");
+            if (fault === "throwing reason") throw Error(fault);
+            return "unavailable";
+          },
+        });
+      return {
+        message: async () => ({ matched: true }),
+        async close() {
+          closes++;
+          peer.send("close");
+          revoke(replaced);
+        },
+      };
+    });
+    try {
+      const { socket, closed } = await host.dial();
+      const send = spyOn(socket, "send");
+      try {
+        withdraw();
+        expect(closes).toBe(1);
+        expect(send).not.toHaveBeenCalled();
+        expect(await closed).toMatchObject({ code: 1011, reason: "" });
+      } finally {
+        send.mockRestore();
+      }
+    } finally {
+      await host.stop();
+    }
+  }
+);
+
+test.each(["drop", "throw"] as const)(
+  "native send %s closes only the affected peer",
+  async (fault) => {
+    const handler = new RPCHandler({ reply: os.handler(() => "ok") });
+    const host = await listen((peer) => ({
+      message: (data) => handler.message(peer, data),
+      close: () => handler.close(peer),
+    }));
+    try {
+      const failed = await host.dial();
+      const sibling = await host.dial();
+      const send = spyOn(failed.socket, "send").mockImplementation(() => {
+        if (fault === "throw") throw Error("native send");
+        return 0;
+      });
+      try {
+        failed.client.send(request);
+        expect((await failed.closed).code).toBe(1011);
+        expect(send).toHaveBeenCalledTimes(1);
+        const reply = Promise.withResolvers<string>();
+        sibling.client.addEventListener("message", ({ data }) => reply.resolve(data), {
+          once: true,
+        });
+        sibling.client.send(request);
+        expect(await reply.promise).toContain('"ok"');
+      } finally {
+        send.mockRestore();
+      }
+    } finally {
+      await host.stop();
+    }
+  }
+);

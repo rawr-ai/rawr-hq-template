@@ -1,5 +1,6 @@
 import type { WithEffectContext } from "@orpc/effect";
 import type { AnyRouter, os, Router } from "@orpc/server";
+import type { Effect, Scope } from "effect";
 
 import type { AppRole } from "./app";
 import type { RuntimeResourceMap } from "./provider";
@@ -139,24 +140,44 @@ export function frozenProjection(facts: Readonly<Record<string, unknown>>): Plug
 
 type CallerSnapshot<T> = { readonly [K in keyof T]: CallerSnapshot<T[K]> };
 
+/** The plugin can withdraw this peer while its connection scope is active. */
+export type ServerWebSocketOpenContext<
+  TServices extends ServiceUses = ServiceUses,
+  TCaller extends object = object,
+  TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
+> = Pick<ServerPluginContext<TServices, TWorkflows>, "clients" | "resources" | "workflows"> & {
+  readonly caller: CallerSnapshot<TCaller>;
+  readonly signal: AbortSignal;
+  readonly withdraw: (close: { readonly code: number; readonly reason: string }) => void;
+};
+
 /** Each call gets fresh capabilities and the peer's immutable claims from admission. */
 export type ServerWebSocketContext<
   TServices extends ServiceUses = ServiceUses,
   TCaller extends object = object,
   TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
+  TConnection = unknown,
 > = Omit<ServerPluginContext<TServices, TWorkflows>, "request"> & {
   readonly caller: CallerSnapshot<TCaller>;
-};
+} & (unknown extends TConnection ? {} : { readonly connection: TConnection });
 
 type Admission<TCaller> = Response | { readonly caller: TCaller };
 
+// The optional property supplies contextual typing even before TypeScript infers the binding.
+// Once a procedure can read a concrete binding, every selection must provide its hook.
+type SocketSetup<TConnection, TOpen> = {
+  /** Run once after native open. Calls share its result until this peer closes. */
+  readonly open?: TOpen;
+} & (unknown extends TConnection ? {} : { readonly open: TOpen });
+
 /** A public, browser-initiated unary projection. Only these procedures can be called on the socket. */
-export interface ServerWebSocket<
+export type ServerWebSocket<
   TServices extends ServiceUses = ServiceUses,
   TCaller extends object = object,
   TSocket extends AnyRouter = AnyRouter,
   TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
-> {
+  TConnection = unknown,
+> = {
   readonly path: `/${string}`;
   /** Return a refusal or a small plain data record. Keep live sessions and grants in the service. */
   readonly admit: (
@@ -164,16 +185,21 @@ export interface ServerWebSocket<
     signal: AbortSignal
   ) => Admission<TCaller> | Promise<Admission<TCaller>>;
   readonly router: (
-    rpc: ReturnType<typeof os.$context<ServerWebSocketContext<TServices, TCaller, TWorkflows>>>
+    rpc: ReturnType<
+      typeof os.$context<
+        ServerWebSocketContext<TServices, TCaller, TWorkflows, NoInfer<TConnection>>
+      >
+    >
   ) => TSocket;
-}
+} & SocketSetup<
+  TConnection,
+  (
+    context: ServerWebSocketOpenContext<TServices, TCaller, TWorkflows>
+  ) => Effect.Effect<TConnection, unknown, Scope.Scope>
+>;
 
-function snapshotWebSocket<TAdmit, TRouter>(socket: {
-  readonly path: `/${string}`;
-  readonly admit: TAdmit;
-  readonly router: TRouter;
-}) {
-  const { path, admit, router } = socket;
+function snapshotWebSocket(socket: ServerWebSocket) {
+  const { path, admit, open, router } = socket;
   if (
     typeof path !== "string" ||
     !path.startsWith("/") ||
@@ -185,7 +211,10 @@ function snapshotWebSocket<TAdmit, TRouter>(socket: {
     typeof router !== "function"
   )
     throw new TypeError("A public WebSocket requires a literal path, verifier and router.");
-  return Object.freeze({ path, admit, router });
+  if (open !== undefined && typeof open !== "function") {
+    throw new TypeError("A public WebSocket open hook must be a function.");
+  }
+  return Object.freeze({ path, admit, ...(open === undefined ? {} : { open }), router });
 }
 
 type ServerApiBase<
@@ -389,6 +418,7 @@ interface ServerApiSelection<TOptions, Configured extends boolean> {
     TSocket extends AnyRouter,
     const TResources extends readonly ResourceRequirement[] = readonly [],
     const TWorkflows extends WorkflowDispatcherUses = Readonly<Record<never, never>>,
+    TConnection = unknown,
   >(
     input: ServerApiOptions<
       TOptions,
@@ -398,15 +428,23 @@ interface ServerApiSelection<TOptions, Configured extends boolean> {
           TServices,
           TCaller,
           TSocket &
-            Router<ServerWebSocketContext<NoInfer<TServices>, TCaller, NoInfer<TWorkflows>>>,
-          TWorkflows
+            Router<
+              ServerWebSocketContext<
+                NoInfer<TServices>,
+                TCaller,
+                NoInfer<TWorkflows>,
+                NoInfer<TConnection>
+              >
+            >,
+          TWorkflows,
+          TConnection
         >;
       }
     >
   ): PluginFactory<
     TOptions,
     ServerApiPluginDefinition<TCapability, TServices, TApi, TResources, TWorkflows> & {
-      readonly webSocket: ServerWebSocket<TServices, TCaller, TSocket, TWorkflows>;
+      readonly webSocket: ServerWebSocket<TServices, TCaller, TSocket, TWorkflows, TConnection>;
     }
   >;
   <

@@ -7999,19 +7999,33 @@ shutdown. A refusal stays an HTTP response. Its body retains the process
 invocation until consumption or cancellation finishes. Admission captures
 immutable caller data for that peer. A new connection verifies again.
 
+The process starts the optional `webSocket.open` Effect only on native
+open. It supplies the admitted caller, declared capabilities, a connection
+signal and a synchronous `withdraw` function. The scope belongs to one
+peer. Its result becomes `context.connection` on that peer’s calls.
+
 One stable peer receives native oRPC messages in wire order. Before lazy
 route matching, a routing interceptor claims a slot or returns
-`TOO_MANY_REQUESTS`. Cancellation messages bypass this budget. The client
+`TOO_MANY_REQUESTS`. Early calls wait for acquisition inside those slots.
+Cancellation messages bypass this budget. The client
 interceptor binds fresh capabilities, the native signal and Effect context
 to the call. It supplies the admitted caller in place of an HTTP request.
 The slot stays occupied through descendant finalizers. Unary operations
 reject stream bodies and close visible stream handles. The process
 retains each dispatch until it settles.
 
-Native message and buffer limits apply per peer. A queued reply is never
-sent again on drain. A dropped or oversized reply closes that peer. These
-limits bound neither the number of peers nor memory used in application
-code. A lost response leaves the service's decision intact.
+Withdrawal removes the exact peer from dispatch and delivery before
+triggering cancellation. The host checks the same peer immediately before
+native send, after encoding. Native message and buffer limits apply per
+peer. A queued reply is never sent again on drain. A dropped or oversized
+reply closes that peer. Applications still need to bound peer counts and
+their own memory use. A lost response leaves the service's decision intact.
+
+Disconnect, withdrawal and shutdown share one cleanup. The binding stays
+available through call finalizers. Closing its scope interrupts scoped
+watchers. The process joins remaining service work and the host joins
+native dispatch before provider disposal. A late acquisition releases
+its resource without reactivating the peer.
 
 Exact selected `api`/`internal` factory references and their route bases travel
 through the existing private derivation/compiler handoff, keyed by selected

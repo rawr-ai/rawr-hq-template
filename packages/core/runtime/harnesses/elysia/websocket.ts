@@ -43,6 +43,25 @@ export function socketPolicy(input: WebSocketPolicy) {
 
 type Connect = Exclude<Awaited<ReturnType<WebSocketProjection["admit"]>>, Response>;
 type Socket = ServerWebSocket<Connect>;
+type Withdraw = Parameters<Connect>[1];
+type CloseDetails = Parameters<Withdraw>[0];
+const internalError = { code: 1011, reason: "" };
+
+function closeDetails(details: CloseDetails) {
+  try {
+    const { code, reason } = details;
+    if (
+      typeof reason === "string" &&
+      Number.isInteger(code) &&
+      ([1000, 1001, 1002, 1003, 1007, 1008, 1009, 1011, 1012, 1013, 1014].includes(code) ||
+        (code >= 3000 && code <= 4999))
+    )
+      return { code, reason };
+  } catch {
+    // Even a throwing accessor cannot prevent the close.
+  }
+  return internalError;
+}
 
 export function webSocketOwner(
   routes: ReadonlyMap<string, WebSocketProjection>,
@@ -69,12 +88,19 @@ export function webSocketOwner(
     }
   }
 
-  function disconnect(socket: Socket, code?: number) {
-    const peer = peers.get(socket);
-    if (!peer) return;
+  function disconnect(socket: Socket, peer: WebSocketCalls, details?: CloseDetails) {
+    if (peers.get(socket) !== peer) return;
+    // Invalidate this exact peer before abort listeners, finalizers or close details can run.
     peers.delete(socket);
+    // Abort listeners can mutate the caller's object or withdraw again.
+    const close = details === undefined ? undefined : closeDetails(details);
     retain(closePeer(peer));
-    if (code !== undefined) socket.close(code);
+    if (!close) return;
+    try {
+      socket.close(close.code, close.reason);
+    } catch (error) {
+      closeFailure ??= { error };
+    }
   }
 
   const websocket: WebSocketHandler<Connect> = {
@@ -83,15 +109,25 @@ export function webSocketOwner(
     closeOnBackpressureLimit: true,
     open(socket) {
       if (ending.signal.aborted) return socket.close(1001);
-      const peer = socket.data({
-        send(data) {
-          if (!peers.has(socket)) return;
-          if (Buffer.byteLength(data) > policy.maxPayloadLength) return disconnect(socket, 1009);
-          // Bun has already queued -1. Replaying on drain would duplicate the reply.
-          if (socket.send(data) === 0) disconnect(socket, 1011);
+      const peer: WebSocketCalls = socket.data(
+        {
+          send(data) {
+            if (Buffer.byteLength(data) > policy.maxPayloadLength)
+              return disconnect(socket, peer, { code: 1009, reason: "" });
+            try {
+              // Bun has already queued -1. Replaying on drain would duplicate the reply.
+              // A withdrawal can happen during native oRPC encoding, after the call returned.
+              if (peers.get(socket) !== peer) return;
+              if (socket.send(data) === 0) disconnect(socket, peer, internalError);
+            } catch {
+              disconnect(socket, peer, internalError);
+            }
+          },
         },
-      });
+        (details) => disconnect(socket, peer, details ?? internalError)
+      );
       peers.set(socket, peer);
+      if (peer.ready) retain(peer.ready.catch(() => disconnect(socket, peer, internalError)));
     },
     message(socket, data) {
       const peer = peers.get(socket);
@@ -100,17 +136,19 @@ export function webSocketOwner(
       retain(
         peer.message(data).then(
           ({ matched }) => {
-            if (!matched) disconnect(socket, 1003);
+            if (!matched) disconnect(socket, peer, { code: 1003, reason: "" });
           },
-          () => disconnect(socket, 1011)
+          () => disconnect(socket, peer, internalError)
         )
       );
     },
     error(_error, socket) {
-      disconnect(socket, 1011);
+      const peer = peers.get(socket);
+      if (peer) disconnect(socket, peer, internalError);
     },
     close(socket) {
-      disconnect(socket);
+      const peer = peers.get(socket);
+      if (peer) disconnect(socket, peer);
     },
   };
 
@@ -167,7 +205,7 @@ export function webSocketOwner(
     async stop(native: () => Promise<void>) {
       ending.abort();
       const stopped = Promise.resolve().then(native);
-      for (const socket of peers.keys()) disconnect(socket, 1001);
+      for (const [socket, peer] of peers) disconnect(socket, peer, { code: 1001, reason: "" });
       // Closing a native peer cancels pending IDs. Their procedures can still be finalizing.
       try {
         await stopped;

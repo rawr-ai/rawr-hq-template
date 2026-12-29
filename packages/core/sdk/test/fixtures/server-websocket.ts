@@ -31,6 +31,10 @@ const finishedRead = Promise.withResolvers<void>();
 const finishingWrite = Promise.withResolvers<void>();
 const finishWrite = Promise.withResolvers<void>();
 const receipts = new Map<string, string>();
+// The plugin keeps live controls here. The service only receives the verified actor.
+const peers = new Map<number, () => void>();
+const released: number[] = [];
+let opened = 0;
 const store = defineRuntimeResource<"counter.store", typeof receipts>({
   id: "counter.store",
   title: "Receipts",
@@ -49,6 +53,8 @@ const provider = defineRuntimeProvider({
       }),
       release: () =>
         Effect.sync(() => {
+          assert.equal(peers.size, 0);
+          assert.equal(released.length, opened);
           events.push("release");
         }),
     }),
@@ -130,7 +136,7 @@ const verify = Promise.withResolvers<void>();
 const loading = Promise.withResolvers<void>();
 const loaded = Promise.withResolvers<void>();
 let loaders = 0;
-let connections = 0;
+let verified = 0;
 let projections = 0;
 let streamClosed = 0;
 const plugin = defineServerApiPlugin.factory()({
@@ -163,7 +169,22 @@ const plugin = defineServerApiPlugin.factory()({
         signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
         await verify.promise;
       }
-      return { caller: { actor, link: ++connections, session } };
+      verified++;
+      return { caller: { actor, session } };
+    },
+    open({ withdraw }) {
+      return Effect.acquireRelease(
+        Effect.sync(() => {
+          const id = ++opened;
+          peers.set(id, () => withdraw({ code: 4001, reason: "Replaced" }));
+          return { id };
+        }),
+        ({ id }) =>
+          Effect.sync(() => {
+            assert(peers.delete(id));
+            released.push(id);
+          })
+      );
     },
     router(rpc) {
       projections++;
@@ -181,7 +202,7 @@ const plugin = defineServerApiPlugin.factory()({
         challenge: rpc.handler(({ context }) => {
           assert(Object.isFrozen(context.caller));
           assert(Object.isFrozen(context.caller.session.grants));
-          return context.caller;
+          return { ...context.caller, link: context.connection.id };
         }),
         next: rpc.effect(function* ({ context }) {
           return yield* context.clients.counter
@@ -258,8 +279,8 @@ const start = () =>
 
 function connect(authorization: string) {
   const ws = new WebSocket(address, { headers: { origin, authorization } });
-  const closed = Promise.withResolvers<number>();
-  ws.addEventListener("close", (event) => closed.resolve(event.code), { once: true });
+  const closed = Promise.withResolvers<CloseEvent>();
+  ws.addEventListener("close", (event) => closed.resolve(event), { once: true });
   const client: Client = createORPCClient(
     new RPCLink({
       connect: () => ws,
@@ -284,6 +305,24 @@ try {
   const original = await a.client.challenge();
   assert.equal(original.actor, "writer");
   assert.equal((await b.client.challenge()).actor, "reader");
+  const idle = connect(writerKey);
+  const twin = await idle.client.challenge();
+  assert.equal(twin.actor, original.actor);
+  assert.notEqual(twin.link, original.link);
+  const replace = peers.get(twin.link);
+  assert(replace);
+  replace();
+  const closed = await idle.closed;
+  assert.equal(closed.code, 4001);
+  assert.equal(closed.reason, "Replaced");
+  const replacement = connect(writerKey);
+  const fresh = await replacement.client.challenge();
+  assert.notEqual(fresh.link, twin.link);
+  replace(); // A stale callback cannot close the replacement or its sibling.
+  assert.deepEqual(await replacement.client.challenge(), fresh);
+  assert.deepEqual(await a.client.challenge(), original);
+  assert.equal(verified, 4);
+  assert.equal(opened, 4);
   session.grants.push("new");
   assert.deepEqual((await a.client.challenge()).session.grants, ["list"]);
   assert.deepEqual((await b.client.challenge()).session.grants, ["list"]);
@@ -339,23 +378,30 @@ try {
   const stop = active.stop();
   assert.equal(active.stop(), stop);
   await Promise.all([cancelled.promise, finishingWrite.promise, lost]);
-  assert.deepEqual(await Promise.all([a.closed, b.closed]), [1001, 1001]);
+  for (const peer of [a, b, replacement]) assert.equal((await peer.closed).code, 1001);
   verify.resolve();
   await refused.promise;
   await Bun.sleep(125);
   const draining = active.finalization();
   assert(draining.state === "draining" && draining.deadlineExceeded);
   assert(draining.pendingNativeStop.length > 0);
+  assert.equal(active.stop(), stop);
+  assert(peers.has(original.link)); // The accepted write is still cleaning up.
   assert.deepEqual(events, ["acquire", "accepted", "read settled"]);
   finishWrite.resolve();
   await stop;
+  assert.equal(opened, 4); // The late upgrade never opened.
+  assert.equal(released.filter((id) => id === twin.link).length, 1);
   assert.deepEqual(active.finalization(), { state: "settled", deadlineExceeded: true });
   assert.deepEqual(events, ["acquire", "accepted", "read settled", "write settled", "release"]);
 
   const restarted = await start();
   try {
+    const verifiedBeforeRestart = verified;
     const current = connect(writerKey);
     const reverified = await current.client.challenge();
+    assert.equal(verified, verifiedBeforeRestart + 1);
+    assert.equal(opened, 5);
     assert.notEqual(reverified.link, original.link);
     assert.deepEqual(reverified.session.grants, ["list", "new"]);
     assert.equal(await current.client.lookup(), "receipt");
@@ -379,7 +425,7 @@ try {
     abort.abort();
     await cancellingDenial.promise;
     const stopping = restarted.stop();
-    assert.equal(await current.closed, 1001);
+    assert.equal((await current.closed).code, 1001);
     await Bun.sleep(125);
     assert.equal(restarted.finalization().state, "draining");
     assert.deepEqual(events.slice(5), ["acquire"]);
@@ -390,6 +436,8 @@ try {
     await restarted.stop();
   }
   assert.equal(projections, 2);
+  assert.equal(opened, 5); // The refused handshake never acquired a resource.
+  assert.equal(released.length, opened);
   assert.deepEqual(events.slice(5), ["acquire", "refusal settled", "release"]);
   assert.equal(process.listenerCount("beforeExit"), callbacks);
 } finally {

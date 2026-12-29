@@ -15,6 +15,7 @@ export type {
   ServerPluginContext,
   ServerWebSocket,
   ServerWebSocketContext,
+  ServerWebSocketOpenContext,
 } from "../../../../runtime/definition/src/plugin";
 export {
   defineServerApiPlugin,
