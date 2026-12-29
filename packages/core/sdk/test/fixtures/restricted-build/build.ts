@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 import assert from "node:assert/strict";
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";
@@ -8,6 +8,7 @@ import { app } from "./app/calendar.app.js";
 import { entrypoint as writer } from "./app/dev.js";
 import { processes } from "./app/runtime/processes.js";
 import { entrypoint as peer } from "./app/server.js";
+import { type Approval, target as host } from "./check-release.js";
 import { inspect } from "./inspect.js";
 
 const here = import.meta.dirname;
@@ -77,15 +78,30 @@ export async function build(
   return result;
 }
 
+export async function approve(
+  result: Bun.BuildOutput,
+  dir: string,
+  id: (typeof entrypoints)[number]["process"]["id"],
+  release: string
+) {
+  const { problems, entry, files } = await inspect(result, dir, id);
+  if (problems.length) throw new Error(id + ": " + problems.join(", "));
+  // Inspect source maps with the build, then keep them out of the shipment.
+  for (const file of result.outputs) {
+    if (file.kind === "sourcemap") await unlink(file.path);
+  }
+  const approval: Approval = { release, entry, ...host, files };
+  await writeFile(dir + ".json", JSON.stringify(approval, null, 2) + "\n", { flag: "wx" });
+}
+
 if (import.meta.main) {
   const targets = await prepare();
-  const destination = process.argv[2];
-  assert(destination, "Pass a new output directory");
+  const [, , destination, release] = process.argv;
+  assert(destination && release, "Pass a new output directory and release");
   await mkdir(destination);
   for (const target of targets) {
     const outdir = resolve(destination, target.id);
     const result = await build(target, outdir);
-    const problems = await inspect(result, outdir, target.id);
-    if (problems.length) throw new Error(target.id + ": " + problems.join(", "));
+    await approve(result, outdir, target.id, release);
   }
 }
