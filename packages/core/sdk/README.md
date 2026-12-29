@@ -5,6 +5,11 @@ Habitat service, provider-neutral resources, concrete Node providers, and the
 TypeBox Standard Schema bridge into one conventional npm product.
 Use Node.js `^26.15.1` with this SDK.
 
+Check `blueprintVersion` in your service’s `habitat.toml`. For `service@8`,
+[choose how callers reach the service](#choose-who-calls-the-service).
+The `README.md` and `skill.md` directly in `dist/blueprints/service/` describe
+`service@1`. [Migrate older services with their callers](#migrate-a-service-and-its-consumers-to-version-8).
+
 For a comparison of the plugin kinds, see
 [where a plugin gets its caller](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/system/plugin-invocation.md).
 
@@ -529,10 +534,11 @@ declarations in `dist/`.
 
 ### Choose who calls the service
 
-The only package entry is `./client`. In `src/client.ts`, use the private
-router from `./service/router.js`. Import `Contract` as a type when deriving
-`Client`. The service keeps the aggregate, its procedures, schemas and
-module DTOs private.
+In `service@8`, each transport declares its own contract and calls the
+service through its only package entry, `./client`. In `src/client.ts`, use
+the private router from `./service/router.js`. Import `Contract` as a type
+when deriving `Client`. The aggregate, its procedures, schemas and module
+DTOs stay private.
 
 - For direct Promise callers, keep the generated `createClient`. The caller
   supplies ready dependencies, scope and configuration.
@@ -589,6 +595,38 @@ this implementation supply their own native Effect context alongside the
 five fields. If the managed mapping infers a narrower dependency type,
 annotate its return as `(): Context => …` using the five-field type from
 `base.ts`.
+
+### Type the options for a direct caller
+
+Service version 8 accepts an exported `Pick` directly from `Context` or
+`RouterInitialContext`. The generated greeting service uses this declaration.
+
+```ts
+export type CreateClientOptions = Pick<Context, "deps" | "scope" | "config">;
+```
+
+For custom options, keep the type private in `src/client.ts`. For example,
+a service that supplies its own scope, configuration and default invocation
+can make the invocation optional.
+
+```ts
+type CreateClientOptions = Pick<Context, "deps"> & {
+  invocation?: Context["invocation"];
+};
+```
+
+Use `CreateClientOptions` as the parameter type of `createClient`. Rebuild
+the service, then derive the options in the calling package.
+
+```ts
+import { createClient } from "@example/greeting-service/client";
+
+type Options = Parameters<typeof createClient>[0];
+```
+
+If `service_v8_client_lineage` flags the whole file, check whether you
+exported an options interface, object type or intersection. Remove `export`
+from that declaration and keep `createClient` public.
 
 ### Name a capability the host supplies
 
@@ -678,6 +716,22 @@ same validated input, group them in one router file such as
 `FORBIDDEN` with data `{ id: string }`. The conditional write rechecks
 ownership while saving. If a read can wait while ownership changes, check
 ownership again at the read too.
+
+Habitat’s TypeBox bridge checks the input and returns the original value on
+success, while another Standard Schema implementation can return a transformed
+value.
+
+```text
+Root and module setup → validate input
+├─ Invalid → BAD_REQUEST
+├─ public → sibling handler (no .use(requireOwner))
+└─ read or save → requireOwner
+   ├─ Denied → FORBIDDEN
+   ├─ read → handler → read the document
+   └─ save → handler → saveIfOwner checks ownership at the write
+      ├─ Still the owner → write
+      └─ Ownership changed → FORBIDDEN (no write)
+```
 
 Version 8 checks every router leaf export. Export only operations, keep
 helpers and types private, and compose the operations in the module's
@@ -975,7 +1029,7 @@ and middleware. A socket does not inherit either.
 
 ### Select the callable procedures
 
-Keep the CLI and SDK on 0.38.0 and the native oRPC packages on the same
+Keep the CLI and SDK on 0.38.1 and the native oRPC packages on the same
 version. The server package uses `elysia@1.4.34`, `effect@4.2.2` and
 `@orpc/server`, `@orpc/openapi`, `@orpc/contract` and `@orpc/effect` at
 `2.0.0-beta.54`. The browser uses `@orpc/client@2.0.0-beta.54`.
@@ -1307,7 +1361,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.38.0 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.38.1 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -1895,11 +1949,8 @@ running the rule suite. Run `bun run check` to verify the workspace.
 
 ### Service authoring and oRPC upgrades
 
-Read the service's `habitat.toml`, not the first README found under
-`dist/blueprints/service/`. That unversioned directory, including its
-`README.md` and `skill.md`, belongs to **service@1**. It is preserved for
-that version, not a guide to the current bridge. Run `habitat resolve --json`
-from the governed workspace to see the selected rules and their remediation.
+Run `habitat resolve --json` from the governed workspace to see the rules
+and remediation for the version selected in the service’s `habitat.toml`.
 
 ### Migrate a service and its consumers to version 8
 
@@ -1912,8 +1963,9 @@ in the same change that removes those exports.
    constructor for managed use. Remove exports of `contract`, `Contract`,
    the raw definition, routers, private schemas and module DTOs from
    `src/client.ts`. Remove alternate barrels and package entrypoints.
-   Declare the typed client and construction options directly. For a host
-   implementation, [name the required port](#name-a-capability-the-host-supplies).
+   [Type the direct caller’s options](#type-the-options-for-a-direct-caller).
+   For a host implementation,
+   [name the required port](#name-a-capability-the-host-supplies).
 2. Call `useService(greetingService)` in a plugin or
    `serviceDep(greetingService)` in a sibling service. Let TypeScript infer
    the selection. For an exported topic, [name the service map when needed](#export-a-topic-another-package-can-typecheck)
