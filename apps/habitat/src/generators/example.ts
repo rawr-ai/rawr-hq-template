@@ -114,6 +114,8 @@ export default async function createExample(tree: Tree): Promise<GeneratorCallba
     dependencies: {
       ...manifest.dependencies,
       "@example/words": "workspace:*",
+      // The managed handle can emit FriendlyClientOptions from this package.
+      "@orpc/client": orpc,
       effect: effectVersion,
     },
   }));

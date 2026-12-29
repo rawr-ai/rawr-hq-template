@@ -99,6 +99,12 @@ owns that port. A separate protocol owner publishes its own types. The public fa
 subpaths. The SDK owns the shape and identity of the reference. Earlier
 packets retain their original requirements for consumers pinned to them.
 
+From `service@9`, one package can publish distinct complete services.
+Each restricted service uses one private selection of router procedures for
+both its contract and its native client. The blueprint checks that each
+procedure keeps its original path. The application tests which operations
+each caller should receive. The service authorizes each call.
+
 Optional persistence remains service-owned and closed around migrations,
 physical schema, stores, and root middleware projection. Modules consume the
 resulting capabilities through context; they do not reach into database or

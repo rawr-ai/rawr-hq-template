@@ -37,13 +37,13 @@ test("service@1 client lineage accepts native construction and rejects a detache
     "invalid-client/src/client.ts": `export function createClient(options) { return createRouterClient(preview, options); }`,
   });
 
-  expect(findings).toEqual([
+  expect(findingPaths(findings)).toEqual([
     "invalid-client/src/client.ts",
     "invalid-incidental-client/src/client.ts",
   ]);
 }, 30_000);
 
-test("service@8 follows the selected private factory on every exported client path", async () => {
+function fullClientCases() {
   const source = `
     import { createRouterClient as build, call } from "@orpc/server";
     import { sealService } from "@habitat-ai/sdk/service";
@@ -96,7 +96,7 @@ test("service@8 follows the selected private factory on every exported client pa
   const host = (signature: string) => ports + requires(signature) + "export type { Host };";
   const direct = host("host: Host");
   const callback = host("project: (ready: RuntimeResourceValue<R>) => Host");
-  const files = {
+  return {
     "host/src/client.ts": direct,
     "combined/src/client.ts": `
       import type { Controller, Records } from "./service/model/ports/index.js";
@@ -269,17 +269,146 @@ test("service@8 follows the selected private factory on every exported client pa
       source.replace("export const serviceRuntimeExport", "const unused") +
       "\nexport const serviceRuntimeExport = other;",
   };
-  expect(await checkLaw(files, 8)).toEqual(
-    Object.keys(files)
-      .filter((file) => file.startsWith("invalid-"))
-      .sort()
+}
+
+for (const version of [8, 9] as const) {
+  test(`service@${version} follows the selected private factory on every exported client path`, async () => {
+    const files = fullClientCases();
+    expect(findingPaths(await checkLaw(files, version))).toEqual(invalidPaths(files));
+  }, 30_000);
+}
+
+test("service@9 follows every private selection from root procedures to native calls", async () => {
+  const seal = (name: string) => `
+    export const ${name} = sealService(${name}Def, {
+      contract: ${name}View,
+      construct: ({ clients, deps }) => {
+        const ready = bind(deps);
+        return {
+          kind: "service.client.construction-bound",
+          serviceId: ${name}Def.id,
+          withInvocation: ({ invocation }) => clients.bind({
+            context: () => ready(invocation),
+            createNativeClient: (options) => createRouterClient(${name}View, options),
+          }),
+        };
+      },
+    });
+  `;
+  const imports = `
+    import { createRouterClient } from "@orpc/server";
+    import { sealService } from "@habitat-ai/sdk/service";
+    import type { Contract } from "./service/contract.js";
+    import { router } from "./service/router.js";
+  `;
+  const direct = `
+    export function createClient(options) { return createRouterClient(router, options); }
+  `;
+  const publication = seal("publication");
+  const views = `
+    const wakeView = { work: { wake: router.work.wake } };
+    const publicationView = {
+      work: { inspect: router.work.inspect, reconcile: router.work.reconcile },
+    };
+  `;
+  const first = imports + views + seal("wake");
+  const pair = first + publication;
+  const swappedLeaf = "inspect: router.work.reconcile";
+  const withDecoy = pair.replace(
+    "const publicationView",
+    `const unused = { work: { ${swappedLeaf}, reconcile: router.work.reconcile } };
+    const publicationView`
   );
+  const swapped = withDecoy.replace("router.work.inspect", "router.work.reconcile");
+  const swapPath = "invalid-same-signature/src/client.ts";
+  const full = seal("full")
+    .replace("contract: fullView", "contract")
+    .replace("createRouterClient(fullView,", "createRouterClient(router,");
+  const mixed =
+    pair.replace("import type { Contract }", "import { contract, type Contract }") + full;
+  const files = {
+    "direct/src/client.ts": imports + direct,
+    "dual/src/client.ts": pair + direct,
+    "two/src/client.ts": pair,
+    "mixed/src/client.ts": mixed,
+    // The product tests its intended grant independently of path identity.
+    "added/src/client.ts": pair.replace("inspect:", "wake: router.work.wake, inspect:"),
+    "invalid-module/src/client.ts": pair.replace("router.work.inspect", "router.other.inspect"),
+    "unused-decoy/src/client.ts": withDecoy,
+    [swapPath]: swapped,
+    "invalid-leaf/src/client.ts": pair.replace("router.work.inspect", "other"),
+    "invalid-wrapped-view/src/client.ts": pair.replace(
+      "{ work: { wake: router.work.wake } }",
+      "({ work: { wake: router.work.inspect } })"
+    ),
+    "invalid-whole-module/src/client.ts": pair.replace("{ wake: router.work.wake }", "router.work"),
+    "invalid-empty/src/client.ts": pair.replace("{ wake: router.work.wake }", "{}"),
+    "invalid-spread/src/client.ts": pair.replace("inspect:", "...other, inspect:"),
+    "invalid-later-seal/src/client.ts": pair.replace(
+      "contract: publicationView",
+      "contract: wakeView"
+    ),
+    "invalid-widened/src/client.ts": pair.replace(
+      "(publicationView, options)",
+      "(router, options)"
+    ),
+    "invalid-shadow/src/client.ts":
+      first +
+      publication
+        .replace("const ready = bind(deps);", "const publicationView = router;")
+        .replace("ready(invocation)", "bind(deps)(invocation)"),
+    "invalid-shadow-parameter/src/client.ts":
+      first + publication.replace("clients, deps", "clients, deps, config: publicationView"),
+    "invalid-override/src/client.ts": pair.replace(
+      "contract: publicationView,",
+      "contract: publicationView, ...other,"
+    ),
+    "invalid-root-override/src/client.ts": mixed.replace(
+      full,
+      full.replace("contract,", "contract, ...other,")
+    ),
+    "invalid-bind-override/src/client.ts": pair.replace(
+      "(publicationView, options),",
+      "(publicationView, options), ...other,"
+    ),
+    "invalid-public/src/client.ts": pair + "export { wakeView };",
+    "invalid-parser/src/client.ts":
+      pair + "export function parseWork() { return publicationView.work; }",
+    "invalid-parser-alias/src/client.ts":
+      pair + "const copy = wakeView; export const parseWork = () => wrap(copy);",
+  };
+  const findings = await checkLaw(files, 9);
+  expect(findingPaths(findings)).toEqual(invalidPaths(files));
+
+  // Identical pairs occur in both declarations. Only the sealed view should be marked.
+  const offset = swapped.indexOf(swappedLeaf, swapped.indexOf("const publicationView"));
+  expect(
+    findings
+      .filter((finding) => finding.path === swapPath)
+      .map(({ start, end }) => [start.offset, end.offset])
+  ).toEqual([[offset, offset + swappedLeaf.length]]);
 }, 30_000);
+
+type GritFinding = {
+  path: string;
+  start: { offset: number };
+  end: { offset: number };
+};
+
+function findingPaths(findings: readonly GritFinding[]) {
+  return [...new Set(findings.map((finding) => finding.path))].sort();
+}
+
+function invalidPaths(files: Readonly<Record<string, string>>) {
+  return Object.keys(files)
+    .filter((file) => file.startsWith("invalid-"))
+    .sort();
+}
 
 async function checkLaw(
   files: Readonly<Record<string, string>>,
-  version: 1 | 8 = 1
-): Promise<string[]> {
+  version: 1 | 8 | 9 = 1
+): Promise<readonly GritFinding[]> {
   const ruleId = `service_v${version}_client_lineage`;
   const blueprint = ".habitat/blueprints/service";
   const rootPath = version === 1 ? blueprint : `${blueprint}/versions/${version}`;
@@ -324,8 +453,8 @@ async function checkLaw(
     ]).finally(() => clearTimeout(timer));
     if (timedOut) throw new Error(`Grit timed out for ${ruleId}`);
     if (exitCode !== 0) throw new Error(`Grit failed for ${ruleId}: ${stderr || stdout}`);
-    const report = parseReport(ruleId, stderr, stdout) as { results: readonly { path: string }[] };
-    return [...new Set(report.results.map((result) => result.path))].sort();
+    const report = parseReport(ruleId, stderr, stdout) as { results: readonly GritFinding[] };
+    return report.results;
   } finally {
     await rm(root, { recursive: true, force: true });
   }

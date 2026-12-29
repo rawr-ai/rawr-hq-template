@@ -88,7 +88,7 @@ describe("Habitat greeting example", () => {
     const service = policy.owners.find((row) => row.owner === "@example/greeting-service");
     expect(service?.instance).toMatchObject({
       blueprint: "service",
-      version: 8,
+      version: 9,
     });
     const base = tree.read("services/greeting/src/service/base.ts", "utf8");
     expect(base).toContain("export type Context");
@@ -98,6 +98,7 @@ describe("Habitat greeting example", () => {
     expect(readJson(tree, "services/greeting/package.json").dependencies).toEqual({
       "@example/words": "workspace:*",
       "@habitat-ai/sdk": cli.version,
+      "@orpc/client": pins["@orpc/contract"],
       "@orpc/contract": pins["@orpc/contract"],
       "@orpc/server": pins["@orpc/contract"],
       effect: pins.effect,

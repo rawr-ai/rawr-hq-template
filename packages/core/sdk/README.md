@@ -5,10 +5,10 @@ Habitat service, provider-neutral resources, concrete Node providers, and the
 TypeBox Standard Schema bridge into one conventional npm product.
 Use Node.js `^26.15.1` with this SDK.
 
-Check `blueprintVersion` in your service’s `habitat.toml`. For `service@8`,
+Check `blueprintVersion` in your service’s `habitat.toml`. For `service@8` or `service@9`,
 [choose how callers reach the service](#choose-who-calls-the-service).
 The `README.md` and `skill.md` directly in `dist/blueprints/service/` describe
-`service@1`. [Migrate older services with their callers](#migrate-a-service-and-its-consumers-to-version-8).
+`service@1`. [Migrate older services with their callers](#migrate-a-service-and-its-consumers-to-version-9).
 
 For a comparison of the plugin kinds, see
 [where a plugin gets its caller](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/system/plugin-invocation.md).
@@ -480,19 +480,19 @@ In `services/greeting/src/service/modules/greeting/router/greet.ts`, replace
 `void context.greeting;` with `context.greeting.record();`. Keep `return {};`
 to satisfy the contract.
 
-The generator selects `service@8` in `services/greeting/habitat.toml`.
+The generator selects `service@9` in `services/greeting/habitat.toml`.
 Keep the five fields in the exported type literal in the order shown. You can
 omit `readonly` on all five. Add `base` when you introduce root middleware.
 
 In `module.ts`, project only what the operation needs, for example
 `next({ context: { greeting: context.deps.greeting } })`. Spreading the whole
 `context` into that object fails the check. In a router leaf, use
-`context.greeting` in both `.handler` and `.effect`. Version 8 flags direct reads
+`context.greeting` in both `.handler` and `.effect`. Versions 8 and 9 flag direct reads
 like `context["deps"]` and destructuring like `({ context: { deps } })` for
 all five raw fields. Native oRPC still merges context at runtime. The rule
 checks syntax and cannot trace aliases, dynamic keys or helper calls.
 
-Versions 7 and 8 also allow stores without SQL migrations.
+Versions 7–9 also allow stores without SQL migrations.
 Add a named store such as `src/service/db/stores/ledger.ts`.
 The following paths are relative to `src/service/`.
 
@@ -511,7 +511,7 @@ select its provider in the app profile. The provider manages the connection.
 The service authorizes the operation, includes changing preconditions in the
 native write and checks its outcome before retrying.
 
-Add `db/schema/` for a storage mapping when needed. In version 8, the service
+Add `db/schema/` for a storage mapping when needed. In version 9, the service
 owner supplies SQL migrations when the service changes its database schema.
 Put only `.sql` files in `db/migrations/`. Omit that directory for stores
 that need no SQL migrations.
@@ -523,7 +523,7 @@ bunx nx run @fixture/greeting-service:build
 ```
 
 Check that the selected structure and context rules were evaluated and passed.
-For version 8, look for `service_v8_structure` and `service_v8_context_funnel`.
+For version 9, look for `service_v9_structure` and `service_v9_context_funnel`.
 TypeScript checks the field types. The context rule requires the literal above
 even when a `ServiceBoundaryContext<…>` alias has the same field types.
 
@@ -534,7 +534,7 @@ declarations in `dist/`.
 
 ### Choose who calls the service
 
-In `service@8`, each transport declares its own contract and calls the
+From `service@8`, each transport declares its own contract and calls the
 service through its only package entry, `./client`. In `src/client.ts`, use
 the private router from `./service/router.js`. Import `Contract` as a type
 when deriving `Client`. The aggregate, its procedures, schemas and module
@@ -549,7 +549,7 @@ DTOs stay private.
   managed-only service can omit `createClient`.
 - If composition supplies a dependency, a named function such as
   `makeReader(source)` can declare a local `const definition = defineService(…)`
-  and return `sealService(definition, { contract, construct })` directly.
+  and return `sealService(definition, { contract, construct: … })` directly.
   Expose the handle type as `type Reader = ReturnType<typeof makeReader>`.
   Consumers pass the returned handle to `useService` or `serviceDep`.
 - For both audiences, keep both exports. The two context mappings can differ.
@@ -570,9 +570,9 @@ an invalid caller context fails compilation. Existing inline calls to
 For a complete client with both exports, run
 `bunx nx generate @habitat-ai/cli:example --no-interactive` in a fresh
 Habitat workspace and open `services/greeting/src/client.ts`. The example
-selects version 8 and exercises both paths. The check follows top-level declarations and direct
-calls. It cannot establish identity through shadowed names or arbitrary
-aliases.
+selects version 9 and exercises both paths. Use the full router when all
+callers need every operation. For a narrower client, [select its operations
+in the service](#give-managed-callers-different-operations).
 
 Keep the five fields in `base.ts`. In a generated service with managed
 callers, use this shape in `src/service/impl.ts`. Include the first import
@@ -596,9 +596,136 @@ five fields. If the managed mapping infers a narrower dependency type,
 annotate its return as `(): Context => …` using the five-field type from
 `base.ts`.
 
+### Give managed callers different operations
+
+Use this `service@9` pattern when callers need different operations or
+resources from one service. If both need every operation and the same
+resources, keep the [single managed service](#choose-who-calls-the-service).
+
+Suppose `greeting` implements `greet`, `preview` and `inspect`. The greeter
+needs a dictionary. The previewer needs templates. Only the direct client
+can inspect. Keep one private contract and implementation. In
+`src/client.ts`, select each procedure by its original module and name.
+An eager oRPC router can serve as the contract, so each selection also
+constructs its native client.
+
+The example imports the same resource descriptors as the providers.
+Its `Context` accepts the dependencies for either managed caller and an
+invocation with a string `actor`. The direct caller supplies the resources
+for its full client.
+
+```ts
+import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
+import { defineService, resourceDep, sealService } from "@habitat-ai/sdk/service";
+import { dictionary, templates } from "@fixture/greeting-resources/contract";
+import type { RouterContractClient } from "@orpc/contract";
+import { createRouterClient } from "@orpc/server";
+import { Context as NativeContext } from "effect";
+import { Type } from "typebox";
+import type { Context } from "./service/base.js";
+import type { Contract } from "./service/contract.js";
+import { router } from "./service/router.js";
+
+export type Client = RouterContractClient<Contract>;
+export type CreateClientOptions = Pick<Context, "deps" | "scope" | "config">;
+
+export function createClient({ deps, scope, config }: CreateClientOptions): Client {
+  return createRouterClient(router, {
+    context: {
+      deps,
+      scope,
+      config,
+      invocation: { actor: "direct" },
+      provided: {},
+      "effect/context": NativeContext.empty(),
+    },
+  });
+}
+
+const invocation = RuntimeSchema.fromTypeBox(Type.Object({ actor: Type.String() }));
+const greetDef = defineService({
+  id: "greeting.greet",
+  deps: { dictionary: resourceDep(dictionary) },
+  invocation,
+});
+const previewDef = defineService({
+  id: "greeting.preview",
+  deps: { templates: resourceDep(templates) },
+  invocation,
+});
+
+const greetView = { greeting: { greet: router.greeting.greet } };
+const previewView = { greeting: { preview: router.greeting.preview } };
+
+export const greeter = sealService(greetDef, {
+  contract: greetView,
+  construct: ({ clients, deps }) => ({
+    kind: "service.client.construction-bound",
+    serviceId: greetDef.id,
+    withInvocation: ({ invocation }) =>
+      clients.bind({
+        context: (): Context => ({ deps, scope: {}, config: {}, invocation, provided: {} }),
+        createNativeClient: (options) => createRouterClient(greetView, options),
+      }),
+  }),
+});
+
+export const previewer = sealService(previewDef, {
+  contract: previewView,
+  construct: ({ clients, deps }) => ({
+    kind: "service.client.construction-bound",
+    serviceId: previewDef.id,
+    withInvocation: ({ invocation }) =>
+      clients.bind({
+        context: (): Context => ({ deps, scope: {}, config: {}, invocation, provided: {} }),
+        createNativeClient: (options) => createRouterClient(previewView, options),
+      }),
+  }),
+});
+```
+
+A plugin selects `useService(previewer)`. A sibling service declares
+`serviceDep(previewer)`. With the binding named `preview`, call
+`clients.preview.withInvocation({ invocation: { actor } })` and use
+`.greeting.preview` on the result. Bind fresh invocation data for each
+call. Derive the actor from the authenticated caller. An actor string
+alone proves no identity. The service must authorize each operation
+against current state.
+
+Keep each selection private. Passing the whole router to the factory
+leaves all procedures callable even when a type hides them. Selecting
+`router.greeting` wholesale would also expose future operations.
+The rule rejects `preview: router.greeting.inspect` even when the two
+procedures have identical types. Adding a real `inspect` leaf under its
+own name changes the grant. Test the exact keys you intend and attempt
+an omitted call through the managed client. Verify that its handler
+never runs. A refusal from the full direct client proves a different
+property.
+
+If the lineage check highlights a procedure, compare both its module and
+its name with the router path. For a file-level finding, check the shape
+of the seal and the public exports. Use `construct: ({ clients, deps }) => …`
+and return `clients.bind(…)` directly from `withInvocation`. Map invocation
+data inside `context: () => …`. Pass the native options through unchanged.
+
+For a direct client with no caller context, export
+`RouterContractClient<Contract>` as above. If callers must supply context,
+keep the two-argument type alias private. Callers can derive
+`ReturnType<typeof createClient>` from the factory without losing that
+requirement.
+
+For a service that exports managed handles, declare `@orpc/client` alongside
+`@orpc/contract` and `@orpc/server` at the same exact version. Even the
+single-handle greeting example can emit a reference to
+`@orpc/client` without importing it in source. The generated direct-only
+client needs no additional dependency. In a clean consumer
+of the packed service, verify that declaration imports resolve and that
+an invalid error payload still fails typechecking. A hoisted workspace
+can hide a missing dependency.
+
 ### Type the options for a direct caller
 
-Service version 8 accepts an exported `Pick` directly from `Context` or
+Service versions 8 and 9 accept an exported `Pick` directly from `Context` or
 `RouterInitialContext`. The generated greeting service uses this declaration.
 
 ```ts
@@ -624,7 +751,7 @@ import { createClient } from "@example/greeting-service/client";
 type Options = Parameters<typeof createClient>[0];
 ```
 
-If `service_v8_client_lineage` flags the whole file, check whether you
+If `service_v9_client_lineage` flags the whole file, check whether you
 exported an options interface, object type or intersection. Remove `export`
 from that declaration and keep `createClient` public.
 
@@ -733,7 +860,7 @@ Root and module setup → validate input
       └─ Ownership changed → FORBIDDEN (no write)
 ```
 
-Version 8 checks every router leaf export. Export only operations, keep
+Versions 8 and 9 check every router leaf export. Export only operations, keep
 helpers and types private, and compose the operations in the module's
 `router.ts`.
 
@@ -765,7 +892,7 @@ Use a fresh `os.$context` here. Calling `module.middleware` can replay root and
 module setup. Keep input-independent checks at their existing root or module
 boundary. Leave unguarded operations off this policy.
 
-Version 8 checks the selected declaration in the same file. An imported policy
+Versions 8 and 9 check the selected declaration in the same file. An imported policy
 can have the right types while reading raw context or skipping the check.
 If the operations stay in separate files, keep their validation-dependent
 checks inline. Test denial on each operation and confirm the client receives
@@ -1029,7 +1156,7 @@ and middleware. A socket does not inherit either.
 
 ### Select the callable procedures
 
-Keep the CLI and SDK on 0.39.1 and the native oRPC packages on the same
+Keep the CLI and SDK on 0.40.0 and the native oRPC packages on the same
 version. The server package uses `elysia@1.4.34`, `effect@4.2.2` and
 `@orpc/server`, `@orpc/openapi`, `@orpc/contract` and `@orpc/effect` at
 `2.0.0-beta.54`. The browser uses `@orpc/client@2.0.0-beta.54`.
@@ -1361,7 +1488,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.39.1 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.40.0 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -1952,12 +2079,25 @@ running the rule suite. Run `bun run check` to verify the workspace.
 Run `habitat resolve --json` from the governed workspace to see the rules
 and remediation for the version selected in the service’s `habitat.toml`.
 
-### Migrate a service and its consumers to version 8
+### Migrate a service and its consumers to version 9
 
-Upgrade the CLI and SDK together and rebuild the service and its callers.
-The installer preserves existing selections. Versions 1–7 require a public
-aggregate. Change the service's `habitat.toml` to `blueprintVersion = 8`
-in the same change that removes those exports.
+Upgrade the CLI and SDK together. Installation preserves each service's
+selection. Set `blueprintVersion = 9` in the service's `habitat.toml` when
+you are ready to migrate that owner.
+
+- **Full client on version 8.** Keep the private router and direct factory.
+  For a full managed service, pass `{ contract, construct: … }` directly
+  to `sealService` in that order. Inline the constructor and remove spreads
+  or shared options objects. Keep using the full router in the native
+  factory. No operation list is needed.
+- **Separate contracts and routers for subsets.** Keep the private aggregate
+  and `implement(contract)`. Move each subset into one private literal in
+  `src/client.ts` as in [the two-client example](#give-managed-callers-different-operations).
+  Replace both references in its seal, then delete the old subsets. Preserve
+  service IDs, dependency bindings and the full direct factory. Move tests
+  of deleted subsets to the clients that callers actually receive.
+- **Public aggregate on versions 1–7.** Remove those exports and update
+  callers in the same change. Follow these steps.
 
 1. Keep `contract` inside the service. Pass it to `sealService` with the
    constructor for managed use. Remove exports of `contract`, `Contract`,
@@ -1992,21 +2132,32 @@ in the same change that removes those exports.
    field must not expand a caller's authority. If two owners share a value
    independently of the operation, import it through an explicit package
    interface. Keep service policy and persistence decisions with the owner.
-4. Build the service, typecheck a caller against its emitted declarations,
-   then run `habitat check --owner <project> --json`. Confirm
-   `service_v8_client_lineage` and `service_v8_public_face` were evaluated.
-   A passing older packet does not verify this migration.
+
+#### Check the migration
+
+Run `habitat resolve --json`. If the workspace tracks
+`scripts/habitat/required-policy.json`, run
+`bunx nx generate @habitat-ai/cli:review-policy --dry-run`. Inspect each
+changed owner and rule before repeating the command without `--dry-run`.
+
+If the package exports managed services, align its direct `@orpc/client`
+dependency with `@orpc/contract`. Build the service and typecheck callers
+against the emitted declarations. Run `bunx nx run <project>:check` and `habitat check --owner <project> --json`.
+Confirm that `service_v9_client_lineage` and `service_v9_public_face` were
+evaluated and passed. Call each restricted client without the other
+provider and verify the expected operations and refusals.
 
 A plain native `.handler(...)` needs no bridge import. For an Effect handler,
 put `import "@habitat-ai/sdk/plugins/server/effect";` once in
 `src/service/impl.ts` and author the operation with the patched native
 `.effect(...)`. Do not import the underlying vendor extension or its runner
 from the service. Use `habitat check --owner <project> --json` and confirm the
-selected bridge rule was evaluated (for example, `service_v8_effect_bridge`). The package includes the
+selected bridge rule was evaluated (for example, `service_v9_effect_bridge`). The package includes the
 [service@5 rule](dist/blueprints/service/versions/5/components/funnel/effect-bridge.md),
 [service@6 rule](dist/blueprints/service/versions/6/components/funnel/effect-bridge.md),
-[service@7 rule](dist/blueprints/service/versions/7/components/funnel/effect-bridge.md)
-and [service@8 rule](dist/blueprints/service/versions/8/components/funnel/effect-bridge.md).
+[service@7 rule](dist/blueprints/service/versions/7/components/funnel/effect-bridge.md),
+[service@8 rule](dist/blueprints/service/versions/8/components/funnel/effect-bridge.md)
+and [service@9 rule](dist/blueprints/service/versions/9/components/funnel/effect-bridge.md).
 
 ### Other blueprint guarantees
 

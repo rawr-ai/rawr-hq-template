@@ -1306,6 +1306,12 @@ function meet there. The contract checks the producer's callable shape.
 The runtime keeps those three original references together behind one
 opaque handle. The service owns the router and its contract throughout.
 
+One package can seal several services over the same implementation. Each
+has a distinct service ID, its own dependencies and a complete client for
+its callers. For example, a worker can wake a job with a lease provider
+while a publisher can publish an edition with a storage provider. Selecting
+only the worker leaves the publisher and its storage out of the process.
+
 Derivation normalizes the selected process's named service/resource/semantic
 relations without config resolution or client construction. Compilation lowers
 those admitted recipes. Provisioning decodes selected refs and acquires ready
@@ -1324,6 +1330,13 @@ From `service@8`, the public client exposes calls. The aggregate contract,
 its type, private DTOs, schemas and router stay in the service. A service
 uses `serviceDep` for a sibling and a plugin uses `useService`. Both call the
 bound client. Neither takes apart a service contract to build its own.
+
+From `service@9`, a service can restrict the operations it publishes by
+naming each implemented procedure in a private eager router. It uses that
+same router as the contract and as the input to `createRouterClient`.
+Adding a sibling procedure to the root then leaves the restricted client
+unchanged. Narrowing only its TypeScript type would leave the sibling
+callable at runtime. A direct client can still use the full root router.
 
 A managed dependency binds inside the selected process. It cannot reach
 a service in another process. When a process boundary is necessary, the
