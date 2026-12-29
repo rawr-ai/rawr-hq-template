@@ -127,6 +127,81 @@ async function checkExampleLineage(
   }
 }
 
+async function checkRelocatedGreeting({ root, run }: InstalledExampleInput) {
+  // Siblings of the consumer cannot resolve its workspace packages.
+  const parent = path.dirname(root);
+  const stage = path.join(parent, "greeting-stage");
+  const target = path.join(parent, "greeting-target");
+  const archive = path.join(parent, "greeting.tar");
+  const built = await run(
+    "bun",
+    [
+      "build",
+      "dist/src/index.js",
+      "dist/cli.js",
+      "--target=bun",
+      "--splitting",
+      "--external=typescript",
+      "--define=__dirname:import.meta.dir",
+      `--outdir=${path.join(stage, "dist")}`,
+    ],
+    { cwd: path.join(root, app) }
+  );
+  expect(built.exitCode, output(built)).toBe(0);
+  await mkdir(path.join(stage, "bin"));
+  await writeFile(path.join(stage, "bin/run.js"), 'import "../dist/src/index.js";\n');
+  const metadata = await readFile(path.join(root, app, "package.json"), "utf8");
+  await writeFile(path.join(stage, "package.json"), metadata);
+  const packed = await run("tar", ["-cf", archive, "package.json", "bin/run.js", "dist"], {
+    cwd: stage,
+    env: { COPYFILE_DISABLE: "1" },
+  });
+  expect(packed.exitCode, output(packed)).toBe(0);
+  await mkdir(target);
+  const unpacked = await run("tar", ["-xf", archive], { cwd: target });
+  expect(unpacked.exitCode, output(unpacked)).toBe(0);
+
+  const hook = "oclif:@example/greeting-app:hooks:finally";
+  const hello = (language: string, ...args: string[]) =>
+    run(
+      "bun",
+      ["--no-env-file", "--no-install", path.join(target, "bin/run.js"), "hello", ...args],
+      {
+        cwd: parent,
+        env: { GREETING_LANGUAGE: language, DEBUG: language === "ro" ? hook : "" },
+      }
+    );
+  const english = await hello("en");
+  expect(english, output(english)).toMatchObject({ exitCode: 0, stdout: "Hello\n", stderr: "" });
+  const help = await hello("en", "--help");
+  expect(help.exitCode, output(help)).toBe(0);
+  expect(help.stdout).toContain("greeting hello");
+  const rejected = await hello("en", "--json");
+  expect(rejected.exitCode, output(rejected)).toBe(2);
+  expect(rejected.stderr).toContain("Nonexistent flag: --json");
+
+  const romanian = await hello("ro");
+  expect(romanian, output(romanian)).toMatchObject({ exitCode: 0, stdout: "Bună\n" });
+  const discovery = path.join(target, "dist/cli.js");
+  expect(romanian.stderr).toContain(`${hook} start (import) ${discovery}`);
+  expect(romanian.stderr.split(`${hook} done`)).toHaveLength(2);
+
+  // A successful greeting alone cannot detect a lost application hook.
+  const manifest = path.join(target, "package.json");
+  const pkg = JSON.parse(metadata);
+  delete pkg.oclif.hooks;
+  await writeFile(manifest, JSON.stringify(pkg));
+  const missing = await hello("ro");
+  expect(missing, output(missing)).toMatchObject({ exitCode: 0, stdout: "Bună\n" });
+  expect(missing.stderr).not.toContain(`${hook} done`);
+  await writeFile(manifest, metadata);
+  await rm(discovery);
+  const undiscoverable = await hello("en");
+  expect(undiscoverable.exitCode, output(undiscoverable)).not.toBe(0);
+  expect(undiscoverable.stderr).toContain("MODULE_NOT_FOUND");
+  expect(undiscoverable.stdout.trim()).toBe("");
+}
+
 async function runInstalledCommand(
   input: InstalledExampleInput,
   nx: RunNx,
@@ -141,6 +216,7 @@ async function runInstalledCommand(
     });
   // Exercise the artifacts produced by the consumer's own CI, before rebuilding anything.
   await checkRuntime(root, hello);
+  await checkRelocatedGreeting(input);
   const rejected = await hello("en", "--json");
   expect(rejected.exitCode, output(rejected)).toBe(2);
   expect(rejected.stderr).toContain("Nonexistent flag: --json");
