@@ -26,6 +26,7 @@
   "dependencies": {
     "@habitat-ai/resource-rule-evaluation": "workspace:*",
     "@habitat-ai/resource-source-inventory": "workspace:*",
+    "@orpc/client": "2.0.0-beta.54",
     "@orpc/contract": "2.0.0-beta.54",
     "@orpc/effect": "2.0.0-beta.54",
     "@orpc/server": "2.0.0-beta.54",
