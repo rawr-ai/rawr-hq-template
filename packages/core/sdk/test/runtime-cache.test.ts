@@ -46,7 +46,14 @@ test("Nx covers runtime sources, dependencies and outputs consumed by the SDK", 
   const outputs = owners.flatMap(({ files }) => files);
   const tests = owners.flatMap(({ data }) => filesIn(join(workspaceRoot, data.root), "test"));
   // The native file check assumes these executors' standard Nx hasher.
+  expect(graph.nodes["@habitat-ai/sdk"].data.targets?.build.executor).toBe("nx:run-script");
   expect(graph.nodes["@habitat-ai/sdk"].data.targets?.test.executor).toBe("nx:run-script");
+  const sdkBuild = "@habitat-ai/sdk:build";
+  const telemetry = [
+    "resources/telemetry/contract.ts",
+    "resources/telemetry/providers/opentelemetry-node/enabled.ts",
+  ];
+  expect((await checkFilesAreInputs(sdkBuild, telemetry)).unmatched, sdkBuild).toEqual([]);
   const proof = "packages/core/sdk/test/runtime-cache.test.ts";
   expect((await checkFilesAreInputs("@habitat-ai/sdk:test", [proof, ...tests])).unmatched).toEqual(
     []
@@ -66,7 +73,7 @@ test("Nx covers runtime sources, dependencies and outputs consumed by the SDK", 
       checked.push(...sources(dir, "tsconfig.test.json").inputs);
       for (const reference of references) roots.add(resolve(dir, reference.path));
     }
-    for (const task of [`${name}:build`, `${name}:typecheck`, "@habitat-ai/sdk:test"]) {
+    for (const task of [`${name}:build`, `${name}:typecheck`, sdkBuild, "@habitat-ai/sdk:test"]) {
       expect((await checkFilesAreInputs(task, required)).unmatched, task).toEqual([]);
     }
     expect((await checkFilesAreInputs(`${name}:typecheck`, checked)).unmatched, name).toEqual([]);
