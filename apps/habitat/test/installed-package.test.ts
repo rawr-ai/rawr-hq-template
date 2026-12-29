@@ -6467,9 +6467,16 @@ function inspectTypeScriptModuleExports(declarationPath: string): {
 async function assertInstalledProjectionTypes(callerRoot: string): Promise<void> {
   const file = path.join(callerRoot, "installed-projection-types.ts");
   try {
+    // Direct runtime resource or provider imports can mask nonportable telemetry declarations.
     await writeFile(
       file,
       [
+        'import { resourceDep } from "@habitat-ai/sdk/service";',
+        'import { TelemetryRuntimeResource, defineOpenTelemetryNodeRuntimeProvider } from "@habitat-ai/sdk/telemetry";',
+        "export const deps = { telemetry: resourceDep(TelemetryRuntimeResource) };",
+        "export const provider = defineOpenTelemetryNodeRuntimeProvider({",
+        "  releaseDeadline: () => ({ deadlineMonotonicMilliseconds: 1000 }),",
+        "});",
         'import { Type } from "typebox";',
         'import { standard, type TypeBoxStandardSchema } from "@habitat-ai/sdk/service/schema";',
         'import { RuntimeSchema, type RuntimeSchemaContract } from "@habitat-ai/sdk/runtime/schema";',
@@ -6574,13 +6581,36 @@ async function assertInstalledProjectionTypes(callerRoot: string): Promise<void>
         target: ts.ScriptTarget.ES2022,
         strict: true,
         skipLibCheck: true,
-        noEmit: true,
+        declaration: true,
+        emitDeclarationOnly: true,
       },
     });
     const diagnostics = ts
       .getPreEmitDiagnostics(program)
       .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
     expect(diagnostics).toEqual([]);
+    let declarations = "";
+    const emitted = program.emit(undefined, (_path, text) => {
+      declarations += text;
+    });
+    expect(emitted.emitSkipped).toBe(false);
+    expect(emitted.diagnostics).toEqual([]);
+    const source = ts.createSourceFile("consumer.d.ts", declarations, ts.ScriptTarget.ES2022);
+    const imports = new Map<string, Set<string>>();
+    for (const statement of source.statements.filter(ts.isVariableStatement)) {
+      for (const binding of statement.declarationList.declarations) {
+        const { importedFiles } = ts.preProcessFile(binding.getText(source));
+        imports.set(
+          binding.name.getText(source),
+          new Set(importedFiles.map((ref) => ref.fileName))
+        );
+      }
+    }
+    const resources = ["@habitat-ai/sdk/runtime/resources", "@habitat-ai/sdk/telemetry"];
+    expect(imports.get("deps")).toEqual(new Set([...resources, "@habitat-ai/sdk/service"]));
+    expect(imports.get("provider")).toEqual(
+      new Set([...resources, "@habitat-ai/sdk/runtime/providers"])
+    );
   } finally {
     await rm(file, { force: true });
   }
