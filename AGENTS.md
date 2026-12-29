@@ -180,8 +180,20 @@ fluree --config "$(dirname "$(git rev-parse --path-format=absolute --git-common-
   fresh clone or a second machine), run `fluree init` once in the primary
   checkout. Without `--scope`, recall returns both repo and user memories from
   the selected workspace, which is intended for an agent's own recall.
-- Use the same config for `memory add`, `update`, `status`, and `audit`. Record
-  with `--scope repo` and the right kind (`decision` with `--rationale` and
+- Use the primary checkout config for every CLI memory command. Verify the host,
+  workspace and intended scope before writing. Leave the write pending if any
+  binding is uncertain. For **Fluree 4.x file-backed memory**, check which clients
+  have written to the workspace. This guidance concerns agent memory only.
+  - **Known CLI-only workspace.** Use the same explicit config for CLI
+    `memory add`, `update`, `status` and `audit`.
+  - **MCP has written or writer history is unknown.** Defer all CLI writes.
+    Write only through a fresh memory MCP process whose binding to that
+    workspace and scope you can verify. Otherwise leave the write pending.
+    A CLI recall miss is inconclusive. In a disposable workspace, the 4.2.9
+    CLI missed an MCP record and deleted it while updating a different record
+    after MCP had exited.
+- Record shared project knowledge in repo scope (`--scope repo` on the CLI).
+  Choose the right kind (`decision` with `--rationale` and
   `--alternatives`, `constraint` with `--severity`, otherwise `fact`),
   lowercase tags, and repo-relative `--refs`. Update an existing memory instead
   of adding a duplicate. Phrase memories to stay true at HEAD: no progress,
