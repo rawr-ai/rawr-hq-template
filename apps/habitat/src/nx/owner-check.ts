@@ -47,8 +47,25 @@ export function ownerOptions(
 
 /** No successful cache entry unless every selected rule ran once for this owner. */
 export function checkOutcome(owner: string, options: OwnerOptions, outcome: Outcome): string[] {
-  if (outcome._tag !== "Completed" || !outcome.ok)
+  if (outcome._tag !== "Completed" || !outcome.ok) {
+    // Nx summary shows only the task tail. Keep one actionable line after the full JSON report.
+    if (outcome._tag === "Completed") {
+      const [first, ...rest] = outcome.applications.filter(
+        ({ status }) => status === "fail" || status === "error"
+      );
+      if (first) {
+        const finding = first.findings[0];
+        const where = finding
+          ? ` at ${JSON.stringify(finding.path)}`
+          : first.disposition.kind === "failed"
+            ? ` (${first.disposition.reason})`
+            : "";
+        const more = rest.length ? ` (+${rest.length} more)` : "";
+        return [`${owner}: ${first.ruleId} failed${where}${more}. See the full task log.`];
+      }
+    }
     return [`${owner}: resolve the reported Habitat check failure and rerun check:policy.`];
+  }
   if (!options.applications.length) return [`${owner}: restore the selected Habitat rules.`];
   const pending = [...options.applications];
   const errors: string[] = [];
