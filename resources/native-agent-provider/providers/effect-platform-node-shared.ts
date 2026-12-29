@@ -262,7 +262,7 @@ export class LocalPluginObservations {
     else if (!this.markets.has(name)) this.issue("LimitExceeded", null);
   }
 
-  register(row: NativeLocalPluginRegistration): boolean {
+  register(row: NativeLocalPluginRegistration, sharedSelector?: string): boolean {
     const version =
       row.version === null || Value.Check(PluginVersionSchema, row.version) ? row.version : null;
     const registration = { ...row, version };
@@ -281,8 +281,11 @@ export class LocalPluginObservations {
     const { name, marketplace } = registration;
     if (version !== row.version) this.issue("ProtocolFailed", marketplace, name);
     if (marketplace !== null) this.marketplace(marketplace);
-    const key = JSON.stringify([marketplace, name]);
-    if (this.selectors.has(key)) this.issue("Duplicate", marketplace, name);
+    // One native selector can span sources. Attribute that collision to neither marketplace.
+    const key = sharedSelector ?? JSON.stringify([marketplace, name]);
+    if (this.selectors.has(key)) {
+      this.issue("Duplicate", sharedSelector === undefined ? marketplace : null, name);
+    }
     this.selectors.add(key);
     this.registrations.push(registration);
     this.completed();

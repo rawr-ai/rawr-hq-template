@@ -567,7 +567,7 @@ export const NativePluginRuntimeObservationSchema = Type.Readonly(
   )
 );
 
-/** Registration scope explicitly reported by Claude's native plugin inventory. */
+/** Claude registration scopes recognized by the release inventory. */
 export const ClaudePluginRegistrationScopeSchema = Type.Union([
   Type.Literal("user"),
   Type.Literal("project"),
@@ -624,12 +624,13 @@ export const NativeLocalPluginRegistrationSchema = ReadonlyObject(
     marketplace: LocalMarketplaceSchema,
     origin: Type.Union([
       Type.Literal("marketplace"),
+      Type.Literal("claude-account"),
       Type.Literal("imported-claude-code"),
       Type.Literal("imported-gemini-cli"),
       Type.Literal("unmanaged-local"),
       Type.Literal("unknown"),
     ]),
-    scope: Type.Union([ClaudePluginRegistrationScopeSchema, Type.Null()]),
+    scope: Type.Union([ClaudePluginRegistrationScopeSchema, Type.Literal("synced"), Type.Null()]),
     codex: Type.Optional(LocalCodexEvidenceSchema),
     version: NullablePluginVersionSchema,
     enabled: Type.Union([Type.Boolean(), Type.Null()]),

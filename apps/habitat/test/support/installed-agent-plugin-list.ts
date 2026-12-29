@@ -41,6 +41,7 @@ if (mode === "stall") {
     version: mode === "partial" ? "local" : "1.0.0"
   }));
   if (mode === "partial") rows.push({id: "malformed"});
+  if (mode === "one") rows.push({id: "calendar@synced", scope: "synced", enabled: true});
   console.log(JSON.stringify(rows));
 }
 `,
@@ -81,7 +82,11 @@ if (mode === "stall") {
       scope: "local",
       remote: "not-checked",
       coverage: "complete",
-      registrations: [{ enabled: false, scope: "user", version: "1.0.0" }],
+      marketplaces: ["fixture"],
+      registrations: [
+        { name: "calendar", marketplace: null, origin: "claude-account", scope: "synced" },
+        { enabled: false, scope: "user", version: "1.0.0" },
+      ],
       issues: [],
     },
   });

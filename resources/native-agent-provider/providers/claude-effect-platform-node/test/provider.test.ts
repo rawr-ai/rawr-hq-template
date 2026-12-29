@@ -90,6 +90,43 @@ describe("claude-effect-platform-node", () => {
     expect(await commandLines(home)).toEqual(["plugin list --json", "plugin list --json"]);
   });
 
+  it("keeps Claude account registrations separate from a marketplace named synced", async () => {
+    const { command, home } = await makeFixture();
+    const rows = [
+      { id: "sample@synced", scope: "user", enabled: true },
+      { id: "sample@synced", scope: "synced", version: "1.2.3", enabled: false },
+      { id: "ambiguous@synced" },
+      { id: "mismatch@other", scope: "synced" },
+    ];
+    await writeProviderJson(home, "claude-plugins.json", rows);
+    const read = makeNodeClaudeNativeAgentProviderResource({ command }).listLocalPlugins({ home });
+    const result = await Effect.runPromise(read);
+    expect(result).toMatchObject({
+      coverage: "partial",
+      remote: "not-checked",
+      marketplaces: ["synced"],
+      registrations: [
+        { name: "ambiguous", marketplace: null, origin: "unknown", scope: null },
+        {
+          name: "sample",
+          marketplace: null,
+          origin: "claude-account",
+          scope: "synced",
+          version: "1.2.3",
+          enabled: false,
+        },
+        { name: "sample", marketplace: "synced", origin: "marketplace", scope: "user" },
+      ],
+      issues: [
+        { code: "ProtocolFailed" },
+        { code: "Duplicate", marketplace: null, name: "sample" },
+      ],
+    });
+    await writeProviderJson(home, "claude-plugins.json", rows.reverse());
+    expect(await Effect.runPromise(read)).toEqual(result);
+    expect(await commandLines(home)).toEqual(["plugin list --json", "plugin list --json"]);
+  });
+
   it("caps local issues and refuses an all-malformed list as evidence of absence", async () => {
     const { command, home } = await makeFixture();
     await writeProviderJson(home, "claude-plugins.json", Array(300).fill(null));
@@ -291,6 +328,18 @@ describe("claude-effect-platform-node", () => {
     expect(await Bun.file(path.join(fixture.root, "commands.log")).exists()).toBe(false);
     await list({ ...row, scope: "project" });
     await refused();
+    const account = { ...request, selector: "cognition@synced" };
+    await list({ ...row, id: account.selector, scope: "synced" });
+    expect(await Effect.runPromise(Effect.flip(inspect([account])))).toMatchObject({
+      failure: { commandPhase: "not-started" },
+    });
+    expect(await Effect.runPromise(Effect.flip(update(account)))).toMatchObject({
+      commandPhase: "not-started",
+      detail: expect.stringContaining("Claude user registration"),
+    });
+    expect(await commandLines(fixture.home)).not.toContainEqual(
+      expect.stringContaining(account.selector)
+    );
     await list(row, { ...row, scope: "project" });
     await refused();
     await list(row);

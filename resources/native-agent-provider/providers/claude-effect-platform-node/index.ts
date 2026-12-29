@@ -397,14 +397,26 @@ function observeLocalClaudePlugins(
         })
       );
       if (plugin === null) continue;
-      observations.register({
-        name: plugin.name,
-        marketplace: plugin.marketplaceIdentity,
-        origin: "marketplace",
-        scope: plugin.scope ?? null,
-        version: plugin.version,
-        enabled: plugin.enabled,
-      });
+      // Claude uses @synced for account plugins. A suffix alone does not establish scope.
+      const shared = plugin.marketplaceIdentity === "synced";
+      const synced = entry.scope === "synced";
+      if (synced && !shared) {
+        observations.issue("ProtocolFailed");
+        continue;
+      }
+      const marketplace =
+        synced || (shared && plugin.scope === undefined) ? null : plugin.marketplaceIdentity;
+      observations.register(
+        {
+          name: plugin.name,
+          marketplace,
+          origin: synced ? "claude-account" : marketplace === null ? "unknown" : "marketplace",
+          scope: synced ? "synced" : (plugin.scope ?? null),
+          version: plugin.version,
+          enabled: plugin.enabled,
+        },
+        shared ? entry.id : undefined
+      );
     }
   });
 }
