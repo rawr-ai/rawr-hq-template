@@ -1487,8 +1487,11 @@ describe("runtime definition", () => {
       admit(): never {
         throw new Error("early admission");
       }
-      open(): never {
+      open(): HabitatEffect<{ id: string }> {
         throw new Error("early open");
+      }
+      canSend(): never {
+        throw new Error("early send check");
       }
       router(): never {
         throw new Error("early router");
@@ -1505,6 +1508,7 @@ describe("runtime definition", () => {
       path: "/counter/live",
       admit: webSocket.admit,
       open: webSocket.open,
+      canSend: webSocket.canSend,
       router: webSocket.router,
     });
     expect(Object.isFrozen(first.webSocket)).toBe(true);
@@ -1512,6 +1516,15 @@ describe("runtime definition", () => {
     const { path, admit, router } = webSocket;
     const plain = create({ ...api, webSocket: { path, admit, router } })();
     expect(Object.hasOwn(plain.webSocket, "open")).toBe(false);
+    expect(Object.hasOwn(plain.webSocket, "canSend")).toBe(false);
+    const { open, canSend } = webSocket;
+    // @ts-expect-error A send check needs a connection from open.
+    const unbound = create({ ...api, webSocket: { path, admit, canSend, router } });
+    expect(unbound).toThrow(/canSend/);
+    const nonCallableCheck = { path, admit, open, canSend: true, router };
+    // @ts-expect-error JavaScript callers can supply a non-callable send check.
+    const invalidCheck = create({ ...api, webSocket: nonCallableCheck });
+    expect(invalidCheck).toThrow(/canSend/);
     // @ts-expect-error JavaScript callers can pass a malformed hook.
     const malformed = create({ ...api, webSocket: { path, admit, open: 1, router } });
     expect(malformed).toThrow(/open hook/);

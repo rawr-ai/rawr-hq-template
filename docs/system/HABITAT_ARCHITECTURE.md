@@ -1899,6 +1899,11 @@ It may own:
 - rate limiting and caller-facing error mapping;
 - selected public generated artifacts.
 
+The Elysia listener can check the source once before ordinary HTTP
+dispatch. This covers discovery, every selected router and misses.
+The app decides whether to publish a public API document. Suppressing
+the document leaves route ownership and authorization unchanged.
+
 A public plugin can also select a native oRPC router for browser-initiated
 unary WebSocket calls. This is a second projection of the same plugin.
 The plugin owns the literal upgrade path, verification, procedure selection
@@ -1906,9 +1911,12 @@ and any resource it acquires in `webSocket.open`. The process scopes that
 resource to one opened connection. Several peers may share the same caller.
 The application can withdraw one of them, including an idle peer.
 
-The app opts into upgrades and sets the public origin and limits on its
-existing Elysia harness. The host checks the exact peer before sending
-each reply. The service owns authorization, ordering and recovery after
+The app opts into upgrades and sets the trusted origin and limits on its
+existing Elysia harness. Upgrade admission runs separately from ordinary
+HTTP. The app can give setup a verified string outside the caller record
+and decide whether the connection can still receive a reply. After
+encoding, the host applies that decision and checks the exact peer before
+native enqueue. The service owns authorization, ordering and recovery after
 a lost reply. Selecting an HTTP route or a trusted internal router grants
 no socket exposure.
 

@@ -10,7 +10,7 @@ import {
 } from "../../process-runtime/src/adapters/websocket";
 import { createInvocationTracker } from "../../process-runtime/src/invocation-tracker";
 import { createNativeServerRequestAssembly } from "../../process-runtime/src/server-request";
-import { socketPolicy, webSocketOwner } from "../elysia/websocket";
+import { socketPolicy, type WebSocketPolicy, webSocketOwner } from "../elysia/websocket";
 import { createOwnerStop } from "../src/native-contract";
 import { freePort } from "./fixtures/elysia-mount";
 
@@ -20,7 +20,7 @@ const replaced = { code: 4001, reason: "Replaced" };
 const request = JSON.stringify({ id: "1", kind: "request", json: { url: "/reply" } });
 
 function scoped(
-  hooks: Pick<Parameters<typeof lowerWebSocket>[0], "open" | "router">,
+  hooks: Pick<Parameters<typeof lowerWebSocket>[0], "open" | "router" | "canSend">,
   admission = createInvocationTracker()
 ) {
   const requests = createNativeServerRequestAssembly({
@@ -62,14 +62,17 @@ function scoped(
   );
 }
 
-async function listen(connect: Connect | WebSocketProjection) {
+async function listen(
+  connect: Connect | WebSocketProjection,
+  limits: Omit<WebSocketPolicy, "origin"> = {}
+) {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const route: WebSocketProjection =
     typeof connect === "function" ? { path: "/live", admit: async () => connect } : connect;
   const owner = webSocketOwner(
     new Map([[route.path, route]]),
-    socketPolicy({ origin, maxInFlight: 1 }),
+    socketPolicy({ origin, maxInFlight: 1, ...limits }),
     () => new Response()
   );
   const opened: ServerWebSocket<Connect>[] = [];
@@ -114,8 +117,8 @@ async function listen(connect: Connect | WebSocketProjection) {
   };
 }
 
-test.each(["before", "after"] as const)(
-  "withdrawing %s native enqueue preserves the number of accepted oRPC replies",
+test.each(["before", "after", "one tick left", "at expiry", "past expiry"] as const)(
+  "an encoded reply crosses the native send gate at most once (%s)",
   async (when) => {
     const encoding = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
@@ -131,8 +134,16 @@ test.each(["before", "after"] as const)(
     const results = new Map<string, number>();
     const released: number[] = [];
     let count = 0;
+    let clock = 0;
+    const checks: number[] = [];
     let withdraw!: Withdraw;
+    const canSend = (connection: unknown) => {
+      if (connection !== 1) return true;
+      checks.push(clock);
+      return clock < 10;
+    };
     const projection = scoped({
+      ...(when === "after" ? {} : { canSend }),
       open: (peer) =>
         Effect.acquireRelease(
           Effect.sync(() => {
@@ -196,15 +207,23 @@ test.each(["before", "after"] as const)(
         expect(computed).toBe(1);
         expect(send).not.toHaveBeenCalled();
         await lookup(sibling.client);
+        expect(checks).toEqual([]);
+        const expired = when === "at expiry" || when === "past expiry";
+        clock = when === "at expiry" ? 10 : when === "past expiry" ? 11 : 9;
         if (when === "before") withdraw(replaced);
         resume.resolve();
         await dispatched.promise;
-        if (when === "after") withdraw(replaced);
+        if (when === "after" || when === "one tick left") {
+          clock = 10;
+          withdraw(replaced);
+        }
         await old.drain();
-        expect(await old.closed).toMatchObject(replaced);
+        if (expired) expect((await old.closed).code).toBe(1008);
+        else expect(await old.closed).toMatchObject(replaced);
         // Both cases got past the native encoder and reached the same send gate.
         expect(encoded).toBe(1);
-        expect(send).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+        expect(send).toHaveBeenCalledTimes(when === "before" || expired ? 0 : 1);
+        expect(checks).toEqual(when === "before" || when === "after" ? [] : [expired ? clock : 9]);
       } finally {
         send.mockRestore();
       }
@@ -221,6 +240,96 @@ test.each(["before", "after"] as const)(
     expect(released.sort()).toEqual([1, 2, 3]);
   }
 );
+
+test.each(["throw", "thenable", "async", "truthy", "withdraw"] as const)(
+  "an uncertain or reentrant send decision discloses nothing (%s)",
+  async (fault) => {
+    let withdraw!: Withdraw;
+    let decisions = 0;
+    const host = await listen(
+      scoped({
+        open: (peer) =>
+          Effect.sync(() => {
+            withdraw = peer.withdraw;
+            return {};
+          }),
+        canSend() {
+          decisions++;
+          if (fault === "throw") throw Error("private check");
+          if (fault === "async")
+            return Promise.reject(Error("private rejection")) as unknown as boolean;
+          if (fault === "thenable") return Promise.resolve(true) as unknown as boolean;
+          if (fault === "truthy") return 1 as unknown as boolean;
+          withdraw(replaced);
+          return true;
+        },
+        router: (rpc) => ({ reply: rpc.handler(() => "private") }),
+      })
+    );
+    try {
+      const { client, socket, closed } = await host.dial();
+      const send = spyOn(socket, "send");
+      try {
+        client.send(request);
+        const close = await closed;
+        if (fault === "withdraw") expect(close).toMatchObject(replaced);
+        else expect(close).toMatchObject({ code: 1011, reason: "" });
+        expect(decisions).toBe(1);
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        send.mockRestore();
+      }
+    } finally {
+      await host.stop();
+    }
+  }
+);
+
+test("an early busy reply cannot use a connection that is still opening", async () => {
+  const opening = Promise.withResolvers<void>();
+  const complete = Promise.withResolvers<void>();
+  let releases = 0;
+  let decisions = 0;
+  const host = await listen(
+    scoped({
+      open: () =>
+        Effect.acquireRelease(
+          Effect.promise(async () => {
+            opening.resolve();
+            await complete.promise;
+            return {};
+          }),
+          () =>
+            Effect.sync(() => {
+              releases++;
+            })
+        ),
+      canSend() {
+        decisions++;
+        return true;
+      },
+      router: (rpc) => ({ reply: rpc.handler(() => "private") }),
+    })
+  );
+  try {
+    const { client, socket, closed } = await host.dial();
+    const send = spyOn(socket, "send");
+    try {
+      await opening.promise;
+      client.send(request);
+      client.send(JSON.stringify({ id: "2", kind: "request", json: { url: "/reply" } }));
+      expect((await closed).code).toBe(1008);
+      expect(decisions).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  } finally {
+    complete.resolve();
+    await host.stop();
+  }
+  expect(releases).toBe(1);
+});
 
 test("withdrawal during open snapshots the first close before abort listeners run", async () => {
   const details = { ...replaced };
@@ -413,6 +522,134 @@ test.each(["invalid code", "throwing reason"] as const)(
     }
   }
 );
+
+test("listener origin requires a direct literal loopback binding", () => {
+  for (const bind of [undefined, "localhost", "0.0.0.0", "::", "192.0.2.1"]) {
+    expect(() => socketPolicy({ origin: "listener" }, bind)).toThrow(TypeError);
+  }
+});
+
+test.each([
+  { hostname: "127.0.0.1", origin: "https://browser.example" },
+  { hostname: "127.0.0.1", origin: "https://browser.example:8443" },
+  { hostname: "127.0.0.1", origin: "listener" },
+  { hostname: "::1", origin: "listener" },
+])("only the exact host and origin reach upgrade admission (%j)", async ({ hostname, origin }) => {
+  let admitted = 0;
+  let http = 0;
+  const route: WebSocketProjection = {
+    path: "/live",
+    async admit() {
+      admitted++;
+      return new Response("refused", { status: 401 });
+    },
+  };
+  const owner = webSocketOwner(
+    new Map([[route.path, route]]),
+    socketPolicy({ origin }, hostname),
+    () => {
+      http++;
+      return new Response("ordinary");
+    }
+  );
+  const server = Bun.serve({
+    hostname,
+    port: 0,
+    fetch: owner.fetch,
+    websocket: owner.websocket,
+  });
+  const listenerHost = `${hostname === "::1" ? "[::1]" : hostname}:${server.port}`;
+  const expected = new URL(origin === "listener" ? `http://${listenerHost}` : origin);
+  const headers = {
+    Host: expected.host,
+    Origin: expected.origin,
+    Connection: "Upgrade",
+    Upgrade: "websocket",
+    "Sec-WebSocket-Version": "13",
+    "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+    "X-Forwarded-Host": expected.host,
+    Forwarded: `host="${expected.host}"`,
+  };
+  const attempt = (changes: Record<string, string>, path = "/live", method = "GET") =>
+    owner.fetch(
+      new Request("http://" + headers.Host + path, {
+        headers: { ...headers, ...changes },
+        method,
+      }),
+      server
+    );
+  try {
+    expect(server.port).toBeGreaterThan(0);
+    expect((await attempt({ Host: "127.0.0.1:0" }))?.status).toBe(403);
+    expect((await attempt({ Host: "127.0.0.1" }))?.status).toBe(403);
+    expect((await attempt({ Host: "localhost:8080" }))?.status).toBe(403);
+    expect((await attempt({ Host: "localhost", Origin: "http://localhost" }))?.status).toBe(403);
+    expect((await attempt({ Host: "localhost" }))?.status).toBe(403);
+    if (origin !== "listener") {
+      expect((await attempt({ Host: listenerHost }))?.status).toBe(403);
+      const wrongPort = expected.port ? expected.hostname : `${expected.hostname}:443`;
+      expect((await attempt({ Host: wrongPort }))?.status).toBe(403);
+    }
+    expect((await attempt({ Origin: "https://other.example" }))?.status).toBe(403);
+    expect((await attempt({}, "/live?x"))?.status).toBe(404);
+    expect((await attempt({}, "/live", "POST"))?.status).toBe(400);
+    expect((await attempt({ Upgrade: "h2c, websocket" }, "/file"))?.status).toBe(404);
+    expect(admitted).toBe(0);
+    expect((await attempt({}))?.status).toBe(401);
+    expect(admitted).toBe(1);
+    expect(http).toBe(0);
+  } finally {
+    await owner.stop(() => server.stop(false));
+  }
+});
+
+test("reply budget defaults to the resolved request limit and rejects invalid limits", () => {
+  const origin = "https://browser.example";
+  expect(socketPolicy({ origin }).maxReplyBytes).toBe(1024 * 1024);
+  expect(socketPolicy({ origin, maxPayloadLength: 2048 }).maxReplyBytes).toBe(2048);
+  for (const maxReplyBytes of [0, -1, 1.5, 2 ** 31, NaN, Infinity]) {
+    expect(() => socketPolicy({ origin, maxReplyBytes })).toThrow(TypeError);
+  }
+});
+
+test("native ingress and encoded UTF-8 reply limits are independent", async () => {
+  let calls = 0;
+  const host = await listen(
+    (peer) => ({
+      async message(data) {
+        calls++;
+        peer.send("é".repeat(16) + String(data).trim());
+        return { matched: true };
+      },
+      async close() {},
+    }),
+    { maxPayloadLength: 16, maxReplyBytes: 34 }
+  );
+  try {
+    const live = await host.dial();
+    for (const length of [1, 2]) {
+      const reply = Promise.withResolvers<string>();
+      live.client.addEventListener("message", (e) => reply.resolve(e.data), { once: true });
+      live.client.send("a".repeat(length).padEnd(14 + length));
+      expect(Buffer.byteLength(await reply.promise)).toBe(32 + length);
+    }
+    const large = await host.dial();
+    large.client.send("a".repeat(17));
+    expect((await large.closed).code).toBe(1009);
+    expect(calls).toBe(2);
+    const send = spyOn(live.socket, "send");
+    try {
+      live.client.send("aaa");
+      expect((await live.closed).code).toBe(1009);
+      expect(calls).toBe(3);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  } finally {
+    await host.stop();
+  }
+});
 
 test.each(["drop", "throw"] as const)(
   "native send %s closes only the affected peer",

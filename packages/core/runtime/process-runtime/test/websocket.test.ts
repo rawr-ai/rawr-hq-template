@@ -5,7 +5,7 @@ import { createRouterClient, os } from "@orpc/server";
 import { Context, Effect } from "effect";
 import { compileRuntimePlan } from "../../compiler/src/compile-runtime-plan";
 import { defineServerApiPlugin } from "../../definition/src/index";
-import type { ServerWebSocket } from "../../definition/src/plugin";
+import type { RuntimeServerWebSocket } from "../../definition/src/plugin";
 import { deriveServerFixture } from "../../derivation/test/helpers/server-source-fixture";
 import { lowerWebSocket, type WebSocketCalls } from "../src/adapters/websocket";
 import { createInvocationTracker } from "../src/invocation-tracker";
@@ -14,13 +14,7 @@ import { createServiceClientAssembly } from "../src/service-client-assembly";
 
 const ambient = Context.Service<string>("test/socket/process-private");
 
-async function connect(
-  open: ServerWebSocket["open"],
-  router: (
-    rpc: ReturnType<typeof os.$context<NativeSocketContext>>
-  ) => ReturnType<ServerWebSocket["router"]>,
-  admission = createInvocationTracker()
-) {
+function assembly(admission: ReturnType<typeof createInvocationTracker>) {
   const plugin = defineServerApiPlugin.factory()({
     capability: "socket",
     services: {},
@@ -28,7 +22,7 @@ async function connect(
     api: () => ({}),
   })();
   const { plan } = compileRuntimePlan({ derivation: deriveServerFixture([plugin]) });
-  const requests = createNativeServerRequestAssembly({
+  return createNativeServerRequestAssembly({
     admission,
     identity: plan.identity,
     surface: plan.surfaces[0]!,
@@ -43,6 +37,15 @@ async function connect(
       },
     }),
   });
+}
+
+async function connect(
+  open: RuntimeServerWebSocket["open"],
+  router: (
+    rpc: ReturnType<typeof os.$context<NativeSocketContext>>
+  ) => ReturnType<RuntimeServerWebSocket["router"]>,
+  admission = createInvocationTracker()
+) {
   const projection = lowerWebSocket(
     {
       path: "/live",
@@ -50,7 +53,7 @@ async function connect(
       open,
       router,
     },
-    requests
+    assembly(admission)
   );
   const admitted = await projection.admit(
     new Request("http://local/live"),
@@ -67,6 +70,103 @@ async function connect(
     peer.message(JSON.stringify({ id, kind: "request", json: { url: "/read" } }));
   return { peer, sent, call, admission };
 }
+
+test("private admission evidence is consumed by each open exactly once", async () => {
+  const admission = createInvocationTracker();
+  const evidence = { caller: { id: "shared" }, handoff: "first-private" };
+  const received: unknown[] = [];
+  const calls: unknown[] = [];
+  const projection = lowerWebSocket(
+    {
+      path: "/live",
+      admit: () => evidence,
+      open: ({ handoff, caller }) =>
+        Effect.sync(() => {
+          received.push({ handoff, caller });
+          return received.length;
+        }),
+      router: (rpc) => ({
+        read: rpc.handler(({ context }) => {
+          if (!("connection" in context)) throw Error("Expected acquired connection");
+          calls.push({
+            caller: context.caller,
+            connection: context.connection,
+            hasEvidence: "handoff" in context,
+          });
+          return context.connection;
+        }),
+      }),
+    },
+    assembly(admission)
+  );
+  const admit = () =>
+    projection.admit(new Request("http://local/live"), new AbortController().signal, 1);
+  const first = await admit();
+  evidence.handoff = "second-private";
+  const second = await admit();
+  evidence.handoff = "mutated";
+  if (first instanceof Response || second instanceof Response) throw Error("Expected both peers");
+  const sent: string[] = [];
+  const socket = { send: (data: unknown) => sent.push(String(data)) };
+  const a = first(socket, () => {});
+  const b = second({ ...socket }, () => {});
+  try {
+    expect(() => first(socket, () => {})).toThrow(TypeError);
+    await Promise.all([a.ready, b.ready]);
+    expect(received).toEqual([
+      { caller: evidence.caller, handoff: "first-private" },
+      { caller: evidence.caller, handoff: "second-private" },
+    ]);
+    for (const peer of [a, b, a]) {
+      await peer.message(
+        JSON.stringify({
+          id: "1",
+          kind: "request",
+          json: { url: "/read", body: { json: { handoff: "forged" } } },
+        })
+      );
+    }
+    expect(calls).toEqual(
+      [1, 2, 1].map((connection) => ({ caller: evidence.caller, connection, hasEvidence: false }))
+    );
+    expect(sent).toHaveLength(3);
+    expect(sent.join("")).not.toContain("private");
+  } finally {
+    await Promise.all([a.close(), b.close()]);
+    await admission.closeAndDrain();
+  }
+});
+
+test("malformed or unconsumed private evidence refuses admission", async () => {
+  const admission = createInvocationTracker();
+  const requests = assembly(admission);
+  for (const handoff of [false, null, undefined, 1, {}, "no-open"]) {
+    const projection = lowerWebSocket(
+      {
+        path: "/live",
+        admit: () => ({
+          caller: {},
+          get handoff() {
+            // Reading a single-use value must not disguise malformed evidence as absent.
+            Reflect.deleteProperty(this, "handoff");
+            return handoff as string;
+          },
+        }),
+        ...(handoff === "no-open" ? {} : { open: () => Effect.succeed({}) }),
+        router: () => ({}),
+      },
+      requests
+    );
+    const result = await projection.admit(
+      new Request("http://local/live"),
+      new AbortController().signal,
+      1
+    );
+    expect(result).toBeInstanceOf(Response);
+    if (result instanceof Response) expect(result.status).toBe(403);
+  }
+  await admission.closeAndDrain();
+});
 
 test("a plain socket starts immediately and has no connection value", async () => {
   const { peer, call, sent, admission } = await connect(undefined, (rpc) => ({

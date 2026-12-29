@@ -9,8 +9,8 @@ import type { CompiledSurfacePlan } from "../../compiler/src/compiled-process-pl
 import type { RuntimeLaunchIdentity } from "../../definition/src/app";
 import type { RuntimeObservationPort } from "../../definition/src/observation";
 import type {
+  RuntimeServerWebSocket,
   ServerPluginContext,
-  ServerWebSocket,
   ServerWebSocketContext,
   ServerWebSocketOpenContext,
 } from "../../definition/src/plugin";
@@ -37,14 +37,15 @@ type ProcedureInterceptor<C extends object> = NonNullable<
 
 export interface NativeServerRequestAssembly {
   admitSocket(
-    verify: ServerWebSocket["admit"],
+    verify: RuntimeServerWebSocket["admit"],
     request: Request,
     signal: AbortSignal
-  ): Promise<Response | NativeSocketContext>;
+  ): Promise<Response | { context: NativeSocketContext; handoff?: string }>;
   openSocket(
-    open: NonNullable<ServerWebSocket["open"]>,
+    open: NonNullable<RuntimeServerWebSocket["open"]>,
     peer: Pick<ServerWebSocketOpenContext, "caller" | "signal" | "withdraw">,
-    callsDrained: Promise<void>
+    callsDrained: Promise<void>,
+    handoff?: string
   ): { ready: Promise<{ connection: unknown }>; done: Promise<void> };
   readonly socketProcedure: ProcedureInterceptor<NativeSocketContext>;
   context(request: Request): NativeServerRequestContext;
@@ -82,17 +83,24 @@ export function createNativeServerRequestAssembly(input: {
         responseBody: true,
       });
       if (result instanceof Response) return result;
-      if (signal.aborted || typeof result?.caller !== "object" || result.caller === null)
+      const caller = result?.caller;
+      if (signal.aborted || typeof caller !== "object" || caller === null)
         return new Response(null, { status: 403 });
+      const supplied = "handoff" in result;
+      const handoff = supplied ? result.handoff : undefined;
+      if (supplied && typeof handoff !== "string") return new Response(null, { status: 403 });
       input.admission.assertOpen();
       return {
-        caller: snapshotCaller(result.caller),
-        workflows: Object.freeze({}),
-        ...base,
-        "effect/context": Context.empty(),
+        context: {
+          caller: snapshotCaller(caller),
+          workflows: Object.freeze({}),
+          ...base,
+          "effect/context": Context.empty(),
+        },
+        handoff,
       };
     },
-    openSocket(open, peer, callsDrained) {
+    openSocket(open, peer, callsDrained, handoff) {
       let owner: InvocationGroup;
       try {
         owner = input.admission.group();
@@ -102,16 +110,22 @@ export function createNativeServerRequestAssembly(input: {
       }
       const ready = Promise.withResolvers<{ connection: unknown }>();
       const { signal } = peer;
+      function acquire(lease: Continuation) {
+        const evidence = handoff;
+        handoff = undefined;
+        return open({
+          ...peer,
+          workflows: Object.freeze({}),
+          ...input.capabilities(lease),
+          ...(evidence === undefined ? {} : { handoff: evidence }),
+        });
+      }
       async function serve(lease: Continuation) {
         // Install the peer in the host before an authored withdrawal can run.
         await Promise.resolve();
         if (signal.aborted) return;
         const program = Effect.gen(function* () {
-          const connection = yield* open({
-            ...peer,
-            workflows: Object.freeze({}),
-            ...input.capabilities(lease),
-          });
+          const connection = yield* acquire(lease);
           // Calls may still use this value in their finalizers. Publish only
           // once their drain is protected against interruption.
           yield* Effect.uninterruptible(

@@ -26,12 +26,16 @@ finalizers before releasing their dependencies. A lifecycle check answers
 
 ### Public API
 
-> HTTP → matched oRPC procedure → verify caller → **bind** → service → HTTP response
+> HTTP → optional source check → matched oRPC procedure → verify caller → **bind** → service → HTTP response
 
+Use `admitHttp` on the Elysia harness when all ordinary HTTP traffic must
+pass the same source check. Only `true` allows dispatch. A refusal
+Response ends the request. This check supplies no invocation identity.
 Use native oRPC middleware on the protected procedures or verify the Web
 `Request` inside the operation. The Elysia harness may try several routers.
 The generated OpenAPI document has its own route and skips procedure
-middleware. Protect that route at ingress if the document is private.
+middleware. The listener check covers it too. Select `publicDocument: false`
+to omit it.
 oRPC maps the result or declared error to HTTP.
 
 See the [API fixture](../../packages/core/sdk/test/fixtures/server-runtime.ts)
@@ -43,18 +47,23 @@ and the [matched middleware example](HABITAT_RUNTIME_REALIZATION.md#125-server-a
 >
 > Each frame requesting a procedure → native oRPC invocation → **bind** → service → one reply
 
-The Elysia harness checks the literal upgrade path and handshake. The
+The Elysia harness checks the literal upgrade path and handshake. A failed
+upgrade never falls through to `admitHttp`. The
 public plugin's `webSocket.admit` checks credentials. The app chooses the
 procedures in `webSocket.router`. A denied handshake and a capacity refusal
 skip handler middleware. HTTP middleware only guards HTTP routes.
 
 Use `webSocket.open` when a resource must live between calls. Its scoped
 Effect receives the verified caller, declared capabilities, a connection
-signal and `withdraw`. Calls share the immutable caller and the result in
+signal and `withdraw`. Only setup receives an optional verified `handoff`
+string from admission. Calls share the immutable caller and the result in
 `context.connection`. Each call gets its own signal and clients. The service
 rechecks grants on each operation.
 
 Call `withdraw({ code, reason })` to stop just that peer, even while idle.
+When permission can expire before a timer fires, supply a synchronous
+`canSend(connection)`. Only `true` on the same live connection allows
+the host to enqueue the encoded reply.
 The host interrupts pending calls and suppresses replies still being
 encoded. It cannot recall a reply already in the native queue. If a write
 loses its reply, verify the new connection and look up the receipt before

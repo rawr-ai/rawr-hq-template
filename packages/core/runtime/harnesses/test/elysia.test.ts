@@ -260,7 +260,7 @@ test("same base, disjoint methods and literal RPC stars retain native meaning", 
   }
 });
 
-test("only public surfaces require a publication endpoint", async () => {
+test("only public surfaces require an explicit publication choice", async () => {
   const { publicDocument: _publication, ...options } = config(0);
   const { host, origin } = await mountHttp(input(internalPayload("read")), options);
   try {
@@ -271,6 +271,101 @@ test("only public surfaces require a publication endpoint", async () => {
   await expect(
     createElysiaHarness(options).mount(input(publicPayload("/read")))
   ).rejects.toBeInstanceOf(TypeError);
+});
+
+test("suppressing discovery leaves public procedures and conflict detection in place", async () => {
+  const options = { ...config(0), publicDocument: false } as const;
+  const page = publicPayload("/page");
+  const { host, origin } = await mountHttp(input(page), options);
+  try {
+    expect((await fetch(origin + "/openapi.json")).status).toBe(404);
+    expect(await fetch(origin + "/api/page").then((r) => r.json())).toBe("public");
+  } finally {
+    await host.stop();
+  }
+  await expect(createElysiaHarness(options).mount(cohost([page, page]))).rejects.toThrow(
+    "Public HTTP routes conflict"
+  );
+  await expect(
+    createElysiaHarness({ ...options, webSocket: { origin } }).mount(
+      input(socketPayload("/api/page"))
+    )
+  ).rejects.toThrow("claimed by a native handler");
+});
+
+test("HTTP-only admission covers discovery, both handlers and misses before any dispatch", async () => {
+  const checked: Request[] = [];
+  const dispatched: Request[] = [];
+  const bytes = new Uint8Array([0, 255, 1, 37]);
+  const page = publicPayload("/page");
+  const rpc = internalPayload("read");
+  const { host, origin } = await mountHttp(
+    cohost(
+      [page, rpc].map((payload) => ({
+        ...payload,
+        handle(request: Request) {
+          dispatched.push(request);
+          return payload.handle(request);
+        },
+      }))
+    ),
+    {
+      ...config(0),
+      async admitHttp(request, signal) {
+        checked.push(request);
+        const url = new URL(request.url);
+        if (url.pathname === "/throw") throw Error("private reason");
+        if (
+          request.method === "GET" &&
+          !url.search &&
+          request.headers.has("X-Allowed") &&
+          !signal.aborted
+        )
+          return true as const;
+        return new Response(bytes, {
+          status: 403,
+          headers: { "Cache-Control": "no-store", "X-Reason": "refused" },
+        });
+      },
+    }
+  );
+  const headers = { "X-Allowed": "1" };
+  try {
+    for (const path of ["/openapi.json", "/api/page", "/api/read", "/missing", "/api/page?q=1"]) {
+      const refused = await fetch(origin + path, path.includes("?") ? { headers } : {});
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("Cache-Control")).toBe("no-store");
+      expect(refused.headers.get("X-Reason")).toBe("refused");
+      expect(await refused.bytes()).toEqual(bytes);
+    }
+    expect((await fetch(origin + "/api/page", { method: "POST", headers })).status).toBe(403);
+    const failure = await fetch(origin + "/throw");
+    expect(failure.status).toBe(500);
+    expect(await failure.text()).toBe("");
+    expect(checked).toHaveLength(7);
+    expect(dispatched).toHaveLength(0);
+    expect((await fetch(origin + "/openapi.json", { headers })).status).toBe(200);
+    expect(await fetch(origin + "/api/page", { headers }).then((r) => r.json())).toBe("public");
+    expect(checked).toHaveLength(9);
+    expect(checked[8]?.headers.has("Origin")).toBe(false);
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toBe(checked[8]);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("JavaScript cannot accidentally permit HTTP with a truthy result", async () => {
+  const { host, origin } = await mountHttp(input(publicPayload("/page")), {
+    ...config(0),
+    // @ts-expect-error A truthy string is not a decision.
+    admitHttp: () => "yes",
+  });
+  try {
+    expect((await fetch(origin + "/api/page")).status).toBe(500);
+  } finally {
+    await host.stop();
+  }
 });
 
 test("socket intake requires a canonical origin and finite positive budgets", () => {
@@ -327,7 +422,14 @@ test("only the exact browser upgrade reaches verification, and each connection v
   const { origin, maxInFlight } = options.webSocket;
   const admissions: (string | null)[] = [];
   let opened = 0;
-  const host = await createElysiaHarness(options).mount(
+  const ordinary: string[] = [];
+  const host = await createElysiaHarness({
+    ...options,
+    admitHttp(request) {
+      ordinary.push(new URL(request.url).pathname);
+      return true;
+    },
+  }).mount(
     cohost([
       socketPayload("/live", async (request, _signal, limit) => {
         const cookie = request.headers.get("cookie");
@@ -403,8 +505,74 @@ test("only the exact browser upgrade reaches verification, and each connection v
       }
     }
     expect(admissions).toEqual([null, "session=error", "session=browser", "session=browser"]);
+    expect(ordinary).toEqual(["/api/page", "/api/page", "/live"]);
   } finally {
     await host.stop();
+  }
+});
+
+test("ephemeral listeners trust only their own native origin and authority", async () => {
+  const origins: string[] = [];
+  const admitted: string[] = [];
+  const descriptor = createElysiaHarness({
+    ...config(0),
+    publicDocument: false,
+    webSocket: { origin: "listener" },
+    onListening(url) {
+      origins.push(url.origin);
+      url.port = "1"; // Changing the published copy cannot change the policy.
+    },
+  });
+  const mount = () =>
+    descriptor.mount(
+      input(
+        socketPayload("/live", async (request) => {
+          admitted.push(request.headers.get("origin")!);
+          return () => ({ message: async () => ({ matched: true }), close: async () => {} });
+        })
+      )
+    );
+  const first = await mount();
+  try {
+    const second = await mount();
+    try {
+      const [a, b] = origins;
+      if (!a || !b || a === b) throw Error("Expected two distinct ephemeral origins");
+      for (const [target, sibling] of [
+        [a, b],
+        [b, a],
+      ] as const) {
+        for (const headers of [
+          { Origin: sibling, Host: new URL(target).host },
+          { Origin: target, Host: new URL(sibling).host },
+          { Origin: sibling, Host: new URL(sibling).host },
+        ]) {
+          const refused = await fetch(target + "/live", {
+            headers: {
+              ...headers,
+              Connection: "Upgrade",
+              Upgrade: "websocket",
+              "Sec-WebSocket-Version": "13",
+              "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+          });
+          expect(refused.status).toBe(403);
+        }
+        const socket = new WebSocket(target.replace("http:", "ws:") + "/live", {
+          headers: { Origin: target },
+        });
+        try {
+          await socketOpened(socket);
+        } finally {
+          socket.close();
+        }
+      }
+      expect(admitted).toEqual([a, b]);
+    } finally {
+      await second.stop();
+    }
+  } finally {
+    await first.stop();
   }
 });
 
@@ -617,6 +785,10 @@ test("cold factory captures config and refuses malformed host options without li
   expect(descriptor.surfaces).toEqual(["server/api", "server/internal"]);
   expect(() => createElysiaHarness({ ...options, port: -1 })).toThrow(TypeError);
   expect(() =>
+    // @ts-expect-error A malformed verifier must not disable the guard.
+    createElysiaHarness({ ...options, admitHttp: null })
+  ).toThrow(TypeError);
+  expect(() =>
     // @ts-expect-error JavaScript callers may supply a non-function observer.
     createElysiaHarness({ ...options, onListening: true })
   ).toThrow(TypeError);
@@ -706,6 +878,139 @@ test("stop shares native graceful drain, rejects new connections, and preserves 
     await stop;
   }
   expect(stopped).toBe(true);
+});
+
+test("ordinary HTTP hands an approval directly to Elysia before the next microtask", async () => {
+  const checking = Promise.withResolvers<void>();
+  const verdict = Promise.withResolvers<true>();
+  const order: string[] = [];
+  const { host, origin } = await mountHttp(
+    input({
+      ...publicPayload("/read"),
+      async handle() {
+        order.push("dispatch");
+        return { matched: true, response: new Response("ok") };
+      },
+    }),
+    {
+      ...config(0),
+      admitHttp() {
+        checking.resolve();
+        return verdict.promise;
+      },
+    }
+  );
+  try {
+    const request = fetch(origin + "/api/read").then((r) => r.text());
+    await checking.promise;
+    verdict.resolve(true);
+    queueMicrotask(() => {
+      order.push("stop");
+      void host.stop();
+    });
+    expect(await request).toBe("ok");
+    expect(order).toEqual(["dispatch", "stop"]);
+  } finally {
+    verdict.resolve(true);
+    await host.stop();
+  }
+});
+
+test("a stop in the approval turn cancels HTTP before dispatch", async () => {
+  const entered = Promise.withResolvers<AbortSignal>();
+  const verdict = Promise.withResolvers<true>();
+  let reads = 0;
+  const { host, origin } = await mountHttp(input(publicPayload("/read", "GET", () => ++reads)), {
+    ...config(0),
+    admitHttp(_request, signal) {
+      entered.resolve(signal);
+      return verdict.promise;
+    },
+  });
+  try {
+    const request = fetch(origin + "/api/read");
+    const signal = await entered.promise;
+    verdict.resolve(true);
+    const stop = host.stop();
+    expect(signal.aborted).toBe(true);
+    expect((await request).status).toBe(503);
+    await stop;
+    expect(reads).toBe(0);
+  } finally {
+    verdict.resolve(true);
+    await host.stop();
+  }
+});
+
+test("stop joins a disconnected HTTP verifier and its late refusal even on native failure", async () => {
+  const entered = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<Response>();
+  const cancelling = Promise.withResolvers<void>();
+  const cleaned = Promise.withResolvers<void>();
+  const nativeStopped = Promise.withResolvers<void>();
+  const failure = Error("listener stop");
+  const serve = Bun.serve;
+  const calls: (boolean | undefined)[] = [];
+  const bind = spyOn(Bun, "serve").mockImplementation((options) => {
+    const server = serve(options);
+    const stop = server.stop.bind(server);
+    spyOn(server, "stop").mockImplementation(async (force) => {
+      calls.push(force);
+      await stop(force);
+      nativeStopped.resolve();
+      throw failure;
+    });
+    return server;
+  });
+  const { host, origin } = await mountHttp(input(publicPayload("/read")), {
+    ...config(0),
+    admitHttp(_request, signal) {
+      signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+      entered.resolve();
+      return release.promise;
+    },
+  }).finally(() => bind.mockRestore());
+  const controller = new AbortController();
+  const request = fetch(origin + "/api/read", { signal: controller.signal }).catch(() => undefined);
+  try {
+    await entered.promise;
+    controller.abort();
+    await aborted.promise;
+    const stop = host.stop();
+    expect(host.stop()).toBe(stop);
+    let settled = false;
+    const observed = stop
+      .catch((cause) => cause)
+      .finally(() => {
+        settled = true;
+      });
+    await nativeStopped.promise;
+    await Bun.sleep(0);
+    expect(settled).toBe(false);
+    release.resolve(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelling.resolve();
+            return cleaned.promise;
+          },
+        })
+      )
+    );
+    await cancelling.promise;
+    await Bun.sleep(0);
+    expect(settled).toBe(false);
+    cleaned.resolve();
+    expect(await observed).toBe(failure);
+    expect(calls).toEqual([false]);
+  } finally {
+    controller.abort();
+    release.resolve(new Response());
+    cleaned.resolve();
+    await request;
+    await host.stop().catch(() => undefined);
+  }
 });
 
 test("required readiness refuses before native bind", async () => {

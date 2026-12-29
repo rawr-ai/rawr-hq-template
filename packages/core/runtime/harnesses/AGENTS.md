@@ -32,8 +32,11 @@ Applies to this private package-less `runtime-harnesses` Nx owner.
   no identity. Keep stdout for protocol frames. The process owns invocation
   and provider lifetimes.
   The entrypoint owns stop on EOF. Deployment owns any external connector.
-- Native Elysia serves process-lowered callbacks and one public-only native
-  OpenAPI document. It does not reconstruct plugins, run Effect programs or
+- Native Elysia serves process-lowered callbacks. Public APIs explicitly
+  select one public-only OpenAPI document or suppress publication. Check
+  ordinary HTTP before discovery or routing when selected. Keep socket
+  admission separate and join both checks at stop. Elysia does not
+  reconstruct plugins, run Effect programs or
   own providers/instrumentation globals. The original Request and signal reach
   native oRPC unchanged. Native stop(false) settles before process release;
   unawaited vendor onStop hooks own no asynchronous cleanup here.

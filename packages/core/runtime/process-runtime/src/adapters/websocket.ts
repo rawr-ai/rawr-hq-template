@@ -45,6 +45,7 @@ export interface WebSocketProjection {
 
 export interface WebSocketCalls {
   readonly ready?: Promise<void>;
+  readonly canSend?: () => boolean;
   message(data: string | Uint8Array<ArrayBuffer>): Promise<{ matched: boolean }>;
   close(): Promise<void>;
 }
@@ -105,9 +106,17 @@ export function lowerWebSocket(
   return Object.freeze<WebSocketProjection>({
     path: source.path,
     async admit(request, signal, maxInFlight) {
-      const admitted = await requests.admitSocket(source.admit, request, signal);
-      if (admitted instanceof Response) return admitted;
+      const result = await requests.admitSocket(source.admit, request, signal);
+      if (result instanceof Response) return result;
+      const { open, canSend } = source;
+      if (!open && (result.handoff !== undefined || canSend !== undefined))
+        return new Response(null, { status: 403 });
+      // Bun retains the connector in socket.data. Empty its private slot on first use.
+      let pending: typeof result | undefined = result;
       return (socket, withdraw) => {
+        if (!pending) throw new TypeError("A socket admission can open only one peer.");
+        const { context: admitted, handoff } = pending;
+        pending = undefined;
         const peer: Peer = {
           limit: maxInFlight,
           active: 0,
@@ -118,11 +127,12 @@ export function lowerWebSocket(
         slots.set(admitted, peer);
         const controller = new AbortController();
         const owner =
-          source.open &&
+          open &&
           requests.openSocket(
-            source.open,
+            open,
             { caller: admitted.caller, signal: controller.signal, withdraw },
-            peer.drained.promise
+            peer.drained.promise,
+            handoff
           );
         if (!owner) peer.context = admitted;
         const ready = owner?.ready.then(({ connection }) => {
@@ -133,6 +143,14 @@ export function lowerWebSocket(
         let closing: Promise<void> | undefined;
         return {
           ready,
+          ...(canSend === undefined
+            ? {}
+            : {
+                canSend() {
+                  const connection = peer.context?.connection;
+                  return !peer.closed && connection != null && canSend(connection);
+                },
+              }),
           message: (data) => handler.message(socket, data, { context: admitted }),
           close() {
             if (closing) return closing;
