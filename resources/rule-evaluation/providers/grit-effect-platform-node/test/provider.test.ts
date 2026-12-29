@@ -83,6 +83,35 @@ describe("grit-effect-platform-node rule evaluation", () => {
     });
   }, 60_000);
 
+  test("keeps real Grit findings local when the temporary catalog is inside a Git checkout", async () => {
+    const checkout = await makeFixture();
+    const git = path.join(checkout, ".git");
+    await mkdir(path.join(git, "objects"), { recursive: true });
+    await mkdir(path.join(git, "refs"));
+    await writeFile(path.join(git, "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(
+      path.join(git, "config"),
+      '[remote "origin"]\nurl = https://github.com/example/project.git\n'
+    );
+
+    const subject = path.join(await makeFixture(), "subject.ts");
+    await writeFile(subject, "forbidden();\n");
+    const catalogs = await observeCatalogs();
+    const resource = makeGritRuleEvaluationResource(gritProviderConfig());
+    const result = await Effect.runPromise(
+      catalogs.observe(
+        resource.evaluate(
+          evaluationRequest("local", "language js(typescript)\n`forbidden()`", [subject])
+        ),
+        checkout
+      )
+    );
+    expect(result.results).toMatchObject([
+      { programId: "local", findings: [{ path: subject.split(path.sep).join("/") }] },
+    ]);
+    await expectCatalogsRemoved(catalogs.roots, 1);
+  }, 60_000);
+
   test("enforces filename-scoped findings with the real Grit executable", async () => {
     const fixture = await makeFixture();
     const service = path.join(fixture, "src/service");
@@ -422,7 +451,10 @@ describe("grit-effect-platform-node rule evaluation", () => {
     });
   });
 
-  test("rejects a schema-valid report carrying the wrong provider-local identity", async () => {
+  test.each([
+    ["habitat_rule_evaluation", "#another_pattern/js"],
+    ["habitat_rule_evaluation_0", "github.com/foreign/repo#habitat_rule_evaluation_0/js"],
+  ])("rejects Grit identity %s with check_id %s", async (local_name, check_id) => {
     const fixture = await makeFixture();
     const subject = path.join(fixture, "subject.ts");
     await writeFile(subject, "allowed();\n");
@@ -430,8 +462,8 @@ describe("grit-effect-platform-node rule evaluation", () => {
       paths: [subject],
       results: [
         {
-          check_id: "#another_pattern/js",
-          local_name: "habitat_rule_evaluation",
+          check_id,
+          local_name,
           path: subject,
           start: { line: 1, col: 1, offset: 0 },
           end: { line: 1, col: 2, offset: 1 },
@@ -1002,7 +1034,8 @@ async function observeCatalogs(beforeAllocation: Effect.Effect<void> = Effect.vo
   const ready = await Effect.runPromise(Deferred.make<string>());
 
   function observe<A, E>(
-    evaluation: Effect.Effect<A, E, Layer.Success<typeof NodeServices.layer>>
+    evaluation: Effect.Effect<A, E, Layer.Success<typeof NodeServices.layer>>,
+    directory?: string
   ) {
     return Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1011,7 +1044,7 @@ async function observeCatalogs(beforeAllocation: Effect.Effect<void> = Effect.vo
           ...fs,
           makeTempDirectoryScoped: (options) =>
             beforeAllocation.pipe(
-              Effect.andThen(fs.makeTempDirectoryScoped(options)),
+              Effect.andThen(fs.makeTempDirectoryScoped({ ...options, directory })),
               Effect.tap((root) =>
                 Effect.sync(() => {
                   roots.push(root);
