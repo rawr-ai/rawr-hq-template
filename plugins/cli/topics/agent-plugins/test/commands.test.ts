@@ -439,6 +439,14 @@ test("aggregate target and member conflicts pass native syntax unchanged for ser
   }
 });
 
+for (const target of ["codex=ssh://host/path", "claude=./local", "other=/home", "codex"]) {
+  test(`invalid local list target ${target} is a usage error`, async () => {
+    await expect(parse(listCommand, ["--target", target, "--json"])).rejects.toMatchObject({
+      oclif: { exit: 2 },
+    });
+  });
+}
+
 const refusals = [
   { name: "no implicit check mode", command: checkCommand, argv: [] },
   { name: "unknown check mode", command: checkCommand, argv: ["--mode", "unknown"] },
@@ -554,8 +562,6 @@ const refusals = [
     argv: [],
   },
   { name: "one list target only", command: listCommand, argv: [...targetArgv] },
-  { name: "no remote list", command: listCommand, argv: ["--target", "codex=ssh://host/path"] },
-  { name: "no relative list home", command: listCommand, argv: ["--target", "claude=./local"] },
   {
     name: "no content locator on list",
     command: listCommand,
