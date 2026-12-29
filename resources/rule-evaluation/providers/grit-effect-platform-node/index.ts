@@ -316,6 +316,10 @@ function withScopedGritCatalog<A>(
       userConfigDirectory: path.join(root, "user-config"),
       cacheDirectory: path.join(root, "cache"),
     });
+    // Stop Grit from prefixing check_id with a parent Git remote when the temp root is in a checkout.
+    yield* fs
+      .makeDirectory(path.join(root, ".git"))
+      .pipe(mapPlatform("SetupFailed", "Failed to isolate Grit catalog from parent repositories"));
     yield* fs
       .makeDirectory(catalog.gritDirectory)
       .pipe(mapPlatform("SetupFailed", "Failed to create Grit catalog directory"));
