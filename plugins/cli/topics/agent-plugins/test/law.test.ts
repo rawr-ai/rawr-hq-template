@@ -77,7 +77,12 @@ test("qualified native overlay admits public projection and rejects ownership pe
 
     const checkSource = await readFile(path.join(root, topic, "src/commands/check.ts"), "utf8");
     const packageSource = await readFile(path.join(root, topic, "src/commands/package.ts"), "utf8");
+    const listSource = await readFile(path.join(root, topic, "src/commands/list.ts"), "utf8");
     const forbidden = {
+      [`${topic}/src/commands/list.ts`]: listSource.replace(
+        'id: "agent:plugins:list"',
+        'id: "agent:plugins:inventory"'
+      ),
       [`${topic}/src/commands/check.ts`]: checkSource.replace(
         'id: "agent:plugins:check"',
         'id: "rawr:agent:plugins:check"'
@@ -111,6 +116,7 @@ test("qualified native overlay admits public projection and rejects ownership pe
       Object.keys(forbidden).sort()
     );
 
+    await rm(path.join(root, topic, "src/commands/list.ts"));
     await rm(path.join(root, topic, "src/commands/sync.ts"));
     await files({
       [`${topic}/src/commands/undo.ts`]: "export {};",
@@ -119,7 +125,7 @@ test("qualified native overlay admits public projection and rejects ownership pe
     const invalidInventory = await check(structureRule);
     expect(invalidInventory.code).not.toBe(0);
     expect(invalidInventory.result.ok).toBe(false);
-    expect(invalidInventory.findings.length).toBeGreaterThanOrEqual(3);
+    expect(invalidInventory.findings.length).toBeGreaterThanOrEqual(4);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

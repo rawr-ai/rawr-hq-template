@@ -64,6 +64,50 @@ afterEach(async () => {
 });
 
 describe("antigravity-effect-platform-node", () => {
+  it("lists local origins without initializing a home or assigning ledger ownership", async () => {
+    const { command, home } = await makeFixture();
+    const read = makeNodeAntigravityNativeAgentProviderResource({ command }).listLocalPlugins({
+      home,
+    });
+    expect(await Effect.runPromise(read)).toMatchObject({
+      coverage: "unavailable",
+      issues: [{ code: "Uninitialized", marketplace: null, name: null }],
+    });
+    expect(await readdir(home)).toEqual([]);
+    const root = path.join(home, ".gemini");
+    await mkdir(root);
+    const rows = [
+      { name: "Native", source: "antigravity", enabled: false, path: "/private/secret" },
+      { name: "Claude", source: "claude-code", version: "1.0.0" },
+      { name: "Gemini", source: "gemini-cli" },
+      { name: "Manual", source: "" },
+      { name: "Other" },
+    ];
+    const file = path.join(root, "agy-plugins.json");
+    await writeFile(file, JSON.stringify(rows));
+    const result = await Effect.runPromise(read);
+    expect(result.registrations.every((row) => !("codex" in row))).toBe(true);
+    expect(result.coverage).toBe("complete");
+    expect(result.marketplaces).toEqual([]);
+    expect(
+      result.registrations.map(({ name, origin, marketplace, enabled }) => [
+        name,
+        origin,
+        marketplace,
+        enabled,
+      ])
+    ).toEqual([
+      ["Claude", "imported-claude-code", null, null],
+      ["Gemini", "imported-gemini-cli", null, null],
+      ["Manual", "unmanaged-local", null, null],
+      ["Native", "marketplace", null, false],
+      ["Other", "unknown", null, null],
+    ]);
+    expect(JSON.stringify(result)).not.toContain("secret");
+    expect(await readFile(file, "utf8")).toBe(JSON.stringify(rows));
+    expect(await commandLines(root)).toEqual(["plugin list --json"]);
+  });
+
   it("resolves the ordinary agy command from PATH and isolates both disposable and .gemini home shapes", async () => {
     const fixture = await makeFixture("agy");
     await mkdir(path.join(fixture.home, ".gemini"));

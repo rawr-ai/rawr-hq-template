@@ -1,10 +1,13 @@
 import { homedir, hostname } from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { NodeServices } from "@effect/platform-node";
 import type {
   CodexNativeAgentProviderResource,
   CodexNativeAgentProviderSession,
   NativeAgentProviderFailure,
+  NativeLocalPluginInput,
+  NativeLocalPluginRegistration,
   NativeMarketplaceSource,
   NativeProviderCapabilities,
   NativeProviderInventory,
@@ -15,7 +18,9 @@ import type {
 } from "@habitat-ai/resource-native-agent-provider";
 import {
   MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
+  MAX_NATIVE_PROVIDER_MARKETPLACES,
   MAX_NATIVE_PROVIDER_PLUGINS,
+  NativeLocalMarketplaceNameSchema,
   NativeProviderHomeSchema,
   NativeProviderInventorySchema,
   NativeProviderMarketplaceObservationSchema,
@@ -29,7 +34,9 @@ import {
   decodeProviderJson,
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
+  type LocalPluginObservations,
   type NormalizedInventoryOptions,
+  readLocalPlugins,
   readPluginFileBatchesFromListing,
   readPluginFilesAtRoot,
   requireGitMarketplaceSource,
@@ -131,6 +138,14 @@ export function makeCodexEffectPlatformNodeProvider(
       acquireCommandWrapper: requireCodexReadOnlyWrapper,
     }).pipe(Effect.map((kernel) => makeCodexSession(kernel, true)));
   return Object.freeze({
+    listLocalPlugins: (input: NativeLocalPluginInput) =>
+      readLocalPlugins(
+        "codex",
+        command,
+        input,
+        { acquireCommandWrapper: requireCodexReadOnlyWrapper },
+        observeLocalCodexPlugins
+      ),
     readSkillDiscoveryScope: () => Effect.sync(() => ({ host: hostname(), userHome: homedir() })),
     acquire,
     acquireReadOnly,
@@ -350,10 +365,354 @@ export function makeNodeCodexNativeAgentProviderResource(
   const provider = makeCodexEffectPlatformNodeProvider(options);
   return Object.freeze({
     ...provider,
+    listLocalPlugins: (input: NativeLocalPluginInput) =>
+      provider.listLocalPlugins(input).pipe(Effect.provide(NodeServices.layer)),
     acquire: (input) => provider.acquire(input).pipe(Effect.provide(NodeServices.layer)),
     acquireReadOnly: (input) =>
       provider.acquireReadOnly(input).pipe(Effect.provide(NodeServices.layer)),
   });
+}
+
+// A configured hosted selector is outside local scope. A discovered market using
+// a reserved name is ambiguous and must never become a native list argument.
+const HOSTED_MARKETS = new Set([
+  "openai-curated-remote",
+  "workspace-directory",
+  "created-by-me-remote",
+  "workspace-shared-with-me",
+  "workspace-shared-with-me-private",
+  "workspace-shared-with-me-unlisted",
+]);
+const LocalMarketIdentity = Type.Object({ name: NativeLocalMarketplaceNameSchema });
+const LocalMarketplaceEnvelope = Type.Object({ marketplaces: Type.Array(Type.Unknown()) });
+const LocalInstalledEnvelope = Type.Object({ installed: Type.Array(Type.Unknown()) });
+const LocalSourceSchema = Type.Object({
+  source: Type.String(),
+  path: Type.Optional(Type.String()),
+});
+const ConfiguredMarketSchema = Type.Object({
+  source_type: Type.Union([Type.Literal("git"), Type.Literal("local")]),
+  source: Type.String({ pattern: "\\S", maxLength: 16_384 }),
+  ref: Type.Optional(Type.String()),
+});
+
+type LocalCodexConfig = Readonly<{
+  markets: Map<string, Static<typeof ConfiguredMarketSchema>>;
+  choices: Map<string, boolean | undefined>;
+}>;
+
+function localCodexConfig(
+  kernel: EffectPlatformNodeProviderKernel,
+  observations: LocalPluginObservations
+) {
+  return Effect.gen(function* () {
+    const config: unknown = (yield* kernel.readCodexConfigToml("inventory")) ?? {};
+    if (!Value.Check(CodexConfigTableSchema, config)) {
+      observations.issue("ProtocolFailed");
+      return null;
+    }
+    const marketplaces: unknown = config.marketplaces === undefined ? {} : config.marketplaces;
+    const plugins: unknown = config.plugins === undefined ? {} : config.plugins;
+    if (
+      !Value.Check(CodexConfigTableSchema, marketplaces) ||
+      !Value.Check(CodexConfigTableSchema, plugins)
+    ) {
+      observations.issue("ProtocolFailed");
+      return null;
+    }
+    const initial = observations.problems;
+    const result: LocalCodexConfig = { markets: new Map(), choices: new Map() };
+    const names = Object.keys(marketplaces);
+    const selectors = Object.keys(plugins).filter((selector) => selector !== "_default");
+    if (
+      names.length > MAX_NATIVE_PROVIDER_MARKETPLACES ||
+      selectors.length > MAX_NATIVE_PROVIDER_PLUGINS
+    ) {
+      observations.issue("LimitExceeded");
+      return null;
+    }
+    for (const name of names.sort(compareText)) {
+      const market = marketplaces[name];
+      if (!Value.Check(NativeLocalMarketplaceNameSchema, name) || HOSTED_MARKETS.has(name)) {
+        observations.issue("InvalidInput");
+      } else if (!Value.Check(ConfiguredMarketSchema, market)) {
+        observations.issue("ProtocolFailed", name);
+      } else {
+        result.markets.set(name, {
+          source: market.source,
+          source_type: market.source_type,
+          ref: market.ref,
+        });
+      }
+    }
+    for (const selector of selectors.sort(compareText)) {
+      const [name, market, extra] = selector.split("@", 3);
+      const choice = plugins[selector];
+      if (
+        !name ||
+        name.length > 256 ||
+        !CODEX_PLUGIN_NAME.test(name) ||
+        !Value.Check(NativeLocalMarketplaceNameSchema, market) ||
+        extra !== undefined
+      ) {
+        observations.issue("InvalidInput");
+      } else if (!HOSTED_MARKETS.has(market)) {
+        if (!Value.Check(CodexPluginConfigEntrySchema, choice)) {
+          observations.issue("ProtocolFailed", market, name);
+        } else {
+          result.choices.set(selector, choice.enabled);
+        }
+      }
+    }
+    return initial === observations.problems ? result : null;
+  }).pipe(
+    Effect.catch((error) => {
+      observations.issue(error.reason);
+      return Effect.succeed(null);
+    })
+  );
+}
+
+function hasLocalListingDiagnostic(stderr: string): boolean {
+  // sandbox-exec deliberately prevents this housekeeping write in the user home.
+  const deniedAlias =
+    "WARNING: proceeding, even though we could not create PATH aliases: Operation not permitted (os error 1)";
+  return stderr.split(/\r?\n/u).some((line) => line.trim() !== "" && line !== deniedAlias);
+}
+
+type LocalMarket = CodexMarketplaceList["marketplaces"][number];
+type CodexEvidence = NonNullable<NativeLocalPluginRegistration["codex"]>;
+type LocalCodexRow = {
+  pluginId: string;
+  enabled: boolean | null;
+  codex: {
+    preference: CodexEvidence["preference"];
+    pluginSource: CodexEvidence["pluginSource"];
+  };
+};
+
+function observeLocalCodexPlugins(
+  kernel: EffectPlatformNodeProviderKernel,
+  observations: LocalPluginObservations
+) {
+  return Effect.gen(function* () {
+    const before = yield* localCodexConfig(kernel, observations);
+    const priorIssues = observations.problems;
+    const output = yield* kernel.run("inventory", ["plugin", "marketplace", "list", "--json"]);
+    if (hasLocalListingDiagnostic(output.stderr)) observations.issue("ProtocolFailed");
+    const { marketplaces } = yield* decodeProviderJson(
+      "codex",
+      "inventory",
+      LocalMarketplaceEnvelope,
+      output.stdout
+    );
+    const markets = new Map<string, LocalMarket>();
+    const seen = new Set<string>();
+    const ambiguous = new Set<string>();
+    if (marketplaces.length > MAX_NATIVE_PROVIDER_MARKETPLACES) observations.issue("LimitExceeded");
+    for (const entry of marketplaces.slice(0, MAX_NATIVE_PROVIDER_MARKETPLACES)) {
+      if (!Value.Check(LocalMarketIdentity, entry)) {
+        observations.issue("InvalidInput");
+        continue;
+      }
+      const { name } = entry;
+      if (HOSTED_MARKETS.has(name)) {
+        observations.issue("UnsupportedEntry", name);
+        continue;
+      }
+      // Count identities before decoding metadata. Even a broken duplicate can
+      // make a valid sibling unsafe to target by name.
+      if (seen.has(name)) {
+        observations.issue("Duplicate", name);
+        ambiguous.add(name);
+      }
+      seen.add(name);
+      if (!Value.Check(CodexMarketplaceListSchema.properties.marketplaces.items, entry)) {
+        observations.issue("ProtocolFailed", name);
+        continue;
+      }
+      markets.set(name, entry);
+      observations.marketplace(name);
+    }
+    const discoveryComplete = observations.problems === priorIssues;
+    const completed = new Set<string>();
+    const rows: LocalCodexRow[] = [];
+    for (const name of [...markets.keys()].sort(compareText)) {
+      const market = markets.get(name);
+      if (!market || ambiguous.has(name)) continue;
+      if (observations.atCapacity) {
+        observations.issue("LimitExceeded", name);
+        break;
+      }
+      observations.activeMarketplace = name;
+      const initial = observations.problems;
+      const result = yield* Effect.result(
+        observeCodexMarket(kernel, observations, market, before?.markets.get(name), rows)
+      );
+      observations.activeMarketplace = null;
+      if (Result.isFailure(result)) {
+        observations.issue(result.failure.reason, name);
+        if (result.failure.reason === "LimitExceeded") break;
+      } else if (observations.problems === initial) {
+        observations.completed();
+        if (discoveryComplete) completed.add(name);
+      }
+    }
+    const after = yield* localCodexConfig(kernel, observations);
+    if (before === null || after === null) return;
+    if (!isDeepStrictEqual(before, after)) {
+      observations.issue("ConfigurationChanged");
+      return;
+    }
+    // Join by exact selector only after both snapshots agree. A discovery gap
+    // blocks negative conclusions but does not erase a known row's preference.
+    const installed = new Map<string, boolean | null>();
+    for (const { pluginId, enabled, codex } of rows) {
+      const preference = before.choices.get(pluginId);
+      codex.preference = preference === undefined ? "unset" : preference ? "enabled" : "disabled";
+      installed.set(pluginId, enabled);
+    }
+    if (!discoveryComplete) return;
+    for (const name of before.markets.keys()) {
+      if (!markets.has(name)) observations.issue("MissingSource", name);
+    }
+    for (const [selector, enabled] of before.choices) {
+      const separator = selector.indexOf("@");
+      const name = selector.slice(0, separator);
+      const market = selector.slice(separator + 1);
+      if (!markets.has(market)) {
+        observations.issue("MissingSource", market, name);
+      } else if (completed.has(market)) {
+        if (!installed.has(selector)) observations.issue("ConfigurationOnly", market, name);
+        else if (enabled !== undefined && installed.get(selector) !== enabled) {
+          observations.issue("ProtocolFailed", market, name);
+        }
+      }
+    }
+    if (marketplaces.length === 0 && observations.problems === 0) observations.completed();
+  });
+}
+
+function observeCodexMarket(
+  kernel: EffectPlatformNodeProviderKernel,
+  observations: LocalPluginObservations,
+  market: LocalMarket,
+  configured: Static<typeof ConfiguredMarketSchema> | undefined,
+  rows: LocalCodexRow[]
+) {
+  return Effect.gen(function* () {
+    const { name, root, marketplaceSource } = market;
+    if (
+      configured &&
+      (configured.source_type !== marketplaceSource?.sourceType ||
+        configured.source !== marketplaceSource?.source)
+    ) {
+      observations.issue("ProtocolFailed");
+    }
+    const validSource =
+      marketplaceSource == null ||
+      (marketplaceSource.source.trim() !== "" &&
+        (marketplaceSource.sourceType !== "local" || marketplaceSource.source === root));
+    if (!validSource) observations.issue("ProtocolFailed");
+    const rootStatus = yield* checkLocalDirectory(kernel, observations, root, null);
+    // Never reuse the file-read fallback. A missing local market cannot authorize
+    // an unfiltered list, even when the native command fails.
+    const filter = name.startsWith("-") ? ["--marketplace=" + name] : ["--marketplace", name];
+    const output = yield* kernel.run("inventory", ["plugin", "list", ...filter, "--json"]);
+    if (hasLocalListingDiagnostic(output.stderr)) observations.issue("ProtocolFailed");
+    const record = yield* decodeProviderJson(
+      "codex",
+      "inventory",
+      LocalInstalledEnvelope,
+      output.stdout
+    );
+    if (record.installed.length > MAX_NATIVE_PROVIDER_PLUGINS) observations.issue("LimitExceeded");
+    for (const entry of record.installed.slice(0, MAX_NATIVE_PROVIDER_PLUGINS)) {
+      if (
+        !Value.Check(CodexPluginListSchema.properties.installed.items, entry) ||
+        !entry.installed ||
+        entry.marketplaceName !== name ||
+        !CODEX_PLUGIN_NAME.test(entry.name) ||
+        entry.pluginId !== entry.name + "@" + name
+      ) {
+        observations.issue("ProtocolFailed");
+        continue;
+      }
+      const source = "source" in entry ? entry.source : null;
+      if (Value.Check(LocalSourceSchema, source) && source.source === "remote") {
+        observations.issue("UnsupportedEntry");
+        continue;
+      }
+      if (observations.atCapacity) {
+        observations.issue("LimitExceeded");
+        break;
+      }
+      // Register before any interruptible source check. Each duplicate owns
+      // its own evidence even when its selector and effective state coincide.
+      const codex: LocalCodexRow["codex"] = { preference: null, pluginSource: null };
+      const enabled = entry.enabled ?? null;
+      if (
+        !observations.register({
+          name: entry.name,
+          marketplace: name,
+          origin: "marketplace",
+          scope: null,
+          version: entry.version ?? null,
+          enabled,
+          codex,
+        })
+      )
+        continue;
+      rows.push({ pluginId: entry.pluginId, enabled, codex });
+      const matchesMarket =
+        !("marketplaceSource" in entry) ||
+        isDeepStrictEqual(entry.marketplaceSource, marketplaceSource);
+      if (!matchesMarket) observations.issue("ProtocolFailed", name, entry.name);
+      if (!Value.Check(LocalSourceSchema, source) || !source.source.trim()) {
+        observations.issue("ProtocolFailed", name, entry.name);
+      } else if (source.source === "local") {
+        if (!source.path || !path.isAbsolute(source.path) || !pathContains(root, source.path)) {
+          observations.issue("ProtocolFailed", name, entry.name);
+        } else if (validSource && matchesMarket && rootStatus === "local-directory") {
+          codex.pluginSource = yield* checkLocalDirectory(
+            kernel,
+            observations,
+            source.path,
+            entry.name
+          );
+        }
+      } else if (
+        source.source === "git" ||
+        source.source === "git-subdir" ||
+        source.source === "npm"
+      ) {
+        codex.pluginSource = source.source;
+      } else {
+        observations.issue("UnsupportedEntry", name, entry.name);
+      }
+    }
+  });
+}
+
+function checkLocalDirectory(
+  kernel: EffectPlatformNodeProviderKernel,
+  observations: LocalPluginObservations,
+  directory: string,
+  name: string | null
+) {
+  return kernel.requireLocalDirectory("inventory", directory).pipe(
+    Effect.match({
+      onSuccess: () => "local-directory" as const,
+      onFailure: (error) => {
+        observations.issue(
+          error.reason === "Missing" ? "MissingSource" : error.reason,
+          observations.activeMarketplace,
+          name
+        );
+        return error.reason === "Missing" ? ("local-missing" as const) : null;
+      },
+    })
+  );
 }
 
 function codexInstalledPlugins(

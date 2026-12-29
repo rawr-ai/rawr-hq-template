@@ -7,9 +7,9 @@
   "ownerProject": "@habitat-ai/plugin-agent-plugins",
   "lane": "enforced",
   "forbids": "missing, additional or relocated curated lifecycle command owners",
-  "why": "One private Habitat topic owns the six retained lifecycle commands. Its inventory is separate from external Oclif extension management and from app provider selection.",
-  "remediate": "Keep check, package, status, sync, test and vendors/update in the qualified topic; put ordinary shared projection helpers beside the commands directory.",
-  "message": "Curated lifecycle must retain its exact six topic-owned commands.",
+  "why": "One private Habitat topic owns the curated lifecycle commands. Its inventory is separate from external Oclif extension management and from app provider selection.",
+  "remediate": "Keep check, list, package, status, sync, test and vendors/update in the qualified topic; put ordinary shared projection helpers beside the commands directory.",
+  "message": "Curated lifecycle must retain its exact set of topic-owned commands.",
   "pathCoverage": [
     { "kind": "exact-path", "patterns": ["plugins/cli/topics/agent-plugins/src/commands/**"] }
   ],

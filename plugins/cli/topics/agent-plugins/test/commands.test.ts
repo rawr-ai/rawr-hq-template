@@ -9,6 +9,7 @@ import {
 import { readOclifCommandSource } from "@habitat-ai/sdk/plugins/cli/oclif";
 import { Effect } from "effect";
 import { checkCommand } from "../src/commands/check.js";
+import { listCommand } from "../src/commands/list.js";
 import { packageCommand } from "../src/commands/package.js";
 import { statusCommand } from "../src/commands/status.js";
 import { syncCommand } from "../src/commands/sync.js";
@@ -33,10 +34,11 @@ import {
   targets,
 } from "./support/fixture.js";
 
-test("cold topic exposes exactly six commands sharing one managed lifecycle use", () => {
+test("cold topic exposes exactly seven commands sharing one managed lifecycle use", () => {
   expect(plugin.commands).toEqual(commands);
   expect(plugin.commands.map((command) => command.id)).toEqual([
     "agent:plugins:check",
+    "agent:plugins:list",
     "agent:plugins:package",
     "agent:plugins:status",
     "agent:plugins:sync",
@@ -182,6 +184,13 @@ const cases = [
       format: "cowork-v1",
       outputPath: "/out/plugins",
     },
+  },
+  {
+    name: "local registrations without content selection",
+    command: listCommand,
+    argv: ["--target", "codex=/homes/codex"],
+    operation: "providers.listLocal",
+    input: { target: targets[0] },
   },
   {
     name: "status",
@@ -538,6 +547,19 @@ const refusals = [
       "--repository-identity",
       "not-a-repository-id",
     ],
+  },
+  {
+    name: "no default list home",
+    command: listCommand,
+    argv: [],
+  },
+  { name: "one list target only", command: listCommand, argv: [...targetArgv] },
+  { name: "no remote list", command: listCommand, argv: ["--target", "codex=ssh://host/path"] },
+  { name: "no relative list home", command: listCommand, argv: ["--target", "claude=./local"] },
+  {
+    name: "no content locator on list",
+    command: listCommand,
+    argv: ["--target", "antigravity=/home/agy", ...locatorArgv],
   },
   {
     name: "no implicit provider home",

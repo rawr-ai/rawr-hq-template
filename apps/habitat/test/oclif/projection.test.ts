@@ -118,6 +118,7 @@ describe("Habitat native Oclif projection", () => {
     });
     expect(Object.keys(sourceBundle.COMMANDS).sort()).toEqual([
       "agent:plugins:check",
+      "agent:plugins:list",
       "agent:plugins:package",
       "agent:plugins:status",
       "agent:plugins:sync",
@@ -156,6 +157,7 @@ describe("Habitat native Oclif projection", () => {
     }
     expect([...config.commandIDs].sort()).toEqual([
       "agent:plugins:check",
+      "agent:plugins:list",
       "agent:plugins:package",
       "agent:plugins:status",
       "agent:plugins:sync",

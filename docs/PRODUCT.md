@@ -33,7 +33,7 @@ with abstractions and blueprint constraints that earn their authoring value.
 - Manage genuine external extensions through the `habitat plugins`
   channel.
 - Operate generic curated agent-plugin lifecycle through `habitat agent plugins
-  check|package|status|sync|test|vendors update`, without transferring Marketplace
+  check|list|package|status|sync|test|vendors update`, without transferring Marketplace
   content or release authority into Habitat.
 - Invoke Rawr product behavior only through its independent repository and
   released Habitat interfaces.

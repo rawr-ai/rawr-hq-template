@@ -1,3 +1,4 @@
+import { MAX_LOCAL_PLUGIN_ISSUES } from "@habitat-ai/agent-plugin-lifecycle-service/client";
 import type { Command } from "@oclif/core";
 import type { Effect } from "effect";
 import type { LifecycleClient as Client } from "./services.js";
@@ -21,6 +22,7 @@ type ByOperation = {
     ReturnType<Client["governance"]["currentMainTransition"]>
   >;
   "packaging.package": Effect.Success<ReturnType<Client["packaging"]["package"]>>;
+  "providers.listLocal": Effect.Success<ReturnType<Client["providers"]["listLocal"]>>;
   "providers.status": Effect.Success<ReturnType<Client["providers"]["status"]>>;
   "providers.sync": Effect.Success<ReturnType<Client["providers"]["sync"]>>;
   "providers.test": Effect.Success<ReturnType<Client["providers"]["test"]>>;
@@ -68,6 +70,8 @@ export function exitCode(outcome: LifecycleOutcome): 0 | 1 | 2 {
         outcome.result.kind === "AuthoredReviewableChanges"
         ? 0
         : 1;
+    case "providers.listLocal":
+      return outcome.result.coverage === "complete" ? 0 : 1;
     case "providers.status":
       return outcome.result.classification === "Blocked" && outcome.result.selection === null
         ? 2
@@ -93,7 +97,7 @@ function bytes(value: unknown): Uint8Array {
 }
 
 /** Formats only the CLI projection; successful human byte output is never reserialized. */
-export function formatOutcome(outcome: LifecycleOutcome): string | Uint8Array {
+function render(outcome: LifecycleOutcome): string | Uint8Array {
   let recordBytes: Uint8Array | undefined;
   let result: unknown = outcome.result;
   switch (outcome.operation) {
@@ -127,6 +131,9 @@ export function formatOutcome(outcome: LifecycleOutcome): string | Uint8Array {
       break;
   }
   if (!outcome.json && recordBytes !== undefined) return recordBytes;
+  if (outcome.operation === "providers.listLocal" && !outcome.json) {
+    return formatLocalList(outcome.result);
+  }
   return `${JSON.stringify({ operation: outcome.operation, result }, null, outcome.json ? undefined : 2)}\n`;
 }
 
@@ -135,6 +142,35 @@ function escapeTerminalText(value: string): string {
     /[\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/gu,
     (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
   );
+}
+
+function label(value: string): string {
+  return /^[A-Za-z0-9._+-]+$/u.test(value) ? value : escapeTerminalText(value);
+}
+
+function formatLocalList(result: ByOperation["providers.listLocal"]): string {
+  const lines = [`${result.provider} · local ${result.coverage} · remote not checked`];
+  for (const row of result.registrations) {
+    const name = label(row.name);
+    const selector =
+      row.marketplace === null ? `${name}  ${row.origin}` : `${name}@${row.marketplace}`;
+    const enabled = row.enabled === null ? "enabled unknown" : row.enabled ? "enabled" : "disabled";
+    const version = row.version === null ? "unknown" : label(row.version);
+    lines.push(`${selector}  ${enabled}  scope ${row.scope ?? "unknown"}  reported ${version}`);
+  }
+  if (result.registrations.length === 0) {
+    lines.push(
+      result.coverage === "complete"
+        ? "No local registrations."
+        : "No registrations observed. The installed set is unknown."
+    );
+  }
+  for (const issue of result.issues) {
+    const name = issue.name === null ? "" : ` ${label(issue.name)}`;
+    const market = issue.marketplace === null ? "" : ` @${issue.marketplace}`;
+    lines.push(`note: ${issue.code}${name}${market}`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 function formatTargetDisplay(
@@ -173,9 +209,61 @@ export function formatOmittedMcpNotices(outcome: LifecycleOutcome): string {
   return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
 }
 
+// The provider has a separate 3 MiB stream allowance. Count the exact CLI bytes,
+// including escaping, envelope and final newline, before choosing the exit code.
+const localOutputBytes = 1024 * 1024;
+
+/** Return exactly the observation that will be printed and classified for exit. */
+export function preparePresentation(outcome: LifecycleOutcome) {
+  const output = render(outcome);
+  if (
+    outcome.operation !== "providers.listLocal" ||
+    Buffer.byteLength(output) <= localOutputBytes
+  ) {
+    return { outcome, output };
+  }
+
+  const { result } = outcome;
+  const { registrations, marketplaces } = result;
+  const issues = result.issues
+    .filter(
+      (issue) => issue.code !== "LimitExceeded" || issue.name !== null || issue.marketplace !== null
+    )
+    .slice(0, MAX_LOCAL_PLUGIN_ISSUES - 1);
+  // Keep diagnostics first, then registrations, then discovered market names.
+  // Search whole records so even an oversized single string leaves valid JSON.
+  function prefix(count: number): ByOperation["providers.listLocal"] {
+    return {
+      ...result,
+      coverage: result.coverage === "unavailable" ? "unavailable" : "partial",
+      issues: [{ code: "LimitExceeded", name: null, marketplace: null }, ...issues.slice(0, count)],
+      registrations: registrations.slice(0, Math.max(0, count - issues.length)),
+      marketplaces: marketplaces.slice(
+        0,
+        Math.max(0, count - issues.length - registrations.length)
+      ),
+    };
+  }
+  let low = 0;
+  let high = issues.length + registrations.length + marketplaces.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = render({ ...outcome, result: prefix(mid) });
+    if (Buffer.byteLength(candidate) <= localOutputBytes) low = mid;
+    else high = mid - 1;
+  }
+  const bounded = { ...outcome, result: prefix(low) };
+  return { outcome: bounded, output: render(bounded) };
+}
+
+/** Return the bounded presentation without writing to either output stream. */
+export function formatOutcome(outcome: LifecycleOutcome): string | Uint8Array {
+  return preparePresentation(outcome).output;
+}
+
 /** Awaits native stdout completion before applying the result's process exit classification. */
-export async function present(outcome: LifecycleOutcome, command: Command): Promise<void> {
-  const output = formatOutcome(outcome);
+export async function present(input: LifecycleOutcome, command: Command): Promise<void> {
+  const { outcome, output } = preparePresentation(input);
   await new Promise<void>((resolve, reject) =>
     process.stdout.write(output, (error) => (error ? reject(error) : resolve()))
   );

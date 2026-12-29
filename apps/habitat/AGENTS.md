@@ -77,7 +77,7 @@
   dist-tag through Bun, starts no SDK process, and installs nothing.
 - Native external-extension lifecycle: `habitat plugins ...`.
 - Curated content lifecycle: `habitat agent plugins
-  check|package|status|sync|test|vendors update`. Explicit versioned Git locators
+  check|list|package|status|sync|test|vendors update`. Explicit versioned Git locators
   and native homes remain procedure inputs; they never select executable sources.
 - Source authoring: `habitat cli command create <topic> <name>` and
   `habitat cli extension create <id> --destination <path>`, both with `--dry-run`.

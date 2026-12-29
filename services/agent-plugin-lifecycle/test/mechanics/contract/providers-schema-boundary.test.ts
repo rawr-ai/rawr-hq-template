@@ -8,6 +8,8 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { contract as serviceContract } from "../../../src/service/contract";
 import { contract } from "../../../src/service/modules/providers/contract";
 import {
+  ProviderListLocalRequestSchema,
+  ProviderListLocalResultSchema,
   type ProviderMutationTargetResult,
   ProviderMutationTargetResultSchema,
   ProviderStatusRequestSchema,
@@ -77,6 +79,12 @@ describe("provider public schema boundary", () => {
     type ContractInputs = InferRouterContractInputs<typeof contract>;
     type ContractOutputs = InferRouterContractOutputs<typeof contract>;
 
+    expectTypeOf<ContractInputs["listLocal"]>().toEqualTypeOf<
+      Static<typeof ProviderListLocalRequestSchema>
+    >();
+    expectTypeOf<ContractOutputs["listLocal"]>().toEqualTypeOf<
+      Static<typeof ProviderListLocalResultSchema>
+    >();
     expectTypeOf<ContractInputs["test"]>().toEqualTypeOf<
       Static<typeof ProviderTestRequestSchema>
     >();
@@ -99,6 +107,13 @@ describe("provider public schema boundary", () => {
 
   it("inherits service metadata and keeps provider overrides local", () => {
     const expectedMetadata = {
+      listLocal: {
+        idempotent: true,
+        domain: "agent-plugin-lifecycle",
+        audience: "internal",
+        audit: "basic",
+        entity: "providers",
+      },
       test: {
         idempotent: true,
         domain: "agent-plugin-lifecycle",
@@ -122,16 +137,30 @@ describe("provider public schema boundary", () => {
       },
     } as const;
     const expectedOverrides = {
+      listLocal: { idempotent: true, entity: "providers" },
       test: { idempotent: true, audit: "full", entity: "providers" },
       status: { idempotent: true, entity: "providers" },
       sync: { idempotent: true, audit: "full", entity: "providers" },
     } as const;
 
-    for (const operation of ["test", "status", "sync"] as const) {
+    for (const operation of ["listLocal", "test", "status", "sync"] as const) {
       expect(getProcedureMetadata(contract[operation])).toEqual(expectedOverrides[operation]);
       expect(getProcedureMetadata(serviceContract.providers[operation])).toEqual(
         expectedMetadata[operation]
       );
+    }
+  });
+
+  it("admits one local list target without any release or remote authority", () => {
+    const target = { provider: "codex", home: "/tmp/codex" };
+    expect(Value.Check(ProviderListLocalRequestSchema, { target })).toBe(true);
+    for (const request of [
+      { targets: [target] },
+      { target, channel: "current-main" },
+      { target, disposableRoot: "/tmp" },
+      { target: { ...target, location: { kind: "ssh", destination: "host" } } },
+    ]) {
+      expect(Value.Check(ProviderListLocalRequestSchema, request)).toBe(false);
     }
   });
 

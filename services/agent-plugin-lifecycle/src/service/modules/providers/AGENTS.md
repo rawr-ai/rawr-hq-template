@@ -7,7 +7,7 @@
 
 ## Scope
 
-- Applies to provider test, status, and sync capabilities in this module
+- Applies to provider listLocal, test, status, and sync capabilities in this module
   directory.
 
 ## Boundaries
@@ -19,6 +19,8 @@
   policy, source-interface classification, selected-content projection,
   native-state policy, provider operation DTOs, handlers, results, issues, and
   admitted mutation policy.
+- listLocal reads one explicit home through its native provider. Registration
+  evidence is independent of content selection and cannot authorize a write.
 - Status, sync, and disposable test directly consume the ready
   content-workspace and native-provider resources in their oRPC handlers. They
   do not delegate selection, observation, or mutation to an exported runner,

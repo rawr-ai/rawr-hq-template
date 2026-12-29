@@ -50,6 +50,57 @@ afterEach(async () => {
 });
 
 describe("claude-effect-platform-node", () => {
+  it("lists local scopes independently and keeps disabled rows beside malformed ones", async () => {
+    const { command, home } = await makeFixture();
+    const rows = [
+      { id: "same@market", scope: "user", enabled: false, version: "1.2.3" },
+      { id: "same@market", scope: "project", enabled: true },
+      { id: "other@market", scope: "unrecognized", installPath: "/private/secret" },
+      { id: "/private/secret" },
+      { id: "bad@market", enabled: 42 },
+    ];
+    await writeProviderJson(home, "claude-plugins.json", rows);
+    const read = makeNodeClaudeNativeAgentProviderResource({ command }).listLocalPlugins({ home });
+    const result = await Effect.runPromise(read);
+    expect(result.registrations.every((row) => !("codex" in row))).toBe(true);
+    expect(result).toMatchObject({
+      coverage: "partial",
+      marketplaces: ["market"],
+      registrations: [
+        { name: "other", scope: null, enabled: null, version: null },
+        { name: "same", scope: "project", enabled: true, version: null },
+        { name: "same", scope: "user", enabled: false, version: "1.2.3" },
+      ],
+    });
+    expect(result.issues.map(({ code }) => code)).toEqual([
+      "ProtocolFailed",
+      "ProtocolFailed",
+      "Duplicate",
+    ]);
+    expect(JSON.stringify(result)).not.toContain("secret");
+    expect(JSON.parse(await readFile(path.join(home, "claude-plugins.json"), "utf8"))).toEqual(
+      rows
+    );
+    await writeProviderJson(home, "claude-plugins.json", []);
+    expect(await Effect.runPromise(read)).toMatchObject({
+      coverage: "complete",
+      registrations: [],
+      issues: [],
+    });
+    expect(await commandLines(home)).toEqual(["plugin list --json", "plugin list --json"]);
+  });
+
+  it("caps local issues and refuses an all-malformed list as evidence of absence", async () => {
+    const { command, home } = await makeFixture();
+    await writeProviderJson(home, "claude-plugins.json", Array(300).fill(null));
+    const result = await Effect.runPromise(
+      makeNodeClaudeNativeAgentProviderResource({ command }).listLocalPlugins({ home })
+    );
+    expect(result.coverage).toBe("unavailable");
+    expect(result.issues).toHaveLength(256);
+    expect(result.issues).toContainEqual({ code: "LimitExceeded", marketplace: null, name: null });
+  });
+
   it("resolves the ordinary claude command from PATH for an explicit home", async () => {
     const fixture = await makeFixture("claude");
     await withPathPrefix(fixture.root, async () => {

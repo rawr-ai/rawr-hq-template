@@ -100,12 +100,15 @@ export function unavailableProviderResources(): Readonly<{
     nativeProviders: Object.freeze({
       codex: Object.freeze({
         acquire: () => unavailableEffect("Codex native provider acquisition"),
+        listLocalPlugins: () => unavailableEffect("Codex local list"),
       }),
       claude: Object.freeze({
         acquire: () => unavailableEffect("Claude native provider acquisition"),
+        listLocalPlugins: () => unavailableEffect("Claude local list"),
       }),
       antigravity: Object.freeze({
         acquire: () => unavailableEffect("Antigravity native provider acquisition"),
+        listLocalPlugins: () => unavailableEffect("Antigravity local list"),
       }),
     }),
   };

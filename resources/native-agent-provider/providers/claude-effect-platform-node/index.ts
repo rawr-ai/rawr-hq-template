@@ -6,6 +6,7 @@ import type {
   ClaudePluginUpdateInput,
   NativeAgentProviderFailure,
   NativeAgentProviderResource,
+  NativeLocalPluginInput,
   NativeMarketplaceSource,
   NativeProviderCapabilities,
   NativeProviderInventory,
@@ -17,6 +18,7 @@ import type {
 import {
   ClaudePluginRegistrationScopeSchema,
   ClaudePluginUpdateInputSchema,
+  MAX_NATIVE_PROVIDER_PLUGINS,
   NativeProviderInventorySchema,
 } from "@habitat-ai/resource-native-agent-provider";
 import { Effect, Option } from "effect";
@@ -27,7 +29,9 @@ import {
   decodeProviderJson,
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
+  type LocalPluginObservations,
   type NormalizedInventoryOptions,
+  readLocalPlugins,
   readPluginFileBatchesFromListing,
   readPluginFilesAtRoot,
   requireGitMarketplaceSource,
@@ -123,6 +127,14 @@ export function makeClaudeEffectPlatformNodeProvider(
       : { managedSettingsRoot: options.managedSettingsRoot }),
   });
   return Object.freeze({
+    listLocalPlugins: (input: NativeLocalPluginInput) =>
+      readLocalPlugins(
+        "claude",
+        command,
+        input,
+        { hostUserHome: options.hostUserHome },
+        observeLocalClaudePlugins
+      ),
     acquire: (input: NativeProviderSessionInput) =>
       acquireEffectPlatformNodeProvider("claude", command, input, {
         hostUserHome: options.hostUserHome,
@@ -352,7 +364,48 @@ export function makeNodeClaudeNativeAgentProviderResource(
 ): NativeAgentProviderResource<ClaudeNativeAgentProviderSession, never> {
   const provider = makeClaudeEffectPlatformNodeProvider(options);
   return Object.freeze({
+    listLocalPlugins: (input: NativeLocalPluginInput) =>
+      provider.listLocalPlugins(input).pipe(Effect.provide(NodeServices.layer)),
     acquire: (input) => provider.acquire(input).pipe(Effect.provide(NodeServices.layer)),
+  });
+}
+
+function observeLocalClaudePlugins(
+  kernel: EffectPlatformNodeProviderKernel,
+  observations: LocalPluginObservations
+) {
+  return Effect.gen(function* () {
+    const output = yield* kernel.run("inventory", ["plugin", "list", "--json"]);
+    if (output.stderr.trim()) observations.issue("ProtocolFailed");
+    const rows = yield* decodeProviderJson(
+      "claude",
+      "inventory",
+      Type.Array(Type.Unknown()),
+      output.stdout
+    );
+    if (rows.length === 0 && observations.problems === 0) observations.completed();
+    if (rows.length > MAX_NATIVE_PROVIDER_PLUGINS) observations.issue("LimitExceeded");
+    for (const entry of rows.slice(0, MAX_NATIVE_PROVIDER_PLUGINS)) {
+      if (!Value.Check(ClaudePluginListSchema.items, entry)) {
+        observations.issue("ProtocolFailed");
+        continue;
+      }
+      const plugin = yield* normalizePlugin(entry).pipe(
+        Effect.catch((error) => {
+          observations.issue(error.reason);
+          return Effect.succeed(null);
+        })
+      );
+      if (plugin === null) continue;
+      observations.register({
+        name: plugin.name,
+        marketplace: plugin.marketplaceIdentity,
+        origin: "marketplace",
+        scope: plugin.scope ?? null,
+        version: plugin.version,
+        enabled: plugin.enabled,
+      });
+    }
   });
 }
 

@@ -5,6 +5,7 @@ import type {
   NativeAgentProviderFailure,
   NativeAgentProviderOperation,
   NativeAgentProviderResource,
+  NativeLocalPluginInput,
   NativeMarketplaceSource,
   NativeProviderCapabilities,
   NativeProviderCommandPhase,
@@ -20,6 +21,7 @@ import {
   CanonicalGitRepositoryUrlSchema,
   MAX_NATIVE_PROVIDER_PLUGIN_FILE_BYTES,
   MAX_NATIVE_PROVIDER_PLUGIN_FILES,
+  MAX_NATIVE_PROVIDER_PLUGINS,
   NativeProviderInventorySchema,
   PluginVersionSchema,
   projectAntigravityPluginBundle,
@@ -32,7 +34,9 @@ import {
   decodeProviderJson,
   type EffectPlatformNodeProviderKernel,
   type EffectPlatformNodeRequirements,
+  type LocalPluginObservations,
   type NormalizedInventoryOptions,
+  readLocalPlugins,
   readPluginFileBatchesFromListing,
   readPluginFilesAtRoot,
   requireGitMarketplaceSource,
@@ -206,6 +210,8 @@ export function makeAntigravityEffectPlatformNodeProvider(
   const command = options.command ?? "agy";
   const gitCommand = options.gitCommand ?? "git";
   return Object.freeze({
+    listLocalPlugins: (input: NativeLocalPluginInput) =>
+      readLocalPlugins("antigravity", command, input, {}, observeLocalAntigravityPlugins),
     acquire: (input: NativeProviderSessionInput) =>
       acquireEffectPlatformNodeProvider("antigravity", command, input).pipe(
         Effect.map((kernel): AntigravityNativeAgentProviderSession => {
@@ -349,8 +355,73 @@ export function makeNodeAntigravityNativeAgentProviderResource(
 ): NativeAgentProviderResource<AntigravityNativeAgentProviderSession, never> {
   const provider = makeAntigravityEffectPlatformNodeProvider(options);
   return Object.freeze({
+    listLocalPlugins: (input: NativeLocalPluginInput) =>
+      provider.listLocalPlugins(input).pipe(Effect.provide(NodeServices.layer)),
     acquire: (input) => provider.acquire(input).pipe(Effect.provide(NodeServices.layer)),
   });
+}
+
+function observeLocalAntigravityPlugins(
+  kernel: EffectPlatformNodeProviderKernel,
+  observations: LocalPluginObservations
+) {
+  return Effect.gen(function* () {
+    const output = yield* kernel.run("inventory", ["plugin", "list", "--json"]).pipe(
+      Effect.catchIf(
+        (error) =>
+          error.reason === "Missing" &&
+          error.commandPhase === "not-started" &&
+          error.path === kernel.geminiRoot,
+        () => Effect.succeed(null)
+      )
+    );
+    if (output === null) {
+      observations.issue("Uninitialized");
+      return;
+    }
+    if (output.stderr.trim()) observations.issue("ProtocolFailed");
+    const rows = yield* decodeProviderJson(
+      "antigravity",
+      "inventory",
+      Type.Array(Type.Unknown()),
+      output.stdout
+    );
+    if (rows.length === 0 && observations.problems === 0) observations.completed();
+    if (rows.length > MAX_NATIVE_PROVIDER_PLUGINS) observations.issue("LimitExceeded");
+    for (const entry of rows.slice(0, MAX_NATIVE_PROVIDER_PLUGINS)) {
+      if (!Value.Check(AntigravityPluginListSchema.items, entry)) {
+        observations.issue("ProtocolFailed");
+        continue;
+      }
+      const origin = localAntigravityOrigin(entry.source);
+      const accepted = observations.register({
+        name: entry.name,
+        marketplace: null,
+        origin,
+        scope: null,
+        version: entry.version ?? null,
+        enabled: entry.enabled ?? null,
+      });
+      if (accepted && origin === "unknown" && entry.source != null) {
+        observations.issue("UnsupportedEntry", null, entry.name);
+      }
+    }
+  });
+}
+
+function localAntigravityOrigin(source: string | null | undefined) {
+  switch (source) {
+    case "claude-code":
+      return "imported-claude-code";
+    case "gemini-cli":
+      return "imported-gemini-cli";
+    case "antigravity":
+      return "marketplace";
+    case "":
+      return "unmanaged-local";
+    default:
+      return "unknown";
+  }
 }
 
 function antigravityInstalledPlugins(

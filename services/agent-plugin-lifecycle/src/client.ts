@@ -1,6 +1,7 @@
 import { AgentPluginPackageOutputRuntimeResource } from "@habitat-ai/resource-agent-plugin-package-output/runtime";
 import { ChildProcessRuntimeResource } from "@habitat-ai/resource-child-process/runtime";
 import { ContentWorkspaceRuntimeResource } from "@habitat-ai/resource-content-workspace/runtime";
+import { MAX_NATIVE_LOCAL_PLUGIN_ISSUES } from "@habitat-ai/resource-native-agent-provider";
 import {
   AntigravityNativeAgentProviderRuntimeResource,
   ClaudeNativeAgentProviderRuntimeResource,
@@ -54,6 +55,9 @@ import type {
 } from "./service/modules/releases/model/policy/release-input-record";
 import type { ReleaseInputRefreshPolicyResult } from "./service/modules/releases/model/policy/release-input-refresh";
 import { router } from "./service/router";
+
+/** Includes any limit notice added while presenting a local registration report. */
+export const MAX_LOCAL_PLUGIN_ISSUES = MAX_NATIVE_LOCAL_PLUGIN_ISSUES satisfies number;
 
 /** Maximum bytes a command may read for one current-main record. */
 export const MAX_CURRENT_MAIN_RECORD_BYTES = maxCurrentMainV3RecordBytes satisfies number;

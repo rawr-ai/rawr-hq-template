@@ -3,7 +3,10 @@ import type {
   ContentWorkspaceFailure,
   ContentWorkspaceResource,
 } from "@habitat-ai/resource-content-workspace";
-import { MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES } from "@habitat-ai/resource-native-agent-provider";
+import {
+  MAX_CODEX_MISSING_LOCAL_CATALOG_SOURCES,
+  type NativeLocalPluginList,
+} from "@habitat-ai/resource-native-agent-provider";
 import { observePluginRuntime } from "@habitat-ai/resource-native-agent-provider/plugin-runtime";
 import { MAX_VERSIONED_CONTENT_ENTRIES } from "@habitat-ai/resource-versioned-content";
 import { Effect } from "effect";
@@ -662,10 +665,10 @@ describe("provider sync", () => {
     const content = selectedContent();
     const session = fakeNativeSession({ target, content, installed: ["cognition"] });
     const providers = new FakeNativeProviders([session]);
-    const { acquire, readSkillDiscoveryScope } = providers.codex;
+    const { acquire, listLocalPlugins, readSkillDiscoveryScope } = providers.codex;
     const { client } = createProviderLifecycleClient(content, {
       ...providers,
-      codex: { acquire, readSkillDiscoveryScope },
+      codex: { acquire, listLocalPlugins, readSkillDiscoveryScope },
     });
 
     const preview = await client.providers.sync(
@@ -2068,35 +2071,63 @@ describe("provider sync", () => {
     }
   );
 
-  it("refuses a real skill conflict detected during final preflight before any target writes", async () => {
+  it("blocks the whole group if a hosted Codex skill first conflicts during final preflight", async () => {
     const content = selectedContent();
-    let inventories = 0;
-    const session = fakeNativeSession({
-      target: channelRequest.targets[0],
-      content,
-      onInventory: () => {
-        if (++inventories !== 2) return;
-        session.setForeignPlugin("cognition", "independent", true, {
-          enabled: true,
-          runtime: {
-            capabilities: [{ surface: "skill", name: "cognition:cognition" }],
-            unobserved: [],
-          },
-        });
+    const target = channelRequest.targets[0];
+    const sibling = { provider: "claude", home: "/tmp/claude-home" } as const;
+    const request = { ...channelRequest, targets: [target, sibling] };
+    const claude = fakeNativeSession({ target: sibling, content });
+    const codex = fakeNativeSession({ target, content });
+    const finalCodex = fakeNativeSession({ target, content });
+    finalCodex.setForeignPlugin("cognition", "openai-curated-remote", true, {
+      enabled: true,
+      runtime: {
+        capabilities: [{ surface: "skill", name: "cognition:cognition" }],
+        unobserved: [],
       },
     });
-    const { client, remoteObservationCalls } = createProviderLifecycleClient(
-      content,
-      new FakeNativeProviders([session])
+    // The preview and opening inventory agree. Only the last full read sees the hosted plugin.
+    const providers = new FakeNativeProviders([claude, codex, codex, finalCodex]);
+    const local: NativeLocalPluginList = {
+      provider: "codex",
+      scope: "local",
+      remote: "not-checked",
+      coverage: "complete",
+      marketplaces: ["rawr-hq"],
+      registrations: [],
+      issues: [],
+    };
+    const listLocalPlugins = vi.fn(() => Effect.succeed(local));
+    const { client, remoteObservationCalls } = createProviderLifecycleClient(content, {
+      ...providers,
+      codex: { ...providers.codex, listLocalPlugins },
+    });
+    const preview = await client.providers.sync({ ...request, dryRun: true }, testInvocation);
+    expect(preview.classification).toBe("Planned");
+    const remoteChecks = remoteObservationCalls.length;
+    const listed = await client.providers.listLocal(
+      { target: { provider: "codex", home: target.home } },
+      testInvocation
     );
-    const result = await client.providers.sync(channelRequest, testInvocation);
+    expect(listed).toEqual({ schemaVersion: 1, ...local });
+
+    const result = await client.providers.sync(
+      { ...request, expectedSelectionPin: preview.selection!.selectionPin! },
+      testInvocation
+    );
     expect(result.classification).toBe("Blocked");
     expect(result.issues).toContainEqual(
-      expect.objectContaining({ code: "RuntimeCapabilityConflict" })
+      expect.objectContaining({
+        code: "RuntimeCapabilityConflict",
+        runtimeConflict: expect.objectContaining({
+          contender: expect.objectContaining({ selector: "cognition@openai-curated-remote" }),
+        }),
+      })
     );
-    expect(inventories).toBe(2);
-    expect(remoteObservationCalls).toEqual([]);
-    expect(session.mutationCalls()).toEqual([]);
+    expect(listLocalPlugins).toHaveBeenCalledTimes(1);
+    expect(finalCodex.inventoryOptionsCalls).toHaveLength(1);
+    expect(remoteObservationCalls).toHaveLength(remoteChecks);
+    for (const session of [claude, codex, finalCodex]) expect(session.mutationCalls()).toEqual([]);
   });
 
   it("revalidates channel selection after the single dry-run inventory read and reports SourceChanged", async () => {

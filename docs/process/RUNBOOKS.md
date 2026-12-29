@@ -26,7 +26,7 @@ Plugin/CLI lifecycle, telemetry proof, and ORPC/OpenAPI publication runbooks tha
 
 - External Oclif extensions: `habitat plugins ...`
 - Curated agent-plugin lifecycle: `habitat agent plugins
-  check|package|status|sync|test|vendors update`, through the managed Habitat
+  check|list|package|status|sync|test|vendors update`, through the managed Habitat
   lifecycle service and its app-selected private topic.
 - Marketplace owns agent-plugin source, provenance, policy/evaluation inputs, and
   governed release, acceptance, and channel records. Reviewed `current-main`

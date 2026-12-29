@@ -2269,11 +2269,13 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
         );
       });
     this.codex = Object.freeze({
+      listLocalPlugins: () => Effect.die("Unexpected local list"),
       readSkillDiscoveryScope: () => Effect.sync(() => ({ host: hostname(), userHome: homedir() })),
       acquire: acquireCodex,
       acquireReadOnly: acquireCodex,
     });
     this.claude = Object.freeze({
+      listLocalPlugins: () => Effect.die("Unexpected local list"),
       acquire: ({ home, disposableRoot }: Readonly<{ home: string; disposableRoot?: string }>) =>
         Effect.suspend(() => {
           const key = `claude:${home}`;
@@ -2307,6 +2309,7 @@ export class FakeNativeProviders implements NativeAgentProviderResources {
         }),
     });
     this.antigravity = Object.freeze({
+      listLocalPlugins: () => Effect.die("Unexpected local list"),
       acquire: ({ home, disposableRoot }: Readonly<{ home: string; disposableRoot?: string }>) =>
         Effect.suspend(() => {
           const key = `antigravity:${home}`;

@@ -48,6 +48,24 @@
 
 ## Behavior
 
+- For `listLocalPlugins`, use the same macOS write guard as read-only
+  preview. Discover local markets once, then list each unambiguous safe name
+  with an explicit marketplace filter. Skip reserved names. Never fall back to
+  the unfiltered command for this operation. Check local directories and
+  preserve registrations from Git, Git subdirectories and npm without fetching.
+- Compare the existing bounded TOML reader's marketplace and plugin choices
+  before and after listing. On matching snapshots, report the exact selector's
+  explicit choice as `codex.preference`. Use `unset` for a missing selector or
+  enablement key. Leave preference null on drift, read failure or interruption.
+  Preserve native `enabled` independently. Report a configuration-only choice
+  only after a successful stable read of that market.
+- Record each registration before checking its source. `codex.pluginSource`
+  describes the plugin independently of its marketplace transport. Use
+  `local-directory` for a checked directory and `local-missing` for verified
+  absence. Unknown or interrupted checks leave the field null. Completed
+  observations survive later configuration drift. Codex can fall back to a
+  manifest version, so treat version as native-reported. Full preview and
+  apply still require fresh unfiltered inventory for foreign and hosted conflicts.
 - The provider resolves the ordinary `codex` command for one explicit home,
   decodes live marketplace, plugin, ledger, and user-scope MCP state,
   serializes requested marketplace, plugin, and user-scope HTTP MCP mutations,

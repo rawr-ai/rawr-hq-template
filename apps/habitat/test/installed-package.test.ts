@@ -41,6 +41,7 @@ import {
   verifyDevWorktrees,
 } from "./support/dev-native-matrix.js";
 import { globalChildPath } from "./support/global-child-path.js";
+import { verifyInstalledLocalList } from "./support/installed-agent-plugin-list.js";
 import { verifyInstalledAntigravity } from "./support/installed-antigravity.js";
 import { prepareInstalledExample } from "./support/installed-example.js";
 import { prepareInstalledServicePorts } from "./support/installed-service-ports.js";
@@ -3796,6 +3797,21 @@ describe("installed Habitat products", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "bounds installed local plugin reports and reaps a stalled native descendant",
+    async () => {
+      await withInstalledOperation((signal) =>
+        verifyInstalledLocalList({
+          cliRoot: path.join(consumerRoot, "node_modules/@habitat-ai/cli"),
+          root: path.join(acceptanceRoot, "installed-local-list"),
+          bun: resolveBunExecutable(),
+          signal,
+        })
+      );
+    },
+    45_000
+  );
+
   it("converges a host MCP server through the installed Antigravity target", async () => {
     await withInstalledOperation((signal) =>
       verifyInstalledAntigravity({
@@ -3920,10 +3936,7 @@ describe("installed Habitat products", () => {
       const emptyCwd = path.join(acceptanceRoot, "empty cwd");
       await mkdir(globalProject, { recursive: true });
       await mkdir(emptyCwd);
-      const bun = execFileSync("bun", ["-e", "console.log(process.execPath)"], {
-        cwd: workspaceRoot,
-        encoding: "utf8",
-      }).trim();
+      const bun = resolveBunExecutable();
       // The caller's PATH supplies Bun, the Node for Nx's postinstall, and any npm guard.
       const env = {
         BUN_INSTALL: bunGlobal,
@@ -4840,6 +4853,10 @@ describe("installed Habitat products", () => {
     expect(oclifManifest.commands).toEqual({
       "agent:plugins:check": expect.objectContaining({
         id: "agent:plugins:check",
+        pluginName: "@habitat-ai/cli",
+      }),
+      "agent:plugins:list": expect.objectContaining({
+        id: "agent:plugins:list",
         pluginName: "@habitat-ai/cli",
       }),
       "agent:plugins:package": expect.objectContaining({
@@ -9248,6 +9265,15 @@ function publicMigrationEnvironment() {
     npm_config_registry: PUBLIC_NPM_REGISTRY,
     npm_config_token: undefined,
   };
+}
+
+function resolveBunExecutable(): string {
+  const bun = execFileSync("bun", ["-e", "console.log(process.execPath)"], {
+    cwd: workspaceRoot,
+    encoding: "utf8",
+  }).trim();
+  if (!path.isAbsolute(bun)) throw new Error("Expected an absolute Bun executable path");
+  return bun;
 }
 
 async function assertBunLockVersion(root: string): Promise<void> {

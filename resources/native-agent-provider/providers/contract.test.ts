@@ -14,6 +14,8 @@ import {
   isNativeAgentProviderFailure,
   type NativeAgentProviderFailure,
   NativeAgentProviderFailureSchema,
+  NativeLocalPluginInputSchema,
+  NativeLocalPluginListSchema,
   NativeManagedMcpServerRecordSchema,
   NativeMarketplaceSourceSchema,
   NativePluginRuntimeObservationSchema,
@@ -50,6 +52,65 @@ const commandFailure: NativeAgentProviderFailure = Object.freeze({
 });
 
 describe("native agent provider contract", () => {
+  it("keeps local reads disjoint from disposable sessions and release inventory", () => {
+    const input = { home: "/tmp/home" };
+    expect(Value.Check(NativeLocalPluginInputSchema, input)).toBe(true);
+    expect(Value.Check(NativeLocalPluginInputSchema, { ...input, disposableRoot: "/tmp" })).toBe(
+      false
+    );
+    const registration = {
+      name: "sample",
+      marketplace: "Local_1",
+      origin: "marketplace",
+      scope: null,
+      version: null,
+      enabled: false,
+    };
+    const report = {
+      provider: "codex",
+      scope: "local",
+      remote: "not-checked",
+      coverage: "complete",
+      marketplaces: ["Local_1"],
+      registrations: [registration],
+      issues: [],
+    };
+    expect(Value.Check(NativeLocalPluginListSchema, report)).toBe(true);
+    const codex = { preference: "disabled", pluginSource: "local-directory" };
+    const withEvidence = (evidence: unknown) => ({
+      ...report,
+      registrations: [{ ...registration, codex: evidence }],
+    });
+    expect(Value.Check(NativeLocalPluginListSchema, withEvidence(codex))).toBe(true);
+    expect(
+      Value.Check(
+        NativeLocalPluginListSchema,
+        withEvidence({
+          preference: null,
+          pluginSource: null,
+        })
+      )
+    ).toBe(true);
+    expect(Value.Check(NativeProviderInventorySchema, report)).toBe(false);
+    for (const invalid of [
+      withEvidence({ ...codex, path: "/private" }),
+      withEvidence({ ...codex, preference: false }),
+      withEvidence({ ...codex, pluginSource: "local" }),
+      withEvidence({ pluginSource: null }),
+      { ...report, home: input.home },
+      { ...report, remote: "verified" },
+      { ...report, marketplaces: ["../unsafe"] },
+      { ...report, issues: [{ code: "Missing", name: null, marketplace: null, detail: "secret" }] },
+      ...[
+        { name: "\x1b[0m" },
+        { name: "\u202eabc" },
+        { version: "/tmp/secret" },
+        { root: "/tmp" },
+      ].map((extra) => ({ ...report, registrations: [{ ...registration, ...extra }] })),
+    ])
+      expect(Value.Check(NativeLocalPluginListSchema, invalid)).toBe(false);
+  });
+
   it("derives the complete failure shape from TypeBox", () => {
     expect(isNativeAgentProviderFailure(commandFailure)).toBe(true);
     for (const candidate of [

@@ -26,6 +26,7 @@ predicate require_agent_plugin_lifecycle_projection_is_source() {
 predicate require_agent_plugin_lifecycle_projection_command_id($id) {
   or {
     and { $filename <: r".*/src/commands/check\.ts$", $id = `"agent:plugins:check"` },
+    and { $filename <: r".*/src/commands/list\.ts$", $id = `"agent:plugins:list"` },
     and { $filename <: r".*/src/commands/package\.ts$", $id = `"agent:plugins:package"` },
     and { $filename <: r".*/src/commands/status\.ts$", $id = `"agent:plugins:status"` },
     and { $filename <: r".*/src/commands/sync\.ts$", $id = `"agent:plugins:sync"` },

@@ -23,7 +23,7 @@ import {
   type NativeProviderInventory,
   NativeProviderInventorySchema,
 } from "@habitat-ai/resource-native-agent-provider";
-import { ByteSize, Cause, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
+import { ByteSize, Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { Value } from "typebox/value";
 
@@ -53,6 +53,425 @@ afterEach(async () => {
 });
 
 describe("codex-effect-platform-node", () => {
+  it.skipIf(process.platform !== "darwin")(
+    "lists only distinct safe local markets and accepts local, git, git-subdir and npm transports",
+    async () => {
+      const fixture = await makeLocalFixture(["Local_1", "openai-curated"]);
+      const rows = [
+        { source: "local", path: fixture.home },
+        { source: "git", url: "https://example.org/one" },
+        { source: "git-subdir", url: "https://example.org/two", path: "sub" },
+        { source: "npm", package: "one" },
+      ].map((source, index) => ({ ...localRow("p" + index, "Local_1"), source }));
+      await writeProviderJson(fixture.home, "Local_1.json", { installed: rows });
+      const config = [
+        '[plugins."p0@Local_1"]',
+        "enabled = false",
+        '[plugins."p1@Local_1"]',
+        '[plugins."cloud@openai-curated-remote"]',
+        "enabled = true",
+      ].join("\n");
+      await writeFile(fixture.config, config);
+      const result = await fixture.list();
+      expect(result).toMatchObject({
+        coverage: "complete",
+        scope: "local",
+        remote: "not-checked",
+        marketplaces: ["Local_1", "openai-curated"],
+        issues: [],
+      });
+      expect(result.registrations.map((row) => row.name)).toEqual(["p0", "p1", "p2", "p3"]);
+      expect(result.registrations[0]).toMatchObject({ enabled: false, version: null, scope: null });
+      expect(result.registrations.map((row) => row.codex)).toEqual([
+        { preference: "disabled", pluginSource: "local-directory" },
+        { preference: "unset", pluginSource: "git" },
+        { preference: "unset", pluginSource: "git-subdir" },
+        { preference: "unset", pluginSource: "npm" },
+      ]);
+      expect(await lines(fixture.trace)).toEqual([
+        "plugin marketplace list --json",
+        "plugin list --marketplace Local_1 --json",
+        "plugin list --marketplace openai-curated --json",
+      ]);
+      expect(await readFile(fixture.config, "utf8")).toBe(config);
+      expect(await readdir(fixture.userHome)).toEqual([]);
+      expect(await readdir(fixture.home)).not.toContain("write-witness");
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "rejects unsafe, reserved and ambiguous markets and retains valid disabled rows on warnings",
+    async () => {
+      const fixture = await makeLocalFixture([
+        "z",
+        "a",
+        "../secret",
+        "dup",
+        "dup",
+        "openai-curated-remote",
+      ]);
+      await writeProviderJson(fixture.home, "a.json", {
+        installed: [
+          localRow("good", "a"),
+          { ...localRow("good", "a"), source: { source: "local", path: fixture.home } },
+          localRow("wrong", "b"),
+          {
+            ...localRow("gone", "a"),
+            source: { source: "local", path: path.join(fixture.home, "gone") },
+          },
+          { ...localRow("foreign", "a"), source: { source: "remote", id: "secret" } },
+          { name: "invalid" },
+        ],
+      });
+      await writeFile(path.join(fixture.home, "a.warning"), "Warning: secret at " + fixture.home);
+      await writeFile(path.join(fixture.home, "z.json"), "not json");
+      const result = await fixture.list();
+      expect(result.coverage).toBe("partial");
+      expect(result.registrations.map((row) => row.name)).toEqual(["gone", "good", "good"]);
+      expect(result.registrations[0]?.codex).toEqual({
+        preference: "unset",
+        pluginSource: "local-missing",
+      });
+      expect(result.registrations.slice(1).map((row) => row.codex?.pluginSource)).toEqual([
+        "local-directory",
+        "npm",
+      ]);
+      expect(result.issues).toContainEqual({
+        code: "MissingSource",
+        name: "gone",
+        marketplace: "a",
+      });
+      expect(result.issues).toContainEqual({ code: "Duplicate", name: "good", marketplace: "a" });
+      expect(result.issues).toContainEqual({ code: "Duplicate", name: null, marketplace: "dup" });
+      expect(result.issues).toContainEqual({ code: "InvalidJson", name: null, marketplace: "z" });
+      expect(JSON.stringify(result)).not.toContain("secret");
+      expect(JSON.stringify(result)).not.toContain(fixture.home);
+      expect(await lines(fixture.trace)).toEqual([
+        "plugin marketplace list --json",
+        "plugin list --marketplace a --json",
+        "plugin list --marketplace z --json",
+      ]);
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "distinguishes observed empty, configured only, omitted, warned and failed scopes",
+    async () => {
+      const fixture = await makeLocalFixture(["a", "b"]);
+      expect(await fixture.list()).toMatchObject({ coverage: "complete", registrations: [] });
+      await rm(path.join(fixture.home, "b.json"));
+      expect(await fixture.list()).toMatchObject({ coverage: "partial", registrations: [] });
+      await writeFile(
+        fixture.config,
+        [
+          '[plugins."absent@a"]',
+          "enabled = false",
+          '[plugins."unknown@b"]',
+          "enabled = true",
+          '[plugins."orphan@c"]',
+          "enabled = true",
+          "[marketplaces.omitted]",
+          'source_type = "local"',
+          'source = "/private/secret"',
+        ].join("\n")
+      );
+      const result = await fixture.list();
+      expect(result.registrations).toEqual([]);
+      expect(result.issues).toEqual([
+        { code: "ConfigurationOnly", marketplace: "a", name: "absent" },
+        { code: "CommandFailed", marketplace: "b", name: null },
+        { code: "MissingSource", marketplace: "c", name: "orphan" },
+        { code: "MissingSource", marketplace: "omitted", name: null },
+      ]);
+      await writeFile(path.join(fixture.home, "a.warning"), "Warning: snapshot failed to load\n");
+      const warned = await fixture.list();
+      expect(warned.coverage).toBe("unavailable");
+      expect(warned.issues.some(({ code }) => code === "ConfigurationOnly")).toBe(false);
+      await writeFile(path.join(fixture.home, "markets.json"), "invalid");
+      expect(await fixture.list()).toMatchObject({
+        coverage: "unavailable",
+        issues: [{ code: "InvalidJson" }],
+      });
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "withholds negative claims after ambiguous, malformed, warned or truncated discovery",
+    async () => {
+      const fixture = await makeLocalFixture(["a", "b"]);
+      const a = { name: "a", root: fixture.home };
+      const b = { name: "b", root: fixture.home };
+      await writeProviderJson(fixture.home, "a.json", { installed: [localRow("good", "a")] });
+      await writeFile(
+        fixture.config,
+        [
+          '[plugins."unknown@b"]',
+          "enabled = true",
+          "[marketplaces.b]",
+          'source_type = "local"',
+          'source = "/private/secret"',
+        ].join("\n")
+      );
+      for (const marketplaces of [
+        [a, { name: "b" }],
+        [a, b, { name: "b" }],
+        [a, ...Array(1023).fill(null), b],
+        [a],
+      ]) {
+        await writeProviderJson(fixture.home, "markets.json", { marketplaces });
+        if (marketplaces.length === 1) await writeFile(path.join(fixture.home, "warn"), "");
+        const result = await fixture.list();
+        expect(result.coverage).toBe("partial");
+        expect(result.registrations.map(({ name }) => name)).toEqual(["good"]);
+        expect(
+          result.issues.some(({ code }) => code === "ConfigurationOnly" || code === "MissingSource")
+        ).toBe(false);
+        if (marketplaces.length === 3) {
+          expect(result.issues).toContainEqual({ code: "Duplicate", marketplace: "b", name: null });
+        }
+      }
+      expect(await lines(fixture.trace)).not.toContain("plugin list --marketplace b --json");
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "reports inconsistent local path metadata without claiming a missing directory",
+    async () => {
+      const fixture = await makeLocalFixture(["a"]);
+      await writeProviderJson(fixture.home, "markets.json", {
+        marketplaces: [
+          {
+            name: "a",
+            root: fixture.home,
+            marketplaceSource: { sourceType: "local", source: fixture.root },
+          },
+        ],
+      });
+      await writeProviderJson(fixture.home, "a.json", {
+        installed: [{ ...localRow("good", "a"), source: { source: "local", path: fixture.root } }],
+      });
+      const result = await fixture.list();
+      expect(result.coverage).toBe("partial");
+      expect(result.registrations.map(({ name }) => name)).toEqual(["good"]);
+      expect(result.registrations[0]?.codex?.pluginSource).toBeNull();
+      expect(result.issues.map(({ code }) => code)).toEqual(["ProtocolFailed", "ProtocolFailed"]);
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "distinguishes unknown and conflicting effective choices from configuration drift",
+    async () => {
+      const fixture = await makeLocalFixture(["a"]);
+      await writeFile(fixture.config, '[plugins."good@a"]\nenabled = true\n');
+      for (const enabled of [null, false]) {
+        await writeProviderJson(fixture.home, "a.json", {
+          installed: [{ ...localRow("good", "a"), enabled }],
+        });
+        const result = await fixture.list();
+        expect(result.coverage).toBe("partial");
+        expect(result.registrations[0]?.enabled).toBe(enabled);
+        expect(result.registrations[0]?.codex).toEqual({
+          preference: "enabled",
+          pluginSource: "npm",
+        });
+        expect(result.issues).toEqual([{ code: "ProtocolFailed", marketplace: "a", name: "good" }]);
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "retains rows without inferring absence across a changed or unreadable final config",
+    async () => {
+      const fixture = await makeLocalFixture(["a"]);
+      await writeProviderJson(fixture.home, "a.json", {
+        installed: [{ ...localRow("good", "a"), source: { source: "local", path: fixture.home } }],
+      });
+      const original =
+        '[plugins."good@a"]\nenabled = false\n[plugins."absent@a"]\nenabled = false\n';
+      await writeFile(fixture.config, original);
+      const size = (await readFile(fixture.config)).byteLength;
+      for (const replacement of [original.replace("false", "true"), "[broken"]) {
+        let reads = 0;
+        const result = await withEnvironment({ HOME: fixture.userHome }, () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              const traced = {
+                ...fs,
+                readFile: (file: string) =>
+                  Effect.suspend(() =>
+                    file === fixture.config && ++reads > 1
+                      ? Effect.succeed(new TextEncoder().encode(replacement.padEnd(size)))
+                      : fs.readFile(file)
+                  ),
+              };
+              return yield* makeCodexEffectPlatformNodeProvider({ command: fixture.command })
+                .listLocalPlugins({ home: fixture.home })
+                .pipe(Effect.provideService(FileSystem.FileSystem, traced));
+            }).pipe(Effect.provide(NodeServices.layer))
+          )
+        );
+        expect(reads).toBeGreaterThanOrEqual(2);
+        expect(result.coverage).toBe("partial");
+        expect(result.registrations[0]?.codex).toEqual({
+          preference: null,
+          pluginSource: "local-directory",
+        });
+        expect(result.registrations.map(({ name }) => name)).toEqual(["good"]);
+        expect(result.issues.some(({ code }) => code === "ConfigurationOnly")).toBe(false);
+        expect(result.issues[0]?.code).toBe(
+          replacement === "[broken" ? "ProtocolFailed" : "ConfigurationChanged"
+        );
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "separates plugin source from marketplace transport and rejects empty declared sources",
+    async () => {
+      const fixture = await makeLocalFixture(["openai-curated"]);
+      const name = "openai-curated";
+      await writeProviderJson(fixture.home, name + ".json", {
+        installed: [{ ...localRow("good", name), source: { source: "local", path: fixture.home } }],
+      });
+      for (const source of ["https://example.org/market", "", "  "]) {
+        await writeProviderJson(fixture.home, "markets.json", {
+          marketplaces: [
+            { name, root: fixture.home, marketplaceSource: { sourceType: "git", source } },
+          ],
+        });
+        const result = await fixture.list();
+        expect(result.coverage).toBe(source.trim() ? "complete" : "partial");
+        expect(result.registrations[0]?.codex).toEqual({
+          preference: "unset",
+          pluginSource: source.trim() ? "local-directory" : null,
+        });
+        if (!source.trim()) {
+          expect(result.issues).toEqual([
+            { code: "ProtocolFailed", marketplace: name, name: null },
+          ]);
+        }
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "keeps the native registration when its own directory check times out",
+    async () => {
+      const fixture = await makeLocalFixture(["a"]);
+      const directory = path.join(fixture.home, "pending");
+      await writeProviderJson(fixture.home, "a.json", {
+        installed: [{ ...localRow("good", "a"), source: { source: "local", path: directory } }],
+      });
+      await writeFile(fixture.config, '[plugins."good@a"]\nenabled = false\n');
+      const result = await withEnvironment({ HOME: fixture.userHome }, () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const checking = yield* Deferred.make<void>();
+            const traced = {
+              ...fs,
+              realPath: (file: string) =>
+                file === directory
+                  ? Deferred.succeed(checking, undefined).pipe(Effect.andThen(Effect.never))
+                  : fs.realPath(file),
+            };
+            const read = yield* makeCodexEffectPlatformNodeProvider({ command: fixture.command })
+              .listLocalPlugins({ home: fixture.home })
+              .pipe(
+                Effect.provideService(FileSystem.FileSystem, traced),
+                Effect.forkChild({ startImmediately: true })
+              );
+            yield* Deferred.await(checking);
+            yield* TestClock.adjust("8 seconds");
+            return yield* Fiber.join(read);
+          }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
+        )
+      );
+      expect(result.coverage).toBe("partial");
+      expect(result.registrations).toMatchObject([
+        { name: "good", enabled: false, codex: { preference: null, pluginSource: null } },
+      ]);
+      expect(result.issues).toEqual([{ code: "CommandTimedOut", marketplace: "a", name: null }]);
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "charges cumulative native stdout and stderr and stops before another market",
+    async () => {
+      const fixture = await makeLocalFixture(["a", "b", "c"]);
+      await writeProviderJson(fixture.home, "a.json", {
+        installed: [localRow("good", "a")],
+        padding: "a".repeat(1_600_000),
+      });
+      await writeFile(path.join(fixture.home, "b.warning"), "b".repeat(1_600_000));
+      const result = await fixture.list();
+      expect(result.coverage).toBe("partial");
+      expect(result.registrations.map(({ name }) => name)).toEqual(["good"]);
+      expect(result.issues).toEqual([{ code: "LimitExceeded", marketplace: "b", name: null }]);
+      expect(await lines(fixture.trace)).toHaveLength(3);
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "retains a completed scope and reaps a stalled child and descendant before returning",
+    { timeout: 12_000 },
+    async () => {
+      const fixture = await makeLocalFixture(["a", "b", "c"]);
+      await writeProviderJson(fixture.home, "a.json", { installed: [localRow("good", "a")] });
+      await writeFile(fixture.config, '[plugins."good@a"]\nenabled = false\n');
+      await writeFile(path.join(fixture.home, "b.hang"), "");
+      const start = performance.now();
+      const result = await fixture.list();
+      const elapsed = performance.now() - start;
+      const [parent, child] = (await lines(path.join(fixture.root, "pids"))).map(Number);
+      expect(processIsReachable(parent)).toBe(false);
+      expect(processIsReachable(child)).toBe(false);
+      expect(processGroupIsReachable(parent)).toBe(false);
+      expect(elapsed).toBeLessThan(8_000);
+      expect(result.coverage).toBe("partial");
+      expect(result.registrations.map(({ name }) => name)).toEqual(["good"]);
+      expect(result.registrations[0]?.codex).toEqual({ preference: null, pluginSource: "npm" });
+      expect(result.issues).toEqual([{ code: "CommandTimedOut", marketplace: "b", name: null }]);
+      expect(await lines(fixture.trace)).toHaveLength(3);
+    }
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "includes the existing per-home permit wait in the same deadline",
+    async () => {
+      const fixture = await makeFixture();
+      const wait = path.join(fixture.home, "codex-marketplace-list.wait");
+      await writeFile(wait, "");
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const provider = makeCodexEffectPlatformNodeProvider({ command: fixture.command });
+          const session = yield* provider.acquire({ home: fixture.home });
+          const held = yield* session
+            .inventory()
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* waitForEvent(fixture.home, "ready:marketplace-list\n");
+          const read = yield* provider
+            .listLocalPlugins({ home: fixture.home })
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust("8 seconds");
+          const result = yield* Fiber.join(read);
+          yield* Effect.promise(() => rm(wait));
+          yield* Fiber.join(held);
+          return result;
+        }).pipe(Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())))
+      );
+      expect(result).toMatchObject({
+        coverage: "unavailable",
+        issues: [{ code: "CommandTimedOut", marketplace: null, name: null }],
+      });
+      expect(await commandLines(fixture.home)).toEqual([
+        "plugin marketplace list --json",
+        "plugin list --json",
+      ]);
+    }
+  );
+
   it("resolves the ordinary codex command from PATH for an explicit home", async () => {
     const fixture = await makeFixture("codex");
     await withPathPrefix(fixture.root, async () => {
@@ -2166,6 +2585,67 @@ esac
     ]);
   });
 });
+
+function localRow(name: string, marketplaceName: string) {
+  return {
+    pluginId: name + "@" + marketplaceName,
+    name,
+    marketplaceName,
+    installed: true,
+    enabled: false,
+    source: { source: "npm", package: name },
+  };
+}
+
+async function makeLocalFixture(names: readonly string[]) {
+  const fixture = await makeFixture();
+  const { command, home, root } = fixture;
+  const userHome = path.join(root, "user");
+  const trace = path.join(root, "trace");
+  await mkdir(userHome);
+  await writeProviderJson(home, "markets.json", {
+    marketplaces: names.map((name) => ({ name, root: home })),
+  });
+  for (const name of new Set(names)) {
+    if (/^[A-Za-z0-9_-]+$/u.test(name))
+      await writeProviderJson(home, name + ".json", { installed: [] });
+  }
+  await writeFile(
+    command,
+    `#!/bin/sh
+set -eu
+root=$(dirname "$0")
+printf '%s\\n' "$*" >> "$root/trace"
+for directory in "$CODEX_HOME" "$HOME"; do
+  if /bin/mkdir "$directory/write-witness" 2>/dev/null; then exit 71; fi
+done
+case "$*" in
+  "plugin marketplace list --json")
+    if [ -f "$CODEX_HOME/warn" ]; then echo "Warning: incomplete discovery" >&2; fi
+    /bin/cat "$CODEX_HOME/markets.json" ;;
+  "plugin list --marketplace "*" --json")
+    if [ -f "$CODEX_HOME/$4.hang" ]; then
+      trap '' TERM
+      /bin/sleep 20 &
+      child=$!
+      printf '%s\\n' "$$" "$child" > "$root/pids"
+      wait "$child"
+    fi
+    if [ -f "$CODEX_HOME/$4.warning" ]; then /bin/cat "$CODEX_HOME/$4.warning" >&2; fi
+    /bin/cat "$CODEX_HOME/$4.json" ;;
+  *) exit 72 ;;
+esac
+`
+  );
+  const read = makeNodeCodexNativeAgentProviderResource({ command }).listLocalPlugins({ home });
+  return {
+    ...fixture,
+    config: path.join(home, "config.toml"),
+    userHome,
+    trace,
+    list: () => withEnvironment({ HOME: userHome }, () => Effect.runPromise(read)),
+  };
+}
 
 async function makeFixture(
   commandName = "fake-codex"

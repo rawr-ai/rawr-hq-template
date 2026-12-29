@@ -40,6 +40,14 @@
 
 ## Behavior
 
+- For `listLocalPlugins`, use only `agy plugin list --json` under the existing
+  home and working directory isolation. Return `Uninitialized` for a missing
+  Gemini directory without creating it. Report native origins and leave
+  marketplace identity null. A missing or null source remains unknown in this
+  report. Only an explicit empty source indicates an unmanaged local origin.
+  Full inventory retains its existing unmanaged fallback and ownership checks.
+  This read skips staging, ledger attribution, installed tree hashing and MCP
+  inspection.
 - The provider resolves the ordinary `agy` command for one explicit home
   (supporting both `<user>/.gemini` live targets and `<disposable>/antigravity`
   disposable homes), stages and strictly validates projected plugin bundles per
