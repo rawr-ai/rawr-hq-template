@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -26,7 +27,16 @@ import semver from "semver";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import * as ts from "typescript";
 import runServer from "verdaccio";
-import { afterAll, aroundEach, beforeAll, describe, expect, it, type TestContext } from "vitest";
+import {
+  afterAll,
+  aroundEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type TestContext,
+} from "vitest";
 import { globalCliInstallArgs } from "../src/lib/version-check.js";
 import { verifyAgentPluginNativeLifecycle } from "./support/agent-plugin-native-matrix.js";
 import {
@@ -2332,41 +2342,43 @@ describe("installed Habitat products", () => {
     const fixtureRoot = path.join(consumerRoot, relativeRoot);
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
     const check = async (
-      rule: "structure" | "imports",
+      rule: "structure" | "imports" | "both",
       failure?: { readonly code?: string; readonly path?: string }
     ) => {
-      const ruleId = `runtime_harnesses_v${version}_${rule}`;
-      const result = await run(habitat, ["check", "--instance", fixtureId, "--rule", ruleId], {
-        cwd: consumerRoot,
-      });
+      const rules = (rule === "both" ? ["structure", "imports"] : [rule]).map((name) => ({
+        ruleId: `runtime_harnesses_v${version}_${name}`,
+        runner: name === "structure" ? "habitat" : "grit",
+      }));
+      const args = ["check", "--instance", fixtureId];
+      for (const { ruleId } of rules) args.push("--rule", ruleId);
+      const result = await run(habitat, args, { cwd: consumerRoot });
       expect(result, result.stderr || result.stdout).toMatchObject({
-        exitCode: failure === undefined ? 0 : 1,
+        exitCode: failure ? 1 : 0,
         stderr: "",
       });
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        _tag: "Completed",
-        ok: failure === undefined,
-        applications: [
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({ _tag: "Completed", ok: !failure });
+      expect(report.applications).toHaveLength(failure ? 1 : 2);
+      for (const { ruleId, runner } of rules) {
+        expect(report.applications, ruleId).toContainEqual(
           expect.objectContaining({
             instanceId: fixtureId,
             ownerProject: `@fixture/${fixtureId}`,
             ruleId,
-            runner: rule === "structure" ? "habitat" : "grit",
-            status: failure === undefined ? "pass" : "fail",
-            ...(failure?.path === undefined
-              ? {}
-              : { findings: expect.arrayContaining([expect.objectContaining(failure)]) }),
-          }),
-        ],
-      });
+            runner,
+            disposition: { kind: "evaluated" },
+            status: failure ? "fail" : "pass",
+            findings: failure ? expect.arrayContaining([expect.objectContaining(failure)]) : [],
+          })
+        );
+      }
     };
     return { check, fixtureRoot, relativeRoot };
   }
 
   it("qualifies packed runtime-harnesses@4 web structure and import acquisitions", async () => {
     const { check, fixtureRoot, relativeRoot } = runtimeHarnessFixture(4);
-    await check("structure");
-    await check("imports");
+    await check("both");
     for (const file of [
       "package.json",
       "web/runtime.js",
@@ -2410,8 +2422,7 @@ describe("installed Habitat products", () => {
         await writeFile(webSource, webSourceBytes);
       }
     }
-    await check("structure");
-    await check("imports");
+    await check("both");
   }, 180_000);
 
   it("qualifies the packed runtime-harnesses@5 MCP structure and import boundary", async () => {
@@ -2419,8 +2430,7 @@ describe("installed Habitat products", () => {
     const entry = path.join(fixtureRoot, "mcp/index.ts");
     const entryBytes = await readFile(entry);
 
-    await check("structure");
-    await check("imports");
+    await check("both");
     await rm(entry);
     try {
       // The source inventory infers directories from files. Exercise both levels.
@@ -2441,8 +2451,7 @@ describe("installed Habitat products", () => {
     } finally {
       await writeFile(entry, entryBytes);
     }
-    await check("structure");
-    await check("imports");
+    await check("both");
   }, 180_000);
 
   it("qualifies the packed runtime-harnesses@6 local structure and import boundary", async () => {
@@ -2451,8 +2460,7 @@ describe("installed Habitat products", () => {
     const driver = path.join(fixtureRoot, "local/driver/loop.ts");
     const [entryBytes, driverBytes] = await Promise.all([readFile(entry), readFile(driver)]);
 
-    await check("structure");
-    await check("imports");
+    await check("both");
     await rm(entry);
     try {
       await check("structure", { code: "missing-required-child", path: `${relativeRoot}/local` });
@@ -2465,30 +2473,53 @@ describe("installed Habitat products", () => {
     } finally {
       await writeFile(driver, driverBytes);
     }
-    await check("structure");
-    await check("imports");
+    await check("both");
   }, 180_000);
 
+  // The two workspaces can run together. Each test inherits the changes made by
+  // the previous test in its own workspace, so keep the children sequential.
   describe("creates the portable Bun repository", {
-    concurrent: false,
+    concurrent: true,
     shuffle: false,
     timeout: process.platform === "win32" ? 360_000 : 180_000,
   }, () => {
-    // Start once under the first selected test's abort signal, even when only policy is selected.
+    // A filtered run prepares each prerequisite once under the first selected test's signal.
     let prepared: ReturnType<typeof preparePortablePreset> | undefined;
     const preset = () => (prepared ??= preparePortablePreset());
+    let reviewed: ReturnType<typeof assertRequiredCoverage> | undefined;
+    async function reviewedPreset() {
+      const { root, fixturePath, owner } = await preset();
+      return (reviewed ??= assertRequiredCoverage(root, fixturePath, owner));
+    }
 
-    it("activates hooks after Git initialization and checks the installed tools", async () => {
+    let prerequisiteFailed = false;
+    beforeEach(({ onTestFailed, skip }) => {
+      if (prerequisiteFailed) skip("An earlier preset check failed in this workspace.");
+      onTestFailed(() => {
+        prerequisiteFailed = true;
+      });
+    });
+
+    it("activates hooks after Git initialization and checks the installed tools", {
+      concurrent: false,
+    }, async () => {
       await preset();
     });
-    it("enforces reviewed checks in CI, hooks and private applications", async () => {
-      const { root, fixturePath, owner } = await preset();
-      await assertRequiredCoverage(root, fixturePath, owner);
+    it("enforces reviewed checks in CI and pre-push hooks", {
+      concurrent: false,
+    }, async () => {
+      await reviewedPreset();
+    });
+    it("checks private application sources and restores the empty preset", {
+      concurrent: false,
+    }, async () => {
+      const checkPrivateApplications = await reviewedPreset();
+      await checkPrivateApplications();
     });
   });
 
   describe("runs the installed greeting example in an existing Bun workspace", {
-    concurrent: false,
+    concurrent: true,
     shuffle: false,
     timeout: 180_000,
   }, () => {
@@ -2502,15 +2533,27 @@ describe("installed Habitat products", () => {
         assertCandidateLockfile,
       }));
 
-    it("checks both service@9 clients while the generated greetingService runs", async () =>
-      (await example()).checkLineage());
-    it("reports and repairs 101 placement findings across the installed commands", async () =>
-      (await example()).checkPlacement());
-    it("rejects broken checks and verifies repairs with a warm graph", async () =>
-      (await example()).checkGates());
+    it(
+      "checks both service@9 clients while the generated greetingService runs",
+      { concurrent: false },
+      async () => (await example()).checkLineage()
+    );
+    it(
+      "reports and repairs 101 placement findings across the installed commands",
+      { concurrent: false },
+      async () => (await example()).checkPlacement()
+    );
+    it(
+      "rejects broken checks and verifies repairs with a warm graph",
+      { concurrent: false },
+      async () => (await example()).checkGates()
+    );
     // This last step extends the profile and adds new packages to the workspace.
-    it("runs the built command, adds French and consumes the declarations", async () =>
-      (await example()).runCommand());
+    it(
+      "runs the built command, adds French and consumes the declarations",
+      { concurrent: false },
+      async () => (await example()).runCommand()
+    );
   });
 
   async function preparePortablePreset() {
@@ -2596,10 +2639,8 @@ describe("installed Habitat products", () => {
       targets: { lint: { cache: false, inputs: ["{workspaceRoot}/**/*"] } },
     });
     expect(JSON.parse(firstProject)).not.toHaveProperty("projectType");
-    await expect(lstat(path.join(root, "AGENTS.md"))).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(lstat(path.join(root, ".habitat/blueprints"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await assert.rejects(lstat(path.join(root, "AGENTS.md")), { code: "ENOENT" });
+    await assert.rejects(lstat(path.join(root, ".habitat/blueprints")), { code: "ENOENT" });
     const gitRoot = await runPresetStage(
       "resolve Git root",
       "git",
@@ -2965,18 +3006,20 @@ describe("installed Habitat products", () => {
     expect(tools.exitCode, tools.stderr + tools.stdout).toBe(0);
     expect(tools.stdout).toContain("Habitat verified the check graph for 1 reviewed owner.");
 
-    await assertPrivateApplication(root, options, review);
+    return async () => {
+      await assertPrivateApplication(root, options, review);
 
-    // Remove the optional tools and their declared sources before claiming an empty preset.
-    await rm(path.join(root, script));
-    await rm(path.join(root, owner, "src/example.ts"));
-    await rm(path.join(root, ".habitat/overlays"), { recursive: true });
-    await rm(path.join(root, ".habitat/index.json"));
-    await review();
-    await commit("Restore the empty bootstrap");
-    const bootstrap = await run("bun", ["run", "check"], options);
-    expect(bootstrap.exitCode, bootstrap.stderr + bootstrap.stdout).toBe(0);
-    expect(bootstrap.stdout).toContain("Habitat verified the check graph for 0 reviewed owners");
+      // Remove the optional tools and their declared sources before claiming an empty preset.
+      await rm(path.join(root, script));
+      await rm(path.join(root, owner, "src/example.ts"));
+      await rm(path.join(root, ".habitat/overlays"), { recursive: true });
+      await rm(path.join(root, ".habitat/index.json"));
+      await review();
+      await commit("Restore the empty bootstrap");
+      const bootstrap = await run("bun", ["run", "check"], options);
+      expect(bootstrap.exitCode, bootstrap.stderr + bootstrap.stdout).toBe(0);
+      expect(bootstrap.stdout).toContain("Habitat verified the check graph for 0 reviewed owners");
+    };
   }
 
   async function assertPrivateApplication(
@@ -7576,10 +7619,8 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       `${serviceRootInput}/src/service/**/*.ts`,
     ],
   } as const;
-  const expectedServiceTargets = [
-    ...Object.keys(expectedServiceInputsByRule).map((ruleId) => `${serviceTargetPrefix}${ruleId}`),
-    `${serviceTargetPrefix}service_v9_structure`,
-  ].sort();
+  const serviceRules = [...Object.keys(expectedServiceInputsByRule), "service_v9_structure"];
+  const expectedServiceTargets = serviceRules.map((id) => `${serviceTargetPrefix}${id}`).sort();
   const habitatLeafTargets = Object.entries(project.targets ?? {}).filter(([target]) =>
     target.startsWith("habitat:")
   );
@@ -8557,16 +8598,12 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   const staleOutput = path.join(serviceRoot, "dist/stale.js");
   await mkdir(path.dirname(staleOutput), { recursive: true });
   await writeFile(staleOutput, "throw new Error('stale');\n");
-  for (const target of ["build", "check"]) {
-    const checked = await run(
-      nx,
-      ["run", `@fixture/greeting-service:${target}`, "--outputStyle=static", "--skipNxCache"],
-      { cwd: consumerRoot, env: { PATH: fixturePath }, timeoutMs: 120_000 }
-    );
-    expect(checked, `${target}\n${checked.stdout}\n${checked.stderr}`).toMatchObject({
-      exitCode: 0,
-    });
-  }
+  const built = await run(
+    nx,
+    ["run", "@fixture/greeting-service:build", "--outputStyle=static", "--skipNxCache"],
+    { cwd: consumerRoot, env: { PATH: fixturePath }, timeoutMs: 120_000 }
+  );
+  expect(built.exitCode, `${built.stdout}\n${built.stderr}`).toBe(0);
   await expect(lstat(staleOutput)).rejects.toMatchObject({ code: "ENOENT" });
 
   const coldClient = path.join(callerRoot, "cold-service-client.mjs");
@@ -8587,14 +8624,35 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
     stdout: '{"native":{}}\n',
   });
 
+  // The caller must check the restored service. Nx includes aggregate tasks
+  // in its profile even when they have no terminal output.
+  const profile = path.join(acceptanceRoot, "caller-check.json");
   const publicCheck = await run(
     nx,
     ["run", "@fixture/caller:check", "--outputStyle=static", "--skipNxCache"],
-    { cwd: consumerRoot, env: { PATH: fixturePath }, timeoutMs: 120_000 }
+    { cwd: consumerRoot, env: { PATH: fixturePath, NX_PROFILE: profile }, timeoutMs: 120_000 }
   );
   expect(publicCheck, `${publicCheck.stdout}\n${publicCheck.stderr}`).toMatchObject({
     exitCode: 0,
   });
+  const tasks = JSON.parse(await readFile(profile, "utf8"));
+  for (const name of [
+    "habitat:lint",
+    "@fixture/greeting-service:typecheck",
+    "@fixture/greeting-service:diagnostics:effect",
+    "@fixture/greeting-service:check:boundaries",
+    "@fixture/greeting-service:check:policy",
+    "@fixture/greeting-service:check",
+    "@fixture/caller:check:boundaries",
+    "@fixture/caller:check",
+  ]) {
+    expect(tasks, name).toContainEqual(
+      expect.objectContaining({ name, args: expect.objectContaining({ status: "success" }) })
+    );
+  }
+  for (const id of serviceRules) {
+    expect(publicCheck.stdout).toContain(`"ruleId": "${id}"`);
+  }
 
   await writeFile(callerSourcePath, 'import "../../../services/greeting/src/service/router.ts";\n');
   try {
