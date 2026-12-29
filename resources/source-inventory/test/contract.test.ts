@@ -6,6 +6,7 @@ import {
   isSourceInventoryFailure,
   MAX_SOURCE_INVENTORY_ENTRIES,
   MAX_SOURCE_INVENTORY_FAILURE_DETAIL,
+  MAX_SOURCE_INVENTORY_PATH_LENGTH,
   type ObserveSourceInventoryInput,
   ObserveSourceInventoryInputSchema,
   type SourceInventoryFailure,
@@ -67,6 +68,7 @@ describe("source-inventory contract", () => {
       { paths: ["z", "a"], trackedNonFilePaths: [] },
       { paths: ["a", "a"], trackedNonFilePaths: [] },
       { paths: ["../outside"], trackedNonFilePaths: [] },
+      { paths: ["x".repeat(MAX_SOURCE_INVENTORY_PATH_LENGTH + 1)], trackedNonFilePaths: [] },
       { paths: ["a"], trackedNonFilePaths: ["b"] },
       { paths: ["a"], trackedNonFilePaths: [], eagerKinds: [] },
     ]) {

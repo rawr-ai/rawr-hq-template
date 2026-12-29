@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import type {
   RuleEvaluationFinding,
@@ -3624,6 +3625,7 @@ required = ["render.mjs", "format.mjs"]
 
     expect(mixedResult.inventoryCalls).toHaveLength(1);
     expect(mixedResult.calls).toHaveLength(1);
+    expect(mixedResult.calls[0]).not.toHaveProperty("workspaceRoot");
     expect(mixedResult.calls[0]?.subjectPaths).toHaveLength(1);
     expect(mixedResult.calls[0]?.subjectPaths[0]?.endsWith("/packages/example")).toBe(true);
     expect(mixedResult.result).toMatchObject({
@@ -3738,48 +3740,94 @@ required = ["render.mjs", "format.mjs"]
     });
   });
 
-  test("bounds the final mixed root-pattern subject union", async () => {
-    const authority = authorityFixture({
-      blueprints: [
-        {
-          id: "package",
-          rules: [{ id: "bounded_union", rootPatterns: ["src/**/*.ts"] }],
-        },
-      ],
+  test("keeps a root-pattern union with a direct directory in one absolute batch", async () => {
+    const { files } = authorityFixture({
+      blueprints: [{ id: "package", rules: [{ id: "mixed", rootPatterns: ["src/**/*.ts"] }] }],
       instances: [exampleInstance()],
     });
-    const matchedFiles = Object.fromEntries(
-      Array.from({ length: MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS }, (_, index) => [
-        `packages/example/src/a${String(index).padStart(3, "0")}.ts`,
-        "export {};\n",
-      ])
-    );
-    const checked = await checkFixture(
-      {
-        ...authority,
-        files: { ...authority.files, ...matchedFiles },
-      },
-      {}
+    const selectors = { rule: "mixed" };
+    const file = "packages/example/src/selected.ts";
+    await withFixture(
+      { files: { ...files, [file]: "export {};" } },
+      async (client, recording, root) => {
+        const result = await client.catalog.check({ selectors });
+        expect(result).toMatchObject({ _tag: "Completed", ok: true });
+        expect(recording.calls).toHaveLength(1);
+        expect(recording.calls[0]).not.toHaveProperty("workspaceRoot");
+        expect(recording.calls[0].subjectPaths).toEqual([
+          join(root, "packages/example"),
+          join(root, file),
+        ]);
+        expect(await client.catalog.observe([selectors])).toEqual([null]);
+      }
     );
 
-    expect(checked.calls).toEqual([]);
-    expect(checked.result).toMatchObject({
-      _tag: "Completed",
-      ok: false,
-      applications: [
-        {
-          status: "error",
-          disposition: {
-            kind: "failed",
-            reason: "SetupFailed",
-            detail: expect.stringContaining(
-              `more than ${MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS} final subjects`
-            ),
+    // 200 scoped names at 128 units apiece would fit. Charging the absolute
+    // checkout prefix on every file puts the same selection over budget.
+    const many = Object.fromEntries(
+      Array.from({ length: 200 }, (_, index) => [
+        `packages/example/src/${index}`.padEnd(120, "x") + ".ts",
+        "export {};",
+      ])
+    );
+    await withFixture({ files: { ...files, ...many } }, async (client, recording) => {
+      const result = await client.catalog.check({ selectors });
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        applications: [
+          {
+            disposition: {
+              kind: "failed",
+              reason: "SetupFailed",
+              detail: expect.stringContaining("28672 UTF-16 code-unit"),
+            },
           },
-        },
-      ],
+        ],
+      });
+      expect(await client.catalog.observe([selectors])).toEqual([null]);
+      expect(recording.calls).toEqual([]);
     });
   });
+
+  test("separates direct and scoped batches over the same absolute file", async () => {
+    await withFixture(boundedUnionFixture([]), async (client, recording, root) => {
+      const result = await client.catalog.check({ selectors: { runner: "grit" } });
+      expect(result).toMatchObject({ _tag: "Completed", ok: true });
+      expect(recording.calls).toHaveLength(2);
+      const [bounded, direct] = recording.calls;
+      expect(bounded.workspaceRoot).toBe(root);
+      expect(bounded.programs.map(({ program }) => program)).toEqual(["bounded()", "pattern()"]);
+      expect(direct).not.toHaveProperty("workspaceRoot");
+      expect(direct.programs.map(({ program }) => program)).toEqual(["direct()"]);
+      expect(bounded.subjectPaths).toEqual(direct.subjectPaths);
+      expect(bounded.subjectPaths).toHaveLength(1);
+    });
+  });
+
+  test("admits 256 distinct mixed subjects and refuses the 257th before evaluation", async () => {
+    const files = Array.from({ length: 256 }, (_, index) => `packages/example/src/${index}.ts`);
+    // entry.ts is both a direct subject and a pattern match. Count it once.
+    expect(MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS).toBe(256);
+    await checkBoundedUnion(files.slice(0, 255));
+    await checkBoundedUnion(files, "more than 256 final subjects");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "admits 28,672 quoted UTF-16 units and refuses one more at the same subject count",
+    async () => {
+      // w/packages/example/entry.ts costs 30. Each other name includes w/, two quotes
+      // and a separator. An embedded quote costs one extra unit and 🐾 occupies two.
+      const files = Array.from(
+        { length: 222 },
+        (_, index) => `packages/example/src/${index}`.padEnd(120, "x") + ".ts"
+      );
+      const last = 'packages/example/src/space "🐾'.padEnd(217, "x");
+      expect(MAX_ROOT_PATTERN_ACQUISITION_COMMAND_LINE_UNITS).toBe(30 + 222 * 128 + 226);
+      await checkBoundedUnion([...files, `${last}.ts`]);
+      await checkBoundedUnion([...files, `${last}x.ts`], "28672 UTF-16 code-unit");
+    }
+  );
 
   test("bounds the final root-pattern command-line contribution", async () => {
     const authority = authorityFixture({
@@ -4154,6 +4202,7 @@ required = ["render.mjs", "format.mjs"]
 
     expect(checked.calls).toHaveLength(1);
     expect(checked.calls[0]?.programs.map(({ program }) => program)).toEqual(["legacy_grit()"]);
+    expect(checked.calls[0]).not.toHaveProperty("workspaceRoot");
     expect(
       checked.calls[0]?.subjectPaths.map((subject) =>
         subject.slice(subject.indexOf("scripts/habitat/"))
@@ -6861,6 +6910,71 @@ kind = "directory"
       "packages/example/habitat.toml": instanceToml(exampleInstance()),
     },
   };
+}
+
+function boundedUnionFixture(paths: readonly string[]): Fixture {
+  const { files } = authorityFixture({
+    blueprints: [
+      {
+        id: "package",
+        rules: [
+          { id: "bounded", rootRoles: ["entry"], rootPatterns: ["entry.ts", "src/**/*.ts"] },
+          { id: "direct", rootRoles: ["entry"] },
+          { id: "pattern", rootRoles: [], rootPatterns: ["entry.ts"] },
+        ],
+      },
+    ],
+    instances: [exampleInstance()],
+  });
+  const blueprint = ".habitat/blueprints/package/blueprint.toml";
+  const manifest = "packages/example/habitat.toml";
+  return {
+    files: {
+      ...files,
+      [blueprint]: files[blueprint].replace(
+        "[[instance.roots]]",
+        '[[instance.roots]]\nid = "entry"\nrequired = true\nkind = "file"\n\n[[instance.roots]]'
+      ),
+      [manifest]: files[manifest].replace(
+        "[roots]",
+        '[roots]\nentry = "packages/example/entry.ts"'
+      ),
+      "packages/example/entry.ts": "export {};\n",
+      ...Object.fromEntries(paths.map((file) => [file, "export {};\n"])),
+    },
+  };
+}
+
+async function checkBoundedUnion(paths: readonly string[], refusal?: string) {
+  await withFixture(boundedUnionFixture(paths), async (client, recording, root) => {
+    const selectors = { rule: "bounded" };
+    const result = await client.catalog.check({ selectors });
+    const observation = await client.catalog.observe([selectors]);
+    if (refusal === undefined) {
+      expect(result).toMatchObject({ _tag: "Completed", ok: true });
+      expect(recording.calls).toHaveLength(1);
+      expect(recording.calls[0].workspaceRoot).toBe(root);
+      expect(recording.calls[0].subjectPaths).toHaveLength(paths.length + 1);
+      expect(observation[0]).toMatch(/^[0-9a-f]{64}$/);
+      return;
+    }
+    expect(result).toMatchObject({
+      _tag: "Completed",
+      ok: false,
+      applications: [
+        {
+          status: "error",
+          disposition: {
+            kind: "failed",
+            reason: "SetupFailed",
+            detail: expect.stringContaining(refusal),
+          },
+        },
+      ],
+    });
+    expect(recording.calls).toEqual([]);
+    expect(observation).toEqual([null]);
+  });
 }
 
 function fileAcquisitionFixture(): Fixture {

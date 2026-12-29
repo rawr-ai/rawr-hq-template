@@ -1,9 +1,40 @@
-import type { Effect } from "effect";
+import type { Effect, Path } from "effect";
 import { ReadonlyObject, type Static, Type } from "typebox";
 import Schema from "typebox/schema";
 
 /** Maximum detail retained by one rule-evaluation failure. */
 export const MAX_RULE_EVALUATION_FAILURE_DETAIL = 4_096;
+
+/** The workspace name visible to scoped programs on POSIX hosts. */
+export const SCOPED_SUBJECT_ROOT = "w";
+
+/** Render a contained file's exact argument for pricing and evaluation. The provider checks its type. */
+export function scopedSubjectPath(
+  workspaceRoot: string,
+  subjectPath: string,
+  path: Pick<Path.Path, "relative" | "isAbsolute" | "sep">
+): string | undefined {
+  const windows = path.sep === "\\";
+  for (const name of [workspaceRoot, subjectPath]) {
+    if (
+      !path.isAbsolute(name) ||
+      name.includes("\0") ||
+      name.split(windows ? /[\\/]/ : "/").includes("..")
+    ) {
+      return undefined;
+    }
+  }
+  const relative = path.relative(workspaceRoot, subjectPath);
+  if (
+    relative === "" ||
+    relative === ".." ||
+    relative.startsWith(".." + path.sep) ||
+    path.isAbsolute(relative)
+  ) {
+    return undefined;
+  }
+  return windows ? subjectPath.replaceAll("\\", "/") : SCOPED_SUBJECT_ROOT + "/" + relative;
+}
 
 const NonEmptyStringSchema = Type.String({
   minLength: 1,
@@ -49,7 +80,7 @@ export const RuleEvaluationFindingSchema = ReadonlyObject(
   Type.Object({
     path: Type.String({
       minLength: 1,
-      description: "Subject path reported by the evaluator",
+      description: "Absolute subject path in the caller's workspace",
     }),
     start: RuleEvaluationPositionSchema,
     end: RuleEvaluationPositionSchema,
@@ -63,6 +94,12 @@ export const RuleEvaluationFindingSchema = ReadonlyObject(
 /** Structural schema for one exact-subject evaluation batch. */
 export const RuleEvaluationRequestSchema = ReadonlyObject(
   Type.Object({
+    workspaceRoot: Type.Optional(
+      Type.String({
+        minLength: 1,
+        description: "Absolute workspace for a batch of explicit files only. Omit for directories.",
+      })
+    ),
     programs: ReadonlyObject(Type.Array(RuleEvaluationProgramSchema), {
       minItems: 1,
       description: "Non-empty ordered programs evaluated against the same subjects",

@@ -49,10 +49,15 @@
   version 3 definition-owned literal/star root patterns; both resolve only to
   canonical live regular files under their admitted roots. Unsupported modes
   refuse instead of skipping. A version 3 application fails setup when its
-  bounded root-pattern union is empty. Selected Grit
-  applications whose final ordered prepared subjects are identical share one
-  provider batch while retaining per-application reports; distinct subject
-  sets and native structure evaluation stay separate.
+  bounded root-pattern union is empty. For those unions, check and observation
+  count each distinct subject once and charge the argument the evaluator will
+  use. A root-pattern union receives a workspace scope only if every subject
+  is a file.
+  A direct directory keeps the whole union on absolute paths so Grit applies
+  the same ignore rules. Direct-only and compatibility calls also keep their
+  absolute paths. Grit applications share a provider batch only when their
+  ordered absolute subjects and workspace scope match. Each application keeps
+  its own report.
 
 ## Concepts
 

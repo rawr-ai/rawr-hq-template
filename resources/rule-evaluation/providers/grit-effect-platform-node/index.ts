@@ -11,6 +11,8 @@ import type {
 import {
   MAX_RULE_EVALUATION_FAILURE_DETAIL,
   RuleEvaluationRequestSchema,
+  SCOPED_SUBJECT_ROOT,
+  scopedSubjectPath,
 } from "@habitat-ai/resource-rule-evaluation";
 import { Effect, FileSystem, Path, type PlatformError, type Scope, Stream } from "effect";
 import { ChildProcess } from "effect/process";
@@ -188,8 +190,7 @@ export function makeGritRuleEvaluationResource(
         })
       );
     }
-    const subjectPaths =
-      path.sep === "\\" ? yield* windowsFileArguments(input.subjectPaths) : input.subjectPaths;
+    const subjects = yield* prepareSubjects(input);
     const programs = [
       materializeProgram(firstProgram, 0),
       ...remainingPrograms.map((program) => materializeProgram(program, 0)),
@@ -198,8 +199,10 @@ export function makeGritRuleEvaluationResource(
       programs,
       (program) =>
         Effect.scoped(
-          withScopedGritCatalog([program], (catalog) =>
-            runGritCheck(config, catalog, [program], subjectPaths)
+          withScopedGritCatalog([program], subjects.workspaceRoot, (catalog) =>
+            runGritCheck(config, catalog, subjects.args)
+          ).pipe(
+            Effect.flatMap((report) => resultFromGritReport(report, [program], subjects.files))
           )
         ),
       { concurrency: 1 }
@@ -253,9 +256,61 @@ const verifyBinary = Effect.fn(function* (
   }
 });
 
-const windowsFileArguments = Effect.fn(function* (subjectPaths: readonly string[]) {
+const prepareSubjects = Effect.fn(function* (input: RuleEvaluationRequest) {
+  const path = yield* Path.Path;
+  const { workspaceRoot, subjectPaths } = input;
+  const windows = path.sep === "\\";
+  if (workspaceRoot === undefined) {
+    const args = windows ? subjectPaths.map((name) => name.replaceAll("\\", "/")) : subjectPaths;
+    if (windows) yield* validateWindowsFiles(subjectPaths, args);
+    return { workspaceRoot: undefined, args, files: undefined };
+  }
+
+  const files = new Map<string, string>();
+  const args: string[] = [];
+  for (const subject of subjectPaths) {
+    const arg = scopedSubjectPath(workspaceRoot, subject, path);
+    if (arg === undefined || (files.has(arg) && files.get(arg) !== subject)) {
+      return yield* fail(
+        "InvalidInput",
+        "Scoped Grit subjects must name unambiguous files inside the absolute workspace"
+      );
+    }
+    files.set(arg, subject);
+    args.push(arg);
+  }
+  if (windows) {
+    yield* validateWindowsFiles(subjectPaths, args);
+    return { workspaceRoot: undefined, args, files };
+  }
+
+  const fs = yield* FileSystem.FileSystem;
+  const realRoot = yield* fs
+    .realPath(workspaceRoot)
+    .pipe(mapPlatform("SetupFailed", "Failed to resolve Grit workspace"));
+  for (const subject of files.values()) {
+    const real = yield* fs
+      .realPath(subject)
+      .pipe(mapPlatform("InvalidInput", "Failed to resolve Grit subject"));
+    if (scopedSubjectPath(realRoot, real, path) === undefined) {
+      return yield* fail("InvalidInput", "Grit subject resolves outside the workspace");
+    }
+    // Walking a directory under the catalog link can change native ignore matching.
+    const info = yield* fs
+      .stat(real)
+      .pipe(mapPlatform("InvalidInput", "Failed to inspect scoped Grit subject"));
+    if (info.type !== "File") {
+      return yield* fail("InvalidInput", "Scoped Grit evaluation requires explicit regular files");
+    }
+  }
+  return { workspaceRoot, args, files };
+});
+
+const validateWindowsFiles = Effect.fn(function* (
+  subjectPaths: readonly string[],
+  args: readonly string[]
+) {
   // Grit exposes argv spelling to $filename. Device and extended paths cannot be respelled.
-  const args = subjectPaths.map((subjectPath) => subjectPath.replaceAll("\\", "/"));
   if (args.some((arg) => !WINDOWS_DISK_SUBJECT_PATH.test(arg))) {
     return yield* fail(
       "InvalidInput",
@@ -291,11 +346,11 @@ const windowsFileArguments = Effect.fn(function* (subjectPaths: readonly string[
       `Grit file arguments exceed the Windows command line limit of ${WINDOWS_COMMAND_LINE_LIMIT} UTF-16 code units (selected files: ${args.length}; minimum required: ${subjectUnits}). Run this check on a POSIX host (macOS or Linux).`
     );
   }
-  return args;
 });
 
 function withScopedGritCatalog<A>(
   programs: readonly [MaterializedProgram, ...MaterializedProgram[]],
+  workspaceRoot: string | undefined,
   use: (
     catalog: ScopedGritCatalog
   ) => Effect.Effect<A, RuleEvaluationFailure, ChildProcessSpawner | Scope.Scope>
@@ -332,6 +387,15 @@ function withScopedGritCatalog<A>(
     yield* fs
       .writeFileString(path.join(catalog.gritDirectory, "grit.yaml"), renderGritCatalog(programs))
       .pipe(mapPlatform("SetupFailed", "Failed to write temporary Grit catalog"));
+    if (workspaceRoot !== undefined) {
+      // The scoped catalog owns the link. Recursive removal unlinks it without following it.
+      yield* fs
+        .symlink(workspaceRoot, path.join(root, SCOPED_SUBJECT_ROOT))
+        .pipe(
+          Effect.uninterruptible,
+          mapPlatform("SetupFailed", "Failed to link Grit workspace into temporary catalog")
+        );
+    }
     return yield* use(catalog);
   });
 }
@@ -339,9 +403,8 @@ function withScopedGritCatalog<A>(
 function runGritCheck(
   config: GritRuleEvaluationProviderConfig,
   catalog: ScopedGritCatalog,
-  programs: readonly [MaterializedProgram, ...MaterializedProgram[]],
   subjectPaths: readonly string[]
-): Effect.Effect<RuleEvaluationResult, RuleEvaluationFailure, ChildProcessSpawner | Scope.Scope> {
+): Effect.Effect<GritReport, RuleEvaluationFailure, ChildProcessSpawner | Scope.Scope> {
   const stderrLimit = gritStderrLimit(subjectPaths);
   const observe = Effect.gen(function* () {
     const command = ChildProcess.make(
@@ -411,9 +474,7 @@ function runGritCheck(
           "Grit check emitted unexpected stdout alongside its stderr JSON report"
         );
       }
-      return decodeGritReport(observation.stderr).pipe(
-        Effect.flatMap((report) => resultFromGritReport(report, programs))
-      );
+      return decodeGritReport(observation.stderr);
     })
   );
 }
@@ -457,8 +518,21 @@ function decodeGritReport(stderr: string): Effect.Effect<GritReport, RuleEvaluat
 
 function resultFromGritReport(
   report: GritReport,
-  programs: readonly [MaterializedProgram, ...MaterializedProgram[]]
+  programs: readonly [MaterializedProgram, ...MaterializedProgram[]],
+  files: ReadonlyMap<string, string> | undefined
 ): Effect.Effect<RuleEvaluationResult, RuleEvaluationFailure> {
+  if (files !== undefined) {
+    if (report.paths.some((name) => !files.has(name))) {
+      return fail("InvalidOutput", "Grit reported a path outside the selected files");
+    }
+    // Grit can exit successfully after skipping a file it could not read.
+    const loaded = new Set(report.paths);
+    for (const name of files.keys()) {
+      if (!loaded.has(name)) {
+        return fail("InvalidOutput", `Grit did not load selected file '${name}'`);
+      }
+    }
+  }
   const programsByPattern = new Map(programs.map((program) => [program.patternName, program]));
   const findingsByProgram = new Map(programs.map(({ id }) => [id, [] as RuleEvaluationFinding[]]));
   for (const result of report.results) {
@@ -469,9 +543,13 @@ function resultFromGritReport(
         `Grit check reported unexpected pattern identity '${result.local_name}'`
       );
     }
+    const subject = files === undefined ? result.path : files.get(result.path);
+    if (subject === undefined) {
+      return fail("InvalidOutput", "Grit reported a finding outside the selected files");
+    }
     findingsByProgram.get(program.id)?.push(
       Object.freeze({
-        path: result.path,
+        path: subject,
         start: Object.freeze({
           line: result.start.line,
           column: result.start.col,

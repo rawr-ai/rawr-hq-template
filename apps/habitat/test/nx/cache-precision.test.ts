@@ -8,6 +8,7 @@ import {
   open,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   unlink,
@@ -42,6 +43,8 @@ const fixtureRoots: string[] = [];
 const focusedTargets = ["habitat:rule:rule-a", "habitat:rule:rule-b"] as const;
 const allTargets = [...focusedTargets, "check:policy"] as const;
 const subjectProbe = "node_modules/@habitat-ai/cli/dist/subject-input.js";
+const subjectEntry = path.join(repositoryRoot, "apps/habitat/dist/subject-input.js");
+const realProbe = `await import(${JSON.stringify(subjectEntry)});\n`;
 const observationLog = "node_modules/observations.jsonl";
 
 afterEach(async () => {
@@ -240,25 +243,16 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
   it("tracks Git membership and bytes outside Nx filesets without invalidating a sibling", async () => {
     const fixture = await createFixture();
     const { root } = fixture;
-    const git = async (...args: string[]) => {
-      const result = await runCommand("git", args, {
-        cwd: root,
-        env: nativeNxEnvironment(fixture, {}),
-      });
-      expect(result.exitCode, result.stderr).toBe(0);
-    };
     const run = async (expected: readonly string[]) =>
       expectCalls(await runNx(fixture, allTargets), expected, root);
     const changed = ["check --owner fixture", "check --rule rule-b"];
     const member = "subject/b/hidden/member.ts";
     const source = "subject/b/hidden/new.ts";
-    const entry = path.join(repositoryRoot, "apps/habitat/dist/subject-input.js");
-    const probe = `await import(${JSON.stringify(entry)});\n`;
-    await writeFixtureFile(root, subjectProbe, probe);
+    await writeFixtureFile(root, subjectProbe, realProbe);
     await writeFixtureFile(root, ".nxignore", "subject/b/hidden/\n");
     await writeFixtureFile(root, ".gitignore", `node_modules/\n.nx/\n${member}\n`);
     await writeFixtureFile(root, member, "export const member = true;\n");
-    await git("init", "--quiet");
+    await git(fixture, "init", "--quiet");
     await run(allInvocations());
     await run([]);
     await writeFixtureFile(root, source, "export const value = 1;\n");
@@ -267,9 +261,9 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
     await run(changed);
     await unlink(path.join(root, source));
     await run([]);
-    await git("add", "-f", "--", member);
+    await git(fixture, "add", "-f", "--", member);
     await run(changed);
-    await git("update-index", "--force-remove", "--", member);
+    await git(fixture, "update-index", "--force-remove", "--", member);
     await run([]);
 
     // Even a successful evaluator cannot turn a broken observation into a reusable key.
@@ -283,9 +277,44 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
     );
     await run(allInvocations());
     await run(allInvocations());
-    await writeFixtureFile(root, subjectProbe, probe);
+    await writeFixtureFile(root, subjectProbe, realProbe);
     await run([]);
   }, 60_000);
+
+  it.skipIf(process.platform === "win32")(
+    "refuses cache reuse for an oversized root pattern and restores the exact-limit result",
+    async () => {
+      const fixture = await createFixture();
+      const { root } = fixture;
+      await writeFixtureFile(root, subjectProbe, realProbe);
+      await writeFixtureFile(root, ".gitignore", "node_modules/\n.nx/\n");
+      await writeFixtureFile(root, ".nxignore", "budget/\n");
+      await git(fixture, "init", "--quiet");
+      await writeBudgetRule(root);
+
+      // Each POSIX subject costs 123 path units, two for w/ and three for quoting
+      // and separation. 224 × 128 = 28,672. Keep the count fixed below 256.
+      const files = Array.from({ length: 224 }, (_, i) => `budget/${i}`.padEnd(120, "x") + ".ts");
+      await Promise.all(files.map((file) => writeFixtureFile(root, file, "export {};\n")));
+      const exact = path.join(root, files[0]);
+      const over = exact.replace(/\.ts$/u, "x.ts");
+      const targets = ["habitat:application:budget:bounded", "habitat:rule:rule-a", "check:policy"];
+      const run = async (expected: readonly string[]) =>
+        expectCalls(await runNx(fixture, targets), expected, root);
+      const affected = ["check --instance budget --rule bounded", "check --owner fixture"];
+      await run([...affected, "check --rule rule-a"]);
+      await run([]);
+
+      // Nx ignores the rename. Even a successful recording command must run
+      // again while Catalog cannot observe the selection or its owner.
+      await rename(exact, over);
+      await run(affected);
+      await run(affected);
+      await rename(over, exact);
+      await run([]);
+    },
+    60_000
+  );
 
   it("keeps the owner union precise while preserving every declared invalidation", async () => {
     const fixture = await createFixture();
@@ -493,6 +522,65 @@ const { appendFileSync, readFileSync } = require("node:fs");
 const request = JSON.parse(readFileSync(0, "utf8"));
 appendFileSync("${observationLog}", JSON.stringify(request) + "\\n");
 console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...request.selectors.map(() => "a".repeat(64))]));
+`
+  );
+}
+
+async function git(fixture: NxFixture, ...args: string[]): Promise<void> {
+  const result = await runCommand("git", args, {
+    cwd: fixture.root,
+    env: nativeNxEnvironment(fixture),
+  });
+  expect(result.exitCode, result.stderr).toBe(0);
+}
+
+async function writeBudgetRule(root: string): Promise<void> {
+  // Compatibility rules use a different acquisition path without the root-pattern limit.
+  const blueprint = ".habitat/blueprints/budget";
+  await writeFixtureFile(root, `${blueprint}/bounded.md`, gritPattern("bounded", "selection"));
+  await writeFixtureFile(
+    root,
+    `${blueprint}/blueprint.toml`,
+    `schemaVersion = 1
+id = "budget"
+version = 1
+
+[[rules]]
+id = "bounded"
+lane = "enforced"
+message = "Check the selected files."
+remediate = "Repair the selection."
+[rules.runner]
+name = "grit"
+pattern = "bounded.md"
+patternName = "bounded"
+[rules.runner.acquisition]
+kind = "check"
+rootRoles = []
+selections = []
+rootPatterns = [{ rootRole = "project", patterns = ["budget/*.ts"] }]
+
+[instance]
+manifest = "habitat.toml"
+anchorRoot = "project"
+selections = []
+[[instance.roots]]
+id = "project"
+required = true
+kind = "directory"
+`
+  );
+  await writeFixtureFile(
+    root,
+    "habitat.toml",
+    `schemaVersion = 1
+id = "budget"
+ownerProject = "fixture"
+blueprint = "budget"
+blueprintVersion = 1
+[roots]
+project = "."
+[selections]
 `
   );
 }

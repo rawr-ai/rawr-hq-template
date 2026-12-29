@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 import type { Static } from "typebox";
 import Schema from "typebox/schema";
 
@@ -16,6 +17,7 @@ import {
   RuleEvaluationRequestSchema,
   type RuleEvaluationResult,
   RuleEvaluationResultSchema,
+  scopedSubjectPath,
 } from "../contract";
 
 type Equal<Left, Right> =
@@ -47,6 +49,21 @@ const requestValidator = Schema.Compile(RuleEvaluationRequestSchema);
 const resultValidator = Schema.Compile(RuleEvaluationResultSchema);
 
 describe("rule-evaluation contract", () => {
+  test("spells scoped subjects consistently and rejects escapes before pricing", () => {
+    const request = { programs: [{ id: "p", program: "rule" }], subjectPaths: ["/repo/file"] };
+    expect(requestValidator.Check({ ...request, workspaceRoot: "/repo" })).toBe(true);
+    expect(requestValidator.Check({ ...request, workspaceRoot: "" })).toBe(false);
+    expect(scopedSubjectPath("/repo", "/repo", path.posix)).toBeUndefined();
+    const suffix = '..source/é "quoted"\\file.ts';
+    expect(scopedSubjectPath("/repo", "/repo/" + suffix, path.posix)).toBe("w/" + suffix);
+    for (const subject of ["relative", "/repo2/a", "/repo/../repo/a", "/repo/a\0b"]) {
+      expect(scopedSubjectPath("/repo", subject, path.posix)).toBeUndefined();
+    }
+    expect(scopedSubjectPath(".", "/repo/a", path.posix)).toBeUndefined();
+    expect(scopedSubjectPath("C:\\repo", "C:\\repo\\a.ts", path.win32)).toBe("C:/repo/a.ts");
+    expect(scopedSubjectPath("C:\\repo", "D:\\repo\\a.ts", path.win32)).toBeUndefined();
+  });
+
   test("admits an ordered resolved-program batch and a non-empty subject path set", () => {
     expect(
       requestValidator.Check({
