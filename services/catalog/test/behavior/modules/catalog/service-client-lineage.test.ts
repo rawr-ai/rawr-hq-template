@@ -389,6 +389,138 @@ test("service@9 follows every private selection from root procedures to native c
   ).toEqual([[offset, offset + swappedLeaf.length]]);
 }, 30_000);
 
+test("service@10 checks each managed view at the seal and preserves independent direct clients", async () => {
+  const imports = `
+    import { defineService, sealService } from "@habitat-ai/sdk/service";
+    import { router } from "./service/router.js";
+  `;
+  const full =
+    imports + "export const serviceRuntimeExport = sealService(definition, { view: router });";
+  const first =
+    imports +
+    `
+    export const worker = sealService(workerDef, {
+      view: { work: { wake: router.work.wake } },
+    });
+  `;
+  const view = "{ work: { inspect: router.work.inspect, reconcile: router.work.reconcile } }";
+  const second = `export const publisher = sealService(publisherDef, { view: ${view} });`;
+  const pair = first + second;
+  const methods =
+    first +
+    second.replace(
+      `view: ${view}`,
+      `
+    project({ deps }) { return { deps }; },
+    view: ${view},
+    captureInvocation(value) { return { ...value }; },
+  `
+    );
+  const alternate = (selection: string) => first + second.replace(view, selection);
+  const leaf = "inspect: router.work.reconcile";
+  const wrongView = view.replace("inspect: router.work.inspect", leaf);
+  const decoy = `const unused = ${wrongView};`;
+  const swapped = first + decoy + second.replace(view, wrongView);
+  const swapPath = "invalid-second-path/src/client.ts";
+  const projectionPath = "invalid-alongside-projection/src/client.ts";
+  const inProjection =
+    first + second.replace(view, `${wrongView}, project: () => ({ deps: ${wrongView} })`);
+  const direct = `
+    import { createRouterClient as build } from "@orpc/server";
+    export function createClient(options) { return build(router, options); }
+  `;
+  const bound =
+    direct.replace("build(router, options)", "make(options)") +
+    "const make = (build<typeof router, CallerContext>).bind(undefined, router);";
+  const port =
+    imports +
+    `
+    import type { Reader, Records } from "./service/model/ports/index.js";
+    export type { Reader };
+    export type { Records };
+    export function makeReader(open: () => Reader, records: Records) {
+      const definition = defineService({ id: "reader", deps: {} });
+      return sealService(definition, {
+        view: router,
+        project: () => ({ deps: { reader: open(), records } }),
+      });
+    }
+    export type Service = ReturnType<typeof makeReader>;
+  `;
+  const files = {
+    "default/src/client.ts": full,
+    "two/src/client.ts": pair,
+    "methods/src/client.ts": methods,
+    "invalid-method-view/src/client.ts": methods.replace(view, wrongView),
+    "invalid-method-override/src/client.ts": methods.replace("project(", "construct("),
+    "invalid-method-key/src/client.ts": methods.replace("project(", "[key]("),
+    "invalid-accessor/src/client.ts": full.replace(
+      "view:",
+      "get project() { return adapt; }, view:"
+    ),
+    "decoy/src/client.ts": first + decoy + second,
+    "added/src/client.ts": pair.replace("inspect:", "wake: router.work.wake, inspect:"),
+    "captured/src/client.ts": pair.replace(
+      "view:",
+      "captureInvocation: value => ({ ...value }), view:"
+    ),
+    "projected/src/client.ts":
+      first.replace("view:", "project, view:") +
+      second.replace(view, `${view}, project: adapt, captureInvocation`),
+    "ports/src/client.ts": port,
+    "direct/src/client.ts": imports + direct,
+    "bound/src/client.ts": imports + bound,
+    "mixed/src/client.ts": pair + direct,
+    "bound-mixed/src/client.ts": full + bound,
+    [swapPath]: swapped,
+    [projectionPath]: inProjection,
+    "invalid-early/src/client.ts": pair.replace("router.work.inspect", "module.work.inspect"),
+    "invalid-module/src/client.ts": pair.replace("router.work.inspect", "router.other.inspect"),
+    "invalid-empty/src/client.ts": alternate("{}"),
+    "invalid-empty-module/src/client.ts": alternate("{ work: {} }"),
+    "invalid-subtree/src/client.ts": alternate("{ work: router.work }"),
+    "invalid-spread/src/client.ts": alternate("{ work: { ...router.work } }"),
+    "invalid-alias/src/client.ts": `const selected = ${view};` + alternate("selected"),
+    "invalid-missing/src/client.ts": pair.replace(`view: ${view}`, "project"),
+    "invalid-legacy/src/client.ts": pair.replace(`view: ${view}`, "contract, construct"),
+    "invalid-construct/src/client.ts": pair.replace("view:", "construct: make, view:"),
+    "invalid-contract/src/client.ts": full.replace("view:", "contract, view:"),
+    "invalid-override/src/client.ts": full.replace("view: router", "view: router, ...extra"),
+    "invalid-computed/src/client.ts": full.replace("view:", "[key]: other, view:"),
+    "invalid-duplicate/src/client.ts": full.replace("view:", "view: other, view:"),
+    "invalid-router/src/client.ts": pair + "export { router };",
+    "invalid-router-origin/src/client.ts": pair.replace(
+      "./service/router.js",
+      "./service/modules/work/router.js"
+    ),
+    "invalid-seal-origin/src/client.ts": pair.replace("@habitat-ai/sdk/service", "./other"),
+    "invalid-port/src/client.ts": port.replace("() => Reader", "() => Other"),
+    "invalid-shadow/src/client.ts": port.replace("open: ()", "router: Other, open: ()"),
+    "invalid-optional-shadow/src/client.ts": port.replace(
+      "records: Records)",
+      "records: Records, router?: Other)"
+    ),
+    "invalid-definition/src/client.ts": port.replace("sealService(definition", "sealService(other"),
+    "invalid-direct/src/client.ts": pair + direct.replace("build(router", "build(other"),
+    "invalid-bound/src/client.ts": full + bound.replace("undefined, router", "undefined, other"),
+    "invalid-native/src/client.ts": full + direct.replace("@orpc/server", "./other"),
+  };
+  const findings = await checkLaw(files, 10);
+  expect(findingPaths(findings)).toEqual(invalidPaths(files));
+  for (const [file, source] of [
+    [swapPath, swapped],
+    [projectionPath, inProjection],
+  ] as const) {
+    const offset = source.indexOf(leaf, source.indexOf("export const publisher"));
+    expect(source.lastIndexOf(leaf)).toBeGreaterThan(source.indexOf(leaf));
+    expect(
+      findings
+        .filter((finding) => finding.path === file)
+        .map(({ start, end }) => [start.offset, end.offset])
+    ).toEqual([[offset, offset + leaf.length]]);
+  }
+}, 30_000);
+
 type GritFinding = {
   path: string;
   start: { offset: number };
@@ -407,7 +539,7 @@ function invalidPaths(files: Readonly<Record<string, string>>) {
 
 async function checkLaw(
   files: Readonly<Record<string, string>>,
-  version: 1 | 8 | 9 = 1
+  version: 1 | 8 | 9 | 10 = 1
 ): Promise<readonly GritFinding[]> {
   const ruleId = `service_v${version}_client_lineage`;
   const blueprint = ".habitat/blueprints/service";

@@ -10,6 +10,10 @@ Check `blueprintVersion` in your service’s `habitat.toml`. For `service@8` or 
 The `README.md` and `skill.md` directly in `dist/blueprints/service/` describe
 `service@1`. [Migrate older services with their callers](#migrate-a-service-and-its-consumers-to-version-9).
 
+For managed services, keep `blueprintVersion = 9` until 0.43.0. The 0.42.1
+release adds the `service@10` policy packet and leaves the SDK API and
+generators unchanged.
+
 For a comparison of the plugin kinds, see
 [where a plugin gets its caller](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/system/plugin-invocation.md).
 
@@ -1633,7 +1637,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.42.0 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.42.1 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
