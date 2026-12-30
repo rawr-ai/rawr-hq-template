@@ -24,6 +24,7 @@ export default defineConfig({
     "generators/cli-command": "src/generators/cli-command.ts",
     "generators/cli-extension": "src/generators/cli-extension.ts",
     "migrations/0-29-0-generated-pins": "src/migrations/0-29-0-generated-pins.ts",
+    "migrations/0-43-0-greeting-service": "src/migrations/0-43-0-greeting-service.ts",
   },
   outDir: "dist",
   copy: [{ from: "src/executors/*.json", to: "dist/executors" }],

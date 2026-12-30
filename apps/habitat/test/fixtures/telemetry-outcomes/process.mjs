@@ -4,7 +4,6 @@ import {
   Cause,
   Command,
   createOclifCommand,
-  createRouterClient,
   defineAgentToolPlugin,
   defineApp,
   defineCliTopicPlugin,
@@ -167,42 +166,29 @@ async function inspect() {
   let finalizers = 0;
   const service = defineService({ id: "sample.lookup", deps: {} });
   const contract = service.oc.router({ lookup: service.oc.errors({ FORBIDDEN: {} }) });
-  const lookup = sealService(service, {
-    contract,
-    construct({ clients }) {
-      const base = implement(contract).$context();
-      const router = base.router({
-        lookup: base.lookup.effect(function* ({ errors }) {
-          return yield* Effect.onExit(
-            Effect.gen(function* () {
-              if (scenario === "success") return 0;
-              if (scenario === "value") return 1;
-              if (scenario === "defect") {
-                rawError = new Error("PRIVATE_FAILURE");
-                return yield* Effect.die(rawError);
-              }
-              if (scenario === "interrupt") return yield* Effect.interrupt;
-              rawError = errors.FORBIDDEN({ message: "PRIVATE_REJECTION" });
-              return yield* Effect.fail(rawError);
-            }),
-            (exit) =>
-              Effect.sync(() => {
-                serviceExit = exit;
-              })
-          );
+  const base = implement(contract).$context();
+  const router = base.router({
+    lookup: base.lookup.effect(function* ({ errors }) {
+      return yield* Effect.onExit(
+        Effect.gen(function* () {
+          if (scenario === "success") return 0;
+          if (scenario === "value") return 1;
+          if (scenario === "defect") {
+            rawError = new Error("PRIVATE_FAILURE");
+            return yield* Effect.die(rawError);
+          }
+          if (scenario === "interrupt") return yield* Effect.interrupt;
+          rawError = errors.FORBIDDEN({ message: "PRIVATE_REJECTION" });
+          return yield* Effect.fail(rawError);
         }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: service.id,
-        withInvocation: () =>
-          clients.bind({
-            context: () => ({}),
-            createNativeClient: (opts) => createRouterClient(router, opts),
-          }),
-      };
-    },
+        (exit) =>
+          Effect.sync(() => {
+            serviceExit = exit;
+          })
+      );
+    }),
   });
+  const lookup = sealService(service, { view: router });
   const command = createOclifCommand({
     id: "inspect",
     args: {},

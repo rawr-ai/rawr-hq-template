@@ -9,7 +9,7 @@ import {
   sealService,
 } from "@habitat-ai/sdk/service";
 import { type as schemaType } from "@orpc/contract";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 
 export const calendar = defineRuntimeResource<"calendar.data", { read(): string }>({
   id: "calendar.data",
@@ -29,16 +29,4 @@ const router = impl.router({
   }),
 });
 
-export const today = sealService(definition, {
-  contract,
-  construct: ({ clients, deps }) => ({
-    kind: "service.client.construction-bound",
-    serviceId: definition.id,
-    withInvocation: () =>
-      clients.bind({
-        context: () =>
-          ({ deps, scope: {}, config: {}, invocation: {}, provided: {} }) satisfies Context,
-        createNativeClient: (options) => createRouterClient(router, options),
-      }),
-  }),
-});
+export const today = sealService(definition, { view: router });

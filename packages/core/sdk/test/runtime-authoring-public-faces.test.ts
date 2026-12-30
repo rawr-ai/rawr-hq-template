@@ -669,12 +669,10 @@ describe("runtime authoring public faces", () => {
       id: "work-items",
       deps: {},
     });
-    const contract = serviceDefinition.oc.router({
-      read: serviceDefinition.oc,
-    });
+    const view = { read: os.handler(() => "cold") };
     const serviceExport = service.sealService(serviceDefinition, {
-      contract,
-      construct: () => {
+      view,
+      project: () => {
         throw new Error("Cold constructor executed");
       },
     });

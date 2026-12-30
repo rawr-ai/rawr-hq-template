@@ -71,7 +71,7 @@ async function checkExampleLineage(
   const file = path.join(root, service, "src/client.ts");
   const [manifest, source] = await Promise.all([readFile(pin, "utf8"), readFile(file, "utf8")]);
   const instanceId = "@example/greeting-service";
-  const ruleId = "service_v9_client_lineage";
+  const ruleId = "service_v11_client_lineage";
   const check = async (ok: boolean) => {
     const result = await run(
       path.join(root, "node_modules/.bin/habitat"),
@@ -94,8 +94,10 @@ async function checkExampleLineage(
       ],
     });
   };
-  expect(source).toContain("export const greetingService = sealService(");
-  expect(parseToml(manifest).blueprintVersion).toBe(9);
+  expect(source).toContain(
+    "export const greetingService = sealService(definition, { view: router });"
+  );
+  expect(parseToml(manifest).blueprintVersion).toBe(11);
   try {
     await check(true);
     const publicClient = await run(
@@ -113,11 +115,8 @@ async function checkExampleLineage(
       env: { ...environment, GREETING_LANGUAGE: "ro" },
     });
     expect(hello, output(hello)).toMatchObject({ exitCode: 0, stdout: "Bună\n", stderr: "" });
-    for (const prefix of ["return ", "=> "]) {
-      const swapped = source.replace(
-        `${prefix}createRouterClient(router,`,
-        `${prefix}createRouterClient(other,`
-      );
+    for (const reference of ["return createRouterClient(router,", "view: router"]) {
+      const swapped = source.replace(reference, reference.replace("router", "other"));
       expect(swapped).not.toBe(source);
       await writeFile(file, `${swapped}\nconst other = { ...router };\n`);
       await check(false);
@@ -849,7 +848,7 @@ async function checkConsumerGates(
       "--outputStyle=static",
     ]);
     expect(policy.exitCode, output(policy)).not.toBe(0);
-    expect(output(policy)).toMatch(/"ruleId": "service_v9_context_funnel"[^}]*"status": "fail"/u);
+    expect(output(policy)).toMatch(/"ruleId": "service_v11_context_funnel"[^}]*"status": "fail"/u);
   } finally {
     await writeFile(handler, valid);
   }

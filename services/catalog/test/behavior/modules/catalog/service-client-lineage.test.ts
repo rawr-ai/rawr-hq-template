@@ -389,7 +389,15 @@ test("service@9 follows every private selection from root procedures to native c
   ).toEqual([[offset, offset + swappedLeaf.length]]);
 }, 30_000);
 
-test("service@10 checks each managed view at the seal and preserves independent direct clients", async () => {
+for (const version of [10, 11] as const) {
+  test(
+    `service@${version} checks each managed view at the seal and preserves independent direct clients`,
+    () => checkManagedViews(version),
+    30_000
+  );
+}
+
+async function checkManagedViews(version: 10 | 11) {
   const imports = `
     import { defineService, sealService } from "@habitat-ai/sdk/service";
     import { router } from "./service/router.js";
@@ -505,7 +513,7 @@ test("service@10 checks each managed view at the seal and preserves independent 
     "invalid-bound/src/client.ts": full + bound.replace("undefined, router", "undefined, other"),
     "invalid-native/src/client.ts": full + direct.replace("@orpc/server", "./other"),
   };
-  const findings = await checkLaw(files, 10);
+  const findings = await checkLaw(files, version);
   expect(findingPaths(findings)).toEqual(invalidPaths(files));
   for (const [file, source] of [
     [swapPath, swapped],
@@ -519,6 +527,184 @@ test("service@10 checks each managed view at the seal and preserves independent 
         .map(({ start, end }) => [start.offset, end.offset])
     ).toEqual([[offset, offset + leaf.length]]);
   }
+}
+
+test("service@11 checks private dependencies and factory seals independently of exports", async () => {
+  const imports = `import { defineService, sealService, serviceDep } from "@habitat-ai/sdk/service";
+    import { router } from "./service/router.js";
+  `;
+  const direct = `
+    import { createRouterClient } from "@orpc/server";
+    export function createClient(options) { return createRouterClient(router, options); }
+  `;
+  const view = "{ work: { inspect: router.work.inspect } }";
+  const leaf = "inspect: router.work.reconcile";
+  const wrong = view.replace("inspect: router.work.inspect", leaf);
+  const alias = `const alternate = ${wrong};`;
+  const child = `sealService(definition, { view: ${view} })`;
+  const parent = `
+    const parent = defineService({ id: "parent", deps: { child: serviceDep(child) } });
+    export const service = sealService(parent, { view: router });
+  `;
+  const definition = 'const definition = defineService({ id: "child", deps: {} });';
+  const privateChild = imports + alias + definition + `const child = ${child};` + parent;
+  const publicChild = privateChild.replace("const child =", "export const child =");
+  const factory =
+    imports +
+    alias +
+    `
+    function makeChild() { ${definition} return ${child}; }
+    const child = makeChild();
+  ` +
+    parent;
+  const publicFactory = factory.replace("function makeChild", "export function makeChild");
+  const nested =
+    imports + alias + definition + parent.replace("serviceDep(child)", `serviceDep(${child})`);
+  const swapped = privateChild.replace(view, wrong);
+  const swapPath = "invalid-private-swap/src/client.ts";
+  const aliasPath = "invalid-private/src/client.ts";
+  const files = {
+    "private/src/client.ts": privateChild,
+    "private-full/src/client.ts": privateChild.replace(view, "router") + direct,
+    "exported/src/client.ts": publicChild,
+    "direct/src/client.ts": imports + direct,
+    "factory/src/client.ts": factory,
+    "public-factory/src/client.ts": publicFactory,
+    "nested/src/client.ts": nested,
+    [swapPath]: swapped,
+    [aliasPath]: privateChild.replace(view, "alternate"),
+    "invalid-exported/src/client.ts": publicChild.replace(view, "alternate"),
+    "invalid-factory/src/client.ts": factory.replace(view, "alternate"),
+    "invalid-public-factory/src/client.ts": publicFactory.replace(view, "alternate"),
+    "invalid-nested/src/client.ts": nested.replace(view, "alternate"),
+    "invalid-shadow/src/client.ts": factory
+      .replace("makeChild()", "makeChild(router)")
+      .replace("= makeChild()", "= makeChild(alternate)"),
+    "invalid-local/src/client.ts": factory.replace(
+      definition,
+      `const router = alternate; ${definition}`
+    ),
+    "invalid-arrow/src/client.ts": privateChild.replace(
+      `const child = ${child};`,
+      `const makeChild = router => ${child}; const child = makeChild(alternate);`
+    ),
+    "unrelated/src/client.ts":
+      factory + "function unused() { const router = alternate; return router; }",
+    "invalid-subtree/src/client.ts": privateChild.replace(view, "{ work: router.work }"),
+    "invalid-constructor/src/client.ts": privateChild.replace("view:", "construct, view:"),
+    "invalid-namespace/src/client.ts":
+      'import * as sdk from "@habitat-ai/sdk/service";' +
+      privateChild.replace("const child = sealService", "const child = sdk.sealService"),
+    "invalid-callee/src/client.ts": privateChild.replace(
+      "const child = sealService",
+      "const pick = sealService; const child = pick"
+    ),
+    "invalid-import/src/client.ts": privateChild
+      .replace("sealService, serviceDep", "sealService, sealService as pick, serviceDep")
+      .replace("const child = sealService", "const child = pick"),
+  };
+  const findings = await checkLaw(files, 11);
+  expect(findingPaths(findings)).toEqual(invalidPaths(files));
+  const offset = swapped.lastIndexOf(leaf);
+  expect(offset).toBeGreaterThan(swapped.indexOf(leaf));
+  const spans = (file: string) =>
+    findings
+      .filter((finding) => finding.path === file)
+      .map(({ start, end }) => [start.offset, end.offset]);
+  expect(spans(swapPath)).toEqual([[offset, offset + leaf.length]]);
+  expect(spans(aliasPath)).toEqual([[0, files[aliasPath].length]]);
+}, 30_000);
+
+test("service@11 distinguishes a shadowing binding from an input field in a factory", async () => {
+  const make = (parameter: string, body = "") => `
+    import { defineService, sealService, serviceDep } from "@habitat-ai/sdk/service";
+    import { router } from "./service/router.js";
+    const alternate = { work: { inspect: router.work.reconcile } };
+    const options = { router: alternate, source: alternate };
+    type Options = typeof options;
+    function makeChild(${parameter}) {
+      const definition = defineService({ id: "child", deps: {} });
+      ${body}
+      return sealService(definition, { view: { work: { inspect: router.work.inspect } } });
+    }
+    const child = makeChild(options);
+    const parent = defineService({ id: "parent", deps: { child: serviceDep(child) } });
+    export const service = sealService(parent, { view: router });
+  `;
+  const local = (statement: string) => make("input: Options", statement);
+  const nested = (fields: string) =>
+    make(`{ child: { ${fields} } = options }: { child?: Options }`).replace(
+      "makeChild(options);",
+      "makeChild({ child: options });"
+    );
+  const ordinary = local("const { router: host } = input;");
+  const files = {
+    "field/src/client.ts": make("{ router: host }: Options"),
+    "local/src/client.ts": ordinary,
+    "other-block/src/client.ts": local("{ const { router } = input; observe(router); }"),
+    "default-read/src/client.ts": make("{ source = router }: Options"),
+    "nested-default-read/src/client.ts": nested("source: host = router"),
+    "types/src/client.ts": 'import type * as sdk from "@habitat-ai/sdk/service";' + ordinary,
+    "host-port/src/client.ts": `
+      import { defineService, sealService } from "@habitat-ai/sdk/service";
+      import { router } from "./service/router.js";
+      import type { Host } from "./service/model/ports/index.js";
+      export type { Host };
+      export function makeReader({ read }: Host) {
+        const definition = defineService({ id: "reader", deps: {} });
+        return sealService(definition, { view: router, project: () => ({ deps: { read } }) });
+      }
+    `,
+    "invalid-parameter/src/client.ts": make("{ router }: Options"),
+    "invalid-exported/src/client.ts": make("{ router }: Options").replace(
+      "function makeChild",
+      "export function makeChild"
+    ),
+    "invalid-alias/src/client.ts": make("{ source: router }: Options"),
+    "invalid-default/src/client.ts": make("{ router = options.router }: Options"),
+    "invalid-default-alias/src/client.ts": make("{ source: router = options.router }: Options"),
+    "invalid-nested-default/src/client.ts": nested("source: router"),
+    "invalid-rest/src/client.ts": local("const { ...router } = input.source;"),
+    "invalid-array/src/client.ts": local("const [router] = [input.source];"),
+    "invalid-local/src/client.ts": local("const { router } = input;"),
+    "invalid-local-alias/src/client.ts": local("let { source: router } = input;"),
+    "invalid-block/src/client.ts": local("const { router } = input;").replace(
+      "const { router } = input;",
+      "if (input) { const { router } = input; return sealService(definition, { view: router }); }"
+    ),
+    "invalid-namespace/src/client.ts":
+      'import * as sdk from "@habitat-ai/sdk/service";' +
+      ordinary.replace("return sealService(", "const { sealService: pick } = sdk; return pick("),
+  };
+  expect(findingPaths(await checkLaw(files, 11))).toEqual(invalidPaths(files));
+}, 30_000);
+
+test("service@11 permits decoded values and rejects parser returns that expose private handles", async () => {
+  const parser = `
+    import { createRouterClient } from "@orpc/server";
+    import { router } from "./service/router.js";
+    import { contract as api } from "./service/contract.js";
+    export function createClient(options) { return createRouterClient(router, options); }
+    export async function parseResult(value: unknown) {
+      const endpoint = api.work.inspect;
+      const result = await endpoint["~orpc"].outputSchemas[0]["~standard"].validate(value);
+      if (result.issues) throw new TypeError();
+      return result.value;
+    }
+  `;
+  const files = {
+    "parsed/src/client.ts": parser,
+    "field/src/client.ts": parser.replace("return result.value", "return { router: result.value }"),
+    "invalid-root/src/client.ts": parser.replace("return result.value", "return api"),
+    "invalid-renamed-router/src/client.ts": parser
+      .replace("import { router }", "import { router, router as alternate }")
+      .replace("return result.value", "return alternate"),
+    "invalid-leaf/src/client.ts": parser.replace("return result.value", "return endpoint"),
+    "invalid-router/src/client.ts": parser
+      .replace("api.work", "router.work")
+      .replace("return result.value", "return endpoint"),
+  };
+  expect(findingPaths(await checkLaw(files, 11))).toEqual(invalidPaths(files));
 }, 30_000);
 
 type GritFinding = {
@@ -539,7 +725,7 @@ function invalidPaths(files: Readonly<Record<string, string>>) {
 
 async function checkLaw(
   files: Readonly<Record<string, string>>,
-  version: 1 | 8 | 9 | 10 = 1
+  version: 1 | 8 | 9 | 10 | 11 = 1
 ): Promise<readonly GritFinding[]> {
   const ruleId = `service_v${version}_client_lineage`;
   const blueprint = ".habitat/blueprints/service";

@@ -6,7 +6,7 @@ import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import type { ServiceClients } from "../src/service";
 import "@orpc/effect/extensions/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Effect, Exit } from "effect";
 import { expect, test } from "vitest";
 
@@ -28,7 +28,14 @@ import { defineRuntimeProfile, providerSelection } from "../src/runtime/profiles
 import { defineRuntimeProvider } from "../src/runtime/providers";
 import { providerFx } from "../src/runtime/providers/effect";
 import { defineRuntimeResource } from "../src/runtime/resources";
-import { defineService, resourceDep, sealService, serviceDep, useService } from "../src/service";
+import {
+  defineService,
+  resourceDep,
+  type ServiceConstructorInput,
+  sealService,
+  serviceDep,
+  useService,
+} from "../src/service";
 
 function deferred() {
   let resolve: () => void = () => {};
@@ -73,28 +80,17 @@ async function start(root: string) {
   const childContract = childDefinition.oc.router({
     read: childDefinition.oc.output(schemaType<string>()),
   });
-  const child = sealService(childDefinition, {
-    contract: childContract,
-    construct: ({ clients, deps }) => {
-      const native = implement(childContract).$context<WithEffectContext<never>>();
-      const router = native.router({
-        read: native.read.effect(function* () {
-          fstatSync(deps.lease.fd);
-          calls.read++;
-          return yield* Effect.succeed("lease-open");
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: childDefinition.id,
-        withInvocation: () =>
-          clients.bind({
-            context: () => ({}),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
-    },
+  const childImpl = implement(childContract).$context<
+    WithEffectContext<never> & { deps: ServiceConstructorInput<typeof childDefinition>["deps"] }
+  >();
+  const childRouter = childImpl.router({
+    read: childImpl.read.effect(function* ({ context: { deps } }) {
+      fstatSync(deps.lease.fd);
+      calls.read++;
+      return yield* Effect.succeed("lease-open");
+    }),
   });
+  const child = sealService(childDefinition, { view: childRouter });
   const children = { child: useService(child) };
   type ChildClients = ServiceClients<typeof children>;
   let leaked: ReturnType<ChildClients["child"]["withInvocation"]> | undefined;
@@ -106,40 +102,29 @@ async function start(root: string) {
     capture: parentDefinition.oc.output(schemaType<string>()),
     stream: parentDefinition.oc.output(schemaType<AsyncGenerator<string, void, unknown>>()),
   });
-  const parent = sealService(parentDefinition, {
-    contract: parentContract,
-    construct: ({ clients, deps }) => {
-      const native = implement(parentContract).$context<WithEffectContext<never>>();
-      const router = native.router({
-        capture: native.capture.effect(function* () {
-          leaked = deps.child.withInvocation({});
-          return yield* leaked.read();
-        }),
-        stream: native.stream.effect(function* () {
-          const scoped = deps.child.withInvocation({});
-          yield* Effect.void;
-          return (async function* () {
-            try {
-              // A native async iterator consumes the test-owned Effect through its Promise protocol.
-              yield await Effect.runPromise(scoped.read());
-            } finally {
-              cleanupEntered.resolve();
-              await cleanupAllowed.promise;
-            }
-          })();
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: parentDefinition.id,
-        withInvocation: () =>
-          clients.bind({
-            context: () => ({}),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
-    },
+  const parentImpl = implement(parentContract).$context<
+    WithEffectContext<never> & { deps: ServiceConstructorInput<typeof parentDefinition>["deps"] }
+  >();
+  const parentRouter = parentImpl.router({
+    capture: parentImpl.capture.effect(function* ({ context: { deps } }) {
+      leaked = deps.child.withInvocation({});
+      return yield* leaked.read();
+    }),
+    stream: parentImpl.stream.effect(function* ({ context: { deps } }) {
+      const scoped = deps.child.withInvocation({});
+      yield* Effect.void;
+      return (async function* () {
+        try {
+          // A parentImpl async iterator consumes the test-owned Effect through its Promise protocol.
+          yield await Effect.runPromise(scoped.read());
+        } finally {
+          cleanupEntered.resolve();
+          await cleanupAllowed.promise;
+        }
+      })();
+    }),
   });
+  const parent = sealService(parentDefinition, { view: parentRouter });
   const plugin = defineServerApiPlugin.factory()({
     capability: "continuation",
     routeBase: "/continuation",

@@ -26,11 +26,9 @@ export type CreateClientOptions = Pick<Context, "deps" | "scope" | "config">;
 /** Typed local caller surface derived from the private Catalog contract. */
 export type Client = RouterContractClient<Contract>;
 
-const createNativeClient = (createRouterClient<typeof router>).bind(undefined, router);
-
 /** Native Promise client for callers outside managed execution, with already supplied dependencies. */
 export function createClient({ deps, scope, config }: CreateClientOptions): Client {
-  return createNativeClient({
+  return createRouterClient(router, {
     context: {
       deps,
       scope,
@@ -71,28 +69,13 @@ const definition = defineService({
   ),
 });
 
-/** Complete managed construction boundary; no native execution or provider acquisition occurs here. */
+/** Project the filesystem resource into the catalog's ready file and path capabilities. */
 export const serviceRuntimeExport = sealService(definition, {
-  contract,
-  construct: ({ clients, deps, scope, config }) => ({
-    kind: "service.client.construction-bound",
-    serviceId: definition.id,
-    withInvocation: () =>
-      clients.bind({
-        context: () =>
-          ({
-            deps: {
-              ...deps.filesystem,
-              ruleEvaluation: deps.ruleEvaluation,
-              sourceInventory: deps.sourceInventory,
-            },
-            scope,
-            config,
-            invocation: {},
-            provided: {},
-          }) satisfies Context,
-        createNativeClient,
-      }),
+  view: router,
+  project: ({ deps: { filesystem, ruleEvaluation, sourceInventory }, scope, config }) => ({
+    deps: { ...filesystem, ruleEvaluation, sourceInventory },
+    scope,
+    config,
   }),
 });
 

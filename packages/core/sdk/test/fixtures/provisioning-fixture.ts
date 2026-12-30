@@ -2,7 +2,7 @@ import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Type } from "typebox";
 import { orderBootgraph } from "../../../runtime/bootgraph/src/index";
 import { compileRuntimePlan } from "../../../runtime/compiler/src/index";
@@ -206,18 +206,10 @@ export function produceProvisioningFixture(
   const implementation = implement(contract).$context<WithEffectContext<never>>();
   const router = implementation.router({ read: implementation.read.handler(({ input }) => input) });
   const service = sealService(definition, {
-    contract,
-    construct: ({ clients }) => {
+    view: router,
+    project(ready) {
       calls.construct++;
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: () =>
-          clients.bind({
-            context: () => ({}),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
+      return ready;
     },
   });
   const server = definePlugin({

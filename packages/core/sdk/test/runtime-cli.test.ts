@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { Args, Flags } from "@oclif/core";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
+import { os } from "@orpc/server";
 import "@orpc/effect/extensions/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Effect } from "effect";
 import { Type } from "typebox";
 import { expect, expectTypeOf, test } from "vitest";
@@ -25,7 +26,13 @@ import { providerFx } from "../src/runtime/providers/effect/index";
 import { defineRuntimeProvider } from "../src/runtime/providers/index";
 import { defineRuntimeResource, requireResource } from "../src/runtime/resources/index";
 import { RuntimeSchema } from "../src/runtime/schema";
-import { defineService, resourceDep, sealService, useService } from "../src/service/index";
+import {
+  defineService,
+  resourceDep,
+  type ServiceConstructorInput,
+  sealService,
+  useService,
+} from "../src/service/index";
 
 test("CLI retains cold source identity, decodes once across native retries, and owns cancellation cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "habitat-cli-runtime-"));
@@ -265,8 +272,8 @@ test("a topic snapshots membership and preserves the caller's command descriptor
   const definition = defineService({ id: "topic.reader", deps: {} });
   const reader = useService(
     sealService(definition, {
-      contract: definition.oc.router({ read: definition.oc }),
-      construct() {
+      view: { read: os.handler(() => "cold") },
+      project() {
         throw new Error("A definition cannot construct the service.");
       },
     })
@@ -307,28 +314,20 @@ test("two apps share a CLI topic but keep their bindings, invocations and shutdo
   const contract = definition.oc.router({
     read: definition.oc.input(schemaType<string>()).output(schemaType<string>()),
   });
-  const reader = sealService(definition, {
-    contract,
-    construct({ clients, deps }) {
-      const native = implement(contract).$context<{ request: string } & WithEffectContext<never>>();
-      const router = native.router({
-        read: native.read.effect(function* ({ context, input }) {
-          yield* Effect.yieldNow;
-          events.push(`read:${context.request}`);
-          return [deps.data, context.request, input].join("/");
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: ({ invocation }) =>
-          clients.bind({
-            context: () => ({ request: invocation.request }),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
-    },
+  const native = implement(contract).$context<
+    WithEffectContext<never> & {
+      deps: ServiceConstructorInput<typeof definition>["deps"];
+      invocation: { request: string };
+    }
+  >();
+  const router = native.router({
+    read: native.read.effect(function* ({ context, input }) {
+      yield* Effect.yieldNow;
+      events.push(`read:${context.invocation.request}`);
+      return [context.deps.data, context.invocation.request, input].join("/");
+    }),
   });
+  const reader = sealService(definition, { view: router });
   const services = { reader: useService(reader) };
   function commandFor(label: string) {
     return defineCommand({
@@ -485,8 +484,8 @@ test("two apps share a CLI topic but keep their bindings, invocations and shutdo
 test("native CLI typing preserves client membership and exact Effect channels", () => {
   const definition = defineService({ id: "cli.typed", deps: {} });
   const service = sealService(definition, {
-    contract: definition.oc.router({ read: definition.oc }),
-    construct() {
+    view: { read: os.handler(() => "cold") },
+    project() {
       throw new Error("cold");
     },
   });

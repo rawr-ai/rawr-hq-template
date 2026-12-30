@@ -2467,14 +2467,14 @@ native oRPC operations using handler or the official Effect bridge
 service boundary exports
 ```
 
-A managed service exposes one opaque selection reference. After native
-implementation, the producer supplies its declaration, private contract and
-typed synchronous constructor to `sealService`. The seal checks that the
-contract is present and couples the constructor to its callable type.
-The runtime keeps the original declaration, contract and constructor in
-one private record keyed by the returned reference. Derivation and binding
-use that identity. Neither step reconstructs a contract from a graph or
-requires a consumer to import the producer's implementation.
+Each managed service exposes one opaque selection reference. The producer
+calls `sealService(definition, { view: router })` for the whole router or
+lists final procedures inline under their original paths. The SDK uses the
+same view for the callable contract and the native client. Selecting from
+the completed router preserves middleware installed during composition.
+The runtime keeps the declaration, view and SDK constructor in one private
+record keyed by the returned reference. Derivation and binding use that
+identity. Consumers import the handle from the service's `./client` entry.
 
 The public handle contains only `kind` and `serviceId` at runtime. Its static
 type carries the callable view and invocation requirements. A copied record,
@@ -2943,13 +2943,22 @@ binding tree. Cold references retain identity. The carrier is non-enumerable.
 The SDK exposes no reader for the executable inputs or the contract.
 `ServiceClients` infers the callable client for each declared key.
 
-The service-owned construction function receives ready declared dependencies
-and decoded schema-backed scope/config, and returns the construction-bound
-managed callable view. It performs local client construction only: no resource
-acquisition, config-source read, Effect execution, host startup, or invocation
-capture. A construction exception aborts startup and triggers rollback of the
-already acquired resources through their existing lifecycle owner. Per-call
-invocation and execution-derived `provided` remain separate.
+The SDK binds ready dependencies and decoded scope and config once per
+service binding. By default it supplies empty records for absent lanes.
+An optional synchronous `project` receives the ready values and adapts
+them to the selected procedures' context. The SDK reads the projected
+lanes once and preserves explicit `undefined`. For example, a controller
+created in `project` is shared across calls in that binding. A new process
+assembly runs its own projection. A failure during binding aborts startup
+and the lifecycle owner rolls back acquired resources.
+
+At `withInvocation`, the process reads and validates the supplied value
+once. The optional synchronous `captureInvocation` receives that same
+value before the method returns. A service can copy an actor ID while
+retaining a live peer or callback. By default the original value retains
+its identity. Each execution starts with fresh `provided` context. The
+service checks current permission even when the caller reuses a bound
+client. Neither hook acquires resources or runs Effects.
 
 Native oRPC contracts and routers remain callable authority. Sync/Promise
 operations use native `.handler(...)`; Effect operations use the official
@@ -3363,7 +3372,7 @@ import { Type } from "typebox";
 import "@habitat-ai/sdk/plugins/server/effect";
 import { type ServerPluginContext, useService } from "@habitat-ai/sdk/plugins/server";
 import { standard } from "@habitat-ai/sdk/service/schema";
-import { runtimeService as WorkItemsService } from "@rawr/services/work-items";
+import { runtimeService as WorkItemsService } from "@rawr/services/work-items/client";
 import { verifyRequest } from "./access";
 
 export const services = { workItems: useService(WorkItemsService) };
@@ -3592,7 +3601,7 @@ import {
   useService,
 } from "@habitat-ai/sdk/plugins/async";
 
-import { runtimeService as WorkItemsService } from "@rawr/services/work-items";
+import { runtimeService as WorkItemsService } from "@rawr/services/work-items/client";
 import { WorkItemsSyncWorkflow } from "./workflows/sync-work-item";
 
 export const createPlugin = defineAsyncWorkflowPlugin.factory()({
@@ -3630,7 +3639,8 @@ import {
 import { defineWorkflow } from "@habitat-ai/sdk/plugins/async";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
 import { Type, type Static } from "typebox";
-import { runtimeService as WorkItemsService } from "@rawr/services/work-items";
+import type { ServiceClients, ServiceUse } from "@habitat-ai/sdk/service";
+import type { runtimeService as WorkItemsService } from "@rawr/services/work-items/client";
 
 const SyncInput = Type.Object({
   itemId: Type.String(),
@@ -3638,9 +3648,7 @@ const SyncInput = Type.Object({
 });
 type SyncStepContext = AsyncStepExecutionContext<
   Static<typeof SyncInput>,
-  {
-    workItems: ReturnType<typeof WorkItemsService.construct>;
-  }
+  ServiceClients<{ workItems: ServiceUse<typeof WorkItemsService> }>
 >;
 
 export const SyncWorkItemStep = defineAsyncStepEffect({
@@ -3649,7 +3657,7 @@ export const SyncWorkItemStep = defineAsyncStepEffect({
 
   effect: function* ({ event, clients }: SyncStepContext) {
     // This example selects a service with no authored invocation lane.
-    const workItems = clients.workItems.withInvocation({ invocation: undefined });
+    const workItems = clients.workItems.withInvocation({});
     const item = yield* workItems.items.get({
       id: event.itemId,
     });
@@ -3736,7 +3744,7 @@ export const CreateWorkItemCommand = createOclifCommand({
   flags,
   effect: function* (context: OclifCommandContext<typeof args, typeof flags, typeof services>) {
     // This example selects a service with no authored invocation lane.
-    const workItems = context.clients.workItems.withInvocation({ invocation: undefined });
+    const workItems = context.clients.workItems.withInvocation({});
     return yield* workItems.items.create({
       title: context.args.title,
       description: context.flags.description,
@@ -3833,7 +3841,7 @@ export const ReadWorkItemTool = defineTool({
   input: ReadWorkItemToolInputSchema,
   effect: function* ({ input, clients }: ToolExecutionContext<Static<typeof ReadWorkItemToolInputSchema>, typeof services>) {
     // This illustrative read service declares no invocation lane.
-    const workItems = clients.workItems.withInvocation({ invocation: undefined });
+    const workItems = clients.workItems.withInvocation({});
     return yield* workItems.items.get({ id: input.id });
   },
 });
@@ -7089,14 +7097,13 @@ hooks never import or expose it.
 
 Service procedures do not receive broad `RuntimeAccess`. They receive declared `deps`, `scope`, `config`, per-call `invocation`, and execution-derived `provided`.
 
-Native service construction receives one typed `ServiceClientAssembly`
-capability. Its service-owned factory forwards the supplied native client
-options to `createRouterClient` over its private router; the process supplies
-the native context and admission/settlement interceptor and applies the official
-`createEffectClient`. These truthful native options are not an opaque security
-boundary. They may carry the sanctioned `effect/context` and `effect/wrap`
-slots, never the private provisioning resource store, managed runtime or scope.
-Domain procedure lanes remain separate from this native wiring boundary.
+The SDK calls `createRouterClient` on the selected view and forwards the
+process's native options. The process supplies the context and the
+interceptor that tracks admission and settlement, then applies the official
+`createEffectClient`. The private `ServiceClientAssembly` connects these
+steps. Authors never receive it. Native options may carry `effect/context`
+and `effect/wrap`. The provisioning store, managed runtime and scope stay
+private to the process.
 
 The public `effect/context` and `effect/wrap` faces project the exact native
 slot types. They need no runtime object-builder merely to rename native keys.
@@ -9108,8 +9115,8 @@ retention and the optional schema-gated runtime-config binding tree remain on
 the private non-enumerable carrier used by private runtime owners and
 `ServiceClients` inference. Carrier `dependencies` keys must name exact
 `serviceDep(...)` keys; callbacks, resolvers, schemas, and values are forbidden
-as binding input. The selected complete export separately preserves the
-service-owned construction function, uninvoked until process binding.
+as binding input. The SDK keeps the constructor for the selected view
+private and invokes it only at process binding.
 
 Service-to-service clients are not runtime resources. They are service dependencies materialized by service binding.
 

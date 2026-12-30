@@ -12,8 +12,6 @@ import {
 import type { RuntimeObservationPort } from "../../definition/src/observation";
 import type {
   ConstructionBoundServiceClient,
-  ServiceConstructorInput,
-  ServiceDefinition,
   ServiceRuntimeExport,
 } from "../../definition/src/service";
 import { type BoundClientOf, readServiceExport } from "../../definition/src/service";
@@ -171,13 +169,8 @@ export async function createProcessRuntime(
           ) {
             throw new TypeError("Compiled service dependencies are incomplete or duplicated.");
           }
-          // The exact schemas were preflighted before acquisition; this table erases their generic lanes.
-          const constructorInput = {
-            clients,
-            deps,
-            ...handoff.config.service(binding.bindingId),
-          } as ServiceConstructorInput<ServiceDefinition>;
-          const client = service.construct(constructorInput);
+          const { scope, config } = handoff.config.service(binding.bindingId);
+          const client = service.construct(clients, { deps, scope, config });
           if (
             client.kind !== "service.client.construction-bound" ||
             client.serviceId !== binding.serviceId ||
@@ -190,16 +183,17 @@ export async function createProcessRuntime(
             serviceId: binding.serviceId,
             withInvocation(invocationInput: { readonly invocation?: unknown }) {
               admission.assertAdmission(admission.captureContinuation());
+              const { invocation } = invocationInput;
               const schema = service.definition.invocation;
               if (schema === undefined) {
-                if (invocationInput.invocation !== undefined)
+                if (invocation !== undefined)
                   throw new TypeError("Service has no invocation lane.");
                 return client.withInvocation({ invocation: undefined });
               }
-              const validated = schema.validate(invocationInput.invocation);
+              const validated = schema.validate(invocation);
               if (!validated.success)
                 throw new TypeError("Service invocation failed its owning schema.");
-              return client.withInvocation({ invocation: invocationInput.invocation });
+              return client.withInvocation({ invocation });
             },
           });
         },

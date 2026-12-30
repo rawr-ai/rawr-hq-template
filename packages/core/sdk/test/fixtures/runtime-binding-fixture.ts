@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import "@orpc/effect/extensions/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Effect } from "effect";
 import { Type } from "typebox";
 
@@ -23,6 +23,7 @@ import {
   requireResource,
   resourceDep,
   runtimeLaunchIdentity,
+  type ServiceConstructorInput,
   sealService,
   serviceDep,
   useService,
@@ -47,6 +48,7 @@ export function produceBindingFixture(
   const contexts: object[] = [];
   const invocationCalls = { decode: 0, validate: 0 };
   const invocationValues: Date[] = [];
+  const captures: Date[] = [];
   const dateSchema: RuntimeSchema<Date> = {
     kind: "runtime.schema",
     serializable: { type: "string", format: "date-time" },
@@ -74,25 +76,20 @@ export function produceBindingFixture(
   const dateContract = dateDefinition.oc.router({
     read: dateDefinition.oc.output(schemaType<string>()),
   });
+  const dateImpl = implement(dateContract).$context<
+    WithEffectContext<never> & { invocation: Date }
+  >();
+  const dateRouter = dateImpl.router({
+    read: dateImpl.read.effect(function* ({ context }) {
+      invocationValues.push(context.invocation);
+      return yield* Effect.succeed(context.invocation.toISOString());
+    }),
+  });
   const dateService = sealService(dateDefinition, {
-    contract: dateContract,
-    construct: ({ clients }) => {
-      const native = implement(dateContract).$context<WithEffectContext<never> & { date: Date }>();
-      const router = native.router({
-        read: native.read.effect(function* ({ context }) {
-          invocationValues.push(context.date);
-          return yield* Effect.succeed(context.date.toISOString());
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: dateDefinition.id,
-        withInvocation: ({ invocation }) =>
-          clients.bind({
-            context: () => ({ date: invocation }),
-            createNativeClient: (nativeOptions) => createRouterClient(router, nativeOptions),
-          }),
-      };
+    view: dateRouter,
+    captureInvocation(value) {
+      captures.push(value);
+      return value;
     },
   });
   const entered = deferred();
@@ -142,53 +139,59 @@ export function produceBindingFixture(
       .output(schemaType<string>())
       .errors({ MISSING: { data: schemaType<{ id: string }>() } }),
     wait: childDefinition.oc.output(schemaType<string>()),
+    reset: childDefinition.oc.output(schemaType<string>()),
+  });
+  const childImpl = implement(contract).$context<
+    WithEffectContext<never> & {
+      deps: ServiceConstructorInput<typeof childDefinition>["deps"];
+      invocation: { trace: string };
+      provided: object;
+      config: { label: string };
+    }
+  >();
+  const childRouter = childImpl.router({
+    read: childImpl.read.effect(function* ({ input, context }) {
+      calls.effect++;
+      contexts.push(context.provided);
+      yield* Effect.sync(() => fstatSync(context.deps.lease.fd));
+      if (options.pauseParentBetweenChildren) events.push(`child.read:${context.config.label}`);
+      return `${context.config.label}:${context.invocation.trace}:${input}`;
+    }),
+    promise: childImpl.promise.handler(async ({ input, context }) => {
+      calls.promise++;
+      contexts.push(context.provided);
+      return `${context.config.label}:${context.invocation.trace}:${input}`;
+    }),
+    missing: childImpl.missing.effect(function* ({ errors, context }) {
+      return yield* Effect.fail(errors.MISSING({ data: { id: context.config.label } }));
+    }),
+    reset: childImpl.reset.handler(() => {
+      throw new Error("Unselected operation reached its body");
+    }),
+    wait: childImpl.wait.effect(function* () {
+      entered.resolve();
+      return yield* Effect.ensuring(
+        Effect.never,
+        Effect.promise(async () => {
+          events.push("finalizing");
+          finalizing.resolve();
+          await releaseFinalizer.promise;
+          events.push("finalized");
+        })
+      );
+    }),
   });
   const child = sealService(childDefinition, {
-    contract,
-    construct: ({ clients, config, deps }) => {
+    view: {
+      read: childRouter.read,
+      promise: childRouter.promise,
+      missing: childRouter.missing,
+      wait: childRouter.wait,
+    },
+    project(ready) {
       calls.child++;
       if (options.failConstructor) throw new Error("constructor refused");
-      const native = implement(contract).$context<
-        WithEffectContext<never> & { trace: string; provided: object }
-      >();
-      const router = native.router({
-        read: native.read.effect(function* ({ input, context }) {
-          calls.effect++;
-          contexts.push(context.provided);
-          yield* Effect.sync(() => fstatSync(deps.lease.fd));
-          if (options.pauseParentBetweenChildren) events.push(`child.read:${config.label}`);
-          return `${config.label}:${context.trace}:${input}`;
-        }),
-        promise: native.promise.handler(async ({ input, context }) => {
-          calls.promise++;
-          contexts.push(context.provided);
-          return `${config.label}:${context.trace}:${input}`;
-        }),
-        missing: native.missing.effect(function* ({ errors }) {
-          return yield* Effect.fail(errors.MISSING({ data: { id: config.label } }));
-        }),
-        wait: native.wait.effect(function* () {
-          entered.resolve();
-          return yield* Effect.ensuring(
-            Effect.never,
-            Effect.promise(async () => {
-              events.push("finalizing");
-              finalizing.resolve();
-              await releaseFinalizer.promise;
-              events.push("finalized");
-            })
-          );
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: childDefinition.id,
-        withInvocation: ({ invocation }) =>
-          clients.bind({
-            context: () => ({ trace: invocation.trace, provided: {} }),
-            createNativeClient: (nativeOptions) => createRouterClient(router, nativeOptions),
-          }),
-      };
+      return ready;
     },
   });
   const parentDefinition = defineService({
@@ -199,37 +202,32 @@ export function produceBindingFixture(
   const parentContract = parentDefinition.oc.router({
     read: parentDefinition.oc.input(schemaType<string>()).output(schemaType<string>()),
   });
+  const parentImpl = implement(parentContract).$context<
+    WithEffectContext<never> & {
+      deps: ServiceConstructorInput<typeof parentDefinition>["deps"];
+      invocation: { trace: string };
+    }
+  >();
+  const parentRouter = parentImpl.router({
+    read: parentImpl.read.effect(function* ({ input, context }) {
+      if (options.pauseParentBetweenChildren) events.push("parent.entered");
+      const invocation = { trace: context.invocation.trace };
+      const left = yield* context.deps.left.withInvocation({ invocation }).read(input);
+      if (options.pauseParentBetweenChildren) {
+        events.push("parent.left.completed");
+        parentBetweenChildren.resolve();
+        yield* Effect.promise(() => resumeParent.promise);
+      }
+      const right = yield* context.deps.right.withInvocation({ invocation }).read(input);
+      if (options.pauseParentBetweenChildren) events.push("parent.completed");
+      return `${left}|${right}`;
+    }),
+  });
   const parent = sealService(parentDefinition, {
-    contract: parentContract,
-    construct: ({ clients, deps }) => {
+    view: parentRouter,
+    project(ready) {
       calls.parent++;
-      const native = implement(parentContract).$context<
-        WithEffectContext<never> & { trace: string }
-      >();
-      const router = native.router({
-        read: native.read.effect(function* ({ input, context }) {
-          if (options.pauseParentBetweenChildren) events.push("parent.entered");
-          const invocation = { trace: context.trace };
-          const left = yield* deps.left.withInvocation({ invocation }).read(input);
-          if (options.pauseParentBetweenChildren) {
-            events.push("parent.left.completed");
-            parentBetweenChildren.resolve();
-            yield* Effect.promise(() => resumeParent.promise);
-          }
-          const right = yield* deps.right.withInvocation({ invocation }).read(input);
-          if (options.pauseParentBetweenChildren) events.push("parent.completed");
-          return `${left}|${right}`;
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: parentDefinition.id,
-        withInvocation: ({ invocation }) =>
-          clients.bind({
-            context: () => ({ trace: invocation.trace }),
-            createNativeClient: (nativeOptions) => createRouterClient(router, nativeOptions),
-          }),
-      };
+      return ready;
     },
   });
   const primary = {
@@ -317,6 +315,7 @@ export function produceBindingFixture(
     dateService,
     invocationCalls,
     invocationValues,
+    captures,
     parent,
     lease,
     named,

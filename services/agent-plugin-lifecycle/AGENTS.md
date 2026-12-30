@@ -158,10 +158,10 @@
   versioned content, package output, and ready
   native provider resources are host-supplied dependencies.
 - The same public face exports a sealed reference for managed selection.
-  The definition and constructor stay private. Native process context owns tracing; unused Logger/Analytics
-  ports and synthetic invocation IDs are not required service dependencies.
-  Unmanaged callers may supply native `effect/context` through per-call options;
-  managed construction preserves the process-owned client assembly unchanged.
+  Its ready projection groups the three native providers. The SDK binds
+  the completed router. The process supplies tracing. Keep synthetic
+  invocation IDs and unused logging ports out of service dependencies.
+  Direct callers may supply native `effect/context` through per-call options.
 
 ## Routing
 

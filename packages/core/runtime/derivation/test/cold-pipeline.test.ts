@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { createEffectClient, type WithEffectContext } from "@orpc/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Context, Effect as NativeEffect } from "effect";
 import { Type } from "typebox";
 import {
@@ -150,26 +150,20 @@ describe("selected cold executable handoff", () => {
       const contract = definition.oc.router({
         echo: definition.oc.input(standard(Type.String())).output(standard(Type.String())),
       });
-      const native = implement(contract).$context<WithEffectContext<never>>();
+      const native = implement(contract).$context<
+        WithEffectContext<never> & { deps: { value: unknown } }
+      >();
+      const router = native.router({
+        echo: native.echo.handler(({ input, context }) => {
+          calls.procedure += 1;
+          return [context.deps.value, input].join(":");
+        }),
+      });
       const service = sealService(definition, {
-        contract,
-        construct: ({ clients, deps }) => {
-          calls.constructor += 1;
-          const router = native.router({
-            echo: native.echo.handler(({ input }) => {
-              calls.procedure += 1;
-              return `${deps.value}:${input}`;
-            }),
-          });
-          return {
-            kind: "service.client.construction-bound",
-            serviceId: definition.id,
-            withInvocation: () =>
-              clients.bind({
-                context: () => ({}),
-                createNativeClient: (options) => createRouterClient(router, options),
-              }),
-          };
+        view: router,
+        project(ready) {
+          calls.constructor++;
+          return ready;
         },
       });
       const provider = defineRuntimeProvider({
@@ -273,8 +267,7 @@ describe("selected cold executable handoff", () => {
       configurable: false,
     });
     // The producer scope is gone; the exact retained export is still natively callable.
-    const client = readServiceExport(fixture.service).construct({
-      clients,
+    const client = readServiceExport(fixture.service).construct(clients, {
       deps: { value: "retained" },
       scope: undefined,
       config: undefined,

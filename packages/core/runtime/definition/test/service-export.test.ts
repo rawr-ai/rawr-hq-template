@@ -1,7 +1,7 @@
 import { expect, expectTypeOf, test } from "bun:test";
 import type { RouterContractClient } from "@orpc/contract";
 import { createEffectClient, type EffectClient, type WithEffectContext } from "@orpc/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement, os } from "@orpc/server";
 import { Context, Effect } from "effect";
 import { Type } from "typebox";
 import { RuntimeSchema, standard } from "../../schema/src";
@@ -56,20 +56,29 @@ test("delegates complete nested client and error typing to the official vendor c
   }
 });
 
-test("keeps absent lanes and rejects copied handles or leaked producer fields", () => {
+test("defaults absent lanes and rejects copied handles or leaked producer fields", async () => {
   const definition = defineService({ id: "no-lanes", deps: {} });
   const sameDefinition: ServiceOf<typeof definition> = definition;
-  const contract = definition.oc.router({});
-  const input = {
-    extra: contract,
-    contract,
-    construct: () => ({
-      kind: "service.client.construction-bound" as const,
-      serviceId: definition.id,
-      withInvocation: () => ({}),
-    }),
-  } as const;
-  const service = sealService(definition, input);
+  const deps = {};
+  const view = {
+    read: os
+      .$context<{
+        deps: object;
+        scope: object;
+        config: object;
+        invocation: object;
+        provided: object;
+      }>()
+      .handler(({ context }) => {
+        expect(context.deps).toBe(deps);
+        expect(context.scope).toEqual({});
+        expect(context.config).toEqual({});
+        expect(context.invocation).toEqual({});
+        expect(context.provided).toEqual({});
+        return "ok";
+      }),
+  };
+  const service = sealService(definition, { view });
   const selected: ServiceUse<typeof service> = useService(service);
   const erased: ServiceUse = selected;
   expect(sameDefinition).toBe(definition);
@@ -78,30 +87,142 @@ test("keeps absent lanes and rejects copied handles or leaked producer fields", 
   const sealed = readServiceExport(service);
   expect(Object.isFrozen(sealed)).toBe(true);
   expect(sealed.definition).toBe(definition);
-  expect(sealed.contract).toBe(contract);
-  expect(sealed.construct).toBe(input.construct);
-  expect(sealed).not.toHaveProperty("extra");
+  expect(sealed.contract).toBe(view);
+  expect(service).not.toHaveProperty("view");
   expect(readServiceExport(serviceDep(service).service)).toBe(sealed);
   expect(readServiceExport(readServiceUse(selected).service)).toBe(sealed);
   expect(() => serviceDep({ ...service })).toThrow(TypeError);
   expect(() => useService({ ...service })).toThrow(TypeError);
-  expect(() =>
-    sealService(definition, { ...input, contract: undefined as unknown as typeof contract })
-  ).toThrow(TypeError);
-  const construct: Parameters<
-    typeof sealService<typeof definition, typeof contract>
-  >[1]["construct"] = input.construct;
-  construct({ clients, deps: {} }).withInvocation({});
-  if (false) {
-    // @ts-expect-error Process-owned client assembly is required even without schema lanes.
-    construct({ deps: {} });
-    // @ts-expect-error No scope schema permits only absence, not an invented lane.
-    construct({ clients, deps: {}, scope: "invented" });
-    // @ts-expect-error No config schema permits only absence, not an invented lane.
-    construct({ clients, deps: {}, config: 1 });
-    // @ts-expect-error No invocation schema permits only absence, not an invented value.
-    construct({ clients, deps: {} }).withInvocation({ invocation: "invented" });
+  for (const legacy of [{ contract: view }, { construct: () => ({}) }]) {
+    expect(() => sealService(definition, { view, ...legacy })).toThrow(TypeError);
   }
+  const bound = sealed.construct(clients, { deps, scope: undefined, config: undefined });
+  expect(await Effect.runPromise(bound.withInvocation({}).read())).toBe("ok");
+  if (false) {
+    // @ts-expect-error No invocation schema permits only absence.
+    bound.withInvocation({ invocation: "invented" });
+  }
+});
+
+test("preserves undefined from declared schemas and only defaults absent lanes", async () => {
+  const schema = RuntimeSchema.fromTypeBox(Type.Undefined());
+  expect(schema.validate(undefined)).toEqual({ success: true, value: undefined });
+  const definition = defineService({
+    id: "declared-undefined",
+    deps: {},
+    scope: schema,
+    config: schema,
+    invocation: schema,
+  });
+  const read = os
+    .$context<{ scope: undefined; config: undefined; invocation: undefined }>()
+    .handler(({ context }) => [context.scope, context.config, context.invocation]);
+  const ready = { deps: {}, scope: undefined, config: undefined };
+  const bound = readServiceExport(sealService(definition, { view: { read } })).construct(
+    clients,
+    ready
+  );
+  expect(await Effect.runPromise(bound.withInvocation({}).read())).toStrictEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+
+  const mixed = defineService({ id: "mixed", deps: {}, invocation: schema });
+  const inspect = os
+    .$context<{ scope: object; config: object; invocation: undefined }>()
+    .handler(({ context }) => [context.scope, context.config, context.invocation]);
+  const client = readServiceExport(sealService(mixed, { view: { inspect } })).construct(
+    clients,
+    ready
+  );
+  expect(
+    await Effect.runPromise(client.withInvocation({ invocation: undefined }).inspect())
+  ).toStrictEqual([{}, {}, undefined]);
+});
+
+test("projects stable lanes once per binding and creates fresh provided context per execution", async () => {
+  const definition = defineService({ id: "writer", deps: {} });
+  const reads = { project: 0, deps: 0, scope: 0, config: 0 };
+  const states: object[] = [];
+  const provided: object[] = [];
+  const view = {
+    write: os
+      .$context<{
+        deps: { receipts: string[] };
+        scope: undefined;
+        config: undefined;
+        invocation: object;
+        provided: object;
+      }>()
+      .handler(({ context }) => {
+        expect(context.scope).toBeUndefined();
+        expect(context.config).toBeUndefined();
+        expect(context.invocation).toEqual({});
+        provided.push(context.provided);
+        states.push(context.deps);
+        return context.deps.receipts.push("written");
+      }),
+  };
+  const service = sealService(definition, {
+    view,
+    project(ready) {
+      expect(ready).not.toHaveProperty("clients");
+      reads.project++;
+      return {
+        get deps() {
+          reads.deps++;
+          return { receipts: [] as string[] };
+        },
+        get scope() {
+          reads.scope++;
+          return undefined;
+        },
+        get config() {
+          reads.config++;
+          return undefined;
+        },
+      };
+    },
+  });
+  const input = { deps: {}, scope: undefined, config: undefined };
+  const { construct } = readServiceExport(service);
+  const one = construct(clients, input);
+  expect(reads).toEqual({ project: 1, deps: 1, scope: 1, config: 1 });
+  const client = one.withInvocation({});
+  expect(await Effect.runPromise(client.write())).toBe(1);
+  expect(await Effect.runPromise(client.write())).toBe(2);
+  expect(await Effect.runPromise(one.withInvocation({}).write())).toBe(3);
+  expect(await Effect.runPromise(construct(clients, input).withInvocation({}).write())).toBe(1);
+  expect(states[0]).toBe(states[1]);
+  expect(states[0]).toBe(states[2]);
+  expect(states[0]).not.toBe(states[3]);
+  expect(new Set(provided).size).toBe(4);
+  expect(reads).toEqual({ project: 2, deps: 2, scope: 2, config: 2 });
+});
+
+test("rejects asynchronous hooks at their own boundary", () => {
+  const definition = defineService({
+    id: "sync",
+    deps: {},
+    invocation: RuntimeSchema.fromTypeBox(Type.String()),
+  });
+  const input = { deps: {}, scope: undefined, config: undefined };
+  const view = { read: os.handler(() => "ok") };
+  const projecting = sealService(definition, {
+    view,
+    // @ts-expect-error A JavaScript producer may try to project asynchronously.
+    project: async () => ({ deps: {} }),
+  });
+  expect(() => readServiceExport(projecting).construct(clients, input)).toThrow(TypeError);
+  const capturing = sealService(definition, {
+    view,
+    // @ts-expect-error Capture cannot defer to a promise.
+    captureInvocation: async () => "later",
+  });
+  expect(() =>
+    readServiceExport(capturing).construct(clients, input).withInvocation({ invocation: "now" })
+  ).toThrow(TypeError);
 });
 
 test("retains a complete typed native service after its producer scope leaves", async () => {
@@ -123,87 +244,34 @@ test("retains a complete typed native service after its producer scope leaves", 
     const contract = definition.oc.router({
       read: definition.oc.input(standard(Type.String())).output(standard(Type.String())),
     });
-    const native = implement(contract).$context<{ trace: string } & WithEffectContext<never>>();
-    const construct: Parameters<
-      typeof sealService<typeof definition, typeof contract>
-    >[1]["construct"] = ({ clients, deps, scope, config }) => {
-      constructions += 1;
-      const router = native.router({
-        read: native.read.handler(({ input, context }) => {
-          invocations += 1;
-          return `${config.prefix}:${scope.tenant}:${deps.clock.now()}:${context.trace}:${input}`;
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: ({ invocation }) =>
-          clients.bind({
-            context: () => ({ trace: invocation.trace }),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
-    };
-    const service = sealService(definition, { contract, construct });
+    const native = implement(contract).$context<
+      WithEffectContext<never> & {
+        invocation: { trace: string };
+        deps: { clock: { now(): number } };
+        config: { prefix: string };
+        scope: { tenant: string };
+      }
+    >();
+    const router = native.router({
+      read: native.read.handler(({ input, context }) => {
+        invocations += 1;
+        const { config, scope, deps, invocation } = context;
+        return [config.prefix, scope.tenant, deps.clock.now(), invocation.trace, input].join(":");
+      }),
+    });
+    const service = sealService(definition, {
+      view: router,
+      project(ready) {
+        constructions++;
+        return ready;
+      },
+    });
     if (false) {
       // @ts-expect-error A declaration alone is not a complete service dependency.
       serviceDep(definition);
       // @ts-expect-error A declaration and caller-paired contract cannot form a service use.
       useService(definition, { contract });
-      const client = construct({
-        clients,
-        deps: { clock: { now: () => 7 } },
-        scope: { tenant: "a" },
-        config: { prefix: "b" },
-      });
-      construct({
-        clients,
-        // @ts-expect-error Ready resource dependencies retain their capability type.
-        deps: { clock: {} },
-        scope: { tenant: "a" },
-        config: { prefix: "b" },
-      });
-      // @ts-expect-error Invocation schema output remains exact.
-      client.withInvocation({ invocation: { trace: 1 } });
-      sealService(definition, {
-        contract,
-        // @ts-expect-error A Promise is not a construction-bound managed client.
-        construct: async () => client,
-      });
-      sealService(definition, {
-        contract,
-        construct: () => ({
-          kind: "service.client.construction-bound",
-          serviceId: "typed-service",
-          // @ts-expect-error A Promise procedure is not an Effect-facing procedure.
-          withInvocation: () => ({ read: async () => "x" }),
-        }),
-      });
-      sealService(definition, {
-        contract,
-        construct: () => ({
-          kind: "service.client.construction-bound",
-          serviceId: "typed-service",
-          // @ts-expect-error A wrong Effect success value does not implement the native output contract.
-          withInvocation: () => ({ read: () => Effect.succeed(1) }),
-        }),
-      });
     }
-    const parent = defineService({
-      id: "parent",
-      deps: { child: serviceDep(service) },
-    });
-    sealService(parent, {
-      contract: {},
-      construct: ({ deps }) => {
-        deps.child.withInvocation({ invocation: { trace: "parent" } });
-        return {
-          kind: "service.client.construction-bound",
-          serviceId: parent.id,
-          withInvocation: () => ({}),
-        };
-      },
-    });
     return useService(service);
   })();
   expect(constructions).toBe(0);
@@ -214,20 +282,12 @@ test("retains a complete typed native service after its producer scope leaves", 
   expect(() => useService(service, { instance: "" })).toThrow(TypeError);
   const parent = sealService(
     defineService({ id: "parent", deps: { child: serviceDep(service) } }),
-    {
-      contract: {},
-      construct: () => ({
-        kind: "service.client.construction-bound",
-        serviceId: "parent",
-        withInvocation: () => ({}),
-      }),
-    }
+    { view: {} }
   );
   expect(() =>
     useService(parent, { binding: { dependencies: { child: { instance: "" } } } })
   ).toThrow(TypeError);
-  const client = readServiceExport(service).construct({
-    clients,
+  const client = readServiceExport(service).construct(clients, {
     deps: { clock: { now: () => 7 } },
     scope: { tenant: "a" },
     config: { prefix: "b" },

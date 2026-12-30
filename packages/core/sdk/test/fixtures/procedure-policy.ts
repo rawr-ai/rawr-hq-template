@@ -5,11 +5,16 @@ import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/ser
 import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
 import { defineRuntimeProfile } from "@habitat-ai/sdk/runtime/profiles";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
-import { defineService, sealService, serviceDep } from "@habitat-ai/sdk/service";
+import {
+  defineService,
+  type ServiceConstructorInput,
+  sealService,
+  serviceDep,
+} from "@habitat-ai/sdk/service";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { ORPCError } from "@orpc/client";
 import type { WithEffectContext } from "@orpc/effect";
-import { createRouterClient, implement, os } from "@orpc/server";
+import { implement, os } from "@orpc/server";
 import { Context, Effect, Exit, Fiber, Queue } from "effect";
 import { Type } from "typebox";
 
@@ -118,18 +123,10 @@ const undeclared = module.undeclared.use(requireOwner).handler(() => {
 });
 const router = impl.router({ docs: { read, save, public: sibling, undeclared } });
 const documents = sealService(def, {
-  contract,
-  construct: ({ clients }) => {
+  view: router,
+  project(ready) {
     constructed++;
-    return {
-      kind: "service.client.construction-bound",
-      serviceId: def.id,
-      withInvocation: ({ invocation }) =>
-        clients.bind({
-          context: () => ({ invocation }),
-          createNativeClient: (options) => createRouterClient(router, options),
-        }),
-    };
+    return ready;
   },
 });
 
@@ -144,34 +141,26 @@ const previewContract = previews.oc.router({
     .input(standard(Type.String()))
     .output(standard(Type.Union([Type.String(), Type.Null()]))),
 });
-const previewService = sealService(previews, {
-  contract: previewContract,
-  construct: ({ clients, deps }) => {
-    const native = implement(previewContract).$context<
-      WithEffectContext<never> & { user: string }
-    >();
-    const router = native.router({
-      preview: native.preview.effect(function* ({ input, context }) {
-        const source = deps.source.withInvocation({ invocation: { actor: context.user } });
-        return yield* source.docs.read({ id: input }).pipe(
-          Effect.catchIf(
-            (error) => error instanceof ORPCError && error.defined && error.code === "FORBIDDEN",
-            () => Effect.succeed(null)
-          )
-        );
-      }),
+const previewsImpl = implement(previewContract).$context<
+  WithEffectContext<never> & {
+    deps: ServiceConstructorInput<typeof previews>["deps"];
+    invocation: { user: string };
+  }
+>();
+const previewsRouter = previewsImpl.router({
+  preview: previewsImpl.preview.effect(function* ({ input, context }) {
+    const source = context.deps.source.withInvocation({
+      invocation: { actor: context.invocation.user },
     });
-    return {
-      kind: "service.client.construction-bound",
-      serviceId: previews.id,
-      withInvocation: ({ invocation }) =>
-        clients.bind({
-          context: () => invocation,
-          createNativeClient: (options) => createRouterClient(router, options),
-        }),
-    };
-  },
+    return yield* source.docs.read({ id: input }).pipe(
+      Effect.catchIf(
+        (error) => error instanceof ORPCError && error.defined && error.code === "FORBIDDEN",
+        () => Effect.succeed(null)
+      )
+    );
+  }),
 });
+const previewService = sealService(previews, { view: previewsRouter });
 
 const done = Promise.withResolvers<void>();
 const prefix = ["root", "module", "validate"];

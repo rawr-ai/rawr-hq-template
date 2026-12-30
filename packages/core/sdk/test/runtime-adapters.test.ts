@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import "@orpc/effect/extensions/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Cause, Effect, type Exit } from "effect";
 import { Type } from "typebox";
 import { expect, test } from "vitest";
@@ -27,6 +27,7 @@ import {
   readExecutionProjection,
   requireResource,
   resourceDep,
+  type ServiceConstructorInput,
   sealService,
 } from "../../runtime/definition/src/index";
 import { deriveRuntimeArtifacts } from "../../runtime/derivation/src/index";
@@ -113,27 +114,21 @@ async function start(roles: readonly AppRole[] = ["agent", "desktop"]) {
   const contract = definition.oc.router({
     read: definition.oc.input(schemaType<string>()).output(schemaType<string>()),
   });
+  const native = implement(contract).$context<
+    WithEffectContext<never> & { deps: ServiceConstructorInput<typeof definition>["deps"] }
+  >();
+  const router = native.router({
+    read: native.read.effect(function* ({ input, context: { deps } }) {
+      calls.service++;
+      yield* Effect.sync(() => fstatSync(deps.lease.fd));
+      return `native:${input}`;
+    }),
+  });
   const reader = sealService(definition, {
-    contract,
-    construct({ clients, deps }) {
+    view: router,
+    project(ready) {
       calls.construct++;
-      const native = implement(contract).$context<WithEffectContext<never>>();
-      const router = native.router({
-        read: native.read.effect(function* ({ input }) {
-          calls.service++;
-          yield* Effect.sync(() => fstatSync(deps.lease.fd));
-          return `native:${input}`;
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: () =>
-          clients.bind({
-            context: () => ({}),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
+      return ready;
     },
   });
   const services = { reader: useService(reader) };

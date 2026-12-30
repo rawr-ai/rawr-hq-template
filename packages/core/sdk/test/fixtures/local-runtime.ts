@@ -23,12 +23,18 @@ import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { defineRuntimeResource, requireResource } from "@habitat-ai/sdk/runtime/resources";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
-import { defineService, resourceDep, sealService, serviceDep } from "@habitat-ai/sdk/service";
+import {
+  defineService,
+  resourceDep,
+  type ServiceConstructorInput,
+  sealService,
+  serviceDep,
+} from "@habitat-ai/sdk/service";
 import { ORPCError } from "@orpc/client";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import { openapi } from "@orpc/openapi";
-import { createRouterClient, implement, os } from "@orpc/server";
+import { implement, os } from "@orpc/server";
 import { Effect, Queue, Semaphore } from "effect";
 import { Type } from "typebox";
 
@@ -107,65 +113,68 @@ async function makeFixture(
         FORBIDDEN: { data: schemaType<{ reason: string }>() },
       }),
   });
+  const native = implement(contract).$context<
+    WithEffectContext<never> & {
+      deps: ServiceConstructorInput<typeof definition>["deps"];
+      invocation: Actor;
+      scope: { lock: ReturnType<typeof Semaphore.makeUnsafe> };
+    }
+  >();
+  const router = native.router({
+    write: native.write.effect(function* ({ input, context, errors }) {
+      const {
+        invocation: { actor },
+        deps,
+        scope: { lock },
+      } = context;
+      if (actor === "interactive" && (input === "first" || input === "drain")) {
+        return yield* Effect.fail(errors.FORBIDDEN({ data: { reason: "local only" } }));
+      }
+      if (input === "contend") interactiveWaiting.resolve();
+      return yield* lock.withPermit(
+        Effect.gen(function* () {
+          assert(deps.lease.open);
+          events.push(`${actor}:${input}`);
+          if (input === "first") {
+            firstHeld.resolve();
+            yield* Effect.promise(() => finishFirst.promise);
+            return yield* Effect.fail(errors.RETRY({ data: { reason: "fixture retry" } }));
+          }
+          if (input === "drain") {
+            drainHeld.resolve();
+            return yield* Effect.never.pipe(
+              Effect.onInterrupt(() =>
+                Effect.gen(function* () {
+                  finalizerStarted.resolve();
+                  yield* Effect.promise(() => finishFinalizer.promise);
+                  assert(deps.lease.open && deps.lease.subscribed);
+                  events.push("local-finalized");
+                })
+              )
+            );
+          }
+          if (input === "contend") {
+            interactiveHeld.resolve();
+            yield* Effect.promise(() => finishInteractive.promise);
+            assert(deps.lease.open);
+            events.push("interactive-completed");
+          }
+          return actor;
+        })
+      );
+    }),
+  });
   const service = sealService(definition, {
-    contract,
-    construct: ({ clients, deps }) => {
+    view: router,
+    project({ deps }) {
       assert.equal(deps.lease, lease);
       assert(deps.lease.open);
       constructions++;
-      const lock = Semaphore.makeUnsafe(1);
-      const native = implement(contract).$context<Actor & WithEffectContext<never>>();
-      const router = native.router({
-        write: native.write.effect(function* ({ input, context, errors }) {
-          const { actor } = context;
-          if (actor === "interactive" && (input === "first" || input === "drain")) {
-            return yield* Effect.fail(errors.FORBIDDEN({ data: { reason: "local only" } }));
-          }
-          if (input === "contend") interactiveWaiting.resolve();
-          return yield* lock.withPermit(
-            Effect.gen(function* () {
-              assert(deps.lease.open);
-              events.push(`${actor}:${input}`);
-              if (input === "first") {
-                firstHeld.resolve();
-                yield* Effect.promise(() => finishFirst.promise);
-                return yield* Effect.fail(errors.RETRY({ data: { reason: "fixture retry" } }));
-              }
-              if (input === "drain") {
-                drainHeld.resolve();
-                return yield* Effect.never.pipe(
-                  Effect.onInterrupt(() =>
-                    Effect.gen(function* () {
-                      finalizerStarted.resolve();
-                      yield* Effect.promise(() => finishFinalizer.promise);
-                      assert(deps.lease.open && deps.lease.subscribed);
-                      events.push("local-finalized");
-                    })
-                  )
-                );
-              }
-              if (input === "contend") {
-                interactiveHeld.resolve();
-                yield* Effect.promise(() => finishInteractive.promise);
-                assert(deps.lease.open);
-                events.push("interactive-completed");
-              }
-              return actor;
-            })
-          );
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: ({ invocation }) => {
-          bindings++;
-          return clients.bind({
-            context: () => ({ actor: invocation.actor }),
-            createNativeClient: (clientOptions) => createRouterClient(router, clientOptions),
-          });
-        },
-      };
+      return { deps, scope: { lock: Semaphore.makeUnsafe(1) } };
+    },
+    captureInvocation({ actor }) {
+      bindings++;
+      return { actor };
     },
   });
   const services = { writer: useService(service) };

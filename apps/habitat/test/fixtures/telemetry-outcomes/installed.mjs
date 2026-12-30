@@ -22,10 +22,7 @@ function installed(from, name) {
   return import(pathToFileURL(path).href);
 }
 export const { Effect, Cause, Exit } = await installed(sdk, "effect");
-export const { os, createProcedureClient, createRouterClient, implement } = await installed(
-  sdk,
-  "@orpc/server"
-);
+export const { os, createProcedureClient, implement } = await installed(sdk, "@orpc/server");
 export const { trace } = await installed(sdk, "@opentelemetry/api");
 export const { logs } = await installed(sdk, "@opentelemetry/api-logs");
 export const { defineApp, defineEntrypoint, defineProcessCatalog, startApp } = await installed(

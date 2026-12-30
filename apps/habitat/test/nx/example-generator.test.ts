@@ -4,8 +4,10 @@ import { addProjectConfiguration, readJson, type Tree, updateJson, writeJson } f
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import createExample from "../../src/generators/example";
+import migrateGreeting from "../../src/migrations/0-43-0-greeting-service";
 import { initializeHabitatBunRepository } from "../../src/nx/repository-preset";
-import { policyFile, readPolicy } from "../../src/nx/required-policy";
+import { bindInstance, policyFile, readPolicy } from "../../src/nx/required-policy";
+import { resolveForWorkspace } from "../../src/nx/workspace";
 import { habitatConsumerBinding } from "../../src/nx-generators";
 
 const cli = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
@@ -88,8 +90,14 @@ describe("Habitat greeting example", () => {
     const service = policy.owners.find((row) => row.owner === "@example/greeting-service");
     expect(service?.instance).toMatchObject({
       blueprint: "service",
-      version: 9,
+      version: 11,
     });
+    const client = tree.read("services/greeting/src/client.ts", "utf8");
+    expect(client).toContain("return createRouterClient(router,");
+    expect(client).toContain(
+      "export const greetingService = sealService(definition, { view: router });"
+    );
+    expect(client).not.toContain("clients.bind");
     const base = tree.read("services/greeting/src/service/base.ts", "utf8");
     expect(base).toContain("export type Context");
     expect(base).not.toContain("@orpc/server");
@@ -252,4 +260,211 @@ describe("Habitat greeting example", () => {
       await refuses(tree, `${name}@${version}`);
     }
   );
+});
+
+describe("generated greeting migration", () => {
+  const root = "services/greeting";
+  const owner = "@example/greeting-service";
+  const client = `${root}/src/client.ts`;
+  const manifest = `${root}/habitat.toml`;
+  const topic = "plugins/cli/topics/greeting";
+
+  async function previous(version: 5 | 8 | 9 | 10, prior: string) {
+    const tree = initializedTree();
+    await createExample(tree);
+    const current = tree.read(client, "utf8")!;
+    const policy = readPolicy(tree.read(policyFile, "utf8"));
+    const row = policy.owners.find((entry) => entry.owner === owner)!;
+    const currentRow = { ...row };
+    const declaration = tree
+      .read(manifest, "utf8")!
+      .replace("blueprintVersion = 11", `blueprintVersion = ${version}`);
+    tree.write(manifest, declaration);
+    row.instance = bindInstance(
+      await resolveForWorkspace(tree.root),
+      {
+        id: owner,
+        ownerProject: owner,
+        blueprint: "service",
+        blueprintVersion: version,
+        manifestPath: manifest,
+      },
+      declaration
+    ).instance;
+    writeJson(tree, policyFile, policy);
+    for (const directory of [root, topic, "resources/words", "apps/greeting"]) {
+      updateJson(tree, `${directory}/package.json`, (pkg) => {
+        pkg.dependencies["@habitat-ai/sdk"] = prior;
+        if (directory === root && version < 9) delete pkg.dependencies["@orpc/client"];
+        if (directory === "apps/greeting") pkg.dependencies["@habitat-ai/cli"] = prior;
+        return pkg;
+      });
+    }
+    const old = `import { defineService, resourceDep, sealService } from "@habitat-ai/sdk/service";
+import { words } from "@example/words/contract";
+import type { RouterContractClient } from "@orpc/contract";
+import { createRouterClient } from "@orpc/server";
+import { Context as NativeContext } from "effect";
+import type { Context } from "./service/base.js";
+import { type Contract, contract } from "./service/contract.js";
+import { router } from "./service/router.js";
+
+export type Deps = Context["deps"];
+export type Scope = Context["scope"];
+export type Config = Context["config"];
+export type CreateClientOptions = Pick<Context, "deps" | "scope" | "config">;
+export type Client = RouterContractClient<Contract>;
+
+/** Call the same router directly with a caller-supplied greeting. */
+export function createClient({ deps, scope, config }: CreateClientOptions): Client {
+  return createRouterClient(router, {
+    context: { deps, scope, config, invocation: {}, provided: {}, "effect/context": NativeContext.empty() },
+  });
+}
+
+const definition = defineService({
+  id: "greeting",
+  deps: { greeting: resourceDep(words) },
+});
+
+/** The host supplies the ready provider and the invocation's native Effect context. */
+export const greetingService = sealService(definition, {
+  contract,
+  construct: ({ clients, deps }) => ({
+    kind: "service.client.construction-bound",
+    serviceId: definition.id,
+    withInvocation: () =>
+      clients.bind({
+        context: (): Context => ({ deps, scope: {}, config: {}, invocation: {}, provided: {} }),
+        createNativeClient: (options) => createRouterClient(router, options),
+      }),
+  }),
+});
+`;
+    tree.write(client, old);
+    if (version === 5) {
+      tree.write(
+        client,
+        old.replace("export type Deps", "export { type Contract, contract };\n\nexport type Deps")
+      );
+      const base = `${root}/src/service/base.ts`;
+      tree.write(
+        base,
+        tree.read(base, "utf8")!.replace("\n", '\nimport { os } from "@orpc/server";\n') +
+          "\nexport const base = os.$context<Context>();\n"
+      );
+      const services = `${topic}/src/services.ts`;
+      tree.write(
+        services,
+        tree
+          .read(services, "utf8")!
+          .replace("import { greetingService }", "import { type Contract, greetingService }")
+          .replace(
+            "export type Services = { readonly greetings: ServiceUse<typeof",
+            "type Services = { greetings: ServiceUse<Contract, typeof"
+          )
+      );
+    }
+    return {
+      tree,
+      current,
+      currentPolicy: {
+        ...policy,
+        owners: policy.owners.map((entry) => (entry.owner === owner ? currentRow : entry)),
+      },
+    };
+  }
+
+  it.each([
+    [5, "0.37.1"],
+    [8, "0.39.1"],
+    [9, "0.40.1"],
+    [9, "0.42.0"],
+    [9, "0.42.1"],
+  ] as const)(
+    "moves service@%i from %s to the current managed example and replays without changes",
+    async (version, prior) => {
+      const { tree, current, currentPolicy } = await previous(version, prior);
+      const handler = `${root}/src/service/modules/greeting/router/greet.ts`;
+      const edited = tree.read(handler, "utf8") + "// Local behavior\n";
+      tree.write(handler, edited);
+      await migrateGreeting(tree);
+      expect(tree.read(manifest, "utf8")).toContain("blueprintVersion = 11");
+      expect(tree.read(client, "utf8")).toBe(current);
+      expect(tree.read(handler, "utf8")).toBe(edited);
+      expect(tree.read(`${topic}/src/services.ts`, "utf8")).toContain(
+        "ServiceUse<typeof greetingService>"
+      );
+      expect(tree.read(`${root}/src/service/base.ts`, "utf8")).not.toContain("os.$context");
+      expect(readPolicy(tree.read(policyFile, "utf8"))).toEqual(currentPolicy);
+      expect(readJson(tree, `${root}/package.json`).dependencies["@orpc/client"]).toBe(
+        cli.dependencies["@orpc/contract"]
+      );
+      expect(readJson(tree, "apps/greeting/package.json").dependencies["@habitat-ai/cli"]).toBe(
+        cli.version
+      );
+      const after = tree.listChanges();
+      expect(await migrateGreeting(tree)).toBeUndefined();
+      expect(tree.listChanges()).toEqual(after);
+    }
+  );
+
+  it("preserves a hand-selected service@10 and points to manual conversion", async () => {
+    const { tree, current } = await previous(10, "0.42.1");
+    tree.write(
+      client,
+      current.replace("view: router", "view: { greeting: { greet: router.greeting.greet } }")
+    );
+    const before = tree.listChanges();
+    await expect(migrateGreeting(tree)).rejects.toThrow(
+      `differs at ${manifest}. Keep your edits. Follow “Migrate a service and its consumers to version 11”`
+    );
+    expect(tree.listChanges()).toEqual(before);
+  });
+
+  it.each(["0.41.1", "0.42.2"])(
+    "refuses unreleased patch %s before writing any file",
+    async (pin) => {
+      const { tree } = await previous(9, pin);
+      const before = tree.listChanges();
+      await expect(migrateGreeting(tree)).rejects.toThrow(
+        `differs at ${root}/package.json. Keep your edits.`
+      );
+      expect(tree.listChanges()).toEqual(before);
+    }
+  );
+
+  it.each([
+    client,
+    `${root}/src/service/router.ts`,
+    `${topic}/src/services.ts`,
+    manifest,
+    policyFile,
+    "apps/greeting/package.json",
+  ])("refuses drift at %s before writing any file", async (path) => {
+    const { tree } = await previous(9, "0.42.1");
+    if (path === policyFile)
+      updateJson(tree, path, (policy) => {
+        policy.owners.find((row: { owner: string }) => row.owner === owner).instance.sha256 =
+          "a".repeat(64);
+        return policy;
+      });
+    else if (path.endsWith(".json"))
+      updateJson(tree, path, (pkg) => {
+        pkg.dependencies["@habitat-ai/sdk"] = "catalog:";
+        return pkg;
+      });
+    else tree.write(path, tree.read(path, "utf8") + (path === manifest ? "# edited" : "// edited"));
+    const before = tree.listChanges();
+    await expect(migrateGreeting(tree)).rejects.toThrow(`differs at ${path}. Keep your edits.`);
+    expect(tree.listChanges()).toEqual(before);
+  });
+
+  it("leaves a direct-only package in the same directory alone", async () => {
+    const tree = initializedTree();
+    writeJson(tree, `${root}/package.json`, { name: "@fixture/greeting-service" });
+    const before = tree.listChanges();
+    await migrateGreeting(tree);
+    expect(tree.listChanges()).toEqual(before);
+  });
 });

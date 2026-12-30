@@ -9,10 +9,10 @@ import { defineService, sealService, useService } from "../src/service";
 
 export function assertServerContextTypes(): void {
   const definition = defineService({ id: "context-proof", deps: {} });
-  const contract = definition.oc;
+  const view = { read: os.handler(() => "cold") };
   const service = sealService(definition, {
-    contract,
-    construct: () => {
+    view,
+    project: () => {
       throw new Error("Cold type proof must not construct a service.");
     },
   });

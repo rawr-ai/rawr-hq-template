@@ -7,8 +7,6 @@ import {
   type RouterClient,
 } from "@orpc/server";
 import { Context as NativeContext } from "effect";
-import type { Context } from "./service/base";
-import { contract } from "./service/contract";
 import { router } from "./service/router";
 
 type RouterInitialContext = InferRouterInitialContext<typeof router>;
@@ -20,14 +18,9 @@ export type CreateClientOptions = Pick<RouterInitialContext, "deps" | "scope" | 
 /** Typed local procedures, with optional native caller Effect context. */
 export type Client = RouterClient<typeof router, CallerContext>;
 
-const createNativeClient = (createRouterClient<typeof router, CallerContext>).bind(
-  undefined,
-  router
-);
-
 /** Constructs the public local client without constructing a runtime or provider. */
 export function createClient({ deps, scope, config }: CreateClientOptions): Client {
-  return createNativeClient({
+  return createRouterClient(router, {
     context: (caller: CallerContext) =>
       ({
         deps,
@@ -49,23 +42,5 @@ const definition = defineService({
   },
 });
 
-/** Uses the process-owned official Effect context and native service-client boundary. */
-export const serviceRuntimeExport = sealService(definition, {
-  contract,
-  construct: ({ clients, deps }) => ({
-    kind: "service.client.construction-bound",
-    serviceId: definition.id,
-    withInvocation: () =>
-      clients.bind({
-        context: () =>
-          ({
-            deps: { filesystem: deps.filesystem, childProcess: deps.childProcess },
-            scope: {},
-            config: {},
-            invocation: {},
-            provided: {},
-          }) satisfies Context,
-        createNativeClient,
-      }),
-  }),
-});
+/** Expose all completed development operations to the selected process. */
+export const serviceRuntimeExport = sealService(definition, { view: router });

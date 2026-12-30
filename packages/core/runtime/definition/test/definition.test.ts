@@ -1,6 +1,5 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
-import type { RouterContract } from "@orpc/contract";
-import { call, implement } from "@orpc/server";
+import { call, implement, os } from "@orpc/server";
 import { Type } from "typebox";
 import { Validator } from "typebox/schema";
 import { RuntimeSchema, standard } from "../../schema/src";
@@ -58,13 +57,10 @@ import {
 } from "../src";
 
 // Topology-only fixtures must never ask for live service construction.
-function coldService<D extends ServiceDefinition, C extends RouterContract>(
-  definition: D,
-  contract: C
-) {
+function coldService<D extends ServiceDefinition>(definition: D) {
   return sealService(definition, {
-    contract,
-    construct: () => {
+    view: {},
+    project: () => {
       throw new Error("Cold constructor executed");
     },
   });
@@ -645,14 +641,14 @@ describe("runtime definition", () => {
       id: "work",
       deps: { clock: resourceDep(resource) },
     });
-    const serviceContract = service.oc.router({ list: service.oc });
+    const serviceContract = { list: os.handler(() => "cold") };
     const plugin = definePlugin({
       id: "work.api",
       role: "server",
       surface: "api.public",
       capability: "work",
       services: {
-        workItems: useService(coldService(service, serviceContract), {}),
+        workItems: useService(sealService(service, { view: serviceContract }), {}),
       },
       resourceRequirements: [],
       project: ({ pluginId }) => ({
@@ -788,7 +784,7 @@ describe("runtime definition", () => {
     const query = defineService({
       id: "work-query",
       deps: {
-        auditLog: serviceDep(coldService(auditLog, {})),
+        auditLog: serviceDep(coldService(auditLog)),
         clock: resourceDep(clock),
         audit: semanticDep("audit"),
       },
@@ -799,7 +795,7 @@ describe("runtime definition", () => {
     const service = defineService({
       id: "work-items",
       deps: {
-        query: serviceDep(coldService(query, {})),
+        query: serviceDep(coldService(query)),
         clock: resourceDep(clock),
         audit: semanticDep("audit"),
       },
@@ -807,7 +803,8 @@ describe("runtime definition", () => {
       config: laneSchema,
       metadataDefaults,
     });
-    const contract = service.oc.router({ list: service.oc });
+    const contract = { list: os.handler(() => "cold") };
+    const sealed = sealService(service, { view: contract });
     const binding = {
       scope: { kind: "runtime.config", key: " work.scope " },
       config: { kind: "runtime.config", key: "work.config" },
@@ -824,8 +821,8 @@ describe("runtime definition", () => {
         },
       },
     } as const;
-    const defaultUse = useService(coldService(service, contract), { binding });
-    const replicaUse = useService(coldService(service, contract), {
+    const defaultUse = useService(sealed, { binding });
+    const replicaUse = useService(sealed, {
       instance: "replica",
     });
     if (false) {
@@ -834,14 +831,14 @@ describe("runtime definition", () => {
       // @ts-expect-error Options cannot complete an unsealed declaration.
       useService(service, {});
       // @ts-expect-error The predecessor alias field is not part of the cold relation.
-      useService(coldService(service, contract), { alias: "legacy" });
-      useService(coldService(service, contract), {
+      useService(sealed, { alias: "legacy" });
+      useService(sealed, {
         binding: {
           // @ts-expect-error Only dependency bindings may select an instance.
           instance: "not-a-root-field",
         },
       });
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: {
           dependencies: {
             query: {
@@ -942,37 +939,37 @@ describe("runtime definition", () => {
     expect(services.replicatedWorkItems).toBe(replicaUse);
 
     expect(() =>
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: { scope: { kind: "runtime.config", key: "" } },
       })
     ).toThrow(TypeError);
     expect(() =>
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: { dependencies: { unknown: {} } },
       })
     ).toThrow(TypeError);
     expect(() =>
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: { dependencies: { clock: {} } },
       })
     ).toThrow(TypeError);
     expect(() =>
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: { dependencies: { audit: {} } },
       })
     ).toThrow(TypeError);
     expect(() =>
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: { dependencies: { query: { dependencies: { unknown: {} } } } },
       })
     ).toThrow(TypeError);
     expect(() =>
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: { dependencies: { query: { dependencies: { clock: {} } } } },
       })
     ).toThrow(TypeError);
     expect(() =>
-      useService(coldService(service, contract), {
+      useService(sealed, {
         binding: { dependencies: { query: { dependencies: { audit: {} } } } },
       })
     ).toThrow(TypeError);
@@ -1060,7 +1057,7 @@ describe("runtime definition", () => {
     });
     const billing = defineService({
       id: "billing",
-      deps: { accounts: serviceDep(coldService(accounts, {})) },
+      deps: { accounts: serviceDep(coldService(accounts)) },
     });
     const schemaChannelsMatch: TypesEqual<
       ServiceSchemaChannels<typeof accounts>,
@@ -1367,7 +1364,7 @@ describe("runtime definition", () => {
       source: "promise",
     }));
     const services = {
-      workItems: useService(coldService(service, contract), {}),
+      workItems: useService(sealService(service, { view: nativeHandler }), {}),
     } as const;
     let apiRuns = 0;
     const createApi = defineServerApiPlugin.factory()({
@@ -1798,9 +1795,9 @@ describe("runtime definition", () => {
       run: () => undefined,
     });
     const service = defineService({ id: "items", deps: {} });
-    const serviceContract = service.oc.router({ sync: service.oc });
+    const serviceContract = { sync: os.handler(() => "cold") };
     const services = {
-      items: useService(coldService(service, serviceContract), {}),
+      items: useService(sealService(service, { view: serviceContract }), {}),
     } as const;
     const workflowPlugin = defineAsyncWorkflowPlugin.factory()({
       capability: "item-sync",

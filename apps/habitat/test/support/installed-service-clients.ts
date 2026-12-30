@@ -86,7 +86,7 @@ export const inspect = module.inspect.handler(() => {
 
 const consumer = `
 import type { ServiceClients, ServiceUse } from "@habitat-ai/sdk/service";
-import type { ORPCError } from "@orpc/client";
+import type { AnyORPCError, ORPCError } from "@orpc/client";
 import type { Effect } from "effect";
 import * as api from "@fixture/greeting-service/client";
 
@@ -106,6 +106,13 @@ function check(clients: ServiceClients<{
   type Actor = Check<Equal<Failure["data"], { actor: string }>>;
   type Output = Check<Equal<Channels<typeof result>, [string, Error | ORPCError<"FORBIDDEN", { actor: string }>, never]>>;
   type Other = Check<Equal<Channels<ReturnType<typeof b.preview>>, [string, Error, never]>>;
+  type View = ReturnType<typeof clients.a.withInvocation>;
+  type Calls = { [K in keyof View]: View[K][keyof View[K]] }[keyof View];
+  type ServiceError = Effect.Error<ReturnType<Calls>>;
+  type DeclaredError = Extract<ServiceError, AnyORPCError>;
+  type Complete = Check<Equal<ServiceError, Error | Failure>>;
+  type Declared = Check<Equal<DeclaredError, Failure>>;
+  type PreviewOnly = Check<Equal<Extract<Effect.Error<ReturnType<typeof b.preview>>, AnyORPCError>, never>>;
   // @ts-expect-error A missing declaration dependency can silently erase this check.
   const invalid: Failure["data"] = { actor: 42 };
   // @ts-expect-error The input is still a string.
@@ -167,6 +174,7 @@ import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime
 import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { defineService, sealService } from "@habitat-ai/sdk/service";
+import { os } from "@orpc/server";
 import { Cause, Effect, Exit, Fiber, Queue } from "effect";
 import { dictionary, templates, events, entered } from "@fixture/greeting-resources/contract";
 import * as api from "@fixture/greeting-service/client";
@@ -208,6 +216,9 @@ function* exercise(clients, names) {
     assert.equal(clients[name], alias);
     const a = clients[name].withInvocation({ invocation: { actor: "A" } }).greeting;
     const b = alias.withInvocation({ invocation: { actor: "B" } }).greeting;
+    // Reach an allowed handler on this very client before and after probing omissions.
+    assert.equal(yield* a[name]("before"), "A/before/" + grants[name][1].id);
+    assert.deepEqual(events.at(-1), { handler: name, sibling: undefined });
     for (const other of ["greet", "preview", "inspect"]) {
       if (other === name) continue;
       const before = events.slice();
@@ -254,8 +265,8 @@ async function start(names, conflict = false) {
   if (conflict) {
     const duplicate = defineService({ id: api.greeter.serviceId, deps: {} });
     services.other = useService(sealService(duplicate, {
-      contract: { greet: duplicate.oc },
-      construct: () => assert.fail("conflict reached construction"),
+      view: { greet: os.handler(() => "duplicate") },
+      project: () => assert.fail("conflict reached projection"),
     }));
   }
   const peer = defineServerLocalPlugin({
@@ -378,8 +389,8 @@ export async function assertPackedServiceClients(
     await writeFile(path.join(reader, "probe.mjs"), probe);
     await command(reader, "node", "--no-global-search-paths", "probe.mjs");
 
-    // A coherent wider selection is legal. Independently prove the consumer
-    // notices an extra reachable handler even though both uses agree.
+    // A wider selection can be well formed and still grant an unintended call.
+    // Prove that the independent consumer catches it with unchanged declarations.
     const installed = path.join(service, "dist/client.js");
     const baseline = await readFile(installed, "utf8");
     const wider = baseline.replace(

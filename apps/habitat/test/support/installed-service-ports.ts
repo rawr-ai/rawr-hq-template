@@ -42,11 +42,11 @@ import type { WithEffectContext } from "@orpc/effect";
 import { implement } from "@orpc/server";
 import { contract } from "./contract.js";
 import type { Controller, Records } from "./model/ports/index.js";
-const impl = implement(contract).$context<WithEffectContext<never> & { controller: Controller; records: Records }>();
+const impl = implement(contract).$context<WithEffectContext<never> & { deps: { controller: Controller; records: Records } }>();
 export const router = impl.router({
   read: impl.read.handler(({ input, context }) => {
-    context.records.save(input.id);
-    return context.controller.read(input.id);
+    context.deps.records.save(input.id);
+    return context.deps.controller.read(input.id);
   }),
 });
 `
@@ -56,25 +56,13 @@ export const router = impl.router({
       client,
       `
 import { defineService, sealService } from "@habitat-ai/sdk/service";
-import { createRouterClient } from "@orpc/server";
-import { contract } from "./service/contract.js";
 import { router } from "./service/router.js";
 ${portExports}
 export function makePlay(projectController: () => Controller, records: Records) {
   const definition = defineService({ id: "play", deps: {} });
   return sealService(definition, {
-    contract,
-    construct: ({ clients }) => {
-      const controller = projectController();
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: () => clients.bind({
-          context: () => ({ controller, records }),
-          createNativeClient: (options) => createRouterClient(router, options),
-        }),
-      };
-    },
+    view: router,
+    project: () => ({ deps: { controller: projectController(), records } }),
   });
 }
 export type Play = ReturnType<typeof makePlay>;
