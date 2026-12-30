@@ -403,28 +403,55 @@ export const observe = module.observe.effect(function* ({ context, input }) {
     selectCheckApplications(resolved.catalog, { selectors })
   );
   if (!selections.some((selection) => selection.ok)) return input.map(() => null);
-  const sources = yield* resolved.sources;
-  if (sources.kind !== "ready") return input.map(() => null);
-
+  // Only inventory-dependent applications pay for (or fail with) the shared Git read.
+  const sources = yield* Effect.cached(resolved.sources);
+  const encoder = new TextEncoder();
   const hashes = new Map<string, string | null>();
+  // Relative keys identify admitted text. Absolute keys identify raw runner or subject bytes.
+  const hashInput = Effect.fnUntraced(function* (key: string, text?: string) {
+    const known = hashes.get(key);
+    if (known !== undefined) return known;
+    const bytes =
+      text === undefined ? context.fileSystem.readFile(key) : Effect.succeed(encoder.encode(text));
+    const result = yield* Effect.result(Effect.flatMap(bytes, digest));
+    const hash = result._tag === "Success" ? result.success : null;
+    hashes.set(key, hash);
+    return hash;
+  });
   const observeStructure = structureObserver(context);
   let universe: StructureUniverse | undefined;
   const observeApplication = Effect.fnUntraced(function* (app: ExecutableCheckApplication) {
+    const authority = [];
+    for (const [relative, text] of resolved.localAuthority(app)) {
+      if (text === undefined) return null;
+      const hash = yield* hashInput(relative, text);
+      if (hash === null) return null;
+      authority.push([relative, hash]);
+    }
     const identity = [
       app.ownerProject,
       isCompatibilityRule(app) ? null : app.instanceId,
       app.ruleId,
     ];
     if (isHabitatStructureApplication(app)) {
+      const source = yield* sources;
+      if (source.kind !== "ready") return null;
       const admitted = yield* resolved.structure(app);
       if (admitted.kind === "failed") return null;
-      universe ??= makeStructureUniverse(sources.inventory);
+      const asset = app.runner.structure;
+      if (asset.provenance.kind === "local") {
+        const hash = yield* hashInput(asset.relativePath, admitted.text);
+        if (hash === null) return null;
+        authority.push([asset.relativePath, hash]);
+      }
+      universe ??= makeStructureUniverse(source.inventory);
       const plan = planStructureEvaluation(admitted.value, universe);
       const observed = yield* observeStructure(plan);
       if (observed.kind === "failed") return null;
       // A tracked non-file changes the effective root kind even when the disk kind is unchanged.
       return [
         identity,
+        authority,
         "structure",
         [...observed.kinds].map(([path, kind]) => [
           path,
@@ -433,12 +460,21 @@ export const observe = module.observe.effect(function* ({ context, input }) {
         ]),
       ] as const;
     }
+    // Execution reads the pattern before deciding whether coverage matches any files.
+    const asset = app.runner.pattern;
+    if (asset.provenance.kind === "local") {
+      const hash = yield* hashInput(asset.absolutePath);
+      if (hash === null) return null;
+      authority.push([asset.relativePath, hash]);
+    }
+    const source = requiresSourceInventory(app) ? yield* sources : undefined;
+    if (source?.kind === "failed") return null;
     const prepared = yield* prepareGritSubjects(
       app,
       context.workspaceRoot,
       context.fileSystem,
       context.path,
-      sources.inventory
+      source?.inventory
     );
     if (prepared.kind === "failed") return null;
     const files = [];
@@ -446,18 +482,15 @@ export const observe = module.observe.effect(function* ({ context, input }) {
       // A mixed direct directory is enumerated by the native runner.
       if (subject.kind !== "file") return null;
       const key = subject.absolutePath;
-      let hash = hashes.get(key);
-      if (hash === undefined) {
-        const result = yield* Effect.result(
-          Effect.flatMap(context.fileSystem.readFile(key), digest)
-        );
-        hash = result._tag === "Success" ? result.success : null;
-        hashes.set(key, hash);
-      }
+      const hash = yield* hashInput(key);
       if (hash === null) return null;
-      files.push([context.path.relative(context.workspaceRoot, key), subject.kind, hash]);
+      files.push([
+        toRepositoryPath(context.path.relative(context.workspaceRoot, key), context.path.sep),
+        subject.kind,
+        hash,
+      ]);
     }
-    return [identity, prepared.kind, files] as const;
+    return [identity, authority, prepared.kind, files] as const;
   });
 
   // Selection returns the original application objects in check order. Remember failures too.
@@ -470,7 +503,6 @@ export const observe = module.observe.effect(function* ({ context, input }) {
       if (!selection.ok) return null;
       const records = [];
       for (const app of selection.applications) {
-        if (!isHabitatStructureApplication(app) && !requiresSourceInventory(app)) continue;
         let record = observations.get(app);
         if (record === undefined) {
           record = yield* observeApplication(app);
@@ -480,9 +512,7 @@ export const observe = module.observe.effect(function* ({ context, input }) {
         records.push(record);
       }
       if (!records.length) return null;
-      const result = yield* Effect.result(
-        digest(new TextEncoder().encode(JSON.stringify(records)))
-      );
+      const result = yield* Effect.result(digest(encoder.encode(JSON.stringify(records))));
       return result._tag === "Success" ? result.success : null;
     })
   );

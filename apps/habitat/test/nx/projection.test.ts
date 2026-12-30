@@ -269,13 +269,13 @@ const gritCompatibilityRule: CompatibilityRule = {
 const structureCompatibilityRule: CompatibilityRule = {
   ruleId: "plugin-compat",
   ownerProject: "plugin-b",
-  manifestPath: ".habitat/blueprints/legacy/plugin-compat/rule.json",
+  manifestPath: ".habitat/blueprints/legacy/(plugin-compat)/rule.json",
   lane: "enforced",
   message: "Legacy plugin structure must remain closed.",
   remediate: "Restore the legacy plugin structure.",
   provenance: {
     ...compatibilityProvenance,
-    relativePath: ".habitat/blueprints/legacy/plugin-compat/rule.json",
+    relativePath: ".habitat/blueprints/legacy/(plugin-compat)/rule.json",
   },
   coveragePatterns: ["plugins/b/**/*.ts"],
   baseline: {
@@ -349,6 +349,13 @@ const configuredInputs: HabitatNxBinding["runtimeInputs"] = [
 ];
 const guard = { runtime: expect.stringContaining("HABITAT_NX_BATCH_") };
 const runtimeInputs = [guard, ...configuredInputs];
+const catalogInputs = [
+  "{workspaceRoot}/**/habitat.toml",
+  "{workspaceRoot}/.habitat/**/rule.json",
+  "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
+  "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
+  "{workspaceRoot}/.habitat/index.json",
+];
 const gritInput = { env: "HABITAT/grit" };
 function localFile(path: string) {
   return { fileset: `{workspaceRoot}/${path}`, includeIgnored: true };
@@ -429,11 +436,7 @@ describe("Habitat Nx projection", () => {
       { env: "HABITAT_COMMAND_TIMEOUT_MS" },
       { env: "NX_WORKSPACE_ROOT_PATH" },
       gritInput,
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       "{workspaceRoot}/services/a/src",
       "{workspaceRoot}/services/a/src/**/*",
       localFile(".habitat/blueprints/service/blueprint.toml"),
@@ -461,11 +464,7 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/package.json",
       { env: "HABITAT_COMMAND_TIMEOUT_MS" },
       { env: "NX_WORKSPACE_ROOT_PATH" },
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       "{workspaceRoot}/plugins/b",
       "{workspaceRoot}/plugins/b/**/*",
       "{workspaceRoot}/plugins/b/habitat.toml",
@@ -498,11 +497,7 @@ describe("Habitat Nx projection", () => {
     expect(inputs).toEqual([
       ...runtimeInputs,
       gritInput,
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       "{workspaceRoot}/services/v2/src",
       "{workspaceRoot}/services/v2/src/**/*",
       localFile(".habitat/blueprints/service/versions/2/blueprint.toml"),
@@ -543,11 +538,7 @@ describe("Habitat Nx projection", () => {
     );
     expect(packageInputs).toEqual([
       ...runtimeInputs,
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       "{workspaceRoot}/packages/example",
       "{workspaceRoot}/packages/example/**/*",
       subjectInput({ instance: "installed-package", rule: "package_v1_structure" }),
@@ -581,11 +572,7 @@ describe("Habitat Nx projection", () => {
     expect(leaf?.inputs).toEqual([
       ...runtimeInputs,
       gritInput,
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       "{workspaceRoot}/services/a/package.json",
       "{workspaceRoot}/services/a/src/**/*.ts",
       localFile(".habitat/blueprints/service/blueprint.toml"),
@@ -646,10 +633,74 @@ describe("Habitat Nx projection", () => {
       expect(
         targets?.[name]?.inputs?.filter((input) => typeof input === "object" && "runtime" in input)
       ).toEqual([guard]);
-      expect(targets?.[name]?.inputs).not.toContainEqual({
-        env: expect.stringMatching(/^HABITAT\/subject\//),
-      });
+      const selection =
+        name === "check:policy"
+          ? { owner: "service-a" }
+          : { instance: "service-a", rule: "source-law" };
+      expect(
+        targets?.[name]?.inputs?.filter(
+          (input) =>
+            typeof input === "object" && "env" in input && input.env.startsWith("HABITAT/subject/")
+        )
+      ).toEqual(cache ? [subjectInput(selection)] : []);
     }
+  });
+
+  it("observes a direct workspace file even when the SDK supplies the Grit pattern", async () => {
+    const manifest = "packages/example/package.json";
+    const instance: ResolvedInstance = {
+      ...packagedInstance,
+      roots: [
+        ...packagedInstance.roots,
+        { id: "manifest", required: true, kind: "file", path: manifest },
+      ],
+    };
+    const pattern = "dist/blueprints/package/pattern.md";
+    const application: ResolvedGritApplication = {
+      ...packagedStructureApplication,
+      ruleId: "package_source",
+      runner: {
+        name: "grit",
+        patternName: "package_source",
+        pattern: {
+          provenance: { ...policyPackProvenance, packageRelativePath: pattern },
+          relativePath: pattern,
+          absolutePath: `${policyPackProvenance.packageRoot}/${pattern}`,
+        },
+        acquisition: {
+          kind: "check",
+          entries: [
+            {
+              source: { kind: "root-role", id: "manifest" },
+              kind: "file",
+              path: manifest,
+            },
+          ],
+        },
+      },
+    };
+    const createNodes = createHandler(() => ({
+      catalog: { resolve: async () => resolvedCatalog([application], [instance]) },
+    }));
+    const result = await createNodes([instance.manifestPath], undefined, {
+      workspaceRoot: "/workspace",
+      nxJsonConfiguration: {},
+    });
+    const targets = projectMap(result)["packages/example"]?.targets;
+    const inputs = [
+      ...runtimeInputs,
+      gritInput,
+      ...catalogInputs,
+      localFile("packages/example/package.json"),
+    ];
+    expect(targets?.["habitat:application:installed-package:package_source"]).toMatchObject({
+      cache: true,
+      inputs: [...inputs, subjectInput({ instance: "installed-package", rule: "package_source" })],
+    });
+    expect(targets?.["check:policy"]).toMatchObject({
+      cache: true,
+      inputs: [...inputs, subjectInput({ owner: "@fixture/package" })],
+    });
   });
 
   it("projects compatibility-only Grit and structure leaves on exact owner roots", async () => {
@@ -695,12 +746,7 @@ describe("Habitat Nx projection", () => {
       { env: "HABITAT_COMMAND_TIMEOUT_MS" },
       { env: "NX_WORKSPACE_ROOT_PATH" },
       gritInput,
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       { fileset: "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json" },
       { fileset: "{workspaceRoot}/services/a" },
       { fileset: "{workspaceRoot}/services/a/**/*" },
@@ -738,14 +784,9 @@ describe("Habitat Nx projection", () => {
       "{workspaceRoot}/package.json",
       { env: "HABITAT_COMMAND_TIMEOUT_MS" },
       { env: "NX_WORKSPACE_ROOT_PATH" },
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/legacy/plugin-compat/rule.json",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       "{workspaceRoot}/plugins/b/**/*.ts",
+      { fileset: "{workspaceRoot}/.habitat/blueprints/legacy/\\(plugin-compat\\)/rule.json" },
       localFile(".habitat/blueprints/legacy/plugin-compat/baseline.json"),
       localFile(".habitat/blueprints/legacy/plugin-compat/structure.toml"),
       subjectInput({ rule: "plugin-compat" }),
@@ -797,12 +838,7 @@ describe("Habitat Nx projection", () => {
     expect(owner?.inputs).toEqual([
       ...runtimeInputs,
       gritInput,
-      "{workspaceRoot}/**/habitat.toml",
-      "{workspaceRoot}/.habitat/**",
-      "{workspaceRoot}/.habitat/**/rule.json",
-      "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
-      "{workspaceRoot}/.habitat/index.json",
+      ...catalogInputs,
       "{workspaceRoot}/services/a/src",
       "{workspaceRoot}/services/a/src/**/*",
       { fileset: "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json" },
@@ -822,7 +858,7 @@ describe("Habitat Nx projection", () => {
     const workspaceRule: CompatibilityRule = {
       ...gritCompatibilityRule,
       ownerProject: "workspace",
-      manifestPath: ".habitat/workspace/rule.json",
+      manifestPath: ".habitat/(workspace)/rule.json",
       runner: {
         ...gritCompatibilityRule.runner,
         acquisition: { kind: "check", entries: [{ kind: "directory", path: "." }] },
@@ -848,11 +884,17 @@ describe("Habitat Nx projection", () => {
     const focusedInputs = targets?.["habitat:rule:source-compat"]?.inputs;
     const ownerInputs = targets?.["check:policy"]?.inputs;
 
-    expect(focusedInputs).toContain("{workspaceRoot}/services/a/src/**/*.ts");
-    expect(focusedInputs).toContain("{workspaceRoot}/services/a/package.json");
-    expect(focusedInputs).toContainEqual({ env: "NX_WORKSPACE_ROOT_PATH" });
-    expect(focusedInputs).not.toContain("{workspaceRoot}/**/*");
-    expect(focusedInputs).not.toContain("{workspaceRoot}");
+    expect(focusedInputs).toEqual([
+      ...runtimeInputs,
+      gritInput,
+      ...catalogInputs,
+      "{workspaceRoot}/services/a/package.json",
+      "{workspaceRoot}/services/a/src/**/*.ts",
+      { fileset: "{workspaceRoot}/.habitat/\\(workspace\\)/rule.json" },
+      localFile(".habitat/blueprints/legacy/source-compat/baseline.json"),
+      localFile(".habitat/blueprints/legacy/source-compat/pattern.md"),
+      subjectInput({ rule: "source-compat" }),
+    ]);
     expect(ownerInputs).toEqual([
       ...(focusedInputs ?? []).slice(0, -1),
       subjectInput({ owner: "workspace" }),
@@ -915,7 +957,7 @@ describe("Habitat Nx projection", () => {
         },
       },
     };
-    const sibling = { ...rule, ruleId: "second", manifestPath: ".habitat/second/rule.json" };
+    const sibling = { ...rule, ruleId: "second", manifestPath: ".habitat/(second)/rule.json" };
     const createNodes = createHandler(() => ({
       catalog: {
         resolve: async () => resolvedCatalog([], [], compatibilityCatalog([rule, sibling])),
@@ -930,26 +972,26 @@ describe("Habitat Nx projection", () => {
       }
     );
     const targets = projectMap(result)["services/a"]?.targets;
-    for (const name of ["habitat:rule:source-compat", "habitat:rule:second", "check:policy"]) {
-      const inputs = targets?.[name]?.inputs;
-      expect(inputs).not.toContain(`{workspaceRoot}/${selector}`);
-      expect(
-        inputs?.filter((input) => typeof input === "object" && "includeIgnored" in input)
-      ).toEqual([
-        localFile(".habitat/blueprints/legacy/source-compat/baseline.json"),
-        localFile(".habitat/rules/\\(entry\\).md"),
-      ]);
-      expect(
-        inputs?.filter(
-          (input) =>
-            typeof input === "object" &&
-            "fileset" in input &&
-            input.fileset.startsWith("{workspaceRoot}/apps/")
-        )
-      ).toEqual([
+    const firstManifest = {
+      fileset: "{workspaceRoot}/.habitat/blueprints/legacy/source-compat/rule.json",
+    };
+    const secondManifest = { fileset: "{workspaceRoot}/.habitat/\\(second\\)/rule.json" };
+    for (const [name, manifests, selection] of [
+      ["habitat:rule:source-compat", [firstManifest], { rule: "source-compat" }],
+      ["habitat:rule:second", [secondManifest], { rule: "second" }],
+      ["check:policy", [secondManifest, firstManifest], { owner: "service-a" }],
+    ] as const) {
+      expect(targets?.[name]?.inputs).toEqual([
+        ...runtimeInputs,
+        gritInput,
+        ...catalogInputs,
+        ...manifests,
         { fileset: "{workspaceRoot}/apps/\\(a\\)" },
         { fileset: "{workspaceRoot}/apps/\\(a\\)/**/*" },
         { fileset: "{workspaceRoot}/apps/b/src/\\(entry\\).tsx" },
+        localFile(".habitat/blueprints/legacy/source-compat/baseline.json"),
+        localFile(".habitat/rules/\\(entry\\).md"),
+        subjectInput(selection),
       ]);
     }
   });

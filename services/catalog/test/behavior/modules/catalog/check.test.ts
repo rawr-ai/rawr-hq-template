@@ -3468,6 +3468,83 @@ required = ["render.mjs", "format.mjs"]
     });
   });
 
+  test("observes direct files without Git and isolates a failed inventory in a mixed batch", async () => {
+    const fixture = boundedUnionFixture([]);
+    const direct = { instance: "example-package", rule: "direct" };
+    const owner = { owner: "@rawr/example" };
+    const blueprint = ".habitat/blueprints/package/blueprint.toml";
+    const pattern = ".habitat/blueprints/package/direct.md";
+    await withFixture(
+      fixture,
+      async (client, recording, root) => {
+        const [before] = await client.catalog.observe([direct]);
+        expect(before).toMatch(/^[0-9a-f]{64}$/);
+        expect(recording.inventory.calls).toEqual([]);
+        const mixed = [{ rule: "bounded" }, owner, direct, { rule: "pattern" }];
+        expect(await client.catalog.observe(mixed)).toEqual([null, null, before, null]);
+        expect(recording.inventory.calls).toHaveLength(1);
+
+        for (const file of [blueprint, pattern]) {
+          const original = fixture.files[file];
+          await writeFile(join(root, file), original + "\n");
+          const [changed] = await client.catalog.observe([direct]);
+          expect(changed).toMatch(/^[0-9a-f]{64}$/);
+          expect(changed).not.toBe(before);
+          await writeFile(join(root, file), original);
+        }
+        expect(await client.catalog.observe([direct])).toEqual([before]);
+        expect(recording.inventory.calls).toHaveLength(1);
+        expect(recording.calls).toEqual([]);
+      },
+      undefined,
+      () =>
+        Effect.fail({
+          _tag: "SourceInventoryFailure",
+          reason: "CommandFailed",
+          detail: "Git unavailable",
+        })
+    );
+  });
+
+  test("follows a packaged rule's local instance rebind and the next edit to its direct file", async () => {
+    const next = "packages/example/next.ts";
+    const base = entryRootFixture([next], [{ id: "direct", rootRoles: ["entry"] }], "packages/*");
+    const manifest = "packages/example/habitat.toml";
+    const { [manifest]: contents, ...files } = base.files;
+    const targetPath = "instance-target.toml";
+    const fixture: Fixture = {
+      ...base,
+      files,
+      symlinks: [{ path: manifest, target: "file", targetPath, contents }],
+    };
+    const selectors = [{ instance: "example-package", rule: "direct" }, { owner: "@rawr/example" }];
+    await withFixture(fixture, async (client, recording, root) => {
+      const observe = async () => {
+        const keys = await client.catalog.observe(selectors);
+        for (const key of keys) expect(key).toMatch(/^[0-9a-f]{64}$/);
+        return keys;
+      };
+      const original = await observe();
+      await writeFile(join(root, targetPath), contents + "\n");
+      const edited = await observe();
+      expect(edited[0]).not.toBe(original[0]);
+      expect(edited[1]).not.toBe(original[1]);
+      await writeFile(join(root, targetPath), contents.replace("entry.ts", "next.ts"));
+      const bound = await observe();
+      expect(bound[0]).not.toBe(original[0]);
+      expect(bound[1]).not.toBe(original[1]);
+      expect(await observe()).toEqual(bound);
+      await writeFile(join(root, next), "forbidden();");
+      const changed = await observe();
+      expect(changed[0]).not.toBe(bound[0]);
+      expect(changed[1]).not.toBe(bound[1]);
+      await writeFile(join(root, targetPath), contents);
+      expect(await observe()).toEqual(original);
+      expect(recording.inventory.calls).toEqual([]);
+      expect(recording.calls).toEqual([]);
+    });
+  });
+
   test("observes each selected application and path once per batch and isolates failures", async () => {
     const authority = authorityFixture({
       blueprints: [
@@ -4724,6 +4801,77 @@ required = ["render.mjs", "format.mjs"]
           disposition: { kind: "not-applicable", reason: "no-matched-acquisition-roots" },
         },
       ],
+    });
+  });
+
+  test("observes linked declarations and shared assets even when no subjects match", async () => {
+    const base = compatibilityFixture({ coverageMatches: false });
+    const dir = ".habitat/legacy/legacy_grit";
+    const manifest = dir + "/rule.json";
+    const pattern = dir + "/pattern.md";
+    const baseline = dir + "/baseline.json";
+    const structure = ".habitat/legacy/legacy_structure/structure.toml";
+    const { [manifest]: rule, [pattern]: program, ...files } = base.files;
+    const peer = rule.replace('"id":"legacy_grit"', '"id":"legacy_peer"');
+    let denied = false;
+    let patternReads = 0;
+    let baselineReads = 0;
+    const fixture: Fixture = {
+      files: { ...files, ".habitat/legacy/legacy_peer/rule.json": peer },
+      symlinks: [
+        { path: manifest, target: "file", targetPath: "rule-target.json", contents: rule },
+        { path: pattern, target: "file", targetPath: "pattern-target.md", contents: program },
+      ],
+      clientFileSystem: (fs, path, root) =>
+        FileSystem.makeNoop({
+          ...fs,
+          readFileString: (file, options) => {
+            if (file.endsWith(baseline)) baselineReads++;
+            return fs.readFileString(file, options);
+          },
+          readFile: (file) => {
+            if (path.relative(root, file) === pattern) {
+              patternReads++;
+              if (denied) return fs.readFile(path.join(root, "missing"));
+            }
+            return fs.readFile(file);
+          },
+        }),
+    };
+    await withFixture(fixture, async (client, recording, root) => {
+      const observe = () =>
+        client.catalog.observe([
+          { rule: "legacy_grit" },
+          { rule: "legacy_peer" },
+          { rule: "legacy_structure" },
+          { owner: "habitat" },
+        ]);
+      const before = await observe();
+      for (const key of before) expect(key).toMatch(/^[0-9a-f]{64}$/);
+      expect(patternReads).toBe(1);
+      expect(baselineReads).toBe(1);
+      for (const [file, original, replacement, affected] of [
+        ["rule-target.json", rule, rule.replace("found a violation", "changed diagnostic"), [0, 3]],
+        ["pattern-target.md", program, program.replace("legacy_grit()", "other()"), [0, 1, 3]],
+        [baseline, "[]", "[ ]", [0, 1, 3]],
+        [structure, files[structure], files[structure].replace("missing.ts", "other.ts"), [2, 3]],
+      ] as const) {
+        await writeFile(join(root, file), replacement);
+        const changed = await observe();
+        for (const [index, key] of changed.entries()) {
+          expect(key).toMatch(/^[0-9a-f]{64}$/);
+          if (affected.some((position) => position === index)) expect(key).not.toBe(before[index]);
+          else expect(key).toBe(before[index]);
+        }
+        await writeFile(join(root, file), original);
+      }
+      denied = true;
+      patternReads = 0;
+      expect(await observe()).toEqual([null, null, before[2], null]);
+      expect(patternReads).toBe(1);
+      denied = false;
+      expect(await observe()).toEqual(before);
+      expect(recording.calls).toEqual([]);
     });
   });
 
@@ -6965,22 +7113,30 @@ kind = "directory"
 }
 
 function boundedUnionFixture(paths: readonly string[]): Fixture {
-  const { files } = authorityFixture({
-    blueprints: [
-      {
-        id: "package",
-        rules: [
-          { id: "bounded", rootRoles: ["entry"], rootPatterns: ["entry.ts", "src/**/*.ts"] },
-          { id: "direct", rootRoles: ["entry"] },
-          { id: "pattern", rootRoles: [], rootPatterns: ["entry.ts"] },
-        ],
-      },
-    ],
+  return entryRootFixture(paths, [
+    { id: "bounded", rootRoles: ["entry"], rootPatterns: ["entry.ts", "src/**/*.ts"] },
+    { id: "direct", rootRoles: ["entry"] },
+    { id: "pattern", rootRoles: [], rootPatterns: ["entry.ts"] },
+  ]);
+}
+
+function entryRootFixture(
+  paths: readonly string[],
+  rules: readonly RuleSpec[],
+  packagedAt?: string
+): Fixture {
+  const fixture = authorityFixture({
+    packagedAt,
+    blueprints: [{ id: "package", rules }],
     instances: [exampleInstance()],
   });
-  const blueprint = ".habitat/blueprints/package/blueprint.toml";
+  const { files } = fixture;
+  const blueprint = packagedAt
+    ? `${POLICY_PACK_ROOT}/${POLICY_PACK_BLUEPRINT_PATH}`
+    : ".habitat/blueprints/package/blueprint.toml";
   const manifest = "packages/example/habitat.toml";
   return {
+    ...fixture,
     files: {
       ...files,
       [blueprint]: files[blueprint].replace(

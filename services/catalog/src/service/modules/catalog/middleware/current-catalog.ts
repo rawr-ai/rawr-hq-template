@@ -27,6 +27,7 @@ import {
   rejected,
   resolveCatalog,
 } from "../model/policy/catalog.js";
+import type { ExecutableCheckApplication } from "../model/policy/check.js";
 import { excludedRepositoryDirectorySegments } from "../model/policy/repository-paths.js";
 import { isHabitatStructureApplication, type PrivateScope } from "../model/policy/structure.js";
 import { observeSourcePlacement } from "./source-placement.js";
@@ -590,22 +591,25 @@ export const middleware = base.middleware(async ({ context, next }) => {
         });
         continue;
       }
-      const baselineRead = yield* Effect.result(
-        fileSystem.readFileString(baselineRealPath.success)
-      );
-      if (baselineRead._tag === "Failure") {
-        issues.push(
-          filesystemIssue(
-            baselineRead.failure,
-            baselinePath,
-            "read compatibility baseline",
-            "Compatibility baseline does not exist."
-          )
-        );
-        continue;
+      let baselineText = sourceText.get(baselinePath);
+      if (baselineText === undefined) {
+        const read = yield* Effect.result(fileSystem.readFileString(baselineRealPath.success));
+        if (read._tag === "Failure") {
+          issues.push(
+            filesystemIssue(
+              read.failure,
+              baselinePath,
+              "read compatibility baseline",
+              "Compatibility baseline does not exist."
+            )
+          );
+          continue;
+        }
+        baselineText = read.success;
+        sourceText.set(baselinePath, baselineText);
       }
       const baselineParsed = yield* Effect.result(
-        Effect.try((): unknown => JSON.parse(baselineRead.success))
+        Effect.try((): unknown => JSON.parse(baselineText))
       );
       if (baselineParsed._tag === "Failure") {
         issues.push({
@@ -740,7 +744,14 @@ export const middleware = base.middleware(async ({ context, next }) => {
         privateSources,
       };
     });
-    return { ...result, sources, structure };
+    // Keep the exact input to admission private and scoped to the selected application.
+    function localAuthority(app: ExecutableCheckApplication) {
+      const paths = [app.manifestPath];
+      if ("baseline" in app) paths.push(compatibilityIndexAuthorityPath, app.baseline.relativePath);
+      else if (app.provenance.kind === "local") paths.push(app.provenance.relativePath);
+      return paths.map((relative) => [relative, sourceText.get(relative)] as const);
+    }
+    return { ...result, sources, structure, localAuthority };
   });
 
   return next({ context: { currentCatalog } });
