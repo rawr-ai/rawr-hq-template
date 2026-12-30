@@ -76,9 +76,11 @@
 
 - `src/client.ts` is the sole public caller face. The private catalog contract
   exposes `resolve`, `check` and `observe`. The last accepts an ordered list of
-  owner or focused rule selectors. It shares one Git inventory and reuses
-  check preparation without running rules. Each position returns its own
-  digest or `null` if the selection cannot be observed completely.
+  owner or focused rule selectors. It reuses check preparation without running
+  rules. Each digest covers the selected local authority, runner content and
+  effective subjects or structure observations. Direct files need no Git
+  inventory. Selections that need Git share one inventory. Return `null` for
+  each selection that cannot be observed completely.
 - The client exports an opaque `serviceRuntimeExport` for managed composition.
   Its ready projection supplies the filesystem and path capabilities alongside
   rule evaluation, source inventory, workspace scope and policy pack config.

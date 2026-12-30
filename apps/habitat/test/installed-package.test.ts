@@ -14,6 +14,7 @@ import {
   realpath,
   rename,
   rm,
+  symlink,
   truncate,
   writeFile,
 } from "node:fs/promises";
@@ -931,17 +932,22 @@ describe("installed Habitat products", () => {
     "check:policy",
   ];
 
-  function checkGritTargets(cacheRoot: string) {
+  function checkGritTargets(
+    cacheRoot: string,
+    projects = [gritOwner],
+    targets = gritTargets,
+    profile?: string
+  ) {
     return run(
       path.join(consumerRoot, "node_modules/.bin/nx"),
       [
         "run-many",
-        `--projects=${gritOwner}`,
-        `--targets=${gritTargets.join(",")}`,
+        `--projects=${projects.join(",")}`,
+        `--targets=${targets.join(",")}`,
         "--outputStyle=static",
         "--nxBail=false",
       ],
-      { cwd: consumerRoot, env: consumerNxCache(cacheRoot) }
+      { cwd: consumerRoot, env: { ...consumerNxCache(cacheRoot), NX_PROFILE: profile } }
     );
   }
 
@@ -957,6 +963,56 @@ describe("installed Habitat products", () => {
     expect(checked.stdout).toContain(
       "Nx read the output from the cache instead of running the command for 2 out of 2 tasks."
     );
+  }
+
+  // Warm the direct targets for the binary checks while exercising a separate owner's edit.
+  async function assertLocalPatternEdit(cacheRoot: string) {
+    const rule = "require_grit_compatibility_inventory_acceptance";
+    const pattern = path.join(consumerRoot, ".habitat/blueprints/grit-pattern", rule, "pattern.md");
+    const original = await readFile(pattern, "utf8");
+    // Editing only the referent must invalidate the result. Windows may require link privileges.
+    const source = process.platform === "win32" ? pattern : `${pattern}.source`;
+    const projects = [gritOwner, "habitat"];
+    const targets = [...gritTargets, `habitat:rule:${rule}`, "habitat:rule:fixture_sources"];
+    const profile = path.join(cacheRoot, "pattern-edit.json");
+    if (source !== pattern) await rename(pattern, source);
+    try {
+      if (source !== pattern) await symlink(path.basename(source), pattern);
+      const clean = await checkGritTargets(cacheRoot, projects, targets);
+      expect(clean, clean.stderr || clean.stdout).toMatchObject({ exitCode: 0 });
+      expect(clean.stdout.split(`"ruleId": "${rule}"`)).toHaveLength(3);
+
+      await writeFile(source, original.replace("forbidden()", "allowed()"));
+      const changed = await checkGritTargets(cacheRoot, projects, targets, profile);
+      const output = changed.stdout + changed.stderr;
+      expect(changed.exitCode, output).toBe(1);
+      expect(output.match(/"status": "fail"/gu)).toHaveLength(2);
+      expect(output.split('"path": "packages/grit-compatibility/src/visible.ts"')).toHaveLength(3);
+
+      // Nx can replay cached JSON. Check the task names in its profile to identify actual hits.
+      const tasks = JSON.parse(await readFile(profile, "utf8"));
+      for (const name of [`habitat:habitat:rule:${rule}`, "habitat:check:policy"]) {
+        expect(tasks, name).toContainEqual(
+          expect.objectContaining({ name, args: expect.objectContaining({ status: "failure" }) })
+        );
+      }
+      for (const name of [
+        "habitat:habitat:rule:fixture_sources",
+        ...gritTargets.map((target) => `${gritOwner}:${target}`),
+      ]) {
+        expect(tasks, name).toContainEqual(
+          expect.objectContaining({
+            name,
+            args: expect.objectContaining({
+              status: expect.stringMatching(/^local-cache(?:-kept-existing)?$/u),
+            }),
+          })
+        );
+      }
+    } finally {
+      if (source !== pattern) await rename(source, pattern);
+      await writeFile(pattern, original);
+    }
   }
 
   async function failedGritTargets(cacheRoot: string) {
@@ -1005,7 +1061,7 @@ describe("installed Habitat products", () => {
     await assertNxCacheReuse(cacheRoot);
   }, 120_000);
 
-  it("fails closed for missing and mismatched installed Grit binaries", async () => {
+  it("fails closed for missing and mismatched installed Grit binaries and checks pattern edits", async () => {
     const { gritRoot, native, wrapper } = await installedGrit(consumerRoot);
 
     const backupRoot = await mkdtemp(path.join(acceptanceRoot, "grit-offline-"));
@@ -1091,8 +1147,7 @@ describe("installed Habitat products", () => {
       await assertGritEvaluation(consumerRoot);
       await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 
-      await assertCleanGritTargets(backupRoot);
-      await assertNxCacheReuse(backupRoot);
+      await assertLocalPatternEdit(backupRoot);
 
       await rename(native, savedNative);
       try {
@@ -6233,6 +6288,7 @@ describe("installed Habitat products", () => {
         fileset: `{workspaceRoot}/${relativePath}`,
         includeIgnored: true,
       })),
+      subjectObservationInput,
     ];
     expect(gritTargets?.[gritTarget]?.inputs).toEqual(expectedGritInputs);
     expect(gritTargets?.["check:policy"]?.inputs).toEqual(expectedGritInputs);

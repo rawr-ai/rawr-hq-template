@@ -19,7 +19,7 @@ Cloud, GitHub push and optional agent setup. Run `pwd` to check the path.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
-  --preset=@habitat-ai/cli@0.43.1 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.43.2 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -32,7 +32,7 @@ CLI and leaves Git initialization to you. If Nx already reported
 ```sh
 bunx --package @nx/workspace@24.2.1 nx new \
   --nxWorkspaceRoot="$PWD" --name=my-workspace \
-  --preset=@habitat-ai/cli@0.43.1 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.43.2 --packageManager=bun \
   --nxCloud=skip --interactive=false --aiAgents=none --skipGitHubPush=true &&
   cd my-workspace && git init
 ```
@@ -853,7 +853,7 @@ Unreferenced vendor files need no changes.
 If a test builds a web handler context by hand, add
 `trySetIdleTimeoutSeconds: () => false` beside `resources` to model a host
 that declines the request. Habitat supplies the method at runtime. See
-[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.1/packages/core/sdk/README.md#allow-quiet-work-on-one-web-request)
+[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.2/packages/core/sdk/README.md#allow-quiet-work-on-one-web-request)
 for the supported hosts and cancellation behavior.
 
 If you use a [Bun catalog](https://bun.com/docs/pm/catalogs), keep the
@@ -870,7 +870,7 @@ This works without `npm` on `PATH`. On its own, `bunx --no-install` still
 lets Nx try to fetch `nx@latest`.
 
 ```sh
-NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.43.1
+NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.43.2
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -900,7 +900,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.43.1 @habitat-ai/sdk@0.43.1 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.43.2 @habitat-ai/sdk@0.43.2 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -911,7 +911,7 @@ before switching traffic. A competing bind on the same address fails with
 `EADDRINUSE`.
 
 Existing HTTP apps need no socket settings. To enable
-[browser WebSocket calls](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.1/packages/core/sdk/README.md#call-a-service-over-a-browser-websocket),
+[browser WebSocket calls](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.2/packages/core/sdk/README.md#call-a-service-over-a-browser-websocket),
 ship the selected public plugin and matching Elysia harness together.
 Use `webSocket.open` if an application resource lives for one connection.
 For a private listener, apply `admitHttp` before ordinary HTTP dispatch
@@ -953,6 +953,10 @@ package-owned changes. Otherwise, skip this command.
 NX_USE_LOCAL=true bunx nx migrate --run-migrations=migrations.json --agentic=false
 ```
 
+Keep `--agentic=false` when applying the plan. Inside an AI agent, Nx 24.2.1
+can otherwise start a guided run. If Nx already printed a runbook, follow
+its instructions with the supplied `--run-id` to finish that run.
+
 If you saved an unfinished Habitat plan, review the remaining steps and
 resume it with the new CLI. This also works when Nx generated no new plan.
 Replace `saved-migrations.json` with the name of your saved file.
@@ -964,6 +968,11 @@ NX_USE_LOCAL=true bunx nx migrate --run-migrations=saved-migrations.json --agent
 When the migration changes only child manifests, refresh the workspace
 lock with `bun install` and verify it with `bun install --frozen-lockfile`.
 Verify every participating package resolves the selected CLI or SDK before building.
+
+If project discovery still looks stale after the frozen install, compare
+`bunx nx show projects` with `NX_DAEMON=false bunx nx show projects`.
+If only the first result is stale, run `bunx nx reset --only-daemon` in
+that workspace and repeat the first command. This keeps the task cache.
 
 Before you rerun the full preset, pin `@types/node` to `26.6.12` in the
 root `devDependencies` or in the Bun catalog that supplies that entry.
@@ -979,7 +988,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.43.1.** Installed-package acceptance runs on
+**Windows is not supported in 0.43.2.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -1018,7 +1027,7 @@ does not restore the previous SDK constructor.
    `{ view: router }` only if the caller should get every operation,
    including future ones. Otherwise list individual procedures inline at
    their original paths in every `sealService` call, including private ones.
-   See [Give managed callers different operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.1/packages/core/sdk/README.md#give-managed-callers-different-operations).
+   See [Give managed callers different operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.2/packages/core/sdk/README.md#give-managed-callers-different-operations).
    Keep any standalone `createClient` factory.
 2. Declare `@orpc/client` at the same exact version as `@orpc/contract`
    for managed services. From versions 1–7, also remove public contract,
@@ -1029,7 +1038,7 @@ does not restore the previous SDK constructor.
    `bunx nx generate @habitat-ai/cli:review-policy --dry-run` and
    [review each change](#review-a-manual-change-or-adopt-the-check).
    Rebuild the service and callers, then run `bunx nx run <project>:check`.
-   See [Migrate a service and its consumers to version 11](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.1/packages/core/sdk/README.md#migrate-a-service-and-its-consumers-to-version-11)
+   See [Migrate a service and its consumers to version 11](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.2/packages/core/sdk/README.md#migrate-a-service-and-its-consumers-to-version-11)
    for the caller checks. To roll back, restore the CLI and SDK pins,
    lockfile, source, selections and reviewed policy together.
 
@@ -1142,13 +1151,35 @@ Use `bun run check --skip-nx-cache` for a fresh evaluation.
 Keep manifests and policy configuration visible to Nx so it can discover your
 checks. Run `bun run check` to cover changes that affected selection may skip.
 
+### Check one rule while editing
+
+Use `bunx --no-install nx show project <owner> --json` to find the exact
+target in `targets`. For example, after you [declare the documentation
+tool](#declare-a-repository-tool-or-test), run its rule alone or check
+all policies owned by `habitat`.
+
+```sh
+bunx --no-install nx run habitat:habitat:rule:document_tools
+bunx --no-install nx run habitat:check:policy
+```
+
+For a blueprint rule, use `<owner>:habitat:application:<instance>:<rule>`.
+Look for `disposition.kind` equal to `evaluated` on the rule you changed.
+These commands test the current selection. Even `nx run habitat:check`
+can pass after an unapproved edit. [Review intentional policy changes](#review-a-manual-change-or-adopt-the-check)
+and run `bun run check` to verify the full graph against the reviewed selection.
+
 Once Nx schedules a check, an ignore rule cannot hide changes to its declared
-local patterns, structure files or baselines. Grit checks track direct files
-and the paths and contents selected through Git. Structure checks track
+local patterns, structure files or baselines. Editing the target of an
+allowed symbolic link also invalidates checks that use that file. Independent
+rules can reuse their results. When an owner's `check:policy` runs again,
+it evaluates the owner's whole selection in one pass.
+
+Grit checks track direct files and the paths and contents selected through
+Git. Structure checks track
 Git-visible roots and children and their live filesystem kinds. If Grit scans
 a directory directly, the rule and its owner run fresh because Grit can read
-nested projects that an Nx glob skips. Other focused rules can still reuse
-their results.
+nested projects that an Nx glob skips.
 
 **Matching filenames in custom Grit rules.** On macOS and Linux, a rule with
 `rootPatterns` that selects only files now sees `w/<repository path>` in
@@ -1276,7 +1307,7 @@ before relying on its result.
 
 ### Add a local rule
 
-Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.1/docs/product/extend-policy.md)
+Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.2/docs/product/extend-policy.md)
 to give a tool its own blueprint or add an overlay to a service. Keep the
 SDK rules intact. Use `structure.toml` for file layout and Grit for a
 relationship visible in the selected source.
@@ -1637,8 +1668,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.43.1
-bun add --exact @habitat-ai/sdk@0.43.1
+bun add --dev --exact @habitat-ai/cli@0.43.2
+bun add --exact @habitat-ai/sdk@0.43.2
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -1727,7 +1758,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.1/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.2/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the

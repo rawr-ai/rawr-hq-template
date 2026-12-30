@@ -149,10 +149,8 @@ export function projectCatalogOwners(
     if (entries.some((entry) => entry.kind === "directory")) {
       // Native Grit can descend into nested projects that ignored-inclusive Nx globs omit.
       target.cache = false;
-    } else if (
-      application.runner.name === "habitat" ||
-      entries.some((entry) => entry.source.kind === "root-pattern")
-    ) {
+    } else {
+      // A linked instance manifest can redirect a packaged rule to a different direct file.
       selections.set(target, { instance: application.instanceId, rule: application.ruleId });
     }
   }
@@ -194,8 +192,7 @@ export function projectCatalogOwners(
       if (!selection) continue;
       target.inputs?.push(subjectInput(selection));
     }
-    if (cache && leaves.some((target) => selections.has(target)))
-      inputs.push(subjectInput({ owner }));
+    if (cache) inputs.push(subjectInput({ owner }));
     project.targets[DEFAULT_CHECK_TARGET] = ownerTarget(
       owner,
       inputs,
@@ -485,14 +482,10 @@ function compatibilityInputs(
 ): TargetConfiguration["inputs"] {
   const files = new Set<string>(HABITAT_CATALOG_PATHS.map(workspaceInput));
   const inputs: TargetInput[] = [...runtimeInputs];
-  files.add(workspaceInput(".habitat/**"));
   const entries = rule.runner.name === "grit" ? rule.runner.acquisition.entries : [];
   const bounded = entries.length > 0 && entries.every((entry) => entry.path !== ".");
-  const explicit = new Set<string>();
-  // A named input can redirect a bare string. Pin both the bounded roots
-  // and the manifest that determines which of their files Catalog selects.
-  if (bounded) explicit.add(literalPath(rule.manifestPath));
-  else files.add(workspaceInput(rule.manifestPath));
+  // An explicit fileset prevents a named input from redirecting the rule manifest.
+  const explicit = new Set([literalPath(rule.manifestPath)]);
   // Catalog intersects coverage with acquisition. Only structure and workspace
   // rules need the selector itself as an Nx input. Keep validating every path.
   for (const pattern of rule.coveragePatterns) {

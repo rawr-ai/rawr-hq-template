@@ -371,6 +371,21 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
       fixture.root
     );
 
+    // Rule A acquires the workspace root. Its subjects stay unchanged and named inputs
+    // redirect both the manifest string and the catalog glob away from this message edit.
+    await writeRuleManifest(
+      fixture.root,
+      "rule-a",
+      "subject/a/**/*.ts",
+      "initial manifest",
+      "Updated rule A message."
+    );
+    expectCalls(
+      await runNx(fixture, allTargets),
+      ["check --owner fixture", "check --rule rule-a"],
+      fixture.root
+    );
+
     const addedSource = "subject/a/added.ts";
     await writeFixtureFile(fixture.root, addedSource, "export const added = 1;\n");
     expectCalls(
@@ -473,6 +488,7 @@ async function createFixture(): Promise<NxFixture> {
           "{workspaceRoot}/subject/b/**/*": ["{workspaceRoot}/package.json"],
           "{workspaceRoot}/.habitat/**": ["{workspaceRoot}/package.json"],
           "{workspaceRoot}/.habitat/**/rule.json": ["{workspaceRoot}/package.json"],
+          "{workspaceRoot}/.habitat/rules/rule-a/rule.json": ["{workspaceRoot}/package.json"],
           "{workspaceRoot}/.habitat/rules/rule-b/rule.json": ["{workspaceRoot}/package.json"],
         },
       },
@@ -626,7 +642,8 @@ async function writeRuleManifest(
   root: string,
   id: "rule-a" | "rule-b",
   coverage: string,
-  title: string
+  title: string,
+  message = `${id} found a fixture violation.`
 ): Promise<void> {
   const ruleRoot = `.habitat/rules/${id}`;
   const rule = {
@@ -640,7 +657,7 @@ async function writeRuleManifest(
     forbids: `${id} fixture violation`,
     why: `${id} exercises native Nx hashing.`,
     remediate: `Repair ${id}.`,
-    message: `${id} found a fixture violation.`,
+    message,
     pathCoverage: [{ kind: "exact-path", patterns: [coverage] }],
     supportFiles: { baseline: `${ruleRoot}/baseline.json` },
     hookCheck: true,
