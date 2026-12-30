@@ -242,7 +242,7 @@ const EXPECTED_PACK_GROUPS = [
   },
   {
     id: "service",
-    versions: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+    versions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     placement: { roots: ["services/*", "services/*/*"] },
   },
   { id: "terminal-sdk", versions: [1], placement: { roots: ["packages/core/sdk"] } },
@@ -1380,7 +1380,7 @@ describe("installed Habitat products", () => {
     }
   }, 120_000);
 
-  it("qualifies the packed service@8 native client for one or both audiences", async () => {
+  it("checks service@10 placement and qualifies the packed service@8 native client for one or both audiences", async () => {
     const root = path.join(consumerRoot, "services/greeting");
     const instancePath = path.join(root, "habitat.toml");
     const clientPath = path.join(root, "src/client.ts");
@@ -1475,6 +1475,20 @@ describe("installed Habitat products", () => {
       "}",
     ].join("\n");
     try {
+      // A locally discovered rule alone cannot grant production placement.
+      await writeFile(
+        instancePath,
+        stringifyToml({ ...parseToml(original), blueprintVersion: 10 })
+      );
+      await check(client, true, "service_v10_client_lineage");
+      const placement = await run(
+        path.join(consumerRoot, "node_modules/.bin/habitat"),
+        ["resolve", "--placement", "--json"],
+        { cwd: consumerRoot }
+      );
+      expect(placement.exitCode, placement.stderr || placement.stdout).toBe(1);
+      expectFixturePlacements(JSON.parse(placement.stdout));
+
       await writeFile(instancePath, stringifyToml({ ...parseToml(original), blueprintVersion: 8 }));
       await check(client, true);
       await writeFile(
@@ -4709,6 +4723,7 @@ describe("installed Habitat products", () => {
       "runtime-harnesses/versions/6/structure.toml",
       "runtime-mounting/versions/2/structure.toml",
       "runtime-process-runtime/versions/2/structure.toml",
+      "service/versions/10/structure.toml",
       "service/versions/2/structure.toml",
       "service/versions/3/structure.toml",
       "service/versions/4/structure.toml",
@@ -5396,6 +5411,20 @@ describe("installed Habitat products", () => {
           provenance: expect.objectContaining({
             kind: "policy-pack",
             packageRelativePath: "dist/blueprints/service/versions/9/blueprint.toml",
+          }),
+        }),
+        expect.objectContaining({
+          definition: expect.objectContaining({
+            id: "service",
+            version: 10,
+            rules: expect.arrayContaining([
+              expect.objectContaining({ id: "service_v10_structure" }),
+              expect.objectContaining({ id: "service_v10_client_lineage" }),
+            ]),
+          }),
+          provenance: expect.objectContaining({
+            kind: "policy-pack",
+            packageRelativePath: "dist/blueprints/service/versions/10/blueprint.toml",
           }),
         }),
       ])
