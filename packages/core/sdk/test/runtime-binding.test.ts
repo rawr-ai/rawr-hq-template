@@ -98,13 +98,24 @@ test("validates decoded invocation values without decoding again or replacing th
     expect(fixture.invocationCalls).toEqual({ decode: 0, validate: 0 });
     const invocation = new Date("2026-09-05T12:00:00.000Z");
     const client = runtime.binding(binding.bindingId, fixture.dateService);
-    const view = client.withInvocation({ invocation });
+    let reads = 0;
+    const view = client.withInvocation({
+      get invocation() {
+        reads++;
+        return reads === 1 ? invocation : new Date(0);
+      },
+    });
+    expect(reads).toBe(1);
+    expect(fixture.captures).toHaveLength(1);
+    expect(fixture.captures[0]).toBe(invocation);
     expect(await Effect.runPromise(view.read())).toBe(invocation.toISOString());
     expect(fixture.invocationValues).toHaveLength(1);
     expect(fixture.invocationValues[0]).toBe(invocation);
     expect(fixture.invocationCalls).toEqual({ decode: 0, validate: 1 });
     expect(() => client.withInvocation({ invocation: new Date(Number.NaN) })).toThrow(TypeError);
     expect(fixture.invocationCalls).toEqual({ decode: 0, validate: 2 });
+    expect(fixture.captures).toHaveLength(1);
+    expect(reads).toBe(1);
   } finally {
     await runtime.stop();
     await rm(root, { recursive: true, force: true });
@@ -141,7 +152,7 @@ test("binds named children, swapped slots and equal diamonds to exact native cac
     const two = normal.client.withInvocation({ invocation: { trace: "two" } });
     const pending = [one.read("x"), two.read("y"), one.read("z")];
     expect(fixture.contexts).toEqual([]);
-    expect(await Effect.runPromise(Effect.all(pending))).toEqual([
+    expect(await Effect.runPromise(Effect.all(pending, { concurrency: "unbounded" }))).toEqual([
       "P:one:x|S:one:x",
       "P:two:y|S:two:y",
       "P:one:z|S:one:z",
@@ -166,6 +177,10 @@ test("binds named children, swapped slots and equal diamonds to exact native cac
       .withInvocation({ invocation: { trace: "native" } });
     expect(await Effect.runPromise(child.promise("promise"))).toBe("P:native:promise");
     expect(fixture.calls.promise).toBe(1);
+    expect(Reflect.get(child, "reset")).toBeUndefined();
+    // @ts-expect-error The restricted view omits reset from the native client.
+    expect(() => child.reset()).toThrow(TypeError);
+    expect(await Effect.runPromise(child.read("still-open"))).toBe("P:native:still-open");
     expect(runtime.access.process.resource(fixture.named, { instance: "primary" })).toEqual({
       label: "P",
     });

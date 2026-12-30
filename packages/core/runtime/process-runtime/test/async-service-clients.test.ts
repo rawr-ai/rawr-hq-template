@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import "@orpc/effect/extensions/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Effect } from "effect";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
@@ -61,29 +61,25 @@ test("async steps explicitly bind selected clients through the service-owned inv
   const definition = defineService({ id: "async.actor", deps: {}, invocation: schema });
   const contract = definition.oc.router({ read: definition.oc.output(schemaType<string>()) });
   let received: Invocation | undefined;
+  const native = implement(contract).$context<
+    WithEffectContext<never> & { invocation: Invocation }
+  >();
+  const router = native.router({
+    read: native.read.effect(function* ({ context: { invocation } }) {
+      calls.procedure++;
+      return yield* Effect.succeed([invocation.actorId, invocation.at.toISOString()].join(":"));
+    }),
+  });
   const service = sealService(definition, {
-    contract,
-    construct({ clients }) {
+    view: router,
+    project(ready) {
       calls.construct++;
-      const native = implement(contract).$context<WithEffectContext<never> & Invocation>();
-      const router = native.router({
-        read: native.read.effect(function* ({ context }) {
-          calls.procedure++;
-          return yield* Effect.succeed(`${context.actorId}:${context.at.toISOString()}`);
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation({ invocation }) {
-          calls.bind++;
-          received = invocation;
-          return clients.bind({
-            context: () => invocation,
-            createNativeClient: (options) => createRouterClient(router, options),
-          });
-        },
-      };
+      return ready;
+    },
+    captureInvocation(invocation) {
+      calls.bind++;
+      received = invocation;
+      return invocation;
     },
   });
   const uses = { actor: useService(service) };

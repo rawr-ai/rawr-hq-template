@@ -59,9 +59,17 @@
 - From `service@8`, publish calls through `./client`. Keep the oRPC contract,
   schemas and router private. Declare a sibling through `serviceDep` or select a
   service from a plugin through `useService`. Infer caller types from the client.
-- From `service@9`, give each restricted service its own ID and dependencies.
-  Use one private selection of explicit router paths for its contract and
-  native client. Test the exact operations each caller should receive.
+- With `service@11`, give each managed service its own ID and dependencies.
+  Use `sealService(definition, { view: router })` for the complete router.
+  For a restricted client, list the final procedures inline at their original
+  paths in every seal, including private ones. Test an allowed call, an
+  omitted call that reaches no handler and another allowed call through
+  the same managed client.
+- Use `project` to adapt ready dependencies, scope or config once per binding.
+  Use `captureInvocation` to retain validated caller values synchronously
+  when necessary. Keep authorization in the service, current on every call.
+  The SDK builds the managed client. Keep a direct native factory only when
+  standalone callers use it.
 - Each projection owns its own request and response. Do not copy another
   owner's procedure tree or extract fields from its schemas. Choose a package
   only for a value with independent meaning shared by both owners.

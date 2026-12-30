@@ -1,6 +1,7 @@
+import "@orpc/effect/extensions/effect";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import {
   defineApp,
   defineAsyncStepEffect,
@@ -20,6 +21,7 @@ import {
   requireResource,
   resourceDep,
   runtimeLaunchIdentity,
+  type ServiceConstructorInput,
   sealService,
   semanticDep,
   serviceDep,
@@ -156,41 +158,37 @@ export function produceHandoff(
   const contract = childDefinition.oc.router({
     read: childDefinition.oc.input(schemaType<string>()).output(schemaType<string>()),
   });
-  const native = implement(contract).$context<{ label: string } & WithEffectContext<never>>();
+  const native = implement(contract).$context<{ config: string } & WithEffectContext<never>>();
   const nativeRouter = native.router({
     read: native.read.handler(({ input, context }) => {
       counters.operation++;
-      return `${context.label}:${input}`;
+      return `${context.config}:${input}`;
     }),
   });
   const child = sealService(childDefinition, {
-    contract,
-    construct: ({ clients, config }) => {
+    view: nativeRouter,
+    project({ config }) {
       counters.construct++;
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: "child",
-        withInvocation: () =>
-          clients.bind({
-            context: () => ({ label: String(config) }),
-            createNativeClient: (options) => createRouterClient(nativeRouter, options),
-          }),
-      };
+      return { config: String(config) };
     },
   });
   const parentDefinition = defineService({
     id: "parent",
     deps: { left: serviceDep(child), right: serviceDep(child), audit: semanticDep("audit.native") },
   });
+  const parentImpl = implement(contract).$context<
+    WithEffectContext<never> & { deps: ServiceConstructorInput<typeof parentDefinition>["deps"] }
+  >();
+  const parentRouter = parentImpl.router({
+    read: parentImpl.read.effect(function* ({ input, context }) {
+      return yield* context.deps.left.withInvocation({}).read(input);
+    }),
+  });
   const parent = sealService(parentDefinition, {
-    contract,
-    construct: ({ deps }) => {
+    view: parentRouter,
+    project(ready) {
       counters.construct++;
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: "parent",
-        withInvocation: () => deps.left.withInvocation({}),
-      };
+      return ready;
     },
   });
   const childBinding = (instance: string) => ({

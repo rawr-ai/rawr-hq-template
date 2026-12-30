@@ -20,14 +20,16 @@ checks. Run the example generator only where its names and directories are
 available. Use the workspace CLI. Check the [Grit installation](../../apps/habitat/README.md#run-policy-checks-offline)
 if the first evaluation reports a setup failure.
 
-Keep the generated service's `blueprintVersion = 9` selection in
-`services/greeting/habitat.toml`. The overlay adds a separate rule to the
-service owner. The service keeps its contract private.
+Keep `blueprintVersion = 11` in the generated `services/greeting/habitat.toml`.
+The overlay adds a rule to the service owner without changing the service's
+own selection. If your example predates `service@11`, follow the
+[service upgrade guide](../../apps/habitat/README.md#service-policy-upgrades)
+before comparing the results below.
 
 | Project root | Selected SDK definition |
 | --- | --- |
 | `apps/greeting` | `app@2` |
-| `services/greeting` | `service@9` |
+| `services/greeting` | `service@11` |
 | `resources/words` | `resource@3` |
 | `resources/words/providers/dictionary` | `provider@1` |
 | `plugins/cli/topics/greeting` | `plugin-cli-topic@3` |
@@ -259,22 +261,30 @@ For each required rule, look for `status` equal to `pass` and
 `disposition.kind` equal to `evaluated`. A `not-applicable` row means
 the rule did not evaluate any file.
 
-To narrow the check, use the project name with `--owner`.
-The service owner has ten results. The service instance has nine because
-the overlay belongs to the owner.
+To narrow the check, use the project name with `--owner`. Expect ten
+results for the owner and nine for the instance. Only the owner includes
+the `no_debug` overlay.
 
 ```sh
 bunx --no-install habitat check --owner @example/greeting-service --json
 bunx --no-install habitat check --instance @example/greeting-service --json
+bunx --no-install nx show project @example/greeting-service --json
+bunx --no-install nx run @example/greeting-service:check:policy
 bunx --no-install nx run greeting-copy:check:policy
 ```
+
+In the service project's `targets`, look for
+`habitat:application:@example/greeting-service:service_v11_client_lineage`
+for the SDK's client rule and `habitat:rule:no_debug` for your overlay.
+Use either target to isolate a failure. Run `check:policy` to check the
+owner's full selection in one pass.
 
 Try one change at a time, rerun `bunx --no-install habitat check --json`
 and undo each change before the next one.
 
 | Change | Expected failure |
 | --- | --- |
-| Add `export { contract as api };` to `services/greeting/src/client.ts` | `service_v9_client_lineage` |
+| Add `export { contract as api } from "./service/contract.js";` to `services/greeting/src/client.ts` | `service_v11_client_lineage` |
 | Replace `"Hello."` with `"Hello!"` in the tool | `copy_no_exclaim` |
 | Add `console.debug("trace")` in `services/greeting/src/client.ts` | `no_debug` |
 
@@ -290,13 +300,16 @@ if another project schedules the task, expect a missing service edge.
 Restore `"..."` to inherit the preset dependencies before continuing.
 
 [Upgrade the CLI and SDK together](../../apps/habitat/README.md#upgrade-the-cli-and-sdk).
-For an earlier preset, [review the initial selection and run the initializer](../../apps/habitat/README.md#review-a-manual-change-or-adopt-the-check).
-A package upgrade preserves local selections. If the selected definitions
-or rule files change, inspect the differences before approving them.
+Review the migration plan before applying it. The CLI's greeting migration
+can update a recognized generated service and its reviewed policy entry.
+Check that the local blueprint and overlay are still selected. Inspect any
+changed definitions or rule files before approving them.
+For an earlier preset, [review the initial selection](../../apps/habitat/README.md#review-a-manual-change-or-adopt-the-check)
+and [run the checks-only initializer](../../apps/habitat/README.md#adopt-the-check-while-keeping-your-own-tools).
 Run `bun run check --skip-nx-cache` and repeat the three failure cases
 above. Restore each edit. Run `bun run check` again to exercise the cache.
 
 For independent approval, follow [Require inherited policy coverage in CI](../../apps/habitat/README.md#require-inherited-policy-coverage-in-ci).
-To roll back, restore the previous manifests, lockfile, selected definitions,
-check configuration and matching approval. Run `bun install --frozen-lockfile`
+To roll back, restore the previous source, manifests, lockfile, selected
+definitions, check configuration and matching approval. Run `bun install --frozen-lockfile`
 and check the restored workspace.

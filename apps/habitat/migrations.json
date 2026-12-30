@@ -6,6 +6,12 @@
       "description": "Advance exact generated Habitat 0.28.2 pins to the installed versions.",
       "cli": "nx",
       "implementation": "./dist/migrations/0-29-0-generated-pins"
+    },
+    "0-43-0-greeting-service": {
+      "version": "0.43.0",
+      "description": "Move the generated greeting service to the managed router view and service@11.",
+      "cli": "nx",
+      "implementation": "./dist/migrations/0-43-0-greeting-service"
     }
   }
 }

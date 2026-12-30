@@ -80,9 +80,9 @@
   check preparation without running rules. Each position returns its own
   digest or `null` if the selection cannot be observed completely.
 - The client exports an opaque `serviceRuntimeExport` for managed composition.
-  The private constructor receives filesystem, rule-evaluation and source-inventory
-  resource values plus exact workspace scope/policy-pack config and the bounded
-  native client assembly. It does not acquire or execute. Explicit `createClient`
+  Its ready projection supplies the filesystem and path capabilities alongside
+  rule evaluation, source inventory, workspace scope and policy pack config.
+  The SDK binds the completed router. Explicit `createClient`
   remains the native Promise caller face outside managed execution. The
   `parseResolveResult` and `parseCheckResult` decoders check unknown native
   command results with the original Catalog schemas.

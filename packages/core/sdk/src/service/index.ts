@@ -3,7 +3,6 @@ export type {
   InvocationBoundEffectServiceClient,
   ResourceDependency,
   SemanticDependency,
-  ServiceClientAssembly,
   ServiceClients,
   ServiceConstructorInput,
   ServiceDefinition,

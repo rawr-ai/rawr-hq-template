@@ -57,8 +57,7 @@ test("nonempty native service/provider handoff survives producer locals without 
     (s) => s.serviceId === "child" && s.serviceInstance === "alpha"
   )!;
   const service = references.getService(child.bindingId);
-  const client = readServiceExport(service).construct({
-    clients,
+  const client = readServiceExport(service).construct(clients, {
     deps: { resource: {} },
     scope: undefined,
     config: "ready",

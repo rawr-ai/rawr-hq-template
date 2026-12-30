@@ -1,5 +1,5 @@
 import { expectTypeOf } from "bun:test";
-import { type as schemaType } from "@orpc/contract";
+import { os } from "@orpc/server";
 import { Context, Effect, Layer, Schema } from "effect";
 import { McpServer, Tool, Toolkit } from "effect/ai";
 
@@ -13,10 +13,10 @@ import { defineService, sealService, useService } from "../src/service";
 
 export function assertServerMcpPluginTypes(): void {
   const definition = defineService({ id: "mcp-type-proof", deps: {} });
-  const contract = definition.oc.router({ read: definition.oc.output(schemaType<string>()) });
+  const view = { read: os.handler(() => "cold") };
   const service = sealService(definition, {
-    contract,
-    construct: () => {
+    view,
+    project: () => {
       throw new Error("Cold type proof must not construct a service.");
     },
   });

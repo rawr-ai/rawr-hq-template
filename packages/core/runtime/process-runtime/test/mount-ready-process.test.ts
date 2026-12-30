@@ -96,14 +96,10 @@ function fixture(
   });
   const definition = defineService({ id: "mount.service", deps: {} });
   const service = sealService(definition, {
-    contract: {},
-    construct() {
+    view: {},
+    project(ready) {
       bodies++;
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: () => ({}),
-      };
+      return ready;
     },
   });
   const tool = defineTool({

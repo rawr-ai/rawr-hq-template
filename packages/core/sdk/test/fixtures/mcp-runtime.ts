@@ -5,7 +5,7 @@ import { NodeStdio } from "@effect/platform-node";
 import { ORPCError } from "@orpc/client";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import {
   Context,
   Deferred,
@@ -32,7 +32,12 @@ import { providerFx } from "../../src/runtime/providers/effect/index";
 import { defineRuntimeProvider } from "../../src/runtime/providers/index";
 import { defineRuntimeResource, requireResource } from "../../src/runtime/resources/index";
 import { RuntimeSchema } from "../../src/runtime/schema";
-import { defineService, resourceDep, sealService } from "../../src/service/index";
+import {
+  defineService,
+  resourceDep,
+  type ServiceConstructorInput,
+  sealService,
+} from "../../src/service/index";
 
 class Caller extends Context.Service<Caller, { readonly actor: string }>()("fixture/mcp/Caller") {}
 
@@ -137,58 +142,57 @@ const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
       .output(schemaType<typeof output.Type>())
       .errors({ MISSING: { data: schemaType<{ message: string }>() } }),
   });
-  const service = sealService(serviceDefinition, {
-    contract,
-    construct: ({ clients, deps }) => {
-      const native = implement(contract).$context<{ actor: string } & WithEffectContext<never>>();
-      const router = native.router({
-        inspect: native.inspect.effect(function* ({ input: { mode }, context: { actor }, errors }) {
-          assert(deps.lease.open);
-          events.push(`${mode}:${actor}`);
-          yield* log("MCP fixture service called");
-          if (mode === "fail" || (mode === "private" && actor !== "alice"))
-            return yield* Effect.fail(errors.MISSING({ data: { message: "No fixture record" } }));
-          if (mode === "hold" || mode === "drain") {
-            return yield* Effect.gen(function* () {
-              yield* Deferred.succeed(mode === "hold" ? held : heldDuringStop, undefined);
-              yield* log("MCP fixture held service entered");
-              return yield* Effect.never;
-            }).pipe(
-              Effect.onInterrupt(() =>
-                Effect.gen(function* () {
-                  assert(deps.lease.open);
-                  if (mode === "drain") {
-                    events.push(`finalizing:${actor}`);
-                    yield* Deferred.succeed(finalizerEntered, deps.lease);
-                    yield* Deferred.await(releaseFinalizer);
-                    assert(deps.lease.open);
-                    events.push(`finalized:${actor}`);
-                    return;
-                  }
-                  events.push(`interrupt:${actor}`);
-                  yield* Deferred.succeed(canceled, undefined);
-                })
-              )
-            );
-          }
-          if (mode === "probe") {
-            yield* Deferred.succeed(probing, undefined);
-            yield* Deferred.await(canceled);
-          }
-          return { actor, providerValue: deps.lease.providerValue };
-        }),
-      });
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: serviceDefinition.id,
-        withInvocation: ({ invocation }) =>
-          clients.bind({
-            context: () => ({ actor: invocation.actor }),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
-    },
+  const native = implement(contract).$context<
+    WithEffectContext<never> & {
+      deps: ServiceConstructorInput<typeof serviceDefinition>["deps"];
+      invocation: { actor: string };
+    }
+  >();
+  const router = native.router({
+    inspect: native.inspect.effect(function* ({
+      input: { mode },
+      context: {
+        invocation: { actor },
+        deps,
+      },
+      errors,
+    }) {
+      assert(deps.lease.open);
+      events.push(`${mode}:${actor}`);
+      yield* log("MCP fixture service called");
+      if (mode === "fail" || (mode === "private" && actor !== "alice"))
+        return yield* Effect.fail(errors.MISSING({ data: { message: "No fixture record" } }));
+      if (mode === "hold" || mode === "drain") {
+        return yield* Effect.gen(function* () {
+          yield* Deferred.succeed(mode === "hold" ? held : heldDuringStop, undefined);
+          yield* log("MCP fixture held service entered");
+          return yield* Effect.never;
+        }).pipe(
+          Effect.onInterrupt(() =>
+            Effect.gen(function* () {
+              assert(deps.lease.open);
+              if (mode === "drain") {
+                events.push(`finalizing:${actor}`);
+                yield* Deferred.succeed(finalizerEntered, deps.lease);
+                yield* Deferred.await(releaseFinalizer);
+                assert(deps.lease.open);
+                events.push(`finalized:${actor}`);
+                return;
+              }
+              events.push(`interrupt:${actor}`);
+              yield* Deferred.succeed(canceled, undefined);
+            })
+          )
+        );
+      }
+      if (mode === "probe") {
+        yield* Deferred.succeed(probing, undefined);
+        yield* Deferred.await(canceled);
+      }
+      return { actor, providerValue: deps.lease.providerValue };
+    }),
   });
+  const service = sealService(serviceDefinition, { view: router });
   const { localActor } = options;
   const caller =
     localActor === undefined

@@ -17,8 +17,6 @@ import {
 import { Context as NativeContext } from "effect";
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
-import type { Context } from "./service/base";
-import { contract } from "./service/contract";
 import { MAX_CURRENT_MAIN_V3_RECORD_BYTES as maxCurrentMainV3RecordBytes } from "./service/model/dto/current-main-record";
 import {
   ContentAuthoritySchema,
@@ -165,33 +163,23 @@ const definition = defineService({
   },
 });
 
-/** Managed construction delegates its native Effect context and Promise boundary to the process. */
+/** Group the selected native providers for the lifecycle service. */
 export const serviceRuntimeExport = sealService(definition, {
-  contract,
-  construct: ({ clients, deps }) => ({
-    kind: "service.client.construction-bound",
-    serviceId: definition.id,
-    withInvocation: () =>
-      clients.bind({
-        context: (): Context => ({
-          deps: {
-            childProcess: deps.childProcess,
-            contentWorkspace: deps.contentWorkspace,
-            packageOutput: deps.packageOutput,
-            nativeProviders: {
-              codex: deps.codex,
-              claude: deps.claude,
-              antigravity: deps.antigravity,
-            },
-            versionedContent: deps.versionedContent,
-          },
-          scope: {},
-          config: {},
-          invocation: {},
-          provided: {},
-        }),
-        createNativeClient: (options) => createRouterClient(router, options),
-      }),
+  view: router,
+  project: ({ deps }) => ({
+    deps: {
+      childProcess: deps.childProcess,
+      contentWorkspace: deps.contentWorkspace,
+      packageOutput: deps.packageOutput,
+      nativeProviders: {
+        codex: deps.codex,
+        claude: deps.claude,
+        antigravity: deps.antigravity,
+      },
+      versionedContent: deps.versionedContent,
+    },
+    scope: {},
+    config: {},
   }),
 });
 

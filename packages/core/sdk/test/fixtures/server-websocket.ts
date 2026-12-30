@@ -11,14 +11,19 @@ import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
 import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
 import { defineRuntimeResource } from "@habitat-ai/sdk/runtime/resources";
 import { RuntimeSchema } from "@habitat-ai/sdk/runtime/schema";
-import { defineService, resourceDep, sealService } from "@habitat-ai/sdk/service";
+import {
+  defineService,
+  resourceDep,
+  type ServiceConstructorInput,
+  sealService,
+} from "@habitat-ai/sdk/service";
 import { standard } from "@habitat-ai/sdk/service/schema";
 import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/websocket";
 import { type as schema } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
 import { openapi } from "@orpc/openapi";
-import { createRouterClient, implement, os, type RouterClient } from "@orpc/server";
+import { implement, os, type RouterClient } from "@orpc/server";
 import { Effect } from "effect";
 import { Type } from "typebox";
 
@@ -71,56 +76,60 @@ const contract = definition.oc.router({
   act: definition.oc.input(standard(Type.String())).errors({ FORBIDDEN: {} }),
   lookup: definition.oc.output(standard(Type.Union([Type.String(), Type.Null()]))),
 });
-const counter = sealService(definition, {
-  contract,
-  construct: ({ clients, deps }) => {
-    const base = implement(contract).$context<{ actor: string } & WithEffectContext<never>>();
-    const router = base.router({
-      next: base.next.effect(function* () {
-        reading.resolve();
-        return yield* Effect.never.pipe(
-          Effect.ensuring(
-            Effect.promise(async () => {
-              finishingRead.resolve();
-              await finishRead.promise;
-              events.push("read settled");
-              finishedRead.resolve();
-            })
-          )
-        );
-      }),
-      act: base.act.effect(function* ({ input, context: { actor }, errors }) {
-        if (actor !== "writer") return yield* Effect.fail(errors.FORBIDDEN());
-        deps.store.set(actor, input);
-        events.push("accepted");
-        accepted.resolve();
-        // The service owns the receipt even when this caller never gets a reply.
-        return yield* Effect.never.pipe(
-          Effect.onInterrupt(() =>
-            Effect.promise(async () => {
-              finishingWrite.resolve();
-              await finishWrite.promise;
-              assert.equal(deps.store.get(actor), input);
-              events.push("write settled");
-            })
-          )
-        );
-      }),
-      lookup: base.lookup.effect(function* ({ context: { actor } }) {
-        return yield* Effect.succeed(deps.store.get(actor) ?? null);
-      }),
-    });
-    return {
-      kind: "service.client.construction-bound",
-      serviceId: definition.id,
-      withInvocation: ({ invocation }) =>
-        clients.bind({
-          context: () => ({ actor: invocation.actor }),
-          createNativeClient: (options) => createRouterClient(router, options),
-        }),
-    };
-  },
+const base = implement(contract).$context<
+  WithEffectContext<never> & {
+    deps: ServiceConstructorInput<typeof definition>["deps"];
+    invocation: { actor: string };
+  }
+>();
+const router = base.router({
+  next: base.next.effect(function* () {
+    reading.resolve();
+    return yield* Effect.never.pipe(
+      Effect.ensuring(
+        Effect.promise(async () => {
+          finishingRead.resolve();
+          await finishRead.promise;
+          events.push("read settled");
+          finishedRead.resolve();
+        })
+      )
+    );
+  }),
+  act: base.act.effect(function* ({
+    input,
+    context: {
+      invocation: { actor },
+      deps,
+    },
+    errors,
+  }) {
+    if (actor !== "writer") return yield* Effect.fail(errors.FORBIDDEN());
+    deps.store.set(actor, input);
+    events.push("accepted");
+    accepted.resolve();
+    // The service owns the receipt even when this caller never gets a reply.
+    return yield* Effect.never.pipe(
+      Effect.onInterrupt(() =>
+        Effect.promise(async () => {
+          finishingWrite.resolve();
+          await finishWrite.promise;
+          assert.equal(deps.store.get(actor), input);
+          events.push("write settled");
+        })
+      )
+    );
+  }),
+  lookup: base.lookup.effect(function* ({
+    context: {
+      invocation: { actor },
+      deps,
+    },
+  }) {
+    return yield* Effect.succeed(deps.store.get(actor) ?? null);
+  }),
 });
+const counter = sealService(definition, { view: router });
 
 const writerKey = crypto.randomUUID();
 const readerKey = crypto.randomUUID();
@@ -213,7 +222,7 @@ const plugin = defineServerApiPlugin.factory()({
         }),
         next: rpc.effect(function* ({ context }) {
           return yield* context.clients.counter
-            .withInvocation({ invocation: context.caller })
+            .withInvocation({ invocation: { actor: context.caller.actor } })
             .next();
         }),
         act: rpc
@@ -221,12 +230,12 @@ const plugin = defineServerApiPlugin.factory()({
           .errors({ FORBIDDEN: {} })
           .effect(function* ({ input, context }) {
             return yield* context.clients.counter
-              .withInvocation({ invocation: context.caller })
+              .withInvocation({ invocation: { actor: context.caller.actor } })
               .act(input);
           }),
         lookup: rpc.effect(function* ({ context }) {
           return yield* context.clients.counter
-            .withInvocation({ invocation: context.caller })
+            .withInvocation({ invocation: { actor: context.caller.actor } })
             .lookup();
         }),
         unsupported: rpc.handler(

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type as schemaType } from "@orpc/contract";
 import type { WithEffectContext } from "@orpc/effect";
-import { createRouterClient, implement } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
 
@@ -173,23 +173,17 @@ function fixture(appRoot: string, processId: string, failRelease = false) {
     deps: { lease: resourceDep(consumer) },
   });
   const contract = definition.oc.router({ read: definition.oc.output(schemaType<number>()) });
-  const implementation = implement(contract).$context<{ fd: number } & WithEffectContext<never>>();
+  const implementation = implement(contract).$context<
+    { deps: { fd: number } } & WithEffectContext<never>
+  >();
   const router = implementation.router({
-    read: implementation.read.handler(({ context }) => context.fd),
+    read: implementation.read.handler(({ context }) => context.deps.fd),
   });
   const service = sealService(definition, {
-    contract,
-    construct({ deps, clients }) {
+    view: router,
+    project({ deps }) {
       calls.construct++;
-      return {
-        kind: "service.client.construction-bound",
-        serviceId: definition.id,
-        withInvocation: () =>
-          clients.bind({
-            context: () => ({ fd: deps.lease.fd }),
-            createNativeClient: (options) => createRouterClient(router, options),
-          }),
-      };
+      return { deps: { fd: deps.lease.fd } };
     },
   });
   const plugin = defineAgentToolPlugin.factory()({

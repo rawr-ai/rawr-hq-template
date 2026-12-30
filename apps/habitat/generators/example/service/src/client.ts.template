@@ -4,7 +4,7 @@ import type { RouterContractClient } from "@orpc/contract";
 import { createRouterClient } from "@orpc/server";
 import { Context as NativeContext } from "effect";
 import type { Context } from "./service/base.js";
-import { type Contract, contract } from "./service/contract.js";
+import type { Contract } from "./service/contract.js";
 import { router } from "./service/router.js";
 
 export type Deps = Context["deps"];
@@ -26,15 +26,4 @@ const definition = defineService({
 });
 
 /** The host supplies the ready provider and the invocation's native Effect context. */
-export const greetingService = sealService(definition, {
-  contract,
-  construct: ({ clients, deps }) => ({
-    kind: "service.client.construction-bound",
-    serviceId: definition.id,
-    withInvocation: () =>
-      clients.bind({
-        context: (): Context => ({ deps, scope: {}, config: {}, invocation: {}, provided: {} }),
-        createNativeClient: (options) => createRouterClient(router, options),
-      }),
-  }),
-});
+export const greetingService = sealService(definition, { view: router });

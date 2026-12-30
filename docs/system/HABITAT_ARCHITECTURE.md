@@ -1300,11 +1300,11 @@ Runtime realization §§11.8 and 15.6 own the detailed contracts.
 - service-owned policy vocabulary;
 - service-local oRPC authoring helpers.
 
-A runnable service calls `sealService` once its native implementation exists.
-The declaration, canonical callable contract and synchronous construction
-function meet there. The contract checks the producer's callable shape.
-The runtime keeps those three original references together behind one
-opaque handle. The service owns the router and its contract throughout.
+A runnable service calls `sealService(definition, { view: router })` after
+composing its router and applying its final middleware. The service owns
+the router and chooses the operations. Habitat derives the managed client
+type and constructs its native client from that same view. The service
+exports an opaque handle through `./client`.
 
 One package can seal several services over the same implementation. Each
 has a distinct service ID, its own dependencies and a complete client for
@@ -1331,12 +1331,19 @@ its type, private DTOs, schemas and router stay in the service. A service
 uses `serviceDep` for a sibling and a plugin uses `useService`. Both call the
 bound client. Neither takes apart a service contract to build its own.
 
-From `service@9`, a service can restrict the operations it publishes by
-naming each implemented procedure in a private eager router. It uses that
-same router as the contract and as the input to `createRouterClient`.
-Adding a sibling procedure to the root then leaves the restricted client
-unchanged. Narrowing only its TypeScript type would leave the sibling
-callable at runtime. A direct client can still use the full root router.
+With `service@11`, use the full router when callers should receive future
+operations. For a restricted client, name the final procedures inline at
+their original paths. For example, `view: { jobs: { wake: router.jobs.wake } }`
+keeps a later `jobs.publish` operation out of both the type and the live
+client. Apply the same rule to each private dependency and each service
+returned by a factory. A direct client for standalone callers can still
+use the full router.
+
+Only project ready values when the service needs a different shape. A
+stateful controller created by `project` belongs to that binding and survives
+across invocations. Use `captureInvocation` when the service must retain a
+particular value from a mutable input at binding time. Each operation still
+checks current permission when it runs.
 
 A managed dependency binds inside the selected process. It cannot reach
 a service in another process. When a process boundary is necessary, the
@@ -3975,7 +3982,7 @@ RuntimeAccess != diagnostics
 - `useService(...)` produces the sole cold author-facing service relation, `ServiceUse`;
 - a plugin `services` map key is a client property only, never an alias or identity input;
 - the public `ServiceUse` record contains relation identity and optional nonempty explicit instance, not a constructor or public binding payload;
-- its private carrier retains the exact complete service export and schema-gated binding refs/overrides; the service seals declaration, contract, and ready constructor together after native implementation exists;
+- its private carrier retains the exact sealed service reference and schema-gated binding overrides. The SDK derives the private constructor from the service's completed view.
 - services own scope/config schemas, the selected `RuntimeProfile` owns one ordered config-source list, complete derivation normalizes refs, provisioning resolves and decodes them, and process runtime alone performs live access, binding, and caching;
 - a present scope/config schema requires the effective ref and an absent schema forbids it;
 - each transitive `serviceDep` child inherits the nearest parent ref for a lane it declares unless an override at its exact `deps`-map-key path replaces that ref; diamond paths resolving to one service identity must yield identical normalized bindings;

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { os } from "@orpc/server";
 import { Effect as NativeEffect } from "effect";
 import { type Static, Type } from "typebox";
 import {
@@ -196,18 +197,18 @@ test("agent and desktop declarations are cold and retain native schema and execu
 
 test("clients retain exact service invocation requirements and programs retain native error/environment inference", () => {
   const definition = defineService({ id: "typed", deps: {} });
-  const contract = definition.oc.router({ read: definition.oc });
+  const view = { read: os.handler(() => "cold") };
   const service = sealService(definition, {
-    contract,
-    construct: () => {
+    view,
+    project: () => {
       throw new Error("cold");
     },
   });
   const services = { typed: useService(service) };
   const otherDefinition = defineService({ id: "other", deps: {} });
   const otherService = sealService(otherDefinition, {
-    contract: otherDefinition.oc.router({ write: otherDefinition.oc }),
-    construct: () => {
+    view: { write: os.handler(() => "cold") },
+    project: () => {
       throw new Error("cold");
     },
   });

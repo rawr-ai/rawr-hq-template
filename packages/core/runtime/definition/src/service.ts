@@ -7,7 +7,15 @@ import {
   type Schema,
 } from "@orpc/contract";
 import type { EffectClient, WithEffectContext } from "@orpc/effect";
-import { implement, os, type ProcedureClientOptions } from "@orpc/server";
+import {
+  type AnyRouter,
+  createRouterClient,
+  type InferRouterInitialContext,
+  implement,
+  os,
+  type ProcedureClientOptions,
+} from "@orpc/server";
+import { Predicate } from "effect";
 
 import type { RuntimeSchema } from "../../schema/src/runtime-schema";
 import type { RuntimeResource, RuntimeResourceValue } from "./resource";
@@ -47,6 +55,8 @@ export const serviceDep = <const TService extends ServiceRuntimeExport>(
 export const semanticDep = (adapterId: string): SemanticDependency =>
   Object.freeze({ kind: "service.dependency.semantic", adapterId });
 
+declare const serviceSchemaValues: unique symbol;
+
 export interface ServiceDefinition<
   TId extends string = string,
   TDependencies extends Readonly<Record<string, ServiceDependencyDeclaration>> = Readonly<
@@ -62,6 +72,8 @@ export interface ServiceDefinition<
   readonly scope?: RuntimeSchema<TScope>;
   readonly config?: RuntimeSchema<TConfig>;
   readonly invocation?: RuntimeSchema<TInvocation>;
+  // Preserve inferred values when an omitted schema is narrowed to an absent field.
+  readonly [serviceSchemaValues]?: readonly [TScope, TConfig, TInvocation];
   readonly metadataDefaults?: Readonly<Record<string, unknown>>;
   readonly baseline?: Readonly<Record<string, unknown>>;
   readonly oc: typeof oc;
@@ -69,18 +81,32 @@ export interface ServiceDefinition<
   readonly createImplementer: typeof implement;
 }
 
-export function defineService<
-  const TId extends string,
-  const TDependencies extends Readonly<Record<string, ServiceDependencyDeclaration>>,
-  TScope = undefined,
-  TConfig = undefined,
-  TInvocation = undefined,
->(
-  input: Omit<
-    ServiceDefinition<TId, TDependencies, TScope, TConfig, TInvocation>,
-    "kind" | "oc" | "createMiddleware" | "createImplementer"
-  >
-): ServiceDefinition<TId, TDependencies, TScope, TConfig, TInvocation> {
+type ServiceInput = Omit<
+  ServiceDefinition,
+  "kind" | "oc" | "createMiddleware" | "createImplementer" | typeof serviceSchemaValues
+>;
+type SchemaLane = "scope" | "config" | "invocation";
+type LaneValue<Schema, Absent = undefined> = Schema extends RuntimeSchema<infer T> ? T : Absent;
+type PublicSchema<S> = S extends RuntimeSchema<infer T> ? RuntimeSchema<T> : undefined;
+
+// A schema can itself validate undefined. Preserve which schemas were supplied,
+// including optional fields from a conditional spread.
+type DefinedService<Input> = Input extends ServiceInput
+  ? ServiceDefinition<
+      Input["id"],
+      Input["deps"],
+      LaneValue<Input["scope"]>,
+      LaneValue<Input["config"]>,
+      LaneValue<Input["invocation"]>
+    > & {
+      readonly [K in keyof Input as K extends SchemaLane ? K : never]: PublicSchema<Input[K]>;
+    } & { readonly [K in Exclude<SchemaLane, keyof Input>]?: never }
+  : never;
+
+export function defineService<const Input extends ServiceInput>(
+  input: Input & Record<Exclude<keyof Input, keyof ServiceInput>, never>
+): DefinedService<Input>;
+export function defineService(input: ServiceInput): ServiceDefinition {
   return Object.freeze({
     ...input,
     kind: "service.definition",
@@ -96,7 +122,6 @@ type ConstructionLane<K extends string, T> = [T] extends [undefined]
   : { readonly [P in K]: T };
 
 export type ServiceConstructorInput<TDefinition extends ServiceDefinition> = {
-  readonly clients: ServiceClientAssembly;
   readonly deps: {
     readonly [K in keyof TDefinition["deps"]]: TDefinition["deps"][K] extends ResourceDependency<
       infer R
@@ -106,14 +131,8 @@ export type ServiceConstructorInput<TDefinition extends ServiceDefinition> = {
         ? BoundClientOf<S>
         : unknown;
   };
-} & ConstructionLane<
-  "scope",
-  TDefinition extends ServiceDefinition<string, infer _D, infer S> ? S : never
-> &
-  ConstructionLane<
-    "config",
-    TDefinition extends ServiceDefinition<string, infer _D, infer _S, infer C> ? C : never
-  >;
+} & ConstructionLane<"scope", LaneValue<TDefinition["scope"]>> &
+  ConstructionLane<"config", LaneValue<TDefinition["config"]>>;
 
 /** Process-owned native client assembly; the service retains its private router. */
 export interface ServiceClientAssembly {
@@ -140,8 +159,7 @@ export interface ConstructionBoundServiceClient<TClient = unknown, TInvocation =
   withInvocation(input: ConstructionLane<"invocation", TInvocation>): TClient;
 }
 
-type ServiceInvocation<TDefinition extends ServiceDefinition> =
-  TDefinition extends ServiceDefinition<string, infer _D, infer _S, infer _C, infer I> ? I : never;
+type ServiceInvocation<D extends ServiceDefinition> = LaneValue<D["invocation"]>;
 
 declare const boundClient: unique symbol;
 
@@ -163,7 +181,10 @@ export type ServiceOf<TDefinition extends ServiceDefinition> = TDefinition;
 interface SealedService<S extends ServiceRuntimeExport = ServiceRuntimeExport> {
   readonly definition: ServiceDefinition;
   readonly contract: RouterContract;
-  construct(input: ServiceConstructorInput<ServiceDefinition>): BoundClientOf<S>;
+  construct(
+    clients: ServiceClientAssembly,
+    ready: ServiceConstructorInput<ServiceDefinition>
+  ): BoundClientOf<S>;
 }
 
 // A copied handle cannot select an implementation. No payload lives on a discoverable symbol.
@@ -176,42 +197,103 @@ export function readServiceExport<S extends ServiceRuntimeExport>(service: S): S
   return sealed as SealedService<S>;
 }
 
-export function sealService<
-  const TDefinition extends ServiceDefinition,
-  const TContract extends RouterContract,
->(
-  definition: TDefinition,
-  input: {
-    readonly contract: TContract;
-    readonly construct: (
-      input: ServiceConstructorInput<TDefinition>
-    ) => ConstructionBoundServiceClient<
-      InvocationBoundEffectServiceClient<TContract>,
-      ServiceInvocation<TDefinition>
-    >;
+type EmptyLane = Readonly<Record<PropertyKey, never>>;
+type ReadyContext<D extends ServiceDefinition> = {
+  deps: ServiceConstructorInput<D>["deps"];
+  scope: LaneValue<D["scope"], EmptyLane>;
+  config: LaneValue<D["config"], EmptyLane>;
+};
+type ExecutionContext<D extends ServiceDefinition> = WithEffectContext<never> & {
+  invocation: LaneValue<D["invocation"], EmptyLane>;
+  provided: EmptyLane;
+};
+type StableLanes = { readonly deps?: unknown; readonly scope?: unknown; readonly config?: unknown };
+type Projected<C> = Pick<C, Extract<keyof C, keyof StableLanes>>;
+type Synchronous<T> = T & (T extends object ? { readonly then?: never } : unknown);
+type Projection<D extends ServiceDefinition, C> = (
+  ready: ServiceConstructorInput<D>
+) => Projected<C> & StableLanes & { readonly then?: never };
+type ServiceProjection<D extends ServiceDefinition, C> = [
+  ReadyContext<D> & ExecutionContext<D>,
+] extends [C]
+  ? { readonly project?: Projection<D, C> }
+  : [Projected<C> & ExecutionContext<D>] extends [C]
+    ? { readonly project: Projection<D, C> }
+    : never;
+
+function synchronous<T>(value: T): T {
+  if (Predicate.isPromiseLike(value)) {
+    void Promise.resolve(value).catch(() => undefined);
+    throw new TypeError("Service projection and invocation capture must be synchronous.");
   }
-): ServiceRuntimeExport<
-  TDefinition["id"],
-  InvocationBoundEffectServiceClient<TContract>,
-  ServiceInvocation<TDefinition>
-> {
-  const { contract, construct } = input;
+  return value;
+}
+
+/** Select implemented procedures. The SDK binds that same view through the process bridge. */
+export function sealService<D extends ServiceDefinition, V extends AnyRouter & RouterContract>(
+  definition: D,
+  input: {
+    readonly view: V;
+    readonly captureInvocation?: [D["invocation"]] extends [undefined]
+      ? never
+      : (value: ServiceInvocation<D>) => Synchronous<ServiceInvocation<D>>;
+  } & ServiceProjection<NoInfer<D>, InferRouterInitialContext<NoInfer<V>>>
+): ServiceRuntimeExport<D["id"], InvocationBoundEffectServiceClient<V>, ServiceInvocation<D>>;
+export function sealService<D extends ServiceDefinition>(
+  definition: D,
+  input: {
+    readonly view: AnyRouter & RouterContract;
+    readonly project?: (ready: ServiceConstructorInput<D>) => StableLanes;
+    readonly captureInvocation?: (value: ServiceInvocation<D>) => ServiceInvocation<D>;
+  }
+): ServiceRuntimeExport {
+  const { view, project, captureInvocation } = input;
   if (
     definition.kind !== "service.definition" ||
-    contract == null ||
-    typeof construct !== "function"
+    view == null ||
+    "contract" in input ||
+    "construct" in input
   ) {
-    throw new TypeError("A service requires its definition, callable contract and constructor.");
+    throw new TypeError("A service requires its definition and a single implemented view.");
   }
   const handle = Object.freeze({
     kind: "service.runtime-export",
     serviceId: definition.id,
-  }) as ServiceRuntimeExport<
-    TDefinition["id"],
-    InvocationBoundEffectServiceClient<TContract>,
-    ServiceInvocation<TDefinition>
-  >;
-  sealedServices.set(handle, Object.freeze({ definition, contract, construct }) as SealedService);
+  }) as ServiceRuntimeExport;
+  const construct = (clients: ServiceClientAssembly, ready: ServiceConstructorInput<D>) => {
+    const stable =
+      project === undefined
+        ? {
+            deps: ready.deps,
+            scope: definition.scope === undefined ? {} : ready.scope,
+            config: definition.config === undefined ? {} : ready.config,
+          }
+        : synchronous(project(ready));
+    // Read each projected lane once. Extra fields must never supply execution context.
+    const { deps, scope, config } = stable;
+    return {
+      kind: "service.client.construction-bound",
+      serviceId: definition.id,
+      withInvocation({ invocation }: { readonly invocation: ServiceInvocation<D> }) {
+        const captured =
+          captureInvocation === undefined ? invocation : synchronous(captureInvocation(invocation));
+        return clients.bind({
+          context: () => ({
+            deps,
+            scope,
+            config,
+            invocation: definition.invocation === undefined ? {} : captured,
+            provided: {},
+          }),
+          createNativeClient: (options) => createRouterClient(view, options),
+        });
+      },
+    };
+  };
+  sealedServices.set(
+    handle,
+    Object.freeze({ definition, contract: view, construct }) as SealedService
+  );
   return handle;
 }
 
