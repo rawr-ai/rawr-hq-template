@@ -17,6 +17,8 @@ import {
   RuleEvaluationRequestSchema,
   type RuleEvaluationResult,
   RuleEvaluationResultSchema,
+  type RuleEvaluationSubject,
+  RuleEvaluationSubjectSchema,
   scopedSubjectPath,
 } from "../contract";
 
@@ -26,6 +28,9 @@ type Equal<Left, Right> =
     : false;
 type Expect<Value extends true> = Value;
 
+export type SubjectComesFromTypeBox = Expect<
+  Equal<RuleEvaluationSubject, Static<typeof RuleEvaluationSubjectSchema>>
+>;
 export type RequestComesFromTypeBox = Expect<
   Equal<RuleEvaluationRequest, Static<typeof RuleEvaluationRequestSchema>>
 >;
@@ -50,7 +55,10 @@ const resultValidator = Schema.Compile(RuleEvaluationResultSchema);
 
 describe("rule-evaluation contract", () => {
   test("spells scoped subjects consistently and rejects escapes before pricing", () => {
-    const request = { programs: [{ id: "p", program: "rule" }], subjectPaths: ["/repo/file"] };
+    const request = {
+      programs: [{ id: "p", program: "rule" }],
+      subjects: [{ absolutePath: "/repo/file", kind: "file" }],
+    };
     expect(requestValidator.Check({ ...request, workspaceRoot: "/repo" })).toBe(true);
     expect(requestValidator.Check({ ...request, workspaceRoot: "" })).toBe(false);
     expect(scopedSubjectPath("/repo", "/repo", path.posix)).toBeUndefined();
@@ -64,30 +72,31 @@ describe("rule-evaluation contract", () => {
     expect(scopedSubjectPath("C:\\repo", "D:\\repo\\a.ts", path.win32)).toBeUndefined();
   });
 
-  test("admits an ordered resolved-program batch and a non-empty subject path set", () => {
-    expect(
-      requestValidator.Check({
-        programs: [
-          { id: "first", program: "language js\n`forbidden()`" },
-          { id: "second", program: "language js\n`another_forbidden()`" },
-        ],
-        subjectPaths: ["/workspace/source.ts"],
-      })
-    ).toBe(true);
+  test("requires a kind and path for each subject in an ordered batch", () => {
+    const programs = [
+      { id: "first", program: "language js\n`forbidden()`" },
+      { id: "second", program: "language js\n`another_forbidden()`" },
+    ];
+    const file = { absolutePath: "/workspace/source.ts", kind: "file" } as const;
+    const directory = { absolutePath: "/workspace/other", kind: "directory" } as const;
+    const subjects = [file, directory] as const;
+    const request: RuleEvaluationRequest = { programs, subjects };
+    expect(requestValidator.Check(request)).toBe(true);
+    expect(requestValidator.Check({ programs, subjects: [directory] })).toBe(true);
 
     for (const candidate of [
-      { programs: [], subjectPaths: ["/workspace/source.ts"] },
-      { programs: [{ id: "", program: "language js\n`forbidden()`" }], subjectPaths: [] },
-      { programs: [{ id: "first", program: "" }], subjectPaths: ["/workspace/source.ts"] },
-      {
-        programs: [{ id: "first", program: "language js\n`forbidden()`" }],
-        subjectPaths: [""],
-      },
-      {
-        programs: [{ id: "first", program: "language js\n`forbidden()`" }],
-        subjectPaths: ["/workspace/source.ts"],
-        severity: "error",
-      },
+      { programs: [], subjects },
+      { programs: [{ id: "", program: "rule" }], subjects },
+      { programs: [{ id: "first", program: "" }], subjects },
+      { programs, subjects: [] },
+      { programs, subjects: [file.absolutePath] },
+      { programs, subjectPaths: [file.absolutePath] },
+      { programs, subjects: [{ absolutePath: file.absolutePath }] },
+      { programs, subjects: [{ kind: "directory" }] },
+      { programs, subjects: [{ ...file, absolutePath: "" }] },
+      { programs, subjects: [directory, { ...file, kind: "glob" }] },
+      { programs, subjects: [{ ...file, severity: "error" }] },
+      { ...request, severity: "error" },
     ]) {
       expect(requestValidator.Check(candidate)).toBe(false);
     }

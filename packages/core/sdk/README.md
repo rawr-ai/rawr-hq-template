@@ -791,9 +791,17 @@ import { createClient } from "@example/greeting-service/client";
 type Options = Parameters<typeof createClient>[0];
 ```
 
-If `service_v11_client_lineage` flags the whole file, check whether you
-exported an options interface, object type or intersection. Remove `export`
-from that declaration and keep `createClient` public.
+If `service_v11_client_lineage` flags the whole file, check two places in
+`src/client.ts`.
+
+- **Factory body.** Give `createClient` a single return statement, such as
+  `return createRouterClient(router, { context: contextFor(input) })`.
+  The same rule applies to a locally bound factory. Put construction checks
+  and derived values in a private helper that runs synchronously when you
+  build the context. Recheck live permissions in service middleware or the
+  procedure so revocation takes effect on the next call.
+- **Options type.** Remove `export` from a custom options interface, object
+  type or intersection. Keep `createClient` public.
 
 ### Name a capability the host supplies
 
@@ -1527,7 +1535,7 @@ of the session. In an app, import your sealed service and use your session
 verifier on `context.request`. Keep the actor out of the request body.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.43.0 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
+bun add --exact @habitat-ai/sdk@0.43.1 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
   @orpc/client@2.0.0-beta.54 @orpc/server@2.0.0-beta.54
 ```
 
@@ -1792,7 +1800,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.43.0 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.43.1 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

@@ -16,7 +16,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { NodeServices } from "@effect/platform-node";
-import type { RuleEvaluationFailure } from "@habitat-ai/resource-rule-evaluation";
+import type {
+  RuleEvaluationFailure,
+  RuleEvaluationSubject,
+} from "@habitat-ai/resource-rule-evaluation";
 import {
   Cause,
   Deferred,
@@ -74,7 +77,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
         catalogs.observe(
           makeGritRuleEvaluationResource(gritProviderConfig()).evaluate({
             workspaceRoot,
-            subjectPaths: [...files, last],
+            subjects: [...files, last].map(fileSubject),
             programs: [
               { id: "all", program: "language js(typescript)\n`forbidden()`" },
               { id: "scoped", program },
@@ -110,7 +113,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
         program: 'language js(typescript)\n`forbidden()` where { $filename <: r"' + pattern + '" }',
       }));
       const resource = makeNodeGritRuleEvaluationResource(gritProviderConfig());
-      const request = { programs, subjectPaths: [subject] };
+      const request = { programs, subjects: [fileSubject(subject)] };
       const absolute = await Effect.runPromise(resource.evaluate(request));
       const scoped = await Effect.runPromise(resource.evaluate({ ...request, workspaceRoot }));
       expect(absolute.results.map(({ findings }) => findings.map(({ path }) => path))).toEqual([
@@ -142,14 +145,19 @@ describe("grit-effect-platform-node rule evaluation", () => {
       const program = "language js(typescript)\n`forbidden()`";
       const result = await Effect.runPromise(
         makeNodeGritRuleEvaluationResource(gritProviderConfig()).evaluate(
-          evaluationRequest("mixed", program, [file, directory])
+          evaluationRequest("mixed", program, [file, directorySubject(directory)])
         )
       );
       expect(result.results[0]?.findings.map(({ path }) => path)).toEqual([file, child]);
 
       const { capture, resource } = await captureGritArguments(workspaceRoot);
       const catalogs = await observeCatalogs();
-      for (const subjects of [[workspaceRoot], [directory], [file, directory], [link]]) {
+      for (const subjects of [
+        [directorySubject(workspaceRoot)],
+        [directorySubject(directory)],
+        [file, directorySubject(directory)],
+        [link],
+      ]) {
         const rejected = await evaluationFailure(
           catalogs.observe(
             resource.evaluate({
@@ -201,20 +209,89 @@ describe("grit-effect-platform-node rule evaluation", () => {
       const missing = path.join(workspaceRoot, "unreadable.ts");
       await writeFile(clean, "allowed();\n");
       await writeFile(missing, new Uint8Array([0xff, 0xfe]));
-      const failure = await evaluationFailure(
-        makeNodeGritRuleEvaluationResource(gritProviderConfig()).evaluate({
-          ...evaluationRequest("coverage", "language js(typescript)\n`forbidden()`", [
-            clean,
-            missing,
-          ]),
-          workspaceRoot,
-        })
-      );
-      expect(failure.reason).toBe("InvalidOutput");
-      expect(failure.detail).toContain("w/unreadable.ts");
+      const resource = makeNodeGritRuleEvaluationResource(gritProviderConfig());
+      const request = evaluationRequest("coverage", "language js(typescript)\n`forbidden()`", [
+        clean,
+        missing,
+      ]);
+      const absolute = await evaluationFailure(resource.evaluate(request));
+      expect(absolute.reason).toBe("InvalidOutput");
+      expect(absolute.detail).toContain(missing);
+      const scoped = await evaluationFailure(resource.evaluate({ ...request, workspaceRoot }));
+      expect(scoped.reason).toBe("InvalidOutput");
+      expect(scoped.detail).toContain("w/unreadable.ts");
     },
     60_000
   );
+
+  test.skipIf(process.platform === "win32")(
+    "requires an explicit child even when Grit walks its parent and a same-named bystander",
+    async () => {
+      const root = await makeFixture();
+      const parent = path.join(root, "src");
+      const other = path.join(root, "other");
+      await mkdir(parent);
+      await mkdir(other);
+      const selected = path.join(parent, "target.ts");
+      const bystander = path.join(other, "target.ts");
+      await writeFile(bystander, "forbidden();\n");
+      await writeFile(path.join(parent, "clean.ts"), "allowed();\n");
+      await writeFile(path.join(other, "extra.ts"), "allowed();\n");
+      await writeFile(selected, new Uint8Array([0xff, 0xfe]));
+      const resource = makeNodeGritRuleEvaluationResource(gritProviderConfig());
+      const walks = [directorySubject(parent), directorySubject(other)];
+      const program = "language js(typescript)\n`forbidden()`";
+      const walked = await Effect.runPromise(
+        resource.evaluate(evaluationRequest("walk", program, walks))
+      );
+      expect(walked.results[0]?.findings.map(({ path }) => path)).toEqual([bystander]);
+      const request = evaluationRequest("mixed", program, [...walks, selected]);
+      const failure = await evaluationFailure(resource.evaluate(request));
+      expect(failure.reason).toBe("InvalidOutput");
+      expect(failure.detail).toContain(selected);
+
+      await writeFile(selected, "allowed();\n");
+      expect((await Effect.runPromise(resource.evaluate(request))).results[0]?.findings).toEqual(
+        walked.results[0]?.findings
+      );
+    },
+    60_000
+  );
+
+  test("requires fresh file coverage from each program", async () => {
+    const root = await makeFixture();
+    const subject = path.join(root, "selected.ts");
+    await writeFile(subject, "allowed();\n");
+    const script = path.join(root, "second-skips.mjs");
+    await writeFile(
+      script,
+      `import { existsSync, writeFileSync } from "node:fs";
+const marker = process.argv[2];
+const paths = existsSync(marker) ? [] : process.argv.slice(process.argv.indexOf("--grit-dir") + 2);
+writeFileSync(marker, "started");
+console.error(JSON.stringify({ paths, results: [] }));
+`
+    );
+    const catalogs = await observeCatalogs();
+    const failure = await evaluationFailure(
+      catalogs.observe(
+        makeGritRuleEvaluationResource({
+          command: process.execPath,
+          args: [script, path.join(root, "marker")],
+          timeoutMs: 5_000,
+        }).evaluate({
+          programs: [
+            { id: "first", program: "first()" },
+            { id: "second", program: "second()" },
+          ],
+          subjects: [fileSubject(subject)],
+        })
+      )
+    );
+    expect(failure.reason).toBe("InvalidOutput");
+    expect(failure.detail).toContain("selected.ts");
+    await expectCatalogsRemoved(catalogs.roots, 2);
+  });
 
   test.skipIf(process.platform === "win32")(
     "rejects out-of-selection, ambiguous and escaped findings",
@@ -222,27 +299,35 @@ describe("grit-effect-platform-node rule evaluation", () => {
       const workspaceRoot = await makeFixture();
       const subject = path.join(workspaceRoot, "selected.ts");
       await writeFile(subject, "allowed();\n");
-      const unexpected = await writeReportExecutable(workspaceRoot, "unexpected-grit", {
-        paths: ["w/unselected.ts"],
-        results: [],
-      });
-      const failure = await evaluationFailure(
-        makeNodeGritRuleEvaluationResource({
-          command: unexpected,
-          args: [],
-          timeoutMs: 1_000,
-        }).evaluate({ ...evaluationRequest("unselected", "rule", [subject]), workspaceRoot })
-      );
-      expect(failure.reason).toBe("InvalidOutput");
-      for (const name of [
-        "w/selected.ts/child",
-        "w/selected.tsx",
-        "w/../outside",
-        "w/./selected.ts",
-        subject,
-      ]) {
+      const request = evaluationRequest("unselected", "rule", [subject]);
+      for (const [selected, scope] of [
+        [subject, {}],
+        ["w/selected.ts", { workspaceRoot }],
+      ] as const) {
+        const unexpected = await writeReportExecutable(workspaceRoot, "unexpected-grit", {
+          paths: [selected, selected + "x"],
+          results: [],
+        });
+        const failure = await evaluationFailure(
+          makeNodeGritRuleEvaluationResource({
+            command: unexpected,
+            args: [],
+            timeoutMs: 1_000,
+          }).evaluate({ ...request, ...scope })
+        );
+        expect(failure.reason).toBe("InvalidOutput");
+        expect(failure.detail).toContain("outside the selected files");
+      }
+      for (const [selected, name, scope] of [
+        [subject, subject + "x", {}],
+        ["w/selected.ts", "w/selected.ts/child", { workspaceRoot }],
+        ["w/selected.ts", "w/selected.tsx", { workspaceRoot }],
+        ["w/selected.ts", "w/../outside", { workspaceRoot }],
+        ["w/selected.ts", "w/./selected.ts", { workspaceRoot }],
+        ["w/selected.ts", subject, { workspaceRoot }],
+      ] as const) {
         const executable = await writeReportExecutable(workspaceRoot, "bad-grit", {
-          paths: ["w/selected.ts"],
+          paths: [selected],
           results: [
             {
               check_id: "#habitat_rule_evaluation_0/js",
@@ -259,12 +344,10 @@ describe("grit-effect-platform-node rule evaluation", () => {
             command: executable,
             args: [],
             timeoutMs: 1_000,
-          }).evaluate({
-            ...evaluationRequest("escape", "rule", [subject]),
-            workspaceRoot,
-          })
+          }).evaluate({ ...request, ...scope })
         );
         expect(rejected.reason).toBe("InvalidOutput");
+        expect(rejected.detail).toContain("finding outside the selected files");
       }
     }
   );
@@ -383,7 +466,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
       "}",
     ].join("\n");
 
-    const evaluate = (subjects: readonly string[]) =>
+    const evaluate = (subjects: readonly (string | RuleEvaluationSubject)[]) =>
       makeNodeGritRuleEvaluationResource(gritProviderConfig()).evaluate(
         evaluationRequest("filename-scope", program, subjects)
       );
@@ -392,11 +475,11 @@ describe("grit-effect-platform-node rule evaluation", () => {
       result.results.map(({ findings }) => findings.map((finding) => path.normalize(finding.path)))
     ).toEqual([[forbidden]]);
     if (path.sep === "\\") {
-      const rejected = await evaluationFailure(evaluate([fixture]));
+      const rejected = await evaluationFailure(evaluate([directorySubject(fixture)]));
       expect(rejected.reason).toBe("ExecutionFailed");
       expect(rejected.detail).toContain("cannot evaluate on Windows");
     } else {
-      expect(await Effect.runPromise(evaluate([fixture]))).toEqual(result);
+      expect(await Effect.runPromise(evaluate([directorySubject(fixture)]))).toEqual(result);
     }
   }, 60_000);
 
@@ -422,7 +505,8 @@ describe("grit-effect-platform-node rule evaluation", () => {
       "C:/workspace/src/service/c.ts",
     ]);
 
-    const posix = [String.raw`/work/src/service/literal\name.ts`, "/work/src/service/next.ts"];
+    const literal = String.raw`/work/src/service/literal\name.ts`;
+    const posix = [literal, "/work/src/service/next.ts", literal];
     await Effect.runPromise(
       withSubjectPathDialect(
         resource.evaluate(evaluationRequest("posix", program, posix)),
@@ -459,7 +543,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
       [dir, directory],
       [linkedDir, link],
     ]);
-    for (const subjects of [[dir], [file, dir], [linkedDir]]) {
+    for (const subjects of [[directorySubject(dir)], [file, directorySubject(dir)], [linkedDir]]) {
       const rejected = await evaluationFailure(
         withSubjectPathDialect(
           resource.evaluate(
@@ -598,7 +682,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
             program: "language js(typescript)\n`not_present()`",
           },
         ],
-        subjectPaths: [subject],
+        subjects: [fileSubject(subject)],
       })
     );
 
@@ -641,7 +725,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
             { id: "deadline-a", program: "language js(typescript)\n`first()`" },
             { id: "deadline-b", program: "language js(typescript)\n`second()`" },
           ],
-          subjectPaths: [subject],
+          subjects: [fileSubject(subject)],
         })
       )
     ).resolves.toEqual({
@@ -803,9 +887,10 @@ describe("grit-effect-platform-node rule evaluation", () => {
     const root = await makeFixture();
     const command = path.join(root, "grit");
     const marker = path.join(root, "started");
-    const source = `#!/bin/sh\necho a >> "${marker}"\necho '{"paths":[],"results":[]}' >&2\n`;
+    const subject = path.join(root, "subject.ts");
+    const source = `#!/bin/sh\necho a >> "${marker}"\necho '${JSON.stringify({ paths: [subject], results: [] })}' >&2\n`;
     const request = evaluationRequest("pinned", "language js(typescript)\n`forbidden()`", [
-      path.join(root, "subject.ts"),
+      subject,
     ]);
     const config = {
       command,
@@ -927,7 +1012,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
           { id: "duplicate", program: "language js(typescript)\n`first()`" },
           { id: "duplicate", program: "language js(typescript)\n`second()`" },
         ],
-        subjectPaths: [subject],
+        subjects: [fileSubject(subject)],
       })
     );
     expect(rejected).toMatchObject({
@@ -960,7 +1045,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
             { id: "rayon-a", program: "language js(typescript)\n`first()`" },
             { id: "rayon-b", program: "language js(typescript)\n`second()`" },
           ],
-          subjectPaths: [subject],
+          subjects: [fileSubject(subject)],
         })
       )
     ).resolves.toEqual({
@@ -1012,7 +1097,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
             { id: "timeout-b", program: "language js(typescript)\n`second()`" },
           ],
           workspaceRoot: fixture,
-          subjectPaths: [subject],
+          subjects: [fileSubject(subject)],
         })
       )
     );
@@ -1042,7 +1127,7 @@ describe("grit-effect-platform-node rule evaluation", () => {
           { id: "large", program: "language js(typescript)\n`large()`" },
           { id: "clean", program: "language js(typescript)\n`clean()`" },
         ],
-        subjectPaths: [subject],
+        subjects: [fileSubject(subject)],
       })
     );
 
@@ -1243,8 +1328,25 @@ async function writeStderrExecutable(
   );
 }
 
-function evaluationRequest(id: string, program: string, subjectPaths: readonly string[]) {
-  return { programs: [{ id, program }], subjectPaths };
+function fileSubject(absolutePath: string): RuleEvaluationSubject {
+  return { absolutePath, kind: "file" };
+}
+
+function directorySubject(absolutePath: string): RuleEvaluationSubject {
+  return { absolutePath, kind: "directory" };
+}
+
+function evaluationRequest(
+  id: string,
+  program: string,
+  subjects: readonly (string | RuleEvaluationSubject)[]
+) {
+  return {
+    programs: [{ id, program }],
+    subjects: subjects.map((subject) =>
+      typeof subject === "string" ? fileSubject(subject) : subject
+    ),
+  };
 }
 
 async function captureGritArguments(fixture: string) {
@@ -1256,7 +1358,7 @@ async function captureGritArguments(fixture: string) {
 const args = process.argv.slice(3);
 const paths = args.slice(args.indexOf("--grit-dir") + 2);
 writeFileSync(process.argv[2], JSON.stringify(paths));
-console.error(JSON.stringify({ paths, results: [] }));
+console.error(JSON.stringify({ paths: [...new Set(paths)], results: [] }));
 `
   );
   const resource = makeGritRuleEvaluationResource({

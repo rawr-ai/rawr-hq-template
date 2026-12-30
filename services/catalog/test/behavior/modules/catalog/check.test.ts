@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { unlink, writeFile } from "node:fs/promises";
+import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
 import type {
@@ -2092,7 +2092,7 @@ required = ["render.mjs", "format.mjs"]
         );
       };
       await check();
-      const originalSubjects = recording.calls.map(({ subjectPaths }) => subjectPaths);
+      const originalSubjects = recording.calls.map(({ subjects }) => subjects);
       await writeFile(
         root + "/package.json",
         JSON.stringify({ exports: { "./proof": "./vendor/marker.mjs" } })
@@ -2107,7 +2107,7 @@ required = ["render.mjs", "format.mjs"]
         },
       ]);
       expect(
-        recording.calls.slice(originalSubjects.length).map(({ subjectPaths }) => subjectPaths)
+        recording.calls.slice(originalSubjects.length).map(({ subjects }) => subjects)
       ).toEqual(originalSubjects);
       await writeFile(root + "/package.json", "{}");
       await check();
@@ -3244,7 +3244,9 @@ required = ["render.mjs", "format.mjs"]
           evaluationResults(input, ({ program }) => {
             if (program.includes("a_clean")) return [];
             const ruleId = program.includes("b_enforced") ? "b_enforced" : "c_advisory";
-            return [finding(`${input.subjectPaths[0]}/src/${ruleId}.ts`, `${ruleId} finding`)];
+            return [
+              finding(`${input.subjects[0].absolutePath}/src/${ruleId}.ts`, `${ruleId} finding`),
+            ];
           })
         );
       }
@@ -3257,7 +3259,7 @@ required = ["render.mjs", "format.mjs"]
       "c_advisory()",
     ]);
     expect(inventoryCalls).toEqual([]);
-    expect(calls.every(({ subjectPaths }) => subjectPaths.length === 1)).toBe(true);
+    expect(calls[0]?.subjects).toEqual([{ absolutePath: expect.any(String), kind: "directory" }]);
     expect(result).toMatchObject({
       _tag: "Completed",
       ok: false,
@@ -3375,8 +3377,8 @@ required = ["render.mjs", "format.mjs"]
       expect.objectContaining({ maxEntries: MAX_SOURCE_INVENTORY_ENTRIES }),
     ]);
     expect(
-      checked.calls[0]?.subjectPaths.map((subject) =>
-        subject.slice(subject.indexOf("packages/example/"))
+      checked.calls[0]?.subjects.map(({ absolutePath }) =>
+        absolutePath.slice(absolutePath.indexOf("packages/example/"))
       )
     ).toEqual([
       "packages/example/src/.hidden/nested.ts",
@@ -3420,7 +3422,9 @@ required = ["render.mjs", "format.mjs"]
     );
 
     expect(checked.calls).toHaveLength(1);
-    expect(checked.calls[0]?.subjectPaths).toEqual([expect.stringContaining(generatedPath)]);
+    expect(checked.calls[0]?.subjects).toEqual([
+      { absolutePath: expect.stringContaining(generatedPath), kind: "file" },
+    ]);
     expect(checked.result).toMatchObject({
       _tag: "Completed",
       ok: true,
@@ -3626,8 +3630,9 @@ required = ["render.mjs", "format.mjs"]
     expect(mixedResult.inventoryCalls).toHaveLength(1);
     expect(mixedResult.calls).toHaveLength(1);
     expect(mixedResult.calls[0]).not.toHaveProperty("workspaceRoot");
-    expect(mixedResult.calls[0]?.subjectPaths).toHaveLength(1);
-    expect(mixedResult.calls[0]?.subjectPaths[0]?.endsWith("/packages/example")).toBe(true);
+    expect(mixedResult.calls[0]?.subjects).toEqual([
+      { absolutePath: expect.stringMatching(/\/packages\/example$/), kind: "directory" },
+    ]);
     expect(mixedResult.result).toMatchObject({
       _tag: "Completed",
       ok: true,
@@ -3754,9 +3759,9 @@ required = ["render.mjs", "format.mjs"]
         expect(result).toMatchObject({ _tag: "Completed", ok: true });
         expect(recording.calls).toHaveLength(1);
         expect(recording.calls[0]).not.toHaveProperty("workspaceRoot");
-        expect(recording.calls[0].subjectPaths).toEqual([
-          join(root, "packages/example"),
-          join(root, file),
+        expect(recording.calls[0].subjects).toEqual([
+          { absolutePath: join(root, "packages/example"), kind: "directory" },
+          { absolutePath: join(root, file), kind: "file" },
         ]);
         expect(await client.catalog.observe([selectors])).toEqual([null]);
       }
@@ -3790,6 +3795,40 @@ required = ["render.mjs", "format.mjs"]
     });
   });
 
+  test("separates a directory and an explicit file at the same absolute path", async () => {
+    const projectPath = "scripts/habitat/covered/changed.ts";
+    const direct = authorityFixture({
+      blueprints: [{ id: "package", rules: [{ id: "direct" }] }],
+      instances: [exampleInstance({ projectPath })],
+    });
+    let absolutePath = "";
+    await withFixture(
+      { files: { ...compatibilityFixture().files, ...direct.files } },
+      async (client, recording, root) => {
+        absolutePath = join(root, projectPath);
+        const result = await client.catalog.check({ selectors: { runner: "grit" } });
+        expect(result).toMatchObject({ _tag: "Completed", ok: true });
+        expect(recording.calls).toHaveLength(2);
+        expect(recording.calls).toContainEqual({
+          programs: [expect.objectContaining({ program: "direct()" })],
+          subjects: [{ absolutePath, kind: "directory" }],
+        });
+        expect(recording.calls).toContainEqual({
+          programs: [expect.objectContaining({ program: "legacy_grit()" })],
+          subjects: [{ absolutePath, kind: "file" }],
+        });
+      },
+      undefined,
+      () =>
+        Effect.promise(async () => {
+          // The direct root was admitted before compatibility coverage reads the inventory.
+          await rename(absolutePath, absolutePath + ".old");
+          await writeFile(absolutePath, "export {};");
+          return { paths: [projectPath], trackedNonFilePaths: [] };
+        })
+    );
+  });
+
   test("separates direct and scoped batches over the same absolute file", async () => {
     await withFixture(boundedUnionFixture([]), async (client, recording, root) => {
       const result = await client.catalog.check({ selectors: { runner: "grit" } });
@@ -3800,8 +3839,10 @@ required = ["render.mjs", "format.mjs"]
       expect(bounded.programs.map(({ program }) => program)).toEqual(["bounded()", "pattern()"]);
       expect(direct).not.toHaveProperty("workspaceRoot");
       expect(direct.programs.map(({ program }) => program)).toEqual(["direct()"]);
-      expect(bounded.subjectPaths).toEqual(direct.subjectPaths);
-      expect(bounded.subjectPaths).toHaveLength(1);
+      expect(bounded.subjects).toEqual(direct.subjects);
+      expect(direct.subjects).toEqual([
+        { absolutePath: join(root, "packages/example/entry.ts"), kind: "file" },
+      ]);
     });
   });
 
@@ -3937,7 +3978,7 @@ required = ["render.mjs", "format.mjs"]
       ],
     });
     const { calls, result } = await checkFixture(fixture, {}, (input) =>
-      input.subjectPaths[0]?.includes("/packages/alpha") === true
+      input.subjects[0]?.absolutePath.includes("/packages/alpha") === true
         ? Effect.fail({
             _tag: "RuleEvaluationFailure",
             reason: "ExecutionFailed",
@@ -3952,8 +3993,8 @@ required = ["render.mjs", "format.mjs"]
       ["a_rule()", "b_rule()"],
     ]);
     expect(
-      calls.map(({ subjectPaths }) =>
-        subjectPaths[0]?.includes("/packages/alpha") ? "alpha" : "beta"
+      calls.map(({ subjects }) =>
+        subjects[0]?.absolutePath.includes("/packages/alpha") ? "alpha" : "beta"
       )
     ).toEqual(["alpha", "beta"]);
     expect(result).toMatchObject({
@@ -4102,7 +4143,9 @@ required = ["render.mjs", "format.mjs"]
       expect(
         recording.calls
           .slice(0, 2)
-          .map((call) => (call.subjectPaths[0]?.includes("/packages/alpha") ? "alpha" : "zeta"))
+          .map((call) =>
+            call.subjects[0]?.absolutePath.includes("/packages/alpha") ? "alpha" : "zeta"
+          )
       ).toEqual(["alpha", "zeta"]);
     });
   });
@@ -4138,7 +4181,7 @@ required = ["render.mjs", "format.mjs"]
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.programs.map(({ program }) => program)).toEqual(["b_rule()"]);
-    expect(calls[0]?.subjectPaths[0]?.endsWith("/packages/beta")).toBe(true);
+    expect(calls[0]?.subjects[0]?.absolutePath.endsWith("/packages/beta")).toBe(true);
     expect(result).toMatchObject({
       _tag: "Completed",
       ok: true,
@@ -4175,9 +4218,9 @@ required = ["render.mjs", "format.mjs"]
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.programs.map(({ program }) => program)).toEqual(["a_rule()", "b_rule()"]);
-    expect(calls.every(({ subjectPaths }) => subjectPaths[0]?.endsWith("/packages/beta"))).toBe(
-      true
-    );
+    expect(
+      calls.every(({ subjects }) => subjects[0]?.absolutePath.endsWith("/packages/beta"))
+    ).toBe(true);
     expect(result).toMatchObject({
       _tag: "Completed",
       ok: true,
@@ -4193,7 +4236,8 @@ required = ["render.mjs", "format.mjs"]
       Effect.succeed(
         evaluationResults(input, () => [
           finding(
-            input.subjectPaths.find((subject) => subject.endsWith("/covered/child.ts")) ?? "",
+            input.subjects.find(({ absolutePath }) => absolutePath.endsWith("/covered/child.ts"))
+              ?.absolutePath ?? "",
             "compatibility finding"
           ),
         ])
@@ -4203,18 +4247,19 @@ required = ["render.mjs", "format.mjs"]
     expect(checked.calls).toHaveLength(1);
     expect(checked.calls[0]?.programs.map(({ program }) => program)).toEqual(["legacy_grit()"]);
     expect(checked.calls[0]).not.toHaveProperty("workspaceRoot");
+    expect(checked.calls[0]?.subjects.every(({ kind }) => kind === "file")).toBe(true);
     expect(
-      checked.calls[0]?.subjectPaths.map((subject) =>
-        subject.slice(subject.indexOf("scripts/habitat/"))
+      checked.calls[0]?.subjects.map(({ absolutePath }) =>
+        absolutePath.slice(absolutePath.indexOf("scripts/habitat/"))
       )
     ).toEqual([
       "scripts/habitat/.codex/hooks.json",
       "scripts/habitat/covered/child.ts",
       "scripts/habitat/exact.ts",
     ]);
-    expect(checked.calls[0]?.subjectPaths.some((subject) => subject.includes("node_modules"))).toBe(
-      false
-    );
+    expect(
+      checked.calls[0]?.subjects.some(({ absolutePath }) => absolutePath.includes("node_modules"))
+    ).toBe(false);
     expect(checked.inventoryCalls).toHaveLength(1);
     expect(checked.result).toMatchObject({
       _tag: "Completed",
@@ -4282,13 +4327,13 @@ required = ["render.mjs", "format.mjs"]
 
     expect(checked.inventoryCalls).toHaveLength(1);
     expect(
-      checked.calls[0]?.subjectPaths.map((subject) =>
-        subject.slice(subject.indexOf("scripts/habitat/"))
+      checked.calls[0]?.subjects.map(({ absolutePath }) =>
+        absolutePath.slice(absolutePath.indexOf("scripts/habitat/"))
       )
     ).toEqual(["scripts/habitat/.codex/hooks.json", "scripts/habitat/exact.ts"]);
-    expect(checked.calls[0]?.subjectPaths.some((subject) => subject.endsWith(omittedPath))).toBe(
-      false
-    );
+    expect(
+      checked.calls[0]?.subjects.some(({ absolutePath }) => absolutePath.endsWith(omittedPath))
+    ).toBe(false);
   });
 
   test("keeps compatibility wildcards out of hidden directories while admitting explicit dot paths", async () => {
@@ -4299,11 +4344,13 @@ required = ["render.mjs", "format.mjs"]
       { selectors: { rule: "legacy_grit" } }
     );
 
-    const subjects = checked.calls[0]?.subjectPaths ?? [];
-    expect(subjects.some((subject) => subject.endsWith("scripts/habitat/.codex/hooks.json"))).toBe(
-      true
-    );
-    expect(subjects.some((subject) => subject.endsWith(hiddenPath))).toBe(false);
+    const subjects = checked.calls[0]?.subjects ?? [];
+    expect(
+      subjects.some(({ absolutePath }) =>
+        absolutePath.endsWith("scripts/habitat/.codex/hooks.json")
+      )
+    ).toBe(true);
+    expect(subjects.some(({ absolutePath }) => absolutePath.endsWith(hiddenPath))).toBe(false);
   });
 
   test("prunes stale compatibility descendants when realPath or stat reports ENOTDIR", async () => {
@@ -4362,12 +4409,12 @@ required = ["render.mjs", "format.mjs"]
       );
 
       expect(checked.calls).toHaveLength(1);
-      expect(checked.calls[0]?.subjectPaths.some((subject) => subject.endsWith(ancestorPath))).toBe(
-        true
-      );
-      expect(checked.calls[0]?.subjectPaths.some((subject) => subject.endsWith(stalePath))).toBe(
-        false
-      );
+      expect(
+        checked.calls[0]?.subjects.some(({ absolutePath }) => absolutePath.endsWith(ancestorPath))
+      ).toBe(true);
+      expect(
+        checked.calls[0]?.subjects.some(({ absolutePath }) => absolutePath.endsWith(stalePath))
+      ).toBe(false);
     }
   });
 
@@ -4456,15 +4503,15 @@ required = ["render.mjs", "format.mjs"]
       (input) =>
         Effect.succeed(
           evaluationResults(input, () =>
-            input.subjectPaths.map((subject) => finding(subject, "admitted subject"))
+            input.subjects.map(({ absolutePath }) => finding(absolutePath, "admitted subject"))
           )
         )
     );
 
     expect(checked.calls).toHaveLength(1);
     const subjects =
-      checked.calls[0]?.subjectPaths.map((subject) =>
-        subject.slice(subject.indexOf("scripts/habitat/"))
+      checked.calls[0]?.subjects.map(({ absolutePath }) =>
+        absolutePath.slice(absolutePath.indexOf("scripts/habitat/"))
       ) ?? [];
     expect(subjects).toEqual([
       "scripts/habitat/.codex/hooks.json",
@@ -4534,8 +4581,10 @@ required = ["render.mjs", "format.mjs"]
       ["legacy_peer()"],
     ]);
     expect(
-      checked.calls.map(({ subjectPaths }) =>
-        subjectPaths.map((subject) => subject.slice(subject.indexOf("scripts/habitat/")))
+      checked.calls.map(({ subjects }) =>
+        subjects.map(({ absolutePath }) =>
+          absolutePath.slice(absolutePath.indexOf("scripts/habitat/"))
+        )
       )
     ).toEqual([["scripts/habitat/covered/child.ts"], ["scripts/habitat/exact.ts"]]);
     expect(checked.inventoryCalls).toHaveLength(1);
@@ -4649,8 +4698,9 @@ required = ["render.mjs", "format.mjs"]
     expect(checked.inventoryCalls).toHaveLength(1);
     expect(checked.calls).toHaveLength(1);
     expect(
-      checked.calls[0]?.subjectPaths.some(
-        (subject) => subject.endsWith(linkedPath) || subject.endsWith(directoryPath)
+      checked.calls[0]?.subjects.some(
+        ({ absolutePath }) =>
+          absolutePath.endsWith(linkedPath) || absolutePath.endsWith(directoryPath)
       )
     ).toBe(false);
   });
@@ -5783,7 +5833,7 @@ mode = "open"
     const checked = await checkFixture(mixedRunnerFixture(), {}, (input) =>
       Effect.succeed(
         evaluationResults(input, () => [
-          finding(`${input.subjectPaths[0]}/grit.ts`, "mixed Grit finding"),
+          finding(`${input.subjects[0].absolutePath}/grit.ts`, "mixed Grit finding"),
         ])
       )
     );
@@ -6135,14 +6185,16 @@ mode = "open"
     const fixture = fileAcquisitionFixture();
     const exact = await checkFixture(fixture, {}, (input) =>
       Effect.succeed(
-        evaluationResults(input, () => [finding(input.subjectPaths[0] ?? "", "exact file finding")])
+        evaluationResults(input, () => [
+          finding(input.subjects[0]?.absolutePath ?? "", "exact file finding"),
+        ])
       )
     );
     const sibling = await checkFixture(fixture, {}, (input) =>
       Effect.succeed(
         evaluationResults(input, () => [
           finding(
-            (input.subjectPaths[0] ?? "").replace(/entry\.ts$/, "sibling.ts"),
+            (input.subjects[0]?.absolutePath ?? "").replace(/entry\.ts$/, "sibling.ts"),
             "sibling finding"
           ),
         ])
@@ -6954,7 +7006,7 @@ async function checkBoundedUnion(paths: readonly string[], refusal?: string) {
       expect(result).toMatchObject({ _tag: "Completed", ok: true });
       expect(recording.calls).toHaveLength(1);
       expect(recording.calls[0].workspaceRoot).toBe(root);
-      expect(recording.calls[0].subjectPaths).toHaveLength(paths.length + 1);
+      expect(recording.calls[0].subjects).toHaveLength(paths.length + 1);
       expect(observation[0]).toMatch(/^[0-9a-f]{64}$/);
       return;
     }

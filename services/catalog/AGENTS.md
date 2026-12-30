@@ -56,8 +56,8 @@
   A direct directory keeps the whole union on absolute paths so Grit applies
   the same ignore rules. Direct-only and compatibility calls also keep their
   absolute paths. Grit applications share a provider batch only when their
-  ordered absolute subjects and workspace scope match. Each application keeps
-  its own report.
+  ordered absolute paths, subject kinds and workspace scope match. Each
+  application keeps its own report.
 
 ## Concepts
 
