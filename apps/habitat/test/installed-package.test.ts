@@ -925,6 +925,86 @@ describe("installed Habitat products", () => {
     });
   }
 
+  const gritOwner = "@fixture/grit-acceptance";
+  const gritTargets = [
+    "habitat:application:grit-acceptance:grit_acceptance_no_forbidden",
+    "check:policy",
+  ];
+
+  function checkGritTargets(cacheRoot: string) {
+    return run(
+      path.join(consumerRoot, "node_modules/.bin/nx"),
+      [
+        "run-many",
+        `--projects=${gritOwner}`,
+        `--targets=${gritTargets.join(",")}`,
+        "--outputStyle=static",
+        "--nxBail=false",
+      ],
+      { cwd: consumerRoot, env: consumerNxCache(cacheRoot) }
+    );
+  }
+
+  async function assertCleanGritTargets(cacheRoot: string) {
+    const clean = await checkGritTargets(cacheRoot);
+    expect(clean, clean.stderr || clean.stdout).toMatchObject({ exitCode: 0 });
+    expect(clean.stdout.match(/"status": "pass"/gu)).toHaveLength(2);
+  }
+
+  async function assertNxCacheReuse(cacheRoot: string) {
+    const checked = await checkGritTargets(cacheRoot);
+    expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
+    expect(checked.stdout).toContain(
+      "Nx read the output from the cache instead of running the command for 2 out of 2 tasks."
+    );
+  }
+
+  async function failedGritTargets(cacheRoot: string) {
+    const checked = await checkGritTargets(cacheRoot);
+    const output = `${checked.stdout}\n${checked.stderr}`;
+    expect(checked.exitCode, output).toBe(1);
+    for (const target of gritTargets) {
+      expect(output).toContain(`- ${gritOwner}:${target}`);
+    }
+    return output;
+  }
+
+  it("distinguishes a skipped Grit file from a finding in both Nx checks", async () => {
+    const cacheRoot = await mkdtemp(path.join(acceptanceRoot, "grit-coverage-"));
+    const filename = `${gritAcceptanceSubjectId(1)}.ts`;
+    const relativePath = `tools/grit-acceptance/src/${filename}`;
+    const file = path.join(consumerRoot, relativePath);
+    const original = await readFile(file);
+    await assertCleanGritTargets(cacheRoot);
+
+    try {
+      // Grit loads the clean sibling but skips this UTF-16LE file with a byte order mark.
+      const violation = "forbidden();\n";
+      await writeFile(file, `\uFEFF${violation}`, "utf16le");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const skipped = await failedGritTargets(cacheRoot);
+        expect(skipped.match(/"reason": "InvalidOutput"/gu)).toHaveLength(2);
+        expect(skipped.match(/"findings": \[\]/gu)).toHaveLength(2);
+        expect(skipped.match(/"status": "error"/gu)).toHaveLength(2);
+        const details = skipped.split("\n").filter((line) => line.includes('"detail":'));
+        expect(details).toHaveLength(2);
+        for (const detail of details) {
+          expect(detail).toContain(filename);
+          expect(detail).toContain("UTF-8");
+        }
+      }
+
+      await writeFile(file, violation);
+      const evaluated = await failedGritTargets(cacheRoot);
+      expect(evaluated.match(/"kind": "evaluated"/gu)).toHaveLength(2);
+      expect(evaluated.match(/"status": "fail"/gu)).toHaveLength(2);
+      expect(evaluated.split(`"path": "${relativePath}"`)).toHaveLength(3);
+    } finally {
+      await writeFile(file, original);
+    }
+    await assertNxCacheReuse(cacheRoot);
+  }, 120_000);
+
   it("fails closed for missing and mismatched installed Grit binaries", async () => {
     const { gritRoot, native, wrapper } = await installedGrit(consumerRoot);
 
@@ -939,41 +1019,8 @@ describe("installed Habitat products", () => {
       "",
     ].join("\n");
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
-    const nx = path.join(consumerRoot, "node_modules/.bin/nx");
-    const gritOwner = "@fixture/grit-acceptance";
-    const gritTargets = [
-      "habitat:application:grit-acceptance:grit_acceptance_no_forbidden",
-      "check:policy",
-    ];
-    const checkGritTargets = () =>
-      run(
-        nx,
-        [
-          "run-many",
-          `--projects=${gritOwner}`,
-          `--targets=${gritTargets.join(",")}`,
-          "--outputStyle=static",
-          "--nxBail=false",
-        ],
-        {
-          cwd: consumerRoot,
-          env: consumerNxCache(backupRoot),
-        }
-      );
-    const assertNxCacheReuse = async () => {
-      const checked = await checkGritTargets();
-      expect(checked, checked.stderr || checked.stdout).toMatchObject({ exitCode: 0 });
-      expect(checked.stdout).toContain(
-        "Nx read the output from the cache instead of running the command for 2 out of 2 tasks."
-      );
-    };
     const assertNxSetupFailure = async (reason: string) => {
-      const checked = await checkGritTargets();
-      const output = `${checked.stdout}\n${checked.stderr}`;
-      expect(checked.exitCode, output).toBe(1);
-      for (const target of gritTargets) {
-        expect(output).toContain(`- ${gritOwner}:${target}`);
-      }
+      const output = await failedGritTargets(backupRoot);
       expect(output.match(/"reason": "SetupFailed"/gu)).toHaveLength(2);
       expect(output.split(reason)).toHaveLength(3);
     };
@@ -1044,10 +1091,8 @@ describe("installed Habitat products", () => {
       await assertGritEvaluation(consumerRoot);
       await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 
-      const populated = await checkGritTargets();
-      expect(populated, populated.stderr || populated.stdout).toMatchObject({ exitCode: 0 });
-      expect(populated.stdout.match(/"status": "pass"/gu)).toHaveLength(2);
-      await assertNxCacheReuse();
+      await assertCleanGritTargets(backupRoot);
+      await assertNxCacheReuse(backupRoot);
 
       await rename(native, savedNative);
       try {
@@ -1070,7 +1115,7 @@ describe("installed Habitat products", () => {
         await rm(native, { force: true });
         await rename(savedNative, native);
       }
-      await assertNxCacheReuse();
+      await assertNxCacheReuse(backupRoot);
       await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await rm(wrapper, { force: true });
@@ -5050,8 +5095,8 @@ describe("installed Habitat products", () => {
     const gritSubjectPaths = gritRelativePaths.map((relativePath) =>
       path.join(consumerRoot, relativePath)
     );
-    // The first subject exists from consumer setup. Create the others before selecting them.
-    for (let index = 1; index < gritSubjectPaths.length; index += 128) {
+    // The first two subjects exist from consumer setup. Create the rest before selecting them.
+    for (let index = 2; index < gritSubjectPaths.length; index += 128) {
       await Promise.all(
         gritSubjectPaths.slice(index, index + 128).map((file) => writeFile(file, "allowed();\n"))
       );
@@ -5591,7 +5636,7 @@ describe("installed Habitat products", () => {
       await Promise.all(edges.map(({ file }, index) => writeFile(file, originals[index])));
     }
 
-    // Targeted policy checks below only need the original subject.
+    // Targeted policy checks below only need the original subjects.
     await writeFile(gritInstancePath, ordinaryGritInstance);
 
     const serviceImplPath = "services/greeting/src/service/impl.ts";
@@ -9201,7 +9246,7 @@ async function exportAcceptedCandidateHandoff(
 
 async function createConsumer(): Promise<void> {
   const devDependencies = { nx: "24.2.1" };
-  const gritSubjectId = gritAcceptanceSubjectId(0);
+  const gritSubjectIds = [gritAcceptanceSubjectId(0), gritAcceptanceSubjectId(1)];
   const ignoredCompatibilitySubjectPath = "packages/grit-compatibility/src/ignored.ts";
   const files: Readonly<Record<string, string>> = {
     ".gitignore": [
@@ -9287,8 +9332,10 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
       null,
       2
     )}\n`,
-    [`tools/grit-acceptance/src/${gritSubjectId}.ts`]: "allowed();\n",
-    "tools/grit-acceptance/habitat.toml": gritAcceptanceInstanceToml([gritSubjectId]),
+    ...Object.fromEntries(
+      gritSubjectIds.map((id) => [`tools/grit-acceptance/src/${id}.ts`, "allowed();\n"])
+    ),
+    "tools/grit-acceptance/habitat.toml": gritAcceptanceInstanceToml(gritSubjectIds),
     "tools/grit-acceptance/package.json": `${JSON.stringify(
       { name: "@fixture/grit-acceptance", private: true, version: "0.0.0" },
       null,
@@ -9406,7 +9453,11 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     await mkdir(path.dirname(absolutePath), { recursive: true });
     await writeFile(absolutePath, contents);
   }
-  await declareFixtureSources(consumerRoot, "tools/grit-acceptance/src", [`${gritSubjectId}.ts`]);
+  await declareFixtureSources(
+    consumerRoot,
+    "tools/grit-acceptance/src",
+    gritSubjectIds.map((id) => `${id}.ts`)
+  );
 
   const initialized = await run("git", ["init", "--quiet"], { cwd: consumerRoot });
   if (initialized.exitCode !== 0) {

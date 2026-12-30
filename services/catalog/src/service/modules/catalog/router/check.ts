@@ -2,6 +2,7 @@ import {
   type RuleEvaluationFinding,
   type RuleEvaluationProgramResult,
   type RuleEvaluationRequest,
+  type RuleEvaluationSubject,
   scopedSubjectPath,
 } from "@habitat-ai/resource-rule-evaluation";
 import type { SourceInventoryResult } from "@habitat-ai/resource-source-inventory";
@@ -70,8 +71,7 @@ type ReadyGritEvaluation = {
   readonly application: GritCheckApplication;
   readonly programId: string;
   readonly program: string;
-  readonly subjects: readonly ResolvedSubject[];
-  readonly batch: Pick<RuleEvaluationRequest, "subjectPaths" | "workspaceRoot">;
+  readonly batch: Pick<RuleEvaluationRequest, "subjects" | "workspaceRoot">;
 };
 type SourceInventoryPreparation =
   | { readonly kind: "not-required" }
@@ -315,9 +315,8 @@ export const check = module.check.effect(function* ({ context, input }) {
       application,
       programId: `application-${applicationIndex}`,
       program: program.program,
-      subjects,
       batch: {
-        subjectPaths: subjects.map((subject) => subject.absolutePath),
+        subjects,
         ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
       },
     });
@@ -367,7 +366,7 @@ export const check = module.check.effect(function* ({ context, input }) {
       }
       const normalized = normalizeFindings(
         result.findings,
-        prepared.subjects,
+        prepared.batch.subjects,
         context.workspaceRoot,
         context.path
       );
@@ -518,15 +517,10 @@ function hasExactCauseCode(error: PlatformError.PlatformError, code: string): bo
   return typeof cause === "object" && cause !== null && "code" in cause && cause.code === code;
 }
 
-type ResolvedSubject = {
-  readonly absolutePath: string;
-  readonly kind: "directory" | "file";
-};
-
 type GritSubjectPreparation =
   | {
       readonly kind: "ready";
-      readonly subjects: readonly ResolvedSubject[];
+      readonly subjects: readonly RuleEvaluationSubject[];
       readonly workspaceRoot?: string;
     }
   | { readonly kind: "not-applicable" }
@@ -676,7 +670,7 @@ function prepareGritSubjects(
       candidates.push(candidate);
     }
 
-    const subjects: ResolvedSubject[] = [];
+    const subjects: RuleEvaluationSubject[] = [];
     for (const candidate of candidates) {
       const canonical = yield* Effect.result(fileSystem.realPath(candidate));
       if (canonical._tag === "Failure") {
@@ -747,8 +741,8 @@ function resolvedSubjects(
   application: GritCheckApplication,
   workspaceRoot: string,
   path: Path.Path
-): readonly ResolvedSubject[] {
-  const subjects = new Map<string, ResolvedSubject>();
+): readonly RuleEvaluationSubject[] {
+  const subjects = new Map<string, RuleEvaluationSubject>();
   for (const entry of application.runner.acquisition.entries) {
     if (isRootPatternEntry(entry)) continue;
     const absolutePath = path.resolve(workspaceRoot, entry.path);
@@ -803,9 +797,9 @@ function prepareRootPatternSubjects(
     const scope = direct.some((subject) => subject.kind === "directory")
       ? undefined
       : workspaceRoot;
-    const subjects = new Map<string, ResolvedSubject>();
+    const subjects = new Map<string, RuleEvaluationSubject>();
     let commandLineUnits = 0;
-    function addSubject(subject: ResolvedSubject): string | undefined {
+    function addSubject(subject: RuleEvaluationSubject): string | undefined {
       if (subjects.has(subject.absolutePath)) return;
       if (subjects.size >= MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS) {
         return `Root-pattern acquisition produced more than ${MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS} final subjects.`;
@@ -954,7 +948,7 @@ function isTrackedNonFileOrDescendant(
 
 function normalizeFindings(
   findings: readonly RuleEvaluationFinding[],
-  subjects: readonly ResolvedSubject[],
+  subjects: readonly RuleEvaluationSubject[],
   workspaceRoot: string,
   path: Path.Path
 ):

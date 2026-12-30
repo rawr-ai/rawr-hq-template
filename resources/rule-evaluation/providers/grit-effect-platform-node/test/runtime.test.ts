@@ -87,7 +87,7 @@ test("selected public-realm Grit provider executes the real evaluator after acqu
           await Effect.runPromise(
             value!.evaluate({
               programs: [{ id: "forbidden", program: "language js(typescript)\n`forbidden()`" }],
-              subjectPaths: [subject],
+              subjects: [{ absolutePath: subject, kind: "file" }],
             })
           )
         ).results[0]?.findings

@@ -36,10 +36,6 @@ export function scopedSubjectPath(
   return windows ? subjectPath.replaceAll("\\", "/") : SCOPED_SUBJECT_ROOT + "/" + relative;
 }
 
-const NonEmptyStringSchema = Type.String({
-  minLength: 1,
-});
-
 /** Structural schema for one caller-identified, already-resolved program. */
 export const RuleEvaluationProgramSchema = ReadonlyObject(
   Type.Object({
@@ -91,6 +87,18 @@ export const RuleEvaluationFindingSchema = ReadonlyObject(
   { additionalProperties: false }
 );
 
+/** Each program must load explicit files. The evaluator discovers directory children. */
+export const RuleEvaluationSubjectSchema = ReadonlyObject(
+  Type.Object({
+    absolutePath: Type.String({
+      minLength: 1,
+      description: "Caller-resolved absolute subject path",
+    }),
+    kind: Type.Union([Type.Literal("file"), Type.Literal("directory")]),
+  }),
+  { additionalProperties: false }
+);
+
 /** Structural schema for one exact-subject evaluation batch. */
 export const RuleEvaluationRequestSchema = ReadonlyObject(
   Type.Object({
@@ -104,9 +112,9 @@ export const RuleEvaluationRequestSchema = ReadonlyObject(
       minItems: 1,
       description: "Non-empty ordered programs evaluated against the same subjects",
     }),
-    subjectPaths: ReadonlyObject(Type.Array(NonEmptyStringSchema), {
+    subjects: ReadonlyObject(Type.Array(RuleEvaluationSubjectSchema), {
       minItems: 1,
-      description: "Non-empty caller-resolved absolute subject paths",
+      description: "Non-empty ordered subjects selected by the caller",
     }),
   }),
   { additionalProperties: false }
@@ -174,6 +182,9 @@ export type RuleEvaluationFinding = Static<typeof RuleEvaluationFindingSchema>;
 
 /** One caller-identified, already-resolved evaluator program. */
 export type RuleEvaluationProgram = Static<typeof RuleEvaluationProgramSchema>;
+
+/** One caller-selected file or directory. */
+export type RuleEvaluationSubject = Static<typeof RuleEvaluationSubjectSchema>;
 
 /** One exact-subject evaluation batch. */
 export type RuleEvaluationRequest = Static<typeof RuleEvaluationRequestSchema>;

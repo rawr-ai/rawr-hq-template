@@ -30,9 +30,10 @@
 - `check` intersects selectors over version 3 applications and distinct
   version 2 compatibility rules, then evaluates both through the same Grit and
   native Habitat structure paths. Compatibility Grit acquisition is narrowed
-  to live regular files matching its exact-path coverage. Grit applications
-  batch only when the ordered absolute subject paths and workspace scope
-  match. For a root-pattern union, inspect direct subjects before pricing.
+  to live regular files matching its exact-path coverage. Pass each selected
+  subject's absolute path and kind directly to the evaluator. Batch only when
+  the ordered paths, kinds and workspace scope match.
+  For a root-pattern union, inspect direct subjects before pricing.
   If any is a directory, price and send the whole union as absolute paths.
   Otherwise pass the workspace root and use the evaluation resource's
   `scopedSubjectPath` for both check and observation. Provider results must match

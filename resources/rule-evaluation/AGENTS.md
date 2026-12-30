@@ -27,9 +27,11 @@
 ## Behavior
 
 - A caller supplies one or more invocation-identified resolved programs and at
-  least one subject path. A provider executes the exact-subject batch and
-  returns one attributed result per program in request order, or one typed
-  mechanical failure for the whole batch.
+  least one ordered subject with an absolute path and a file or directory kind.
+  The provider must verify that each program loaded every explicit file,
+  including files selected alongside directory walks. The evaluator discovers
+  directory children. Return one attributed result per program in request
+  order or one typed mechanical failure for the whole batch.
 
 ## Routing
 
