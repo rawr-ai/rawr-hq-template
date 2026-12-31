@@ -1151,23 +1151,56 @@ Use `bun run check --skip-nx-cache` for a fresh evaluation.
 Keep manifests and policy configuration visible to Nx so it can discover your
 checks. Run `bun run check` to cover changes that affected selection may skip.
 
+Habitat can discover copies of `habitat.toml` even in directories Git ignores.
+If a replay snapshot causes a duplicate instance or an anchor mismatch, move
+only the inactive copy under `generated/`. Rerun
+`bunx --no-install habitat resolve --json` to confirm the active instance.
+
 ### Check one rule while editing
 
-Use `bunx --no-install nx show project <owner> --json` to find the exact
-target in `targets`. For example, after you [declare the documentation
-tool](#declare-a-repository-tool-or-test), run its rule alone or check
-all policies owned by `habitat`.
+If you know the rule, run it directly for a fresh result without starting Nx.
+
+```sh
+bunx --no-install habitat check --rule <ruleId> --json
+bunx --no-install habitat check --instance <instanceId> --rule <ruleId> --json
+```
+
+Use the first form for a compatibility rule and the second for a blueprint
+application. To reuse cached results, find the owner's Nx target in
+`bunx --no-install nx show project <owner> --json` under `targets`.
+For example, after you [declare the documentation tool](#declare-a-repository-tool-or-test),
+run its rule alone or check all policies owned by `habitat`.
 
 ```sh
 bunx --no-install nx run habitat:habitat:rule:document_tools
 bunx --no-install nx run habitat:check:policy
 ```
 
-For a blueprint rule, use `<owner>:habitat:application:<instance>:<rule>`.
-Look for `disposition.kind` equal to `evaluated` on the rule you changed.
-These commands test the current selection. Even `nx run habitat:check`
+**Starting from a file?** A rule in another project can cover your file.
+Run `bunx --no-install habitat resolve --json` and look for candidates in
+both lists using the path relative to the workspace root.
+
+- In `catalog.compatibility.rules`, Grit requires both a matching
+  `coveragePatterns` glob and a file or directory in `runner.acquisition.entries`
+  that covers the path.
+  Run `bunx --no-install nx run <ownerProject>:habitat:rule:<ruleId>`.
+- In `catalog.applications`, check the blueprint's Grit files, directories
+  and globs in `runner.acquisition.entries`.
+  Run `bunx --no-install nx run <ownerProject>:habitat:application:<instanceId>:<ruleId>`.
+
+For Grit, open `runner.pattern.absolutePath` to check for filename exclusions.
+For structure rules, inspect the scopes in `runner.structure.absolutePath`
+and any `runner.rootBindings` that supply their paths.
+
+Nx inputs can be broader than rule coverage. A rule can report
+`disposition.kind` of `evaluated` even when it excluded your file. Read
+`status` and `findings`. Nx can replay a cached report. Add
+`--skip-nx-cache --output-style=static` to the Nx command for a fresh report.
+
+Focused checks test the current selection. Even `nx run habitat:check`
 can pass after an unapproved edit. [Review intentional policy changes](#review-a-manual-change-or-adopt-the-check)
-and run `bun run check` to verify the full graph against the reviewed selection.
+and run `bun run check` to verify the full graph against the reviewed selection,
+even if you found no matching rule.
 
 Once Nx schedules a check, an ignore rule cannot hide changes to its declared
 local patterns, structure files or baselines. Editing the target of an
