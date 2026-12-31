@@ -12,6 +12,12 @@
       "description": "Move the generated greeting service to the managed router view and service@11.",
       "cli": "nx",
       "implementation": "./dist/migrations/0-43-0-greeting-service"
+    },
+    "0-43-3-affected-policy": {
+      "version": "0.43.3",
+      "description": "Include policy checks in the full Habitat preset's affected command.",
+      "cli": "nx",
+      "implementation": "./dist/migrations/0-43-3-affected-policy"
     }
   }
 }

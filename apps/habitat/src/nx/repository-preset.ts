@@ -32,6 +32,7 @@ import { emptyPolicy, policyFile, readPolicy, reviewCommand } from "./required-p
 const callerPath = "scripts/habitat/check.mjs";
 const previousCheck = "nx run-many -t check";
 const previousCI = "nx run-many -t build,check,test";
+const previousAffectedCI = "nx affected -t build,check,test";
 const PACKAGE_PATH = "package.json";
 const HABITAT_PROJECT_PATH = "scripts/habitat/project.json";
 const TYPESCRIPT_CONFIG_PATH = "tsconfig.base.json";
@@ -229,7 +230,7 @@ const standardScripts = {
   build: "nx run-many -t build",
   check: "bun scripts/habitat/check.mjs",
   ci: "bun scripts/habitat/check.mjs --ci",
-  "ci:affected": "nx affected -t build,check,test",
+  "ci:affected": "nx affected -t build,check,test,check:policy",
   format: "nx run habitat:format",
   lint: "nx run habitat:lint",
   test: "nx run-many -t test",
@@ -1094,7 +1095,8 @@ function assertBunPackage(tree: Tree, packageJson: RootPackage): void {
     const existing = packageJson.scripts?.[name];
     if (
       (name === "check" && existing === previousCheck) ||
-      (name === "ci" && existing === previousCI)
+      (name === "ci" && existing === previousCI) ||
+      (name === "ci:affected" && existing === previousAffectedCI)
     )
       continue;
     if (existing !== undefined && existing !== command) {
@@ -1293,12 +1295,7 @@ function planRootPackage(
     type: "module",
     packageManager,
     workspaces,
-    scripts: {
-      ...standardScripts,
-      ...packageJson.scripts,
-      check: standardScripts.check,
-      ci: standardScripts.ci,
-    },
+    scripts: { ...packageJson.scripts, ...standardScripts },
     nx: { ...packageJson.nx, includedScripts: [...(packageJson.nx?.includedScripts ?? [])] },
     devDependencies,
   };
