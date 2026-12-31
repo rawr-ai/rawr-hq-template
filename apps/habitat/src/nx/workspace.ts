@@ -18,8 +18,8 @@ export async function resolveForWorkspace(workspaceRoot: string) {
 export const runtimeInputs: HabitatNxBinding["runtimeInputs"] = [
   // The CLI pins its SDK exactly, so the CLI node and lockfile identify the runtime closure.
   { externalDependencies: ["@habitat-ai/cli"] },
-  "{workspaceRoot}/bun.lock",
-  "{workspaceRoot}/package.json",
+  { fileset: "{workspaceRoot}/bun.lock" },
+  { fileset: "{workspaceRoot}/package.json" },
   { env: "HABITAT_COMMAND_TIMEOUT_MS" },
   { env: "NX_WORKSPACE_ROOT_PATH" },
   GRAPH_INPUT,

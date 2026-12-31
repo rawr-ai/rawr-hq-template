@@ -678,8 +678,8 @@ const AFFECTED_CI = "nx affected -t build,check,test,check:policy";
 const policyRuntimeInputs = [
   { runtime: expect.stringContaining("GIT_INDEX_FILE") },
   { externalDependencies: ["@habitat-ai/cli"] },
-  "{workspaceRoot}/bun.lock",
-  "{workspaceRoot}/package.json",
+  { fileset: "{workspaceRoot}/bun.lock" },
+  { fileset: "{workspaceRoot}/package.json" },
   { env: "HABITAT_COMMAND_TIMEOUT_MS" },
   { env: "NX_WORKSPACE_ROOT_PATH" },
   { env: "HABITAT/observation" },
@@ -690,7 +690,7 @@ const policyCatalogInputs = [
   "{workspaceRoot}/.habitat/blueprints/*/blueprint.toml",
   "{workspaceRoot}/.habitat/blueprints/*/versions/*/blueprint.toml",
   "{workspaceRoot}/.habitat/index.json",
-];
+].map((fileset) => ({ fileset }));
 const gritExecutableInput = { env: "HABITAT/grit" };
 const subjectObservationInput = {
   env: expect.stringMatching(/^HABITAT\/subject\/[a-f0-9]+$/),
@@ -3057,6 +3057,34 @@ describe("installed Habitat products", () => {
     expect(passed.stdout + passed.stderr).toContain(
       "Habitat verified the check graph for 2 reviewed owners"
     );
+
+    // Only the extra child is in the change set. A project-level name must not
+    // redirect the other project's policy to an unrelated directory.
+    const toolingPath = path.join(root, "scripts/habitat/project.json");
+    const toolingText = await readFile(toolingPath, "utf8");
+    const tooling = JSON.parse(toolingText);
+    const extra = `${owner}/src/extra.md`;
+    tooling.namedInputs = {
+      ...tooling.namedInputs,
+      [`{workspaceRoot}/${owner}/src/**`]: ["{workspaceRoot}/elsewhere/**/*"],
+    };
+    await writeFile(path.join(root, extra), "unexpected\n", { flag: "wx" });
+    try {
+      await writeFile(toolingPath, JSON.stringify(tooling));
+      const affected = await run(
+        "bunx",
+        ["--no-install", "nx", "affected", "-t", "check:policy", `--files=${extra}`],
+        { ...options, env: { ...options.env, NX_LEGACY_AFFECTED: "false" } }
+      );
+      const output = affected.stdout + affected.stderr;
+      expect(affected.exitCode, output).toBe(1);
+      expect(output).toContain(`habitat: fixture_sources failed at "${extra}"`);
+      expect(output).toContain("unexpected-child");
+    } finally {
+      await writeFile(toolingPath, toolingText);
+      await rm(path.join(root, extra));
+    }
+
     const original = await readFile(project, "utf8");
     delete manifest.targets.verify;
     await writeFile(project, JSON.stringify(manifest, null, 2) + "\n");
@@ -6318,8 +6346,8 @@ describe("installed Habitat products", () => {
     expect(project?.targets?.[target]?.inputs).toEqual([
       ...policyRuntimeInputs,
       ...policyCatalogInputs,
-      "{workspaceRoot}/packages/example",
-      "{workspaceRoot}/packages/example/**/*",
+      { fileset: "{workspaceRoot}/packages/example" },
+      { fileset: "{workspaceRoot}/packages/example/**/*" },
       subjectObservationInput,
     ]);
 
@@ -6339,7 +6367,7 @@ describe("installed Habitat products", () => {
       ...policyRuntimeInputs,
       gritExecutableInput,
       ...policyCatalogInputs,
-      "{workspaceRoot}/tools/root-pattern-acceptance/src/**/*.ts",
+      { fileset: "{workspaceRoot}/tools/root-pattern-acceptance/src/**/*.ts" },
       {
         fileset: "{workspaceRoot}/.habitat/blueprints/root-pattern-acceptance/blueprint.toml",
         includeIgnored: true,
@@ -7823,15 +7851,15 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       ...policyRuntimeInputs,
       gritExecutableInput,
       ...policyCatalogInputs,
-      ...expectedInputs,
+      ...expectedInputs.map((fileset) => ({ fileset })),
       subjectObservationInput,
     ]);
   }
   expect(project.targets?.[`${serviceTargetPrefix}service_v11_structure`]?.inputs).toEqual([
     ...policyRuntimeInputs,
     ...policyCatalogInputs,
-    serviceRootInput,
-    `${serviceRootInput}/**/*`,
+    { fileset: serviceRootInput },
+    { fileset: `${serviceRootInput}/**/*` },
     subjectObservationInput,
   ]);
 

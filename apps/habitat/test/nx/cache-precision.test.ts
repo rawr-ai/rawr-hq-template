@@ -364,15 +364,11 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
       fixture.root
     );
 
+    // Both rules discover manifests through the shared catalog glob. A named
+    // input with the same spelling must not hide either edit from the sibling.
     await writeRuleManifest(fixture.root, "rule-b", "subject/b/**/*.tsx", "initial manifest");
-    expectCalls(
-      await runNx(fixture, allTargets),
-      ["check --owner fixture", "check --rule rule-b"],
-      fixture.root
-    );
+    expectCalls(await runNx(fixture, allTargets), allInvocations(), fixture.root);
 
-    // Rule A acquires the workspace root. Its subjects stay unchanged and named inputs
-    // redirect both the manifest string and the catalog glob away from this message edit.
     await writeRuleManifest(
       fixture.root,
       "rule-a",
@@ -380,11 +376,7 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
       "initial manifest",
       "Updated rule A message."
     );
-    expectCalls(
-      await runNx(fixture, allTargets),
-      ["check --owner fixture", "check --rule rule-a"],
-      fixture.root
-    );
+    expectCalls(await runNx(fixture, allTargets), allInvocations(), fixture.root);
 
     const addedSource = "subject/a/added.ts";
     await writeFixtureFile(fixture.root, addedSource, "export const added = 1;\n");
@@ -487,7 +479,7 @@ async function createFixture(): Promise<NxFixture> {
           "{workspaceRoot}/subject/b": ["{workspaceRoot}/package.json"],
           "{workspaceRoot}/subject/b/**/*": ["{workspaceRoot}/package.json"],
           "{workspaceRoot}/.habitat/**": ["{workspaceRoot}/package.json"],
-          "{workspaceRoot}/.habitat/**/rule.json": ["{workspaceRoot}/package.json"],
+          "{workspaceRoot}/.habitat/**/rule.json": ["{workspaceRoot}/unrelated/**/*"],
           "{workspaceRoot}/.habitat/rules/rule-a/rule.json": ["{workspaceRoot}/package.json"],
           "{workspaceRoot}/.habitat/rules/rule-b/rule.json": ["{workspaceRoot}/package.json"],
         },
