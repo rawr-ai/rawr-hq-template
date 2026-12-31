@@ -6,7 +6,8 @@ export async function declareFixtureSources(
   root: string,
   directory: string,
   files: readonly string[],
-  scripts: readonly string[] = []
+  scripts: readonly string[] = [],
+  selector = `${directory}/**`
 ) {
   const id = "fixture_sources";
   const packet = `.habitat/overlays/repository/rules/${id}`;
@@ -23,7 +24,7 @@ export async function declareFixtureSources(
     why: "Only the declared fixtures and check scripts belong in this test.",
     remediate: "Restore the declared inputs.",
     message: "Unexpected fixture input.",
-    pathCoverage: [{ kind: "exact-path", patterns: [`${directory}/**`, ...scripts] }],
+    pathCoverage: [{ kind: "exact-path", patterns: [selector, ...scripts] }],
     supportFiles: { baseline: `${packet}/baseline.json` },
     runner: {
       name: "habitat",

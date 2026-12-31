@@ -694,6 +694,20 @@ export function resolveCatalog(
   });
 }
 
+/** Add discovery inputs without changing the frozen rules shared with placement. */
+export function withClosedDirectoryPaths(
+  catalog: HabitatCatalog,
+  pathsByRule: ReadonlyMap<string, string[]>
+): HabitatCatalog {
+  if (!pathsByRule.size) return catalog;
+  const rules = catalog.compatibility.rules.map((rule) => {
+    const paths = pathsByRule.get(rule.ruleId);
+    if (rule.runner.name !== "habitat" || !paths?.length) return rule;
+    return { ...rule, runner: { ...rule.runner, closedDirectoryPaths: paths } };
+  });
+  return deepFreeze({ ...catalog, compatibility: { ...catalog.compatibility, rules } });
+}
+
 /** Constructs a bounded, sorted rejected result for operational failures. */
 export function rejected(
   issues: readonly CatalogIssue[]

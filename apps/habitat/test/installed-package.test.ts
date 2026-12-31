@@ -2946,7 +2946,8 @@ describe("installed Habitat products", () => {
       path.join(workspaceRoot, "apps/habitat/test/fixtures/required-policy.mjs"),
       path.join(root, script)
     );
-    await declareFixtureSources(root, `${owner}/src`, ["example.ts"], [script]);
+    const selector = `${owner}/**/*.ts`;
+    await declareFixtureSources(root, `${owner}/src`, ["example.ts"], [script], selector);
     await cp(
       path.join(consumerRoot, ".habitat/index.json"),
       path.join(root, ".habitat/index.json")
@@ -3058,31 +3059,59 @@ describe("installed Habitat products", () => {
       "Habitat verified the check graph for 2 reviewed owners"
     );
 
-    // Only the extra child is in the change set. A project-level name must not
-    // redirect the other project's policy to an unrelated directory.
+    // Each edit can reach the policy through only one of its two inputs.
     const toolingPath = path.join(root, "scripts/habitat/project.json");
     const toolingText = await readFile(toolingPath, "utf8");
     const tooling = JSON.parse(toolingText);
-    const extra = `${owner}/src/extra.md`;
+    const probe = `${owner}/probe.ts`;
+    const child = `${owner}/src/notes`;
+    const extra = `${child}/draft.md`;
+    const affectedOptions = { ...options, env: { ...options.env, NX_LEGACY_AFFECTED: "false" } };
     tooling.namedInputs = {
       ...tooling.namedInputs,
-      [`{workspaceRoot}/${owner}/src/**`]: ["{workspaceRoot}/elsewhere/**/*"],
+      [`{workspaceRoot}/${selector}`]: ["{workspaceRoot}/elsewhere/**/*"],
     };
-    await writeFile(path.join(root, extra), "unexpected\n", { flag: "wx" });
+    await writeFile(path.join(root, probe), "export {};\n", { flag: "wx" });
     try {
       await writeFile(toolingPath, JSON.stringify(tooling));
+      // Outside the closed directory, only the authored selector can match.
+      const graph = await run(
+        "bunx",
+        [
+          "--no-install",
+          "nx",
+          "affected",
+          "-t",
+          "habitat:rule:fixture_sources,check:policy",
+          `--files=${probe}`,
+          "--graph=stdout",
+        ],
+        affectedOptions
+      );
+      expect(graph.exitCode, graph.stderr + graph.stdout).toBe(0);
+      expect(Object.keys(JSON.parse(graph.stdout).tasks.tasks)).toEqual(
+        expect.arrayContaining(["habitat:habitat:rule:fixture_sources", "habitat:check:policy"])
+      );
+    } finally {
+      await rm(path.join(root, probe));
+      await writeFile(toolingPath, toolingText);
+    }
+
+    // Only the closed directory covers a new Markdown file below its first child.
+    await mkdir(path.join(root, child));
+    try {
+      await writeFile(path.join(root, extra), "unexpected\n", { flag: "wx" });
       const affected = await run(
         "bunx",
         ["--no-install", "nx", "affected", "-t", "check:policy", `--files=${extra}`],
-        { ...options, env: { ...options.env, NX_LEGACY_AFFECTED: "false" } }
+        affectedOptions
       );
       const output = affected.stdout + affected.stderr;
       expect(affected.exitCode, output).toBe(1);
-      expect(output).toContain(`habitat: fixture_sources failed at "${extra}"`);
+      expect(output).toContain(`habitat: fixture_sources failed at "${child}"`);
       expect(output).toContain("unexpected-child");
     } finally {
-      await writeFile(toolingPath, toolingText);
-      await rm(path.join(root, extra));
+      await rm(path.join(root, child), { recursive: true });
     }
 
     const original = await readFile(project, "utf8");
