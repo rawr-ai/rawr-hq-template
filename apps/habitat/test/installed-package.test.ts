@@ -674,6 +674,7 @@ const originalRegistryEnvironment = new Map(
 );
 const installVersion = publishedRegistryVersion ?? CANDIDATE_VERSION;
 const CURRENT_NX_VERSION = "24.2.1";
+const AFFECTED_CI = "nx affected -t build,check,test,check:policy";
 const policyRuntimeInputs = [
   { runtime: expect.stringContaining("GIT_INDEX_FILE") },
   { externalDependencies: ["@habitat-ai/cli"] },
@@ -2709,6 +2710,7 @@ describe("installed Habitat products", () => {
       scripts: {
         build: "nx run-many -t build",
         check: "bun scripts/habitat/check.mjs",
+        "ci:affected": AFFECTED_CI,
         lint: "nx run habitat:lint",
       },
       devDependencies: {
@@ -3465,6 +3467,10 @@ describe("installed Habitat products", () => {
       expect(JSON.parse(await readFile(path.join(root, file), "utf8"))).toEqual(prior);
     }
     const aligned = JSON.parse(await readFile(packagePath, "utf8"));
+    expect(aligned.scripts).toMatchObject({
+      "ci:affected": "nx affected -t build,check,test",
+      report: "bun ./tools/report.ts",
+    });
     expect(aligned.devDependencies).toMatchObject({
       "@habitat-ai/cli": previousVersion,
       "@habitat-ai/sdk": previousVersion,
@@ -3516,6 +3522,11 @@ describe("installed Habitat products", () => {
         package: "@habitat-ai/cli",
         version: "0.43.0",
       }),
+      expect.objectContaining({
+        name: "0-43-3-affected-policy",
+        package: "@habitat-ai/cli",
+        version: "0.43.3",
+      }),
     ]);
 
     const installed = await run("bun", ["install"], installOptions);
@@ -3542,6 +3553,10 @@ describe("installed Habitat products", () => {
       topicSource,
       policyPath,
     ];
+    const expectedAppliedPackage = {
+      ...plannedPackage,
+      scripts: { ...plannedPackage.scripts, "ci:affected": AFFECTED_CI },
+    };
     let migratedState: string | undefined;
     for (const repeated of [false, true]) {
       if (repeated) await rename(migrationPath, path.join(root, savedPlan));
@@ -3551,8 +3566,9 @@ describe("installed Habitat products", () => {
         migrateOptions
       );
       expect(applied, applied.stderr || applied.stdout).toMatchObject({ exitCode: 0 });
+      expect(JSON.parse(await readFile(packagePath, "utf8"))).toEqual(expectedAppliedPackage);
       if (!repeated) {
-        // Nx does not notice changes limited to child manifests.
+        // A root script edit does not trigger Nx to install the changed child dependencies.
         expect(applied.stdout + applied.stderr).toContain("bun install");
         const refreshed = await run("bun", ["install"], installOptions);
         expect(refreshed, refreshed.stderr || refreshed.stdout).toMatchObject({ exitCode: 0 });
@@ -3584,7 +3600,7 @@ describe("installed Habitat products", () => {
     expect(await sha256FileSet(root, stateFiles)).toBe(migratedState);
 
     const migratedPackage = JSON.parse(await readFile(packagePath, "utf8"));
-    expect(migratedPackage).toEqual(plannedPackage);
+    expect(migratedPackage).toEqual(expectedAppliedPackage);
     expect(migratedPackage.workspaces).toContain("plugins/web/*");
     expect(migratedPackage.workspaces).toContain("tools/fixture/*");
 
@@ -3676,8 +3692,7 @@ describe("installed Habitat products", () => {
       ],
     });
 
-    // Native package migrations leave the repository foundation alone. Reapply the
-    // preset once to upgrade its generated Biome configuration and shared Nx target.
+    // Reapply the preset to upgrade its generated Biome configuration and shared Nx target.
     await assertInstalledVersions(root, { "@biomejs/biome": "2.5.15" });
     const toolingPath = path.join(root, "scripts/habitat/project.json");
     const tooling = JSON.parse(await readFile(toolingPath, "utf8"));
@@ -3751,6 +3766,7 @@ describe("installed Habitat products", () => {
     const custom = JSON.parse(await readFile(packagePath, "utf8"));
     custom.devDependencies["@types/node"] = ">=24.19.0 <=24.19.5";
     custom.scripts.ci = "bun --version && bun scripts/habitat/check.mjs --ci";
+    custom.scripts["ci:affected"] = "nx affected -t build,check,test,verify";
     await writeFile(packagePath, JSON.stringify(custom, null, 2) + "\n");
     const ownerInstall = await run("bun", ["install"], installOptions);
     expect(ownerInstall.exitCode, ownerInstall.stderr + ownerInstall.stdout).toBe(0);

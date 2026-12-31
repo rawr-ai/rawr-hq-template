@@ -293,6 +293,7 @@ describe("check-only adoption", () => {
       ...manifest.scripts,
       check: "nx run-many -t check",
       ci: "bun local-ci.ts",
+      "ci:affected": "nx affected -t build,check,test",
       prepare: "bun hooks.ts",
     };
     manifest.trustedDependencies = ["local"];
@@ -369,6 +370,7 @@ describe("check-only adoption", () => {
       scripts: { "native-quality": "bun local.ts", check: "bun scripts/habitat/check.mjs" },
     });
     expect(tree.read(policy, "utf8")).toBe(reviewed);
+    expect(readJson(tree, "package.json").scripts).not.toHaveProperty("ci:affected");
     expect(tree.exists(".husky/pre-push")).toBe(false);
     expect(tree.exists("biome.json")).toBe(false);
   });
@@ -602,6 +604,24 @@ describe("Habitat Bun repository preset", () => {
     expect(tree.exists(policy)).toBe(false);
   });
 
+  it("refreshes only the original affected command and writes nothing on repeat", () => {
+    const tree = bunRepository({ scripts: { docs: "bun docs.ts" } });
+    const initialize = () =>
+      initializeHabitatBunRepository(tree, habitatConsumerBinding, { packageManager: "bun" });
+    initialize();
+    const current = tree.read("package.json", "utf8");
+    updateJson(tree, "package.json", (manifest) => {
+      manifest.scripts["ci:affected"] = "nx affected -t build,check,test";
+      return manifest;
+    });
+
+    expect(initialize()).toEqual({ packageChanged: true });
+    expect(tree.read("package.json", "utf8")).toBe(current);
+    const write = vi.spyOn(tree, "write");
+    expect(initialize()).toEqual({ packageChanged: false });
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("identifies the prior CI capture override without rewriting consumer settings", () => {
     const tree = bunRepository();
     const initialize = () =>
@@ -689,7 +709,7 @@ describe("Habitat Bun repository preset", () => {
         build: "nx run-many -t build",
         check: "bun scripts/habitat/check.mjs",
         ci: "bun scripts/habitat/check.mjs --ci",
-        "ci:affected": "nx affected -t build,check,test",
+        "ci:affected": "nx affected -t build,check,test,check:policy",
         format: "nx run habitat:format",
         lint: "nx run habitat:lint",
         test: "nx run-many -t test",
@@ -1394,6 +1414,21 @@ describe("Habitat Bun repository preset", () => {
       tree: () => bunRepository({ scripts: { check: "bun consumer-check.ts" } }),
       options: { packageManager: "bun" },
       message: "found incompatible root scheduler script 'check'",
+    },
+    {
+      label: "custom affected command",
+      tree: () =>
+        bunRepository({
+          scripts: { "ci:affected": "nx affected -t build,check,test --base=main" },
+        }),
+      options: { packageManager: "bun" },
+      message: "found incompatible root scheduler script 'ci:affected'",
+    },
+    {
+      label: "affected script inferred as a root target",
+      tree: () => bunRepository({ includedScripts: ["ci:affected"] }),
+      options: { packageManager: "bun" },
+      message: "requires nx.includedScripts to exclude scheduler script 'ci:affected'",
     },
     {
       label: "Biome override conflicts with the declared version",
