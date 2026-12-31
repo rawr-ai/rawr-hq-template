@@ -1,4 +1,5 @@
 import { withClosedDirectoryPaths } from "../model/policy/catalog.js";
+import { isSourceModule } from "../model/policy/repository-paths.js";
 import { closedDirectoryPaths, isHabitatStructureApplication } from "../model/policy/structure.js";
 import { module } from "../module.js";
 
@@ -21,8 +22,12 @@ export const resolve = module.resolve.effect(function* ({ context, input }) {
   };
   if (!input.placement) return result;
   const sources = yield* resolved.sources;
-  if (sources.placement.placementIssues) return { ...result, ...sources.placement };
-  if (sources.kind === "ready" && sources.privateSources.length)
-    return { ...result, privateSources: sources.privateSources };
-  return result;
+  if (sources.kind !== "ready" || sources.placement.placementIssues)
+    return { ...result, ...sources.placement };
+  return {
+    ...result,
+    // An indexed link can be a regular file or directory in the working tree.
+    sourceCandidates: sources.inventory.paths.filter(isSourceModule),
+    ...(sources.privateSources.length ? { privateSources: sources.privateSources } : {}),
+  };
 });

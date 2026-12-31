@@ -30,6 +30,10 @@ export const resolveCommand = createOclifCommand({
       if (result._tag === "Resolved" && result.placementTruncation)
         lines.push(result.placementTruncation.message);
       await writeResult(lines.length ? lines.join("\n") : "No placement issues found.");
+    } else if (result._tag === "Resolved") {
+      // Only the managed workspace verifier consumes the candidate paths.
+      const { sourceCandidates: _sourceCandidates, ...output } = result;
+      await writeJsonResult(output);
     } else {
       await writeJsonResult(result);
     }

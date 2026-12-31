@@ -22,6 +22,7 @@ const app = "apps/greeting";
 const service = "services/greeting";
 const topic = "plugins/cli/topics/greeting";
 const words = "resources/words";
+const hiddenTest = `${words}/providers/dictionary/test/generated/hidden.test.ts`;
 const output = ({ stdout, stderr }: Readonly<CommandResult>) => stdout + stderr;
 type RunNx = (args: readonly string[]) => Promise<Readonly<CommandResult>>;
 
@@ -294,6 +295,7 @@ async function runInstalledCommand(
 async function adoptWorkspace({ root, run, version }: InstalledExampleInput, nx: RunNx) {
   await mkdir(root);
   await writeFile(path.join(root, ".gitignore"), "node_modules/\ndist/\n.nx/\n.habitat/cache/\n");
+  await writeFile(path.join(root, ".nxignore"), `${hiddenTest}\n`);
   await writeFile(path.join(root, "nx.json"), "{}\n");
   await writeFile(path.join(root, "README.md"), "Existing application notes.\n");
   await writeFile(
@@ -795,6 +797,19 @@ async function checkConsumerGates(
     expect(output(lost)).toContain("Habitat did not receive workspace verification.");
   } finally {
     await writeFile(tooling, original);
+  }
+
+  // The visible dictionary entry keeps both boundary tasks in the warm graph.
+  const hidden = path.join(root, hiddenTest);
+  await mkdir(path.dirname(hidden), { recursive: true });
+  try {
+    await writeFile(hidden, "export {};\n");
+    const omitted = await workspace("check");
+    expect(omitted.exitCode, output(omitted)).toBe(1);
+    expect(output(omitted)).toContain(`provider-words-dictionary (${hiddenTest})`);
+    expect(output(omitted)).toContain(".nxignore");
+  } finally {
+    await rm(path.join(root, words, "providers/dictionary/test"), { recursive: true });
   }
 
   // A test outside src must invalidate a warm check even when tsc accepts it.

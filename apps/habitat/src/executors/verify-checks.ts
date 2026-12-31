@@ -26,12 +26,13 @@ export default async function verifyChecks(_options: unknown, context: ExecutorC
   const result = await readCatalog(root, { placement: true });
   const catalog = requireCatalog(result);
   const errors = comparePolicy(required, resolvedPolicy(root, catalog, required));
-  if (!errors.length) {
+  if (!errors.length && result._tag === "Resolved") {
     const projects = projectCatalogOwners(catalog, runtimeInputs, required);
     const boundaries = await verifyBoundaries(
       root,
       projectGraph,
-      required.owners.map((row) => row.owner)
+      required.owners.map((row) => row.owner),
+      result.placementIssues ? [] : result.sourceCandidates
     );
     errors.push(...boundaries.errors);
     const expected = new Map<string, ExpectedOwner>();
