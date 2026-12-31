@@ -1946,66 +1946,76 @@ describe("installed Habitat products", () => {
     }
   }, 120_000);
 
-  it.runIf(process.platform === "win32")(
-    "refuses a real compatibility law whose file batch exceeds the Windows command line",
-    async () => {
-      const cwd = path.join(acceptanceRoot, "oversized-compatibility");
-      const ruleId = "require_managed_runtime_construction_owner";
-      const packet = `.habitat/overlays/repository/rules/${ruleId}`;
-      await mkdir(path.join(cwd, "scripts/habitat"), { recursive: true });
-      await cp(path.join(workspaceRoot, packet), path.join(cwd, packet), { recursive: true });
-      await writeFile(
-        path.join(cwd, ".habitat/index.json"),
-        JSON.stringify({ schemaVersion: 2, ownerRoots: { habitat: "scripts/habitat" } })
-      );
-      const git = await run("git", ["init", "--quiet"], { cwd });
-      expect(git, git.stderr || git.stdout).toMatchObject({ exitCode: 0 });
-      const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
-      const check = async () => {
-        const result = await run(habitat, ["check", "--owner", "habitat", "--rule", ruleId], {
-          cwd,
-        });
-        expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 1, stderr: "" });
-        const report = JSON.parse(result.stdout);
-        expect(report).toMatchObject({
-          _tag: "Completed",
-          ok: false,
-          applications: [{ instanceId: null, ownerProject: "habitat", ruleId, runner: "grit" }],
-        });
-        return report.applications[0];
-      };
-      const violation = "scripts/habitat/illegal-runtime.ts";
-      await writeFile(
-        path.join(cwd, violation),
-        'import { ManagedRuntime } from "effect";\nManagedRuntime.make(layer);\n'
-      );
-      expect(await check()).toMatchObject({
-        status: "fail",
-        disposition: { kind: "evaluated" },
-        findings: [{ path: violation }],
+  it("reports each unsuppressed ManagedRuntime program once and refuses oversized Windows batches", async () => {
+    const cwd = path.join(acceptanceRoot, "managed-runtime-ownership");
+    const ruleId = "require_managed_runtime_construction_owner";
+    const packet = `.habitat/overlays/repository/rules/${ruleId}`;
+    await mkdir(path.join(cwd, "scripts/habitat"), { recursive: true });
+    await cp(path.join(workspaceRoot, packet), path.join(cwd, packet), { recursive: true });
+    await writeFile(
+      path.join(cwd, ".habitat/index.json"),
+      JSON.stringify({ schemaVersion: 2, ownerRoots: { habitat: "scripts/habitat" } })
+    );
+    const git = await run("git", ["init", "--quiet"], { cwd });
+    expect(git, git.stderr || git.stdout).toMatchObject({ exitCode: 0 });
+    const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
+    const check = async () => {
+      const result = await run(habitat, ["check", "--owner", "habitat", "--rule", ruleId], {
+        cwd,
       });
-
-      // Each file is valid individually. Their arguments alone exceed CreateProcessW's limit.
-      const paths = Array.from({ length: 400 }, (_, i) =>
-        path.join(cwd, "scripts/habitat", `source-${i}-${"x".repeat(64)}.ts`)
-      );
-      expect(paths.join(" ").length).toBeGreaterThan(32_767);
-      for (const file of paths) await writeFile(file, "export {};\n");
-      const oversized = await check();
-      expect(oversized).toMatchObject({
-        status: "error",
-        disposition: {
-          kind: "failed",
-          reason: "ExecutionFailed",
-          detail: expect.stringContaining("Windows"),
+      expect(result, result.stderr || result.stdout).toMatchObject({ exitCode: 1, stderr: "" });
+      const report = JSON.parse(result.stdout);
+      expect(report).toMatchObject({
+        _tag: "Completed",
+        ok: false,
+        applications: [{ instanceId: null, ownerProject: "habitat", ruleId, runner: "grit" }],
+      });
+      return report.applications[0];
+    };
+    const violation = "scripts/habitat/illegal-runtime.ts";
+    const program =
+      '\n  import { ManagedRuntime as Native } from "effect";\nNative.make(layer);\nNative.make(other);\n';
+    const sibling = path.join(cwd, "scripts/habitat/ignored-runtime.ts");
+    await writeFile(path.join(cwd, violation), program);
+    await writeFile(sibling, `// grit-ignore\n${program}`);
+    expect(await check()).toMatchObject({
+      status: "fail",
+      disposition: { kind: "evaluated" },
+      findings: [
+        {
+          path: violation,
+          start: { line: 2, column: 3, offset: 3 },
+          end: { line: 5, column: 1, offset: Buffer.byteLength(program) },
         },
-        findings: [],
-      });
-      expect(oversized.disposition.detail).toContain("command line");
-      expect(oversized.disposition.detail).toContain("32767");
-    },
-    120_000
-  );
+      ],
+    });
+
+    await writeFile(sibling, program);
+    expect((await check()).findings).toMatchObject([
+      { path: "scripts/habitat/ignored-runtime.ts" },
+      { path: violation },
+    ]);
+
+    if (process.platform !== "win32") return;
+    // Each file is valid individually. Their arguments alone exceed CreateProcessW's limit.
+    const paths = Array.from({ length: 400 }, (_, i) =>
+      path.join(cwd, "scripts/habitat", `source-${i}-${"x".repeat(64)}.ts`)
+    );
+    expect(paths.join(" ").length).toBeGreaterThan(32_767);
+    for (const file of paths) await writeFile(file, "export {};\n");
+    const oversized = await check();
+    expect(oversized).toMatchObject({
+      status: "error",
+      disposition: {
+        kind: "failed",
+        reason: "ExecutionFailed",
+        detail: expect.stringContaining("Windows"),
+      },
+      findings: [],
+    });
+    expect(oversized.disposition.detail).toContain("command line");
+    expect(oversized.disposition.detail).toContain("32767");
+  }, 120_000);
 
   it("upgrades a helper to package@2 for calculations and package@3 for an optional packed README", async ({
     onTestFinished,

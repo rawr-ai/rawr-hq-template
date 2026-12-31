@@ -38,57 +38,55 @@ predicate require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc
   }
 }
 
-or {
-  export_statement(declaration=$declaration) as $export where {
-    require_exported_value_declarations_have_jsdoc_is_authored_source(),
-    $declaration <: or {
-      lexical_declaration(),
-      variable_declaration(),
-      class_declaration(),
-      enum_declaration()
+export_statement() as $export where {
+  require_exported_value_declarations_have_jsdoc_is_authored_source(),
+  $export <: or {
+    export_statement(declaration=$declaration) where {
+      $declaration <: or {
+        lexical_declaration(),
+        variable_declaration(),
+        class_declaration(),
+        enum_declaration()
+      },
+      ! $declaration <: r"(?s)^declare\b",
+      require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
     },
-    ! $declaration <: r"(?s)^declare\b",
-    require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
-  },
-  export_statement(declaration=$declaration) as $export where {
-    require_exported_value_declarations_have_jsdoc_is_authored_source(),
-    $declaration <: function_declaration(),
-    $declaration <: contains statement_block(),
-    require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
-  },
-  `export default $value` as $export where {
-    require_exported_value_declarations_have_jsdoc_is_authored_source(),
-    ! $value <: identifier(),
-    ! $value <: interface_declaration(),
-    ! $value <: type_alias_declaration(),
-    require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
-  },
-  `export namespace $name { $body }` as $export where {
-    require_exported_value_declarations_have_jsdoc_is_authored_source(),
-    require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
-  },
-  or {
-    `export default $name`,
-    `export { $..., $name, $... }`,
-    `export { $..., $name as $_, $... }`
-  } as $export where {
-    require_exported_value_declarations_have_jsdoc_is_authored_source(),
-    $program <: contains or {
-      lexical_declaration() as $declaration where {
-        $declaration <: contains variable_declarator(name=$name),
-        ! $declaration <: r"(?s)^declare\b",
-        require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($declaration)
-      },
-      function_declaration(name=$name) as $declaration where {
-        $declaration <: contains statement_block(),
-        require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($declaration)
-      },
-      or {
-        class_declaration(name=$name),
-        enum_declaration(name=$name)
-      } as $declaration where {
-        ! $declaration <: r"(?s)^declare\b",
-        require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($declaration)
+    export_statement(declaration=$declaration) where {
+      $declaration <: function_declaration(),
+      $declaration <: contains statement_block(),
+      require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
+    },
+    `export default $value` where {
+      ! $value <: identifier(),
+      ! $value <: interface_declaration(),
+      ! $value <: type_alias_declaration(),
+      require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
+    },
+    `export namespace $name { $body }` where {
+      require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($export)
+    },
+    or {
+      `export default $name`,
+      `export { $..., $name, $... }`,
+      `export { $..., $name as $_, $... }`
+    } where {
+      $program <: contains or {
+        lexical_declaration() as $declaration where {
+          $declaration <: contains variable_declarator(name=$name),
+          ! $declaration <: r"(?s)^declare\b",
+          require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($declaration)
+        },
+        function_declaration(name=$name) as $declaration where {
+          $declaration <: contains statement_block(),
+          require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($declaration)
+        },
+        or {
+          class_declaration(name=$name),
+          enum_declaration(name=$name)
+        } as $declaration where {
+          ! $declaration <: r"(?s)^declare\b",
+          require_exported_value_declarations_have_jsdoc_lacks_declaration_jsdoc($declaration)
+        }
       }
     }
   }

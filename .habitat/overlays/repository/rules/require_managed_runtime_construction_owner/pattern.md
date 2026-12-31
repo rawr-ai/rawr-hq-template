@@ -20,7 +20,10 @@ predicate require_managed_runtime_construction_owner_is_other_production() {
   ! $filename <: r".*\.(?:test|spec)\.ts$"
 }
 
-program(statements=$statements) where {
+// Check only the root. Bind the program as $match so Grit reports its range once.
+file(body=program(statements=$statements) as $match where {
+  // Even an unused make alias imports from effect/ManagedRuntime.
+  $program <: includes "ManagedRuntime",
   require_managed_runtime_construction_owner_is_other_production(),
   or {
     and {
@@ -52,7 +55,7 @@ program(statements=$statements) where {
       $source <: r"^[\"']effect/ManagedRuntime[\"']$"
     }
   }
-}
+})
 ```
 
 ## Matches Another Production Owner
