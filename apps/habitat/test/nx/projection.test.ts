@@ -858,20 +858,26 @@ describe("Habitat Nx projection", () => {
   it.each([
     {
       scope: "literal directories",
-      closedDirectoryPaths: ["packages/b/test", "apps/draft!", "tools/shared"],
+      literalInputPaths: ["apps/draft!", "packages/b/test", "tools/shared"],
       expected: ["packages/b/test", "apps/draft\\!"],
     },
-    { scope: "the workspace", closedDirectoryPaths: ["."], expected: ["**/*"] },
+    {
+      scope: "required and forbidden children of an open directory",
+      literalInputPaths: ["packages/b/test/fixtures", "packages/b/test/undesired"],
+      expected: ["packages/b/test/fixtures", "packages/b/test/undesired"],
+    },
+    { scope: "an open workspace", literalInputPaths: ["AGENTS.md"], expected: ["AGENTS.md"] },
+    { scope: "a closed workspace", literalInputPaths: ["."], expected: ["**/*"] },
   ])(
-    "adds one fileset per closed root for $scope on the structure rule and owner",
-    async ({ closedDirectoryPaths, expected }) => {
+    "combines $scope with authored selectors once on the structure rule and owner",
+    async ({ literalInputPaths, expected }) => {
       const runner = structureCompatibilityRule.runner;
       if (runner.name !== "habitat") throw new Error("Expected structure.");
-      const selector = "packages/*/src/**/*.{ts,tsx}";
+      const selectors = ["packages/*/ops", "packages/*/ops/**", "tools/shared"];
       const rule: CompatibilityRule = {
         ...structureCompatibilityRule,
-        coveragePatterns: [selector, "tools/shared"],
-        runner: { ...runner, closedDirectoryPaths },
+        coveragePatterns: selectors,
+        runner: { ...runner, literalInputPaths },
       };
       const createNodes = createHandler(() => ({
         catalog: { resolve: async () => resolvedCatalog([], [], compatibilityCatalog([rule])) },
@@ -887,8 +893,7 @@ describe("Habitat Nx projection", () => {
         ...runtimeInputs,
         ...policyInputs(
           ".habitat/blueprints/legacy/\\(plugin-compat\\)/rule.json",
-          selector,
-          "tools/shared",
+          ...selectors,
           ...expected
         ),
         localFile(".habitat/blueprints/legacy/plugin-compat/baseline.json"),

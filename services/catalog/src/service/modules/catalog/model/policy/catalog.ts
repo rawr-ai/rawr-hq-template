@@ -695,7 +695,7 @@ export function resolveCatalog(
 }
 
 /** Add discovery inputs without changing the frozen rules shared with placement. */
-export function withClosedDirectoryPaths(
+export function withLiteralInputPaths(
   catalog: HabitatCatalog,
   pathsByRule: ReadonlyMap<string, string[]>
 ): HabitatCatalog {
@@ -703,7 +703,7 @@ export function withClosedDirectoryPaths(
   const rules = catalog.compatibility.rules.map((rule) => {
     const paths = pathsByRule.get(rule.ruleId);
     if (rule.runner.name !== "habitat" || !paths?.length) return rule;
-    return { ...rule, runner: { ...rule.runner, closedDirectoryPaths: paths } };
+    return { ...rule, runner: { ...rule.runner, literalInputPaths: paths } };
   });
   return deepFreeze({ ...catalog, compatibility: { ...catalog.compatibility, rules } });
 }

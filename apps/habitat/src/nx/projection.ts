@@ -497,8 +497,8 @@ function compatibilityInputs(
       addLiteralSubjectInputs(files, entry.path, entry.kind);
     }
   } else {
-    // Nx tracks a directory's descendants even outside the authored selectors.
-    for (const path of rule.runner.closedDirectoryPaths ?? []) {
+    // A literal input covers the path itself and its Nx-visible descendants.
+    for (const path of rule.runner.literalInputPaths ?? []) {
       files.add(path === "." ? "{workspaceRoot}/**/*" : literalPath(path));
     }
   }
