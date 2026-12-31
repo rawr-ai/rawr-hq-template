@@ -1,6 +1,10 @@
 {
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "name": "@habitat-ai/cli",
+  "namedInputs": {
+    "buildSources": ["production", "!{projectRoot}/README.md"],
+    "typecheckSources": ["default", "!{projectRoot}/README.md"]
+  },
   "targets": {
     "check": {
       "executor": "nx:noop"
