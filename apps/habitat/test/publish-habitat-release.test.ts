@@ -110,6 +110,31 @@ async function packFixture(
   return readFile(tgz);
 }
 
+it("pins the CLI and SDK guide commands to the release pair", async () => {
+  const cliGuide = await readFile(path.join(WORKSPACE_ROOT, "apps/habitat/README.md"), "utf8");
+  const sdkGuide = await readFile(path.join(WORKSPACE_ROOT, "packages/core/sdk/README.md"), "utf8");
+  const cli = `@habitat-ai/cli@${VERSION}`;
+  const sdk = `@habitat-ai/sdk@${VERSION}`;
+
+  // Both workspace creation routes and both SDK quickstarts must carry their own pin.
+  const presets = Array.from(cliGuide.matchAll(/^[ \t]*--preset=(\S+)/gmu), ([, pin]) => pin);
+  expect(presets).toEqual([cli, cli]);
+  expect(cliGuide.match(/^NX_USE_LOCAL=true bunx nx migrate @habitat-ai\/cli\S*/gmu)).toEqual([
+    `NX_USE_LOCAL=true bunx nx migrate ${cli}`,
+  ]);
+  expect(cliGuide.match(/^bun update --recursive --exact @habitat-ai\/cli.*$/gmu)).toEqual([
+    `bun update --recursive --exact ${cli} ${sdk} --lockfile-only`,
+  ]);
+  expect(cliGuide.match(/^bun add (?:--dev )?--exact @habitat-ai\/.*$/gmu)).toEqual([
+    `bun add --dev --exact ${cli}`,
+    `bun add --exact ${sdk}`,
+  ]);
+  expect(sdkGuide.match(/^bun add --exact @habitat-ai\/sdk\S*/gmu)).toEqual([
+    `bun add --exact ${sdk}`,
+    `bun add --exact ${sdk}`,
+  ]);
+});
+
 describe("publish-habitat-release.sh no-upload rehearsal", () => {
   let scratch = "";
   let stubBinDir = "";

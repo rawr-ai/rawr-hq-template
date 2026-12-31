@@ -31,6 +31,8 @@
       "!{projectRoot}/**/*.test.*",
       "!{projectRoot}/**/*.spec.*"
     ],
+    "buildSources": ["production"],
+    "typecheckSources": ["default"],
     "habitatRuntime": [
       "{workspaceRoot}/package.json",
       "{workspaceRoot}/bun.lock",
@@ -108,7 +110,7 @@
     "build": {
       "cache": true,
       "dependsOn": ["^build"],
-      "inputs": ["production", "^production", "compileToolchain"],
+      "inputs": ["buildSources", "^buildSources", "compileToolchain"],
       "outputs": ["{projectRoot}/dist"]
     },
     "manifest": {
@@ -155,12 +157,12 @@
     "typecheck": {
       "cache": true,
       "dependsOn": ["check:test", "^build"],
-      "inputs": ["default", "^default", "compileToolchain"]
+      "inputs": ["typecheckSources", "^typecheckSources", "compileToolchain"]
     },
     "check:test": {
       "cache": true,
       "dependsOn": ["^build"],
-      "inputs": ["default", "^default", "typescriptRuntime"],
+      "inputs": ["typecheckSources", "^typecheckSources", "typescriptRuntime"],
       "outputs": []
     },
     "test": {

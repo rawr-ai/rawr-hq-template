@@ -1,12 +1,16 @@
 {
   "$schema": "../../../node_modules/nx/schemas/project-schema.json",
   "name": "@habitat-ai/sdk",
+  "namedInputs": {
+    "buildSources": ["production", "!{projectRoot}/README.md"],
+    "typecheckSources": ["default", "!{projectRoot}/README.md"]
+  },
   "targets": {
     "build": {
       "dependsOn": [],
       "inputs": [
-        "production",
-        "^production",
+        "buildSources",
+        "^buildSources",
         "compileToolchain",
         "{workspaceRoot}/.habitat/blueprints/app/**/*",
         "{workspaceRoot}/.habitat/blueprints/plugin-cli-topic/**/*",
