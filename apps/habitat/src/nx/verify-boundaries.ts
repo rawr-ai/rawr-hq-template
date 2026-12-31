@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -6,9 +7,24 @@ import {
   type ProjectGraph,
   readCachedProjectGraph,
 } from "@nx/devkit";
+import { createProjectRootMappings, findProjectForPath } from "@nx/devkit/internal";
 
 const rule = "@nx/enforce-module-boundaries";
 const excluded = /(?:^|\/)(?:dist|node_modules|coverage|\.nx|\.habitat\/cache|\.tmp)\//;
+
+function boundarySource(file: string) {
+  return /\.(?:[cm]?[jt]s|[jt]sx)$/.test(file) && !excluded.test(file);
+}
+
+// Git can retain a deleted file or a path whose parent became a symlink.
+function liveFile(root: string, file: string): boolean {
+  let current = root;
+  for (const part of file.split("/").slice(0, -1)) {
+    current = join(current, part);
+    if (!lstatSync(current, { throwIfNoEntry: false })?.isDirectory()) return false;
+  }
+  return lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile() === true;
+}
 
 type BoundaryConfig = {
   settings?: Record<string, unknown>;
@@ -29,16 +45,42 @@ function workspaceESLint(root: string) {
 export async function verifyBoundaries(
   root: string,
   graph: ProjectGraph,
-  owners: readonly string[]
+  owners: readonly string[],
+  sourceCandidates: readonly string[] | undefined
 ): Promise<{ errors: string[]; required: Set<string> }> {
   const required = new Set<string>();
-  if (!owners.length) return { errors: [], required };
-  const files = await createProjectFileMapUsingProjectGraph(graph);
   const errors: string[] = [];
+  if (!sourceCandidates)
+    errors.push(
+      "Catalog returned no source inventory. Align the Habitat CLI and SDK versions and rerun bun run check."
+    );
+  if (!owners.length) return { errors, required };
+  const files = await createProjectFileMapUsingProjectGraph(graph);
+  const roots = createProjectRootMappings(graph.nodes);
+  const missing = new Map(owners.map((owner) => [owner, new Set<string>()] as const));
+  for (const file of sourceCandidates ?? []) {
+    if (!boundarySource(file)) continue;
+    const project = findProjectForPath(file, roots);
+    if (project) missing.get(project)?.add(file);
+  }
   let eslint: ReturnType<typeof workspaceESLint> | undefined;
-  for (const owner of owners) {
-    for (const { file } of files[owner] ?? []) {
-      if (!/\.(?:[cm]?[jt]s|[jt]sx)$/.test(file) || excluded.test(file)) continue;
+  for (const [owner, paths] of missing) {
+    const visible = files[owner] ?? [];
+    for (const { file } of visible) paths.delete(file);
+    for (const file of paths) {
+      try {
+        if (liveFile(root, file))
+          errors.push(
+            `${owner} (${file}): Nx omitted this source path. Check its spelling and case against Git, narrow any matching .gitignore or .nxignore rule and rerun bun run check.`
+          );
+      } catch (cause) {
+        errors.push(
+          `${owner} (${file}): cannot inspect source. Check path access. ${String(cause)}`
+        );
+      }
+    }
+    for (const { file } of visible) {
+      if (!boundarySource(file)) continue;
       required.add(owner);
       try {
         eslint ??= workspaceESLint(root);

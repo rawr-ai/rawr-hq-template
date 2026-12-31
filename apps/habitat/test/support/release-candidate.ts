@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 // Select the release independently of the manifests and artifacts under test.
-const CANDIDATE_VERSION = "0.43.6";
+const CANDIDATE_VERSION = "0.43.7";
 
 export function readWorkspaceReleaseVersion(workspaceRoot: string): string {
   const cli = JSON.parse(

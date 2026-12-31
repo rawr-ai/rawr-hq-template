@@ -15,7 +15,7 @@ import {
   type SourceInventoryResult,
 } from "@habitat-ai/resource-source-inventory";
 import { Effect, FileSystem, Path, PlatformError } from "effect";
-import { type Client, createClient } from "../../../../src/client";
+import { type Client, createClient, parseResolveResult } from "../../../../src/client";
 import {
   MAX_ROOT_PATTERN_ACQUISITION_COMMAND_LINE_UNITS,
   MAX_ROOT_PATTERN_ACQUISITION_SUBJECTS,
@@ -867,6 +867,7 @@ describe("Habitat catalog check", () => {
           }))
         );
         expect(resolved.placementIssues).toEqual(checked.placementIssues);
+        expect(resolved).not.toHaveProperty("sourceCandidates");
         for (const report of [checked, resolved]) {
           if (count === 100) expect(report).not.toHaveProperty("placementTruncation");
           else
@@ -950,6 +951,10 @@ describe("Habitat catalog check", () => {
           expect(result).not.toHaveProperty("privateSources");
           const placement = await client.catalog.resolve({ placement: true });
           expect(placement).not.toHaveProperty("placementIssues");
+          expect(placement).toHaveProperty(
+            "sourceCandidates",
+            expect.arrayContaining(["extensions/command/src/switch.tsx"])
+          );
           expect(placement).toHaveProperty("privateSources", [
             {
               name: "command",
@@ -1617,6 +1622,71 @@ forbidden = ["*.map"]
     });
   });
 
+  test("placement keeps module names at and below replaced Git links", async () => {
+    const file = "apps/demo/test/generated/link.ts";
+    const directory = "apps/demo/test/generated/modules";
+    const files = {
+      "apps/demo/src/generated/types.d.ts": "",
+      "apps/demo/test/generated/case.ts": "",
+      [file]: "",
+      [`${directory}/nested/module.mjs`]: "",
+    };
+    const candidates = [...Object.keys(files), "apps/demo/test/removed.cts"].sort(textOrder);
+    const paths = [...candidates, directory, "apps/demo/test/data.json"].sort(textOrder);
+    await withFixture(
+      { files },
+      async (client, recording) => {
+        const discovery = await client.catalog.resolve({});
+        expect(discovery._tag).toBe("Resolved");
+        if (discovery._tag !== "Resolved") return;
+        expect(discovery).not.toHaveProperty("sourceCandidates");
+        expect(recording.inventory.calls).toHaveLength(0);
+        const placement = await client.catalog.resolve({ placement: true });
+        expect(placement).toEqual({ ...discovery, sourceCandidates: candidates });
+        expect(recording.inventory.calls).toHaveLength(1);
+        expect(await parseResolveResult(placement)).toEqual(placement);
+        for (const invalid of [["../outside.ts"], ["/outside.ts"], ["a.ts", "a.ts"]]) {
+          await expect(
+            parseResolveResult({ ...placement, sourceCandidates: invalid })
+          ).rejects.toThrow(TypeError);
+        }
+      },
+      undefined,
+      () => Effect.succeed({ paths, trackedNonFilePaths: [file, directory] })
+    );
+  });
+
+  test("placement distinguishes an empty inventory from a failed observation", async () => {
+    await withFixture(
+      { files: {} },
+      async (client, recording) => {
+        const discovery = await client.catalog.resolve({});
+        expect(discovery._tag).toBe("Resolved");
+        if (discovery._tag !== "Resolved") return;
+        expect(await client.catalog.resolve({ placement: true })).toEqual({
+          ...discovery,
+          sourceCandidates: [],
+        });
+        const failed = await client.catalog.resolve({ placement: true });
+        expect(failed).toMatchObject({
+          _tag: "Resolved",
+          placementIssues: [{ code: "authority-placement-inventory" }],
+        });
+        expect(failed).not.toHaveProperty("sourceCandidates");
+        expect(recording.inventory.calls).toHaveLength(2);
+      },
+      undefined,
+      (_, index) =>
+        index === 0
+          ? Effect.succeed({ paths: [], trackedNonFilePaths: [] })
+          : Effect.fail({
+              _tag: "SourceInventoryFailure",
+              reason: "CommandFailed",
+              detail: "Git unavailable.",
+            })
+    );
+  });
+
   test("discovery and placement each read structure once and skip tool contents", async () => {
     const reads: string[] = [];
     const structure = ".habitat/overlays/repository/rules/docs_structure/structure.toml";
@@ -1645,6 +1715,7 @@ forbidden = ["*.map"]
             },
           },
         });
+        if (discovery._tag !== "Resolved") return;
         expect(recording.inventory.calls).toEqual([]);
         expect(recording.calls).toEqual([]);
         expect(reads).toEqual([structure]);
@@ -1654,7 +1725,17 @@ forbidden = ["*.map"]
         expect(await client.catalog.check({})).toMatchObject({ _tag: "Completed", ok: true });
         expect(recording.inventory.calls).toHaveLength(before + 1);
         expect(reads).toEqual([structure, structure]);
-        expect(await client.catalog.resolve({ placement: true })).toEqual(discovery);
+        expect(await client.catalog.resolve({ placement: true })).toEqual({
+          ...discovery,
+          sourceCandidates: [
+            "eslint.config.mjs",
+            "resources/mail/providers/disk/index.ts",
+            "resources/mail/providers/shared.ts",
+            "tools/doc/format.mjs",
+            "tools/doc/render.mjs",
+          ],
+        });
+        expect(recording.inventory.calls).toHaveLength(before + 2);
         expect(reads).toEqual([structure, structure, structure]);
       }
     );

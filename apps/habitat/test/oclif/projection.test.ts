@@ -255,15 +255,19 @@ describe("Habitat native Oclif projection", () => {
       await expect(config.runCommand("resolve")).rejects.toMatchObject({ oclif: { exit: 1 } });
       expect(writes).toEqual([`${JSON.stringify(rejected, null, 2)}\n`]);
 
+      const placement = Object.freeze({
+        ...resolved,
+        sourceCandidates: ["tools/test/generated/keep.d.ts"],
+      });
       const clean = await loadProjection({
         presentation: true,
         onJsonError() {},
         onFinally() {},
-        invoke: async () => resolved,
+        invoke: async () => placement,
       });
       writes.length = 0;
-      await expect(clean.runCommand("resolve", ["--placement"])).resolves.toBe(resolved);
-      await expect(clean.runCommand("resolve", ["--placement", "--json"])).resolves.toBe(resolved);
+      await expect(clean.runCommand("resolve", ["--placement"])).resolves.toBe(placement);
+      await expect(clean.runCommand("resolve", ["--placement", "--json"])).resolves.toBe(placement);
       expect(writes).toEqual([
         "No placement issues found.\n",
         `${JSON.stringify(resolved, null, 2)}\n`,

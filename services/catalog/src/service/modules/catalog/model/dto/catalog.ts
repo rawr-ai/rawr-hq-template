@@ -1,4 +1,8 @@
-import { type Static, Type } from "typebox";
+import {
+  MAX_SOURCE_INVENTORY_ENTRIES,
+  SourceInventoryPathSchema,
+} from "@habitat-ai/resource-source-inventory";
+import { ReadonlyObject, type Static, Type } from "typebox";
 
 /** Maximum distinct issues returned in a rejection or placement report. */
 export const MAX_CATALOG_ISSUES = 100;
@@ -899,6 +903,13 @@ export const ResolveCatalogResultSchema = Type.Union(
         _tag: Type.Literal("Resolved", { description: "Successful resolution discriminant." }),
         catalog: HabitatCatalogSchema,
         ...PlacementReportSchema.properties,
+        sourceCandidates: Type.Optional(
+          ReadonlyObject(Type.Array(SourceInventoryPathSchema), {
+            maxItems: MAX_SOURCE_INVENTORY_ENTRIES,
+            uniqueItems: true,
+            description: "Git-visible JS and TS names. The workspace verifier checks liveness.",
+          })
+        ),
         privateSources: Type.Optional(
           Type.Array(PrivateSourceSchema, {
             minItems: 1,
