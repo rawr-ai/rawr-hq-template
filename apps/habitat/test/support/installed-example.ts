@@ -826,6 +826,17 @@ async function checkConsumerGates(
   const providerPath = path.join(root, words, "providers/dictionary/index.ts");
   const provider = await readFile(providerPath, "utf8");
   try {
+    // The preceding CI run primed the resource. Only its nested provider changes.
+    await writeFile(providerPath, provider.replace("@example/words/contract", "../../contract.js"));
+    const parent = await nx([
+      "nx",
+      "run",
+      "@example/words:check:boundaries",
+      "--outputStyle=static",
+    ]);
+    expect(parent.exitCode, output(parent)).toBe(1);
+    expect(output(parent)).toContain("@nx/enforce-module-boundaries");
+
     await writeFile(providerPath, provider + "\nexport const broken: string = 1;\n");
     const stale = await nx(["nx", "run", "@example/words:typecheck", "--outputStyle=static"]);
     expect(stale.exitCode, output(stale)).not.toBe(0);

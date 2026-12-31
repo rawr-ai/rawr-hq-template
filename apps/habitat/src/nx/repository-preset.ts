@@ -316,10 +316,14 @@ const nxEslintPlugin = {
   options: { targetName: "check:boundaries" },
 } as const satisfies PluginConfiguration;
 
+// ESLint walks into nested projects that Nx omits from project-root inputs.
+export const nestedBoundaryInput = { fileset: "{workspaceRoot}/{projectRoot}/**/*" } as const;
+
 const boundaryInputs = [
   "{workspaceRoot}/bun.lock",
   { env: "NX_CACHE_PROJECT_GRAPH" },
   { env: "NX_WORKSPACE_DATA_DIRECTORY" },
+  nestedBoundaryInput,
 ];
 /** Minimum inputs expected after Nx merges the native ESLint target and these defaults. */
 export const presetBoundaryInputs = [

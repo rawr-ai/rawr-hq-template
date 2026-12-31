@@ -124,16 +124,22 @@ it("omits the lint repair preview for an unrelated lint command or cached verifi
     "Restore habitat:lint executor nx:run-commands and preset options. Check the selected configuration and overrides.",
   ]);
 });
-it("accepts Nx 24.2's always-hashed ESLint file only at the required scope", () => {
+
+function boundaryFixture(fileset: string) {
   const { context, targets } = fixture();
-  const fileset = "{workspaceRoot}/eslint.config.mjs";
   const inputs = targets["check:boundaries"].inputs!;
   const index = inputs.findIndex(
     (input) => typeof input !== "string" && "fileset" in input && input.fileset === fileset
   );
   expect(index).toBeGreaterThanOrEqual(0);
-  expect(inputs[index]).toEqual({ fileset, always: true });
   expect(verifyGraph(context, owners)).toEqual([]);
+  return { context, inputs, index };
+}
+
+it("accepts Nx 24.2's always-hashed ESLint file only at the required scope", () => {
+  const fileset = "{workspaceRoot}/eslint.config.mjs";
+  const { context, inputs, index } = boundaryFixture(fileset);
+  expect(inputs[index]).toEqual({ fileset, always: true });
 
   const missing = ["Restore the required inputs for service:check:boundaries."];
   inputs[index] = fileset;
@@ -146,6 +152,17 @@ it("accepts Nx 24.2's always-hashed ESLint file only at the required scope", () 
   expect(verifyGraph(context, owners)).toEqual(missing);
   inputs.splice(index, 1);
   expect(verifyGraph(context, owners)).toEqual(missing);
+});
+
+it("rejects a boundary target that drops only the input covering nested projects", () => {
+  const { context, inputs, index } = boundaryFixture("{workspaceRoot}/{projectRoot}/**/*");
+  inputs.splice(index, 1);
+  expect(verifyGraph(context, owners)).toEqual([
+    "Restore the required inputs for service:check:boundaries." +
+      ' Keep "..." and include {"fileset":"{workspaceRoot}/{projectRoot}/**/*"} in nx.json targetDefaults["check:boundaries"].inputs.' +
+      " If an nx:run-commands default matches this ESLint target, update that entry instead." +
+      ' Project overrides can inherit with "..." or list the required inputs explicitly.',
+  ]);
 });
 
 it("follows named inputs through project overrides, including object filesets", () => {
@@ -168,7 +185,7 @@ it.each(["check:policy", "check:boundaries"])(
   (target) => {
     const { context, targets } = fixture();
     const inputs = targets[target].inputs!;
-    const expected = [expect.stringContaining("required inputs for service:" + target)];
+    const expected = [`Restore the required inputs for service:${target}.`];
     inputs.push({ fileset: "!{projectRoot}/test/**" });
     expect(verifyGraph(context, owners)).toEqual(expected);
     inputs.pop();

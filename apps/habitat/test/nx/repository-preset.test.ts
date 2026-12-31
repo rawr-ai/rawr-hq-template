@@ -313,7 +313,7 @@ describe("check-only adoption", () => {
     const test = { inputs: ["default", "{workspaceRoot}/test-data/**/*"] };
     updateJson(tree, "nx.json", (nx) => {
       nx.targetDefaults.test = test;
-      nx.targetDefaults["check:boundaries"] = { inputs };
+      nx.targetDefaults["check:boundaries"] = { inputs, cache: false };
       return nx;
     });
     expect(adopt(tree)).toBeUndefined();
@@ -334,11 +334,14 @@ describe("check-only adoption", () => {
     expect(readJson(tree, "nx.json").targetDefaults).toMatchObject({
       test,
       "check:boundaries": {
-        inputs: expect.arrayContaining([
+        cache: false,
+        inputs: [
           ...inputs,
+          "{workspaceRoot}/bun.lock",
           { env: "NX_CACHE_PROJECT_GRAPH" },
           { env: "NX_WORKSPACE_DATA_DIRECTORY" },
-        ]),
+          { fileset: "{workspaceRoot}/{projectRoot}/**/*" },
+        ],
       },
     });
     for (const [path, contents] of Object.entries(local))
@@ -660,6 +663,7 @@ describe("Habitat Bun repository preset", () => {
         "{workspaceRoot}/bun.lock",
         { env: "NX_CACHE_PROJECT_GRAPH" },
         { env: "NX_WORKSPACE_DATA_DIRECTORY" },
+        { fileset: "{workspaceRoot}/{projectRoot}/**/*" },
       ],
       cache: false,
     });

@@ -26,6 +26,7 @@ export default defineConfig({
     "migrations/0-29-0-generated-pins": "src/migrations/0-29-0-generated-pins.ts",
     "migrations/0-43-0-greeting-service": "src/migrations/0-43-0-greeting-service.ts",
     "migrations/0-43-3-affected-policy": "src/migrations/0-43-3-affected-policy.ts",
+    "migrations/0-43-6-nested-boundaries": "src/migrations/0-43-6-nested-boundaries.ts",
   },
   outDir: "dist",
   copy: [{ from: "src/executors/*.json", to: "dist/executors" }],

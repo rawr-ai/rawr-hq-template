@@ -14,6 +14,7 @@ import {
   biomeVersion,
   coversCheckInput,
   effectTarget,
+  nestedBoundaryInput,
   preservesCheckInputs,
   presetBoundaryInputs,
   presetLintTarget,
@@ -181,12 +182,22 @@ export function verifyGraph(
         );
     }
     const narrowed = !preservesCheckInputs(required.inputs ?? [], declaration.inputs ?? [], named);
-    if (narrowed)
-      errors.push(
+    if (narrowed) {
+      let message =
         id === "habitat:lint"
           ? `Restore ${presetLintTarget.inputs[0]} in inputs for ${id} and remove exclusions.`
-          : `Restore the required inputs for ${id}.`
-      );
+          : `Restore the required inputs for ${id}.`;
+      if (
+        target === "check:boundaries" &&
+        !declaration.inputs?.some((input) => isDeepStrictEqual(input, nestedBoundaryInput))
+      ) {
+        message +=
+          ` Keep "..." and include ${JSON.stringify(nestedBoundaryInput)} in nx.json targetDefaults["check:boundaries"].inputs.` +
+          " If an nx:run-commands default matches this ESLint target, update that entry instead." +
+          ' Project overrides can inherit with "..." or list the required inputs explicitly.';
+      }
+      errors.push(message);
+    }
     if (id === "habitat:lint" && (cached || narrowed))
       errors.push(
         `Check that devDependencies pins @biomejs/biome@${biomeVersion}. Preview the repair with\n` +

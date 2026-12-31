@@ -18,6 +18,12 @@
       "description": "Include policy checks in the full Habitat preset's affected command.",
       "cli": "nx",
       "implementation": "./dist/migrations/0-43-3-affected-policy"
+    },
+    "0-43-6-nested-boundaries": {
+      "version": "0.43.6",
+      "description": "Include nested projects in the Habitat preset's ESLint boundary inputs.",
+      "cli": "nx",
+      "implementation": "./dist/migrations/0-43-6-nested-boundaries"
     }
   }
 }
