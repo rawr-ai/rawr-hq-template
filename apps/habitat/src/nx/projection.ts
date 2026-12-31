@@ -419,27 +419,26 @@ function ownerInputs(
   runtimeInputs: HabitatNxBinding["runtimeInputs"]
 ): TargetConfiguration["inputs"] {
   const ownerRuntimeInputs = new Set<TargetInput>(runtimeInputs);
-  const corpusInputs = new Set<string>();
-  const explicit = new Set<string>();
+  const files = new Set<string>();
   const inclusive = new Set<string>();
   for (const target of Object.values(targets)) {
     for (const input of target.inputs ?? []) {
       if (ownerRuntimeInputs.has(input)) continue;
-      if (typeof input === "string") corpusInputs.add(input);
-      else if ("fileset" in input && !("dependencies" in input) && !input.always) {
+      if (
+        typeof input !== "string" &&
+        "fileset" in input &&
+        !("dependencies" in input) &&
+        !input.always
+      ) {
         if (input.includeIgnored) inclusive.add(input.fileset);
-        else explicit.add(input.fileset);
+        else files.add(input.fileset);
       } else ownerRuntimeInputs.add(input);
     }
   }
-  return [
-    ...ownerRuntimeInputs,
-    ...[...corpusInputs].sort(compareText),
-    ...filesets(explicit),
-    ...ignoredInclusiveFilesets(inclusive),
-  ];
+  return [...ownerRuntimeInputs, ...filesets(files), ...ignoredInclusiveFilesets(inclusive)];
 }
 
+// Nx treats a matching string as a named input before considering it a path.
 function filesets(paths: ReadonlySet<string>) {
   return [...paths].sort(compareText).map((fileset) => ({ fileset }));
 }
@@ -464,16 +463,16 @@ function applicationInputs(
       } else if (entry.kind === "file") {
         exact.add(literalPath(entry.path));
       } else {
-        addSubjectInputs(files, entry.path, entry.kind);
+        addLiteralSubjectInputs(files, entry.path, entry.kind);
       }
     }
   } else {
     for (const binding of application.runner.rootBindings) {
-      if (binding.path !== undefined) addSubjectInputs(files, binding.path, binding.kind);
+      if (binding.path !== undefined) addLiteralSubjectInputs(files, binding.path, binding.kind);
     }
   }
 
-  return [...inputs, ...[...files].sort(), ...localInputs(application, exact)];
+  return [...inputs, ...filesets(files), ...localInputs(application, exact)];
 }
 
 function compatibilityInputs(
@@ -484,8 +483,7 @@ function compatibilityInputs(
   const inputs: TargetInput[] = [...runtimeInputs];
   const entries = rule.runner.name === "grit" ? rule.runner.acquisition.entries : [];
   const bounded = entries.length > 0 && entries.every((entry) => entry.path !== ".");
-  // An explicit fileset prevents a named input from redirecting the rule manifest.
-  const explicit = new Set([literalPath(rule.manifestPath)]);
+  files.add(literalPath(rule.manifestPath));
   // Catalog intersects coverage with acquisition. Only structure and workspace
   // rules need the selector itself as an Nx input. Keep validating every path.
   for (const pattern of rule.coveragePatterns) {
@@ -496,17 +494,11 @@ function compatibilityInputs(
     inputs.push(GRIT_INPUT);
     for (const entry of entries) {
       if (entry.kind === "directory" && entry.path === ".") continue;
-      if (!bounded) {
-        addSubjectInputs(files, entry.path, entry.kind);
-        continue;
-      }
-      const root = literalPath(entry.path);
-      explicit.add(root);
-      if (entry.kind === "directory") explicit.add(`${root}/**/*`);
+      addLiteralSubjectInputs(files, entry.path, entry.kind);
     }
   }
 
-  return [...inputs, ...[...files].sort(compareText), ...filesets(explicit), ...localInputs(rule)];
+  return [...inputs, ...filesets(files), ...localInputs(rule)];
 }
 
 function ignoredInclusiveFilesets(paths: ReadonlySet<string>) {
@@ -527,12 +519,16 @@ function localInputs(rule: ResolvedApplication | CompatibilityRule, paths = new 
   return ignoredInclusiveFilesets(paths);
 }
 
-function addSubjectInputs(target: Set<string>, path: string, kind: "directory" | "file"): void {
-  const exact = workspaceInput(path);
+function addLiteralSubjectInputs(
+  target: Set<string>,
+  path: string,
+  kind: "directory" | "file"
+): void {
   if (kind === "directory" && path === ".") {
     target.add("{workspaceRoot}/**/*");
     return;
   }
+  const exact = literalPath(path);
   target.add(exact);
   if (kind === "directory") target.add(`${exact}/**/*`);
 }
