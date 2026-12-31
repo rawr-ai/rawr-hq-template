@@ -41,12 +41,16 @@ predicate require_process_runtime_access_owner_is_private_source($source) {
   }
 }
 
-or {
-  import_statement(source=$source),
-  export_statement(source=$source) where { $source <: string() },
-  `$callee($source, $...)` where {
-    $callee <: r"^(?:import|require)$",
-    $source <: string()
+// Reject unrelated nodes before matching a call or binding its arguments.
+and {
+  or { import_statement(), export_statement(), call_expression() },
+  or {
+    import_statement(source=$source),
+    export_statement(source=$source) where { $source <: string() },
+    `$callee($source, $...)` where {
+      $callee <: r"^(?:import|require)$",
+      $source <: string()
+    }
   }
 } where {
   require_process_runtime_access_owner_is_consumer(),
