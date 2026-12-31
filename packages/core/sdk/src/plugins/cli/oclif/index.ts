@@ -74,7 +74,9 @@ export function createOclifCommand<
   input: Partial<NativeMetadata> & {
     readonly id: string;
     readonly args: A;
-    readonly flags: F;
+    // F preserves the exact map. Readonly<F> lets each inline constructor infer
+    // its result before Oclif's Flag<any> context can widen it.
+    readonly flags: F & Readonly<F>;
     readonly policy?: Parameters<typeof defineCommand>[0]["policy"];
     readonly effect: (
       context: Omit<OclifCommandContext<A, F>, "clients"> & { readonly clients: C }

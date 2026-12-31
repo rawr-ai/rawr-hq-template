@@ -505,6 +505,27 @@ test("native CLI typing preserves client membership and exact Effect channels", 
     },
   });
   defineCliTopicPlugin({ capability: "typed", services, commands: [command] });
+  createOclifCommand({
+    id: "inline",
+    args: {},
+    flags: {
+      uppercase: Flags.boolean({ default: false }),
+      mode: Flags.boolean({ required: true, parse: async (on) => (on ? "loud" : "quiet") }),
+      label: Flags.string(),
+    },
+    effect({ flags }) {
+      expectTypeOf(flags.uppercase).toEqualTypeOf<boolean>();
+      expectTypeOf<typeof flags.mode>().toEqualTypeOf<"loud" | "quiet">();
+      expectTypeOf(flags.label).toEqualTypeOf<string | undefined>();
+      return Effect.succeed(flags);
+    },
+    present(value, _cli, { flags }) {
+      expectTypeOf(flags.uppercase).toEqualTypeOf<boolean>();
+      expectTypeOf<typeof flags.mode>().toEqualTypeOf<"loud" | "quiet">();
+      expectTypeOf(value.uppercase).toEqualTypeOf<boolean>();
+      expectTypeOf<typeof value.mode>().toEqualTypeOf<"loud" | "quiet">();
+    },
+  });
   const constant = createOclifCommand({
     id: "constant",
     args: { name: Args.string({ required: true }) },
@@ -538,6 +559,13 @@ test("native CLI typing preserves client membership and exact Effect channels", 
   const channels: Equal<DescriptorChannels<typeof constant>, ["ready", never, never]> = true;
   expect(channels).toBe(true);
   if (false) {
+    createOclifCommand({
+      id: "invalid",
+      args: {},
+      // @ts-expect-error A parsed boolean is not an Oclif flag definition.
+      flags: { uppercase: false },
+      effect: () => Effect.succeed("invalid"),
+    });
     // @ts-expect-error The plugin must actually supply the declared reader.
     defineCliTopicPlugin({ capability: "missing", services: {}, commands: [command] });
     // @ts-expect-error Promise is not a native local Effect program.
