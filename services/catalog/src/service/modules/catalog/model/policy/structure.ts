@@ -385,14 +385,41 @@ function literal(value: string): boolean {
   return !pattern.isGlob && !pattern.negated;
 }
 
-/** Local roots are workspace-relative even when no file currently matches the scope. */
-export function closedDirectoryPaths(admitted: AdmittedStructureApplication): string[] {
+// Picomatch's scan can miss syntax such as a wildcard nested inside braces.
+function plainInput(value: string): boolean {
+  return !value.startsWith("!") && !/[*?[\]{}()|"]/u.test(value);
+}
+
+function literalChildren(root: string, patterns: readonly string[] = []): string[] {
+  return patterns
+    .filter(plainInput)
+    .map((child) => appendPath(root, child))
+    .filter((path) => path.length <= 4_096 && isSafeRootRelativePath(path));
+}
+
+/** Project admitted local scopes independently of current filesystem matches. */
+export function literalInputPaths(admitted: AdmittedStructureApplication): string[] {
   if (!isCompatibilityStructureApplication(admitted.application)) return [];
   const paths = new Set<string>();
   for (const scope of admitted.scopes) {
-    if (scope.kind === "directory" && scope.mode === "closed" && literal(scope.relativePath)) {
-      paths.add(scope.relativePath);
+    if (scope.kind !== "directory") continue;
+    const root = scope.relativePath;
+    if (scope.mode === "closed") {
+      if (literal(root)) paths.add(root);
+      continue;
     }
+    if (!plainInput(root)) continue;
+    const required = literalChildren(root, scope.required);
+    const forbidden = literalChildren(root, scope.forbidden);
+    if (!required.length && !forbidden.length) continue;
+    // Another name can create an optional root or be the last child of a
+    // required root without a literal requirement. The workspace always exists.
+    if (root !== "." && (scope.allowEmpty || !required.length)) {
+      paths.add(root);
+      continue;
+    }
+    for (const path of required) paths.add(path);
+    for (const path of forbidden) paths.add(path);
   }
   return [...paths].sort(compareText);
 }

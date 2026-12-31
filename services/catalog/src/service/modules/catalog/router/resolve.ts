@@ -1,6 +1,6 @@
-import { withClosedDirectoryPaths } from "../model/policy/catalog.js";
+import { withLiteralInputPaths } from "../model/policy/catalog.js";
 import { isSourceModule } from "../model/policy/repository-paths.js";
-import { closedDirectoryPaths, isHabitatStructureApplication } from "../model/policy/structure.js";
+import { isHabitatStructureApplication, literalInputPaths } from "../model/policy/structure.js";
 import { module } from "../module.js";
 
 /** Returns the request-local catalog resolution prepared by module middleware. */
@@ -13,12 +13,12 @@ export const resolve = module.resolve.effect(function* ({ context, input }) {
     const prepared = yield* resolved.structure(rule);
     // Keep failed rules addressable so check can report their admission diagnostics.
     if (prepared.kind === "failed") continue;
-    const paths = closedDirectoryPaths(prepared.value);
+    const paths = literalInputPaths(prepared.value);
     if (paths.length) pathsByRule.set(rule.ruleId, paths);
   }
   const result = {
     _tag: resolved._tag,
-    catalog: withClosedDirectoryPaths(resolved.catalog, pathsByRule),
+    catalog: withLiteralInputPaths(resolved.catalog, pathsByRule),
   };
   if (!input.placement) return result;
   const sources = yield* resolved.sources;

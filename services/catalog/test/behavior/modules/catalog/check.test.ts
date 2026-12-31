@@ -1709,9 +1709,7 @@ forbidden = ["*.map"]
           _tag: "Resolved",
           catalog: {
             compatibility: {
-              rules: [
-                { ruleId: "docs_structure", runner: { closedDirectoryPaths: ["tools/doc"] } },
-              ],
+              rules: [{ ruleId: "docs_structure", runner: { literalInputPaths: ["tools/doc"] } }],
             },
           },
         });
@@ -4425,10 +4423,10 @@ scopes = [
         expect(result._tag).toBe("Resolved");
         if (result._tag !== "Resolved") return;
         const [grit, local] = result.catalog.compatibility.rules;
-        expect(grit.runner).not.toHaveProperty("closedDirectoryPaths");
+        expect(grit.runner).not.toHaveProperty("literalInputPaths");
         expect(local.ruleId).toBe("legacy_structure");
         expect(local.coveragePatterns).toEqual(["scripts/habitat/**/*.tsx"]);
-        expect(local.runner).toHaveProperty("closedDirectoryPaths", [
+        expect(local.runner).toHaveProperty("literalInputPaths", [
           ".",
           "absent",
           "apps/draft!",
@@ -4440,11 +4438,88 @@ scopes = [
     );
   });
 
+  test("open inputs track literal children and the roots whose presence can change independently", async () => {
+    await expectOpenInputs(
+      `
+  { kind = "directory", mode = "open", name = "mandatory", root = "apps/draft!", required = ["v1.2+@.ts", "*.md"], forbidden = ["undesired", "!ignored"], allowed = ["extra"] },
+  { kind = "directory", mode = "open", name = "again", root = "apps/draft!", required = ["v1.2+@.ts"] },
+  { kind = "directory", mode = "open", name = "optional", root = "draft", allowEmpty = true, required = ["fixtures"], forbidden = ["tmp"] },
+  { kind = "directory", mode = "open", name = "forbidden-only", root = "last", forbidden = ["tmp"] },
+  { kind = "directory", mode = "open", name = "mixed", root = "mixed", required = ["*.md"], forbidden = ["tmp"] },
+  { kind = "directory", mode = "open", name = "workspace", root = ".", required = ["AGENTS.md"] },
+  { kind = "directory", mode = "open", name = "optional-workspace", root = ".", allowEmpty = true, required = [".config"] },
+  { kind = "directory", mode = "open", name = "workspace-forbidden", root = ".", forbidden = ["temp"] },
+`,
+      [
+        ".config",
+        "AGENTS.md",
+        "apps/draft!/undesired",
+        "apps/draft!/v1.2+@.ts",
+        "draft",
+        "last",
+        "mixed",
+        "temp",
+      ]
+    );
+  });
+
+  test("open patterns and allow lists alone add no input, even for optional roots", async () => {
+    await expectOpenInputs(
+      `
+  { kind = "directory", mode = "open", name = "patterns", root = "test", allowEmpty = true, required = ["*.ts", "a?", "[ab]", "{x,y}", "{*}", "{{*}}", "@(a|b)"], forbidden = ["!ignored", '"quoted"'] },
+  { kind = "directory", mode = "open", name = "pattern-root", root = "apps/*", required = ["readme"] },
+  { kind = "directory", mode = "open", name = "braces", root = "apps/{{*}}", forbidden = ["tmp"] },
+  { kind = "directory", mode = "open", name = "negative", root = "!apps", required = ["readme"] },
+  { kind = "directory", mode = "open", name = "allowed", root = "src", allowed = ["readme"] },
+`,
+      []
+    );
+  });
+
+  test("open inputs validate joined paths without rejecting the rule or losing siblings", async () => {
+    const root = "a".repeat(4_094);
+    await expectOpenInputs(
+      `
+  { kind = "directory", mode = "open", name = "limit", root = "${root}", required = ["x", "xx"], forbidden = ["yy"] },
+  { kind = "directory", mode = "open", name = "drive", root = "C:", required = ["x"] },
+  { kind = "directory", mode = "open", name = "unusable", root = "D:", allowEmpty = true, forbidden = ["x"] },
+  { kind = "directory", mode = "open", name = "fallback", root = "${"b".repeat(4_094)}", required = ["xx"], forbidden = ["y"] },
+`,
+      [`${root}/x`, "b".repeat(4_094)]
+    );
+  });
+
+  test("open private members do not become inputs alongside closed and open structure scopes", async () => {
+    const fixture = privateFixture({
+      ...nestedApplication,
+      scope:
+        nestedApplication.scope +
+        `
+[[scopes]]
+name = "workspace"
+root = "."
+kind = "directory"
+mode = "open"
+required = ["AGENTS.md"]
+`,
+    });
+    await withFixture(fixture, async (client, recording) => {
+      const result = await client.catalog.resolve({});
+      expect(result._tag).toBe("Resolved");
+      if (result._tag !== "Resolved") return;
+      expect(result.catalog.compatibility.rules[0]?.runner).toHaveProperty("literalInputPaths", [
+        "AGENTS.md",
+        "tools/doc",
+      ]);
+      expect(recording.inventory.calls).toEqual([]);
+    });
+  });
+
   test("failed admission preserves diagnostics and unrelated directory inputs", async () => {
     const structure = ".habitat/legacy/legacy_structure/structure.toml";
     const fixture = repositoryFixture(compatibilityFixture().files);
     for (const reason of ["StructureInvalid", "StructureReadFailed"]) {
-      const original = fixture.files[structure];
+      const original = fixture.files[structure] + '\nrequired = ["fixtures"]\n';
       const contents =
         reason === "StructureInvalid"
           ? original.replace("optional-empty", "closed-shape")
@@ -4468,12 +4543,12 @@ scopes = [
           if (result._tag !== "Resolved") return;
           const rules = result.catalog.compatibility.rules;
           expect(rules.find((rule) => rule.ruleId === "docs_structure")?.runner).toHaveProperty(
-            "closedDirectoryPaths",
+            "literalInputPaths",
             ["tools/doc"]
           );
           const failed = rules.find((rule) => rule.ruleId === "legacy_structure");
           expect(failed?.runner.name).toBe("habitat");
-          expect(failed?.runner).not.toHaveProperty("closedDirectoryPaths");
+          expect(failed?.runner).not.toHaveProperty("literalInputPaths");
           const checked = await client.catalog.check({ selectors: { rule: "legacy_structure" } });
           expect(checked).toMatchObject({
             _tag: "Completed",
@@ -7022,6 +7097,38 @@ async function failedPlacement(client: Client) {
   expect(resolved).toMatchObject({ _tag: "Resolved", placementIssues: checked.placementIssues });
   expect(resolved).not.toHaveProperty("privateSources");
   return checked.placementIssues;
+}
+
+async function expectOpenInputs(scopes: string, expected: string[]) {
+  const fixture = compatibilityFixture({ coverageMatches: false });
+  const structure = ".habitat/legacy/legacy_structure/structure.toml";
+  const contents = `schemaVersion = 1
+scopes = [${scopes}]
+`;
+  await withFixture(
+    { files: { ...fixture.files, [structure]: contents } },
+    async (client, recording) => {
+      const result = await client.catalog.resolve({});
+      expect(result._tag).toBe("Resolved");
+      if (result._tag !== "Resolved") return;
+      const local = result.catalog.compatibility.rules[1];
+      expect(local.coveragePatterns).toEqual(["scripts/habitat/**/*.tsx"]);
+      if (expected.length) expect(local.runner).toHaveProperty("literalInputPaths", expected);
+      else expect(local.runner).not.toHaveProperty("literalInputPaths");
+      expect(await parseResolveResult(result)).toEqual(result);
+      expect(recording.inventory.calls).toEqual([]);
+      expect(recording.calls).toEqual([]);
+      if (!expected.length) {
+        // A failed admission also omits the field. Prove the patterns were admitted.
+        expect(
+          await client.catalog.check({ selectors: { rule: "legacy_structure" } })
+        ).toMatchObject({
+          _tag: "Completed",
+          applications: [{ disposition: { kind: "evaluated" } }],
+        });
+      }
+    }
+  );
 }
 
 function compatibilityFixture(

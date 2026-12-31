@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFile,
   chmod,
   cp,
   lstat,
@@ -2948,6 +2949,18 @@ describe("installed Habitat products", () => {
     );
     const selector = `${owner}/**/*.ts`;
     await declareFixtureSources(root, `${owner}/src`, ["example.ts"], [script], selector);
+    await appendFile(
+      path.join(root, ".habitat/overlays/repository/rules/fixture_sources/structure.toml"),
+      `
+[[scopes]]
+name = "workspace-files"
+kind = "directory"
+root = "${owner}"
+mode = "open"
+required = ["project.json"]
+forbidden = ["drafts"]
+`
+    );
     await cp(
       path.join(consumerRoot, ".habitat/index.json"),
       path.join(root, ".habitat/index.json")
@@ -3059,7 +3072,7 @@ describe("installed Habitat products", () => {
       "Habitat verified the check graph for 2 reviewed owners"
     );
 
-    // Each edit can reach the policy through only one of its two inputs.
+    // Each selected edit reaches the policy through a different input.
     const toolingPath = path.join(root, "scripts/habitat/project.json");
     const toolingText = await readFile(toolingPath, "utf8");
     const tooling = JSON.parse(toolingText);
@@ -3074,8 +3087,9 @@ describe("installed Habitat products", () => {
     await writeFile(path.join(root, probe), "export {};\n", { flag: "wx" });
     try {
       await writeFile(toolingPath, JSON.stringify(tooling));
-      // Outside the closed directory, only the authored selector can match.
-      const graph = await run(
+      const forbidden = `${owner}/drafts/note.md`;
+      const permitted = `${owner}/docs/note.md`;
+      const selection = await run(
         "bunx",
         [
           "--no-install",
@@ -3083,15 +3097,18 @@ describe("installed Habitat products", () => {
           "affected",
           "-t",
           "habitat:rule:fixture_sources,check:policy",
-          `--files=${probe}`,
-          "--graph=stdout",
+          `--files=${probe},${forbidden},${permitted}`,
+          "--explain=stdout",
         ],
         affectedOptions
       );
-      expect(graph.exitCode, graph.stderr + graph.stdout).toBe(0);
-      expect(Object.keys(JSON.parse(graph.stdout).tasks.tasks)).toEqual(
-        expect.arrayContaining(["habitat:habitat:rule:fixture_sources", "habitat:check:policy"])
-      );
+      expect(selection.exitCode, selection.stderr + selection.stdout).toBe(0);
+      const { affected } = JSON.parse(selection.stdout);
+      for (const task of ["habitat:habitat:rule:fixture_sources", "habitat:check:policy"]) {
+        expect(affected[task]).toContainEqual(expect.objectContaining({ file: probe }));
+        expect(affected[task]).toContainEqual(expect.objectContaining({ file: forbidden }));
+        expect(affected[task]).not.toContainEqual(expect.objectContaining({ file: permitted }));
+      }
     } finally {
       await rm(path.join(root, probe));
       await writeFile(toolingPath, toolingText);

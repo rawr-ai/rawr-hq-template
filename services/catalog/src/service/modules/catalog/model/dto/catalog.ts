@@ -730,11 +730,11 @@ const ResolvedCompatibilityStructureRunnerSchema = Type.Object(
     name: Type.Literal("habitat", { description: "Native Habitat runner identity." }),
     mode: Type.Literal("structure", { description: "Native structure evaluation mode." }),
     structure: ResolvedRuleAssetSchema,
-    closedDirectoryPaths: Type.Optional(
+    literalInputPaths: Type.Optional(
       Type.Array(RelativePathSchema, {
         minItems: 1,
         uniqueItems: true,
-        description: "Literal closed directory roots from admitted local scopes.",
+        description: "Sorted literal input paths from admitted local structure scopes.",
       })
     ),
   },
