@@ -445,9 +445,37 @@ assert.equal(defineService({ id: "reader", deps: {} }).id, "reader");
       expect(await assertInstalledVersion(ownerRoot, caller, "effect", "4.2.2")).toBe(topicEffect);
     }
 
+    // An unregistered command lets both compilers check inline flags without changing echo.
+    await files(
+      {
+        "src/inline.ts": `import { createOclifCommand } from "@habitat-ai/sdk/plugins/cli/oclif";
+import { Args, Flags } from "@oclif/core";
+import { Effect } from "effect";
+
+export const inline = createOclifCommand({
+  id: "inline",
+  args: { message: Args.string({ required: true }) },
+  flags: {
+    uppercase: Flags.boolean({ default: false }),
+    mode: Flags.boolean({ required: true, parse: async (on) => (on ? "loud" : "quiet") }),
+  },
+  effect: () => Effect.void,
+});`,
+        "test/inline.types.ts": `import { expectTypeOf } from "bun:test";
+import type { inline } from "../dist/inline.js";
+
+type Input = Parameters<typeof inline.effect>[0]["input"];
+expectTypeOf<Input["flags"]["mode"]>().toEqualTypeOf<"loud" | "quiet">();
+// @ts-expect-error The parsed boolean cannot be a string.
+const uppercase: Input["flags"]["uppercase"] = "false";
+// @ts-expect-error The required message is text.
+const message: Input["args"]["message"] = 42;`,
+      },
+      topicRoot
+    );
     const compiler = path.join(compilerRoot, "bin/tsc");
-    await succeeds("node", [compiler, "-p", "tsconfig.json", "--noEmit"], topicRoot);
     await succeeds("node", [compiler, "-p", "tsconfig.build.json"], topicRoot);
+    await succeeds("node", [compiler, "-p", "tsconfig.json", "--noEmit"], topicRoot);
     await succeeds("bun", ["run", "test:cli-commands"], topicRoot);
     await files({ "discovery.mjs": discoverySource, "invoke.mjs": invocationSource }, ownerRoot);
     await assertTopicInvocation(ownerRoot, ["foundation:echo", "Hello"], "Hello\n");
@@ -589,6 +617,7 @@ assert.equal(defineService({ id: "reader", deps: {} }).id, "reader");
         exports: {
           ".": { types: "./dist/index.d.ts" },
           "./commands/echo": { types: "./dist/commands/echo.d.ts" },
+          "./inline": { types: "./dist/inline.d.ts" },
         },
       }),
       [`${producer}/package.json`]: json({
@@ -662,6 +691,7 @@ export function createPlugin(options: { readonly instance: string }) {
       [`${reader}/src/index.ts`]: `import { command, fixed, createPlugin } from "@fixture/declaration-topic";
 import { foundation } from "@habitat-ai/plugin-foundation";
 import { echoCommand } from "@habitat-ai/plugin-foundation/commands/echo";
+import type { inline as inlineCommand } from "@habitat-ai/plugin-foundation/inline";
 import { defineCliTopicPlugin, type CliTopicPluginDefinition, type ServiceUses } from "@habitat-ai/sdk/plugins/cli";
 import type { CommandDescriptor } from "@habitat-ai/sdk/plugins/cli/effect";
 import { createOclifCommand, type OclifCommandContext, type OclifParsedInput } from "@habitat-ai/sdk/plugins/cli/oclif";
@@ -674,6 +704,7 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B 
 type Assert<T extends true> = T;
 type Parts<C> = C extends CommandDescriptor<infer I, infer A, infer E, infer R, infer Context> ? [I, A, E, R, Context] : never;
 type Echo = Parts<typeof echoCommand>;
+type Inline = Parts<typeof inlineCommand>;
 type Generated = [
   Assert<Equal<typeof foundation.id, "cli.topic.foundation">>,
   Assert<Equal<typeof foundation.commands, readonly [typeof echoCommand]>>,
@@ -681,6 +712,8 @@ type Generated = [
   Assert<Equal<Echo[0]["flags"]["uppercase"], boolean>>,
   Assert<Equal<Echo[1], { message: string }>>,
   Assert<Equal<keyof Echo[4]["clients"], never>>,
+  Assert<Equal<Inline[0]["flags"]["uppercase"], boolean>>,
+  Assert<Equal<Inline[0]["flags"]["mode"], "loud" | "quiet">>,
 ];
 declare const echoInput: Echo[0];
 // @ts-expect-error The generated echo accepts a string message.
@@ -817,6 +850,7 @@ patterned.clients["extra:unknown"].serviceId;`,
   for (const file of [
     `${topic}/dist/index.d.ts`,
     `${topic}/dist/commands/echo.d.ts`,
+    `${topic}/dist/inline.d.ts`,
     `${producer}/dist/index.d.ts`,
   ]) {
     const declaration = await readFile(path.join(currentRoot, file), "utf8");
