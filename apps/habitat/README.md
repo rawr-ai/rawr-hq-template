@@ -19,7 +19,7 @@ Cloud, GitHub push and optional agent setup. Run `pwd` to check the path.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
-  --preset=@habitat-ai/cli@0.43.8 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.43.9 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -32,7 +32,7 @@ CLI and leaves Git initialization to you. If Nx already reported
 ```sh
 bunx --package @nx/workspace@24.2.1 nx new \
   --nxWorkspaceRoot="$PWD" --name=my-workspace \
-  --preset=@habitat-ai/cli@0.43.8 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.43.9 --packageManager=bun \
   --nxCloud=skip --interactive=false --aiAgents=none --skipGitHubPush=true &&
   cd my-workspace && git init
 ```
@@ -702,19 +702,10 @@ Keep `node_modules/`, `dist/`, `.nx/` and `.habitat/cache/` out of Git.
 Habitat checks the files Git can see. Unignored installation directories can
 appear as unexpected children of a generated service.
 
-If your existing `eslint.config.mjs` has `"**/dist/**"` in the boundary
-rule's `ignores`, move that one pattern to a standalone entry in the
-exported array. Keep all other rules, ignores and parsers in place.
-
-```js
-{ ignores: ["**/dist/**"] },
-```
-
-This [global ignore](https://eslint.org/docs/latest/use/configure/ignore)
-keeps ESLint out of directories that parallel builds remove and recreate.
-The preset preserves nonempty consumer configurations. After editing, run
-`bun run ci --skip-nx-cache` twice so the second run starts with build
-output present.
+The preset preserves custom flat configs. [Keep compiler output out of
+ESLint](#keep-compiler-output-out-of-eslint) so parallel builds can remove
+and recreate output directories. With the full preset, run
+`bun run ci --skip-nx-cache` twice so the second run starts with output present.
 
 The preset creates Bun, Nx, TypeScript, Biome and Habitat scheduler
 configuration. You still choose product policy and write any `AGENTS.md`
@@ -853,7 +844,7 @@ Unreferenced vendor files need no changes.
 If a test builds a web handler context by hand, add
 `trySetIdleTimeoutSeconds: () => false` beside `resources` to model a host
 that declines the request. Habitat supplies the method at runtime. See
-[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.8/packages/core/sdk/README.md#allow-quiet-work-on-one-web-request)
+[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.9/packages/core/sdk/README.md#allow-quiet-work-on-one-web-request)
 for the supported hosts and cancellation behavior.
 
 If you use a [Bun catalog](https://bun.com/docs/pm/catalogs), keep the
@@ -870,7 +861,7 @@ This works without `npm` on `PATH`. On its own, `bunx --no-install` still
 lets Nx try to fetch `nx@latest`.
 
 ```sh
-NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.43.8
+NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.43.9
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -900,7 +891,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.43.8 @habitat-ai/sdk@0.43.8 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.43.9 @habitat-ai/sdk@0.43.9 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -911,7 +902,7 @@ before switching traffic. A competing bind on the same address fails with
 `EADDRINUSE`.
 
 Existing HTTP apps need no socket settings. To enable
-[browser WebSocket calls](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.8/packages/core/sdk/README.md#call-a-service-over-a-browser-websocket),
+[browser WebSocket calls](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.9/packages/core/sdk/README.md#call-a-service-over-a-browser-websocket),
 ship the selected public plugin and matching Elysia harness together.
 Use `webSocket.open` if an application resource lives for one connection.
 For a private listener, apply `admitHttp` before ordinary HTTP dispatch
@@ -1002,7 +993,7 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
-**Windows is not supported in 0.43.8.** Installed-package acceptance runs on
+**Windows is not supported in 0.43.9.** Installed-package acceptance runs on
 Linux in CI and separately on macOS; Windows is not tested in CI. In earlier
 hosted Windows
 runs, the package-manager install inside `create-nx-workspace` and the install
@@ -1041,7 +1032,7 @@ does not restore the previous SDK constructor.
    `{ view: router }` only if the caller should get every operation,
    including future ones. Otherwise list individual procedures inline at
    their original paths in every `sealService` call, including private ones.
-   See [Give managed callers different operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.8/packages/core/sdk/README.md#give-managed-callers-different-operations).
+   See [Give managed callers different operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.9/packages/core/sdk/README.md#give-managed-callers-different-operations).
    Keep any standalone `createClient` factory.
 2. Declare `@orpc/client` at the same exact version as `@orpc/contract`
    for managed services. From versions 1–7, also remove public contract,
@@ -1052,7 +1043,7 @@ does not restore the previous SDK constructor.
    `bunx nx generate @habitat-ai/cli:review-policy --dry-run` and
    [review each change](#review-a-manual-change-or-adopt-the-check).
    Rebuild the service and callers, then run `bunx nx run <project>:check`.
-   See [Migrate a service and its consumers to version 11](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.8/packages/core/sdk/README.md#migrate-a-service-and-its-consumers-to-version-11)
+   See [Migrate a service and its consumers to version 11](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.9/packages/core/sdk/README.md#migrate-a-service-and-its-consumers-to-version-11)
    for the caller checks. To roll back, restore the CLI and SDK pins,
    lockfile, source, selections and reviewed policy together.
 
@@ -1410,7 +1401,7 @@ before relying on its result.
 
 ### Add a local rule
 
-Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.8/docs/product/extend-policy.md)
+Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.9/docs/product/extend-policy.md)
 to give a tool its own blueprint or add an overlay to a service. Keep the
 SDK rules intact. Use `structure.toml` for file layout and Grit for a
 relationship visible in the selected source.
@@ -1771,8 +1762,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.43.8
-bun add --exact @habitat-ai/sdk@0.43.8
+bun add --dev --exact @habitat-ai/cli@0.43.9
+bun add --exact @habitat-ai/sdk@0.43.9
 ```
 
 If you already use the preset, [upgrade the pair](#upgrade-the-cli-and-sdk)
@@ -1900,30 +1891,56 @@ on disk with `git ls-files`. A case-only rename can leave Git and Nx
 using different spellings. Restore the tracked spelling or stage the
 rename through a temporary name.
 
-Narrow any matching ignore pattern. If the root ignores `tmp`, put
-[exceptions](https://git-scm.com/docs/gitignore#_pattern_format) in the
-**root** `.gitignore` after that pattern. Restore the directory first,
-then keep the test and ignore the compiler output next to it.
+Narrow any matching ignore pattern. Adding `includeIgnored` to a task
+input alone cannot restore a missing target.
+
+#### Keep compiler output out of ESLint
+
+Prefer `dist/` for disposable output. The preset reserves every directory
+named `dist`, even under `test/`. Keep authored files elsewhere. If your
+root `eslint.config.mjs` lists `"**/dist/**"` in the boundary rule's
+`ignores`, move that pattern to its own entry in the exported array.
+
+```js
+{ ignores: ["**/dist/**"] },
+```
+
+Suppose the dictionary compiler writes to `test/tmp/compiler/` beside
+`test/tmp/keep.ts`. If the root `.gitignore` contains `tmp`, add these
+[patterns](https://git-scm.com/docs/gitignore#_pattern_format) after it.
+If you used the earlier example, replace its entire three-line block.
+The old `tmp/*` pattern hid every new test beside `keep.ts`.
 
 ```gitignore
 !/resources/words/providers/dictionary/test/tmp/
-/resources/words/providers/dictionary/test/tmp/*
-!/resources/words/providers/dictionary/test/tmp/keep.ts
+/resources/words/providers/dictionary/test/tmp/compiler/
 ```
 
-Prefer writing generated output to `dist/`. If a compiler needs its
-own directory here, add a [global ignore](https://eslint.org/docs/latest/use/configure/ignore)
-to the `eslint.config.mjs` array so `eslint .` skips just that output.
+Add a [global ignore](https://eslint.org/docs/latest/use/configure/ignore)
+to the root `eslint.config.mjs` array. Keep `ignores` alone in this entry.
+Leave `requireBoundaryGraph()`, the boundary rule and your other settings
+in place. For `out-tsc/`, use its exact output path in both files.
 
 ```js
 { ignores: ["resources/words/providers/dictionary/test/tmp/compiler/**"] },
 ```
 
-Run `bun run check` again. Check that `--explain=stdout` selects both
-the dictionary and `@example/words`. With Nx 24.2.1, a nested Git
-exception can restore full verification while affected still skips the
-file. Adding `includeIgnored` to a task input alone cannot restore a
-missing target.
+With compiler output present, run these commands from the workspace root.
+
+```sh
+dir=resources/words/providers/dictionary/test/tmp
+git ls-files -- "$dir/compiler/"
+bunx nx affected -t check:boundaries --files="$dir/keep.ts" --explain=stdout
+bun run check
+bun run check --skip-nx-cache
+```
+
+Expect `git ls-files` to print nothing. Tracked or force-staged output can
+still fail the full check. Look for `check:boundaries` on both
+`provider-words-dictionary` and `@example/words`. For a new test, pass
+its path alone to `--files` so `keep.ts` cannot mask a missed selection.
+With Nx 24.2.1, an exception in a nested `.gitignore` can let the full
+check pass while affected selection misses both tasks.
 
 #### Allow optional Grit subjects
 
@@ -1936,7 +1953,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.8/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.43.9/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the

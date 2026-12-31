@@ -790,6 +790,7 @@ describe("installed Habitat products", () => {
     const resolvedCliRoot = await realpath(cliRoot);
     expect(resolvedCliRoot.startsWith(path.join(consumerRoot, "node_modules"))).toBe(true);
     expect(resolvedCliRoot.startsWith(workspaceRoot)).toBe(false);
+    await assertGuideGitignore(resolvedCliRoot);
     const cliRequire = createRequire(path.join(resolvedCliRoot, "package.json"));
     const sdkRoot = path.dirname(cliRequire.resolve("@habitat-ai/sdk/package.json"));
     const resolvedSdkRoot = await realpath(sdkRoot);
@@ -886,6 +887,32 @@ describe("installed Habitat products", () => {
     await assertBunLockVersion(consumerRoot);
     await assertCandidateLockfile(consumerRoot);
   }, 360_000);
+
+  async function assertGuideGitignore(resolvedCliRoot: string) {
+    const guide = await readFile(path.join(resolvedCliRoot, "README.md"), "utf8");
+    const rules = guide.match(/^```gitignore\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
+    if (!rules) throw new Error("Missing gitignore example in the installed CLI guide.");
+
+    const cwd = await mkdtemp(path.join(acceptanceRoot, "guide-gitignore-"));
+    const git = await run("git", ["init", "--quiet"], { cwd });
+    expect(git, git.stderr).toMatchObject({ exitCode: 0 });
+    await writeFile(path.join(cwd, ".gitignore"), `tmp\n${rules}`);
+    const dir = "resources/words/providers/dictionary/test/tmp";
+    await mkdir(path.join(cwd, dir, "compiler"), { recursive: true });
+    for (const file of ["keep.ts", "future.ts", "compiler/out.js"]) {
+      await writeFile(path.join(cwd, dir, file), "");
+    }
+    const files = await run(
+      "git",
+      ["ls-files", "--others", "--exclude-standard", "-z", "--", dir],
+      { cwd }
+    );
+    expect(files, files.stderr).toMatchObject({ exitCode: 0 });
+    expect(files.stdout.split("\0").filter(Boolean).sort()).toEqual([
+      `${dir}/future.ts`,
+      `${dir}/keep.ts`,
+    ]);
+  }
 
   async function installedGrit(root: string) {
     const modules = path.join(root, "node_modules");
