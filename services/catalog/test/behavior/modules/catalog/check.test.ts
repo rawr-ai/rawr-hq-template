@@ -1617,7 +1617,7 @@ forbidden = ["*.map"]
     });
   });
 
-  test("one full check reads its local structure once without reading the tool's contents", async () => {
+  test("discovery and placement each read structure once and skip tool contents", async () => {
     const reads: string[] = [];
     const structure = ".habitat/overlays/repository/rules/docs_structure/structure.toml";
     await withFixture(
@@ -1634,15 +1634,28 @@ forbidden = ["*.map"]
           }),
       },
       async (client, recording) => {
-        await client.catalog.resolve({});
+        const discovery = await client.catalog.resolve({});
+        expect(discovery).toMatchObject({
+          _tag: "Resolved",
+          catalog: {
+            compatibility: {
+              rules: [
+                { ruleId: "docs_structure", runner: { closedDirectoryPaths: ["tools/doc"] } },
+              ],
+            },
+          },
+        });
+        expect(recording.inventory.calls).toEqual([]);
+        expect(recording.calls).toEqual([]);
+        expect(reads).toEqual([structure]);
         await client.catalog.check({ selectors: { rule: "app_rule" } });
-        expect(reads).toEqual([]);
+        expect(reads).toEqual([structure]);
         const before = recording.inventory.calls.length;
         expect(await client.catalog.check({})).toMatchObject({ _tag: "Completed", ok: true });
         expect(recording.inventory.calls).toHaveLength(before + 1);
-        expect(reads).toEqual([structure]);
-        await client.catalog.resolve({ placement: true });
         expect(reads).toEqual([structure, structure]);
+        expect(await client.catalog.resolve({ placement: true })).toEqual(discovery);
+        expect(reads).toEqual([structure, structure, structure]);
       }
     );
   });
@@ -4306,6 +4319,91 @@ required = ["render.mjs", "format.mjs"]
         { ownerProject: "@rawr/beta", instanceId: "beta", ruleId: "b_rule" },
       ],
     });
+  });
+
+  test("version 1 keeps closed literal directories independent of coverage", async () => {
+    const fixture = compatibilityFixture({ coverageMatches: false });
+    const structure = ".habitat/legacy/legacy_structure/structure.toml";
+    const contents = `schemaVersion = 1
+scopes = [
+  { name = "present", root = "scripts/habitat/shape", kind = "directory", mode = "closed" },
+  { name = "again", root = "scripts/habitat/shape", kind = "directory", mode = "closed" },
+  { name = "optional", root = "apps/draft!", kind = "directory", mode = "closed", allowEmpty = true },
+  { name = "missing", root = "absent", kind = "directory", mode = "closed" },
+  { name = "workspace", root = ".", kind = "directory", mode = "closed" },
+  { name = "pattern", root = "apps/*/src", kind = "directory", mode = "closed" },
+  { name = "negative", root = "!ignored", kind = "directory", mode = "closed" },
+  { name = "open", root = "tools", kind = "directory", mode = "open" },
+  { name = "file", root = "readme.md", kind = "file", mode = "closed" },
+]
+`;
+    await withFixture(
+      { files: { ...fixture.files, [structure]: contents } },
+      async (client, recording) => {
+        const result = await client.catalog.resolve({});
+        expect(result._tag).toBe("Resolved");
+        if (result._tag !== "Resolved") return;
+        const [grit, local] = result.catalog.compatibility.rules;
+        expect(grit.runner).not.toHaveProperty("closedDirectoryPaths");
+        expect(local.ruleId).toBe("legacy_structure");
+        expect(local.coveragePatterns).toEqual(["scripts/habitat/**/*.tsx"]);
+        expect(local.runner).toHaveProperty("closedDirectoryPaths", [
+          ".",
+          "absent",
+          "apps/draft!",
+          "scripts/habitat/shape",
+        ]);
+        expect(recording.inventory.calls).toEqual([]);
+        expect(recording.calls).toEqual([]);
+      }
+    );
+  });
+
+  test("failed admission preserves diagnostics and unrelated directory inputs", async () => {
+    const structure = ".habitat/legacy/legacy_structure/structure.toml";
+    const fixture = repositoryFixture(compatibilityFixture().files);
+    for (const reason of ["StructureInvalid", "StructureReadFailed"]) {
+      const original = fixture.files[structure];
+      const contents =
+        reason === "StructureInvalid"
+          ? original.replace("optional-empty", "closed-shape")
+          : original;
+      await withFixture(
+        {
+          ...fixture,
+          files: { ...fixture.files, [structure]: contents },
+          clientFileSystem: (fs, path, root) =>
+            FileSystem.makeNoop({
+              ...fs,
+              readFileString: (file, options) =>
+                reason === "StructureReadFailed" && path.relative(root, file) === structure
+                  ? fs.readFileString(path.join(root, "missing"))
+                  : fs.readFileString(file, options),
+            }),
+        },
+        async (client, recording) => {
+          const result = await client.catalog.resolve({});
+          expect(result._tag).toBe("Resolved");
+          if (result._tag !== "Resolved") return;
+          const rules = result.catalog.compatibility.rules;
+          expect(rules.find((rule) => rule.ruleId === "docs_structure")?.runner).toHaveProperty(
+            "closedDirectoryPaths",
+            ["tools/doc"]
+          );
+          const failed = rules.find((rule) => rule.ruleId === "legacy_structure");
+          expect(failed?.runner.name).toBe("habitat");
+          expect(failed?.runner).not.toHaveProperty("closedDirectoryPaths");
+          const checked = await client.catalog.check({ selectors: { rule: "legacy_structure" } });
+          expect(checked).toMatchObject({
+            _tag: "Completed",
+            applications: [{ status: "error", disposition: { kind: "failed", reason } }],
+          });
+          expect(recording.inventory.calls).toEqual([]);
+          expect(await client.catalog.observe([{ rule: "legacy_structure" }])).toEqual([null]);
+          expect(recording.calls).toEqual([]);
+        }
+      );
+    }
   });
 
   test("executes compatibility Grit coverage and version 1 structure through one check", async () => {

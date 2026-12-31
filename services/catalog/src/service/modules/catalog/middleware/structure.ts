@@ -15,7 +15,7 @@ export type StructurePreparation =
       readonly text: string;
     };
 
-/** Full placement and rule evaluation consume the same admitted scope in this request. */
+/** Discovery, placement and rule evaluation share each admission within a request. */
 export function structureReader(fileSystem: FileSystem.FileSystem) {
   const texts = new Map<string, string | null>();
   const observed = new Map<HabitatStructureApplication, StructurePreparation>();

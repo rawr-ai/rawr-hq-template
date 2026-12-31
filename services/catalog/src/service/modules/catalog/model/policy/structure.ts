@@ -385,6 +385,18 @@ function literal(value: string): boolean {
   return !pattern.isGlob && !pattern.negated;
 }
 
+/** Local roots are workspace-relative even when no file currently matches the scope. */
+export function closedDirectoryPaths(admitted: AdmittedStructureApplication): string[] {
+  if (!isCompatibilityStructureApplication(admitted.application)) return [];
+  const paths = new Set<string>();
+  for (const scope of admitted.scopes) {
+    if (scope.kind === "directory" && scope.mode === "closed" && literal(scope.relativePath)) {
+      paths.add(scope.relativePath);
+    }
+  }
+  return [...paths].sort(compareText);
+}
+
 function isCompatibilityStructureApplication(
   application: HabitatStructureApplication
 ): application is Extract<HabitatStructureApplication, { readonly baseline: unknown }> {

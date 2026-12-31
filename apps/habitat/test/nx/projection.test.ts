@@ -855,6 +855,56 @@ describe("Habitat Nx projection", () => {
     expect(structureTargets?.["check:policy"]?.dependsOn).toBeUndefined();
   });
 
+  it.each([
+    {
+      scope: "literal directories",
+      closedDirectoryPaths: ["packages/b/test", "apps/draft!", "tools/shared"],
+      expected: ["packages/b/test", "apps/draft\\!"],
+    },
+    { scope: "the workspace", closedDirectoryPaths: ["."], expected: ["**/*"] },
+  ])(
+    "adds one fileset per closed root for $scope on the structure rule and owner",
+    async ({ closedDirectoryPaths, expected }) => {
+      const runner = structureCompatibilityRule.runner;
+      if (runner.name !== "habitat") throw new Error("Expected structure.");
+      const selector = "packages/*/src/**/*.{ts,tsx}";
+      const rule: CompatibilityRule = {
+        ...structureCompatibilityRule,
+        coveragePatterns: [selector, "tools/shared"],
+        runner: { ...runner, closedDirectoryPaths },
+      };
+      const createNodes = createHandler(() => ({
+        catalog: { resolve: async () => resolvedCatalog([], [], compatibilityCatalog([rule])) },
+      }));
+      const result = await createNodes(compatibilityConfigFiles, undefined, {
+        workspaceRoot: "/workspace",
+        nxJsonConfiguration: {
+          namedInputs: { "{workspaceRoot}/packages/b/test": ["{workspaceRoot}/elsewhere/**/*"] },
+        },
+      });
+      const targets = projectMap(result)["plugins/b"]?.targets;
+      const inputs = [
+        ...runtimeInputs,
+        ...policyInputs(
+          ".habitat/blueprints/legacy/\\(plugin-compat\\)/rule.json",
+          selector,
+          "tools/shared",
+          ...expected
+        ),
+        localFile(".habitat/blueprints/legacy/plugin-compat/baseline.json"),
+        localFile(".habitat/blueprints/legacy/plugin-compat/structure.toml"),
+      ];
+      expect(targets?.["habitat:rule:plugin-compat"]?.inputs).toEqual([
+        ...inputs,
+        subjectInput({ rule: "plugin-compat" }),
+      ]);
+      expect(targets?.["check:policy"]?.inputs).toEqual([
+        ...inputs,
+        subjectInput({ owner: "plugin-b" }),
+      ]);
+    }
+  );
+
   it("unions compatibility and application inputs into one owner command", async () => {
     const createNodes = createHandler(() => ({
       catalog: {
