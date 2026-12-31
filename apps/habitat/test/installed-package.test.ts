@@ -3584,6 +3584,11 @@ describe("installed Habitat products", () => {
         package: "@habitat-ai/cli",
         version: "0.43.3",
       }),
+      expect.objectContaining({
+        name: "0-43-6-nested-boundaries",
+        package: "@habitat-ai/cli",
+        version: "0.43.6",
+      }),
     ]);
 
     const installed = await run("bun", ["install"], installOptions);
@@ -3671,7 +3676,11 @@ describe("installed Habitat products", () => {
       },
     };
     const migratedNx = JSON.parse(await readFile(nxPath, "utf8"));
-    expect(migratedNx).toEqual(originalNx);
+    const expectedNx = structuredClone(originalNx);
+    expectedNx.targetDefaults["check:boundaries"].inputs.push({
+      fileset: "{workspaceRoot}/{projectRoot}/**/*",
+    });
+    expect(migratedNx).toEqual(expectedNx);
     expect(migratedNx.targetDefaults["diagnostics:effect"]).toMatchObject(diagnostics);
     const migratedBaseConfig = JSON.parse(await readFile(baseConfigPath, "utf8"));
     expect(migratedBaseConfig).toEqual(originalBaseConfig);
