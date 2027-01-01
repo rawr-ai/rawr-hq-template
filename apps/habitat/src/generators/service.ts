@@ -14,7 +14,7 @@ import {
 import { Type } from "typebox";
 import { Validator } from "typebox/schema";
 import { bunWorkspaces } from "../nx/bun-workspaces.js";
-import { enableGeneratedEffectProject } from "../nx/effect-projects.js";
+import { configureGeneratedProject } from "../nx/generated-project.js";
 import { assertHabitatBunConsumer } from "../nx/repository-preset.js";
 import { cliPackageRoot, installedGeneratorVersions } from "../product-version.js";
 
@@ -174,7 +174,7 @@ export function stageService(tree: Tree, options: ServiceGeneratorOptions): Gene
     },
   });
 
-  enableGeneratedEffectProject(tree, options.directory);
+  configureGeneratedProject(tree, options.directory);
 
   return () => installPackagesTask(tree, true, "", "bun");
 }

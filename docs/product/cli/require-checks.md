@@ -37,8 +37,8 @@ directly with Bun. For example, a new consumer can install the CLI at
 the root and the SDK in the packages that import it.
 
 ```sh
-bun add --dev --exact @habitat-ai/cli@0.45.2
-bun add --exact @habitat-ai/sdk@0.45.2
+bun add --dev --exact @habitat-ai/cli@0.45.3
+bun add --exact @habitat-ai/sdk@0.45.3
 ```
 
 If you already use the preset, [upgrade the pair](upgrade-workspace.md#upgrade-the-cli-and-sdk)
@@ -162,7 +162,7 @@ remain required. Advisory findings are allowed on advisory rules.
 
 For independent approval, protect the workflow, caller, dependency pins
 and approved copy of `required-policy.json` outside the candidate's control.
-Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/apps/habitat/test/fixtures/required-policy.mjs)
+Use the [matching Bun example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/apps/habitat/test/fixtures/required-policy.mjs)
 as `scripts/required-policy.mjs`. [Declare that file as a repository
 tool](source-placement.md#declare-a-repository-tool-or-test) and review the selection before
 approving it. A closed file scope names just the caller. Protect the

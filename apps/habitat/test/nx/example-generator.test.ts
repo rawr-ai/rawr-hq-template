@@ -142,7 +142,17 @@ describe("Habitat greeting example", () => {
       const project = readJson(tree, `${directory}/project.json`);
       expect(project.targets["diagnostics:effect"]).toEqual(inputs);
       expect(readJson(tree, `${directory}/tsconfig.json`)).toMatchObject({
-        compilerOptions: { rootDir: ".", outDir: "dist" },
+        compilerOptions: {
+          rootDir: ".",
+          outDir: "dist",
+          composite: false,
+          incremental: false,
+          emitDeclarationOnly: false,
+          declaration: false,
+          declarationMap: false,
+          declarationDir: null,
+          mapRoot: null,
+        },
         include: [...include, "test"],
       });
       expect(readJson(tree, `${directory}/tsconfig.build.json`)).toEqual({

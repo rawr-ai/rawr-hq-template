@@ -8,7 +8,7 @@ import {
   type Tree,
   updateJson,
 } from "@nx/devkit";
-import { enableGeneratedEffectProject } from "../nx/effect-projects.js";
+import { configureGeneratedProject } from "../nx/generated-project.js";
 import { assertExampleFoundation } from "../nx/repository-preset.js";
 import { habitatConsumerBinding } from "../nx-generators.js";
 import { cliPackageRoot, installedGeneratorVersions } from "../product-version.js";
@@ -119,22 +119,8 @@ export default async function createExample(tree: Tree): Promise<GeneratorCallba
       effect: effectVersion,
     },
   }));
-  // These packages build through Nx, not through TypeScript project references.
-  // Inherited composite builds leave .tsbuildinfo files inside closed owner roots.
-  for (const { directory } of packages) {
-    updateJson(tree, `${directory}/tsconfig.json`, (config) => ({
-      ...config,
-      compilerOptions: {
-        ...config.compilerOptions,
-        composite: false,
-        incremental: false,
-        declarationMap: false,
-        emitDeclarationOnly: false,
-      },
-    }));
-  }
   for (const { directory } of packages.slice(1)) {
-    enableGeneratedEffectProject(tree, directory, directory === "resources/words");
+    configureGeneratedProject(tree, directory, directory === "resources/words");
   }
   await appendGeneratedPolicy(
     tree,

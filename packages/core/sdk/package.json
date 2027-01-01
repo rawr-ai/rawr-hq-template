@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/sdk",
-  "version": "0.45.2",
+  "version": "0.45.3",
   "private": false,
   "repository": {
     "type": "git",
@@ -8,7 +8,7 @@
     "directory": "packages/core/sdk"
   },
   "description": "Build typed services and run them from commands, HTTP, MCP tools and background workflows.",
-  "homepage": "https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/packages/core/sdk/README.md",
+  "homepage": "https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/README.md",
   "license": "MIT",
   "type": "module",
   "packageManager": "bun@1.5.0",

@@ -7872,6 +7872,35 @@ async function checkSelectedServiceClients(nx: string, fixturePath: string) {
 }
 
 async function assertInstalledServiceConsumer(nx: string, fixturePath: string): Promise<void> {
+  // A composite base can use mapRoot with declaration maps alone and direct
+  // declarations outside the package. The installed client must still resolve.
+  const configPath = path.join(consumerRoot, "tsconfig.base.json");
+  const original = await readFile(configPath, "utf8");
+  const config = JSON.parse(original);
+  const composite = `${JSON.stringify(
+    {
+      ...config,
+      compilerOptions: {
+        ...config.compilerOptions,
+        composite: true,
+        declarationMap: true,
+        mapRoot: "maps",
+        declarationDir: "shared-types",
+      },
+    },
+    null,
+    2
+  )}\n`;
+  try {
+    await writeFile(configPath, composite);
+    await exerciseInstalledService(nx, fixturePath);
+    expect(await readFile(configPath, "utf8")).toBe(composite);
+  } finally {
+    await writeFile(configPath, original);
+  }
+}
+
+async function exerciseInstalledService(nx: string, fixturePath: string): Promise<void> {
   const generatorArguments = [
     "generate",
     "@habitat-ai/cli:service",
@@ -9018,37 +9047,9 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
     restoredGeneratedService.stderr || restoredGeneratedService.stdout
   ).toMatchObject({ exitCode: 0 });
 
-  const staleOutput = path.join(serviceRoot, "dist/stale.js");
-  await mkdir(path.dirname(staleOutput), { recursive: true });
-  await writeFile(staleOutput, "throw new Error('stale');\n");
-  const built = await run(
-    nx,
-    ["run", "@fixture/greeting-service:build", "--outputStyle=static", "--skipNxCache"],
-    { cwd: consumerRoot, env: { PATH: fixturePath }, timeoutMs: 120_000 }
-  );
-  expect(built.exitCode, `${built.stdout}\n${built.stderr}`).toBe(0);
-  await expect(lstat(staleOutput)).rejects.toMatchObject({ code: "ENOENT" });
-
-  const coldClient = path.join(callerRoot, "cold-service-client.mjs");
-  await writeFile(
-    coldClient,
-    [
-      'import { createClient } from "@fixture/greeting-service/client";',
-      "const client = createClient({ config: {}, deps: { greeting: {} }, scope: {} });",
-      "const native = await client.greeting.greet({});",
-      "console.log(JSON.stringify({ native }));",
-      "",
-    ].join("\n")
-  );
-  const invoked = await run("bun", [coldClient], { cwd: callerRoot, timeoutMs: 60_000 });
-  expect(invoked, invoked.stderr || invoked.stdout).toMatchObject({
-    exitCode: 0,
-    stderr: "",
-    stdout: '{"native":{}}\n',
-  });
-
-  // The caller must check the restored service. Nx includes aggregate tasks
-  // in its profile even when they have no terminal output.
+  // The packed-client fixture removed dist. Prove the caller can check the
+  // restored plain service without relying on a previous build.
+  await expect(lstat(path.join(serviceRoot, "dist"))).rejects.toMatchObject({ code: "ENOENT" });
   const profile = path.join(acceptanceRoot, "caller-check.json");
   const publicCheck = await run(
     nx,
@@ -9075,6 +9076,80 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   }
   for (const id of serviceRules) {
     expect(publicCheck.stdout).toContain(`"ruleId": "${id}"`);
+  }
+
+  const staleOutput = path.join(serviceRoot, "dist/stale.js");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await mkdir(path.dirname(staleOutput), { recursive: true });
+    await writeFile(staleOutput, "throw new Error('stale');\n");
+    const built = await run(
+      nx,
+      ["run", "@fixture/greeting-service:build", "--outputStyle=static", "--skipNxCache"],
+      { cwd: consumerRoot, env: { PATH: fixturePath }, timeoutMs: 120_000 }
+    );
+    expect(built.exitCode, built.stdout + built.stderr).toBe(0);
+    await expect(lstat(staleOutput)).rejects.toMatchObject({ code: "ENOENT" });
+    const outputs = await readdir(path.join(serviceRoot, "dist"));
+    expect(outputs).toEqual(expect.arrayContaining(["client.js", "client.d.ts"]));
+    const files = await readdir(serviceRoot);
+    expect(files.filter((file) => file.endsWith(".tsbuildinfo"))).toEqual([]);
+  }
+
+  const coldClient = path.join(callerRoot, "cold-service-client.mjs");
+  await writeFile(
+    coldClient,
+    [
+      'import { createClient } from "@fixture/greeting-service/client";',
+      "const client = createClient({ config: {}, deps: { greeting: {} }, scope: {} });",
+      "const native = await client.greeting.greet({});",
+      "console.log(JSON.stringify({ native }));",
+      "",
+    ].join("\n")
+  );
+  const invoked = await run("bun", [coldClient], { cwd: callerRoot, timeoutMs: 60_000 });
+  expect(invoked, invoked.stderr || invoked.stdout).toMatchObject({
+    exitCode: 0,
+    stderr: "",
+    stdout: '{"native":{}}\n',
+  });
+
+  // Check the actual post-build inventory, then challenge the same installed rule.
+  const checkStructure = async (unexpected: string[]) => {
+    const result = await run(
+      path.join(consumerRoot, "node_modules/.bin/habitat"),
+      ["check", "--owner", "@fixture/greeting-service", "--rule", "service_v11_structure"],
+      { cwd: consumerRoot }
+    );
+    const ok = unexpected.length === 0;
+    expect(result.exitCode, result.stdout + result.stderr).toBe(ok ? 0 : 1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok,
+      applications: [
+        {
+          ruleId: "service_v11_structure",
+          status: ok ? "pass" : "fail",
+          disposition: { kind: "evaluated" },
+          findings: ok
+            ? []
+            : expect.arrayContaining(
+                unexpected.map((child) =>
+                  expect.objectContaining({
+                    code: "unexpected-child",
+                    path: `services/greeting/${child}`,
+                  })
+                )
+              ),
+        },
+      ],
+    });
+  };
+  await checkStructure([]);
+  const children = ["tsconfig.build.tsbuildinfo", "unexpected.ts"];
+  try {
+    for (const child of children) await writeFile(path.join(serviceRoot, child), "stale\n");
+    await checkStructure(children);
+  } finally {
+    for (const child of children) await rm(path.join(serviceRoot, child), { force: true });
   }
 
   await writeFile(callerSourcePath, 'import "../../../services/greeting/src/service/router.ts";\n');

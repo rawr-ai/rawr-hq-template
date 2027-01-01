@@ -107,10 +107,10 @@ put `import "@habitat-ai/sdk/plugins/server/effect";` once in
 `.effect(...)`. Do not import the underlying vendor extension or its runner
 from the service. Use `bunx --no-install habitat check --owner <project> --json` and confirm the
 selected bridge rule was evaluated (for example, `service_v11_effect_bridge`). The package includes the
-[service@5 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/.habitat/blueprints/service/versions/5/components/funnel/effect-bridge.md),
-[service@6 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/.habitat/blueprints/service/versions/6/components/funnel/effect-bridge.md),
-[service@7 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/.habitat/blueprints/service/versions/7/components/funnel/effect-bridge.md),
-[service@8 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/.habitat/blueprints/service/versions/8/components/funnel/effect-bridge.md),
-[service@9 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/.habitat/blueprints/service/versions/9/components/funnel/effect-bridge.md),
-[service@10 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/.habitat/blueprints/service/versions/10/components/funnel/effect-bridge.md)
-and [service@11 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/.habitat/blueprints/service/versions/11/components/funnel/effect-bridge.md).
+[service@5 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/service/versions/5/components/funnel/effect-bridge.md),
+[service@6 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/service/versions/6/components/funnel/effect-bridge.md),
+[service@7 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/service/versions/7/components/funnel/effect-bridge.md),
+[service@8 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/service/versions/8/components/funnel/effect-bridge.md),
+[service@9 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/service/versions/9/components/funnel/effect-bridge.md),
+[service@10 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/service/versions/10/components/funnel/effect-bridge.md)
+and [service@11 rule](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/service/versions/11/components/funnel/effect-bridge.md).
