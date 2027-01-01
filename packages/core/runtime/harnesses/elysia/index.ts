@@ -1,11 +1,15 @@
 import type { OpenAPIV3_1 } from "@orpc/openapi";
-import type { ElysiaRoutePayload } from "../../process-runtime/src/adapters/elysia";
+import {
+  type ElysiaRoutePayload,
+  handleInListenerScope,
+} from "../../process-runtime/src/adapters/elysia";
 import type { MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
 import type {
   HarnessDescriptor,
   HarnessHealthKind,
   HarnessHealthReport,
   HarnessMountInput,
+  ProcessRuntimeAccess,
   RuntimeLaunchIdentity,
 } from "../src/index";
 import { assertRequiredResourcesReady, createOwnerStop } from "../src/native-contract";
@@ -16,12 +20,25 @@ import { socketPolicy, type WebSocketPolicy, webSocketOwner } from "./websocket"
 
 export type { ElysiaRoutePayload } from "../../process-runtime/src/adapters/elysia";
 
+type TraceHttp = (request: Request, dispatch: () => Promise<Response>) => Promise<Response>;
+export type BindHttpTracing = (
+  access: ProcessRuntimeAccess,
+  selection: NonNullable<ListenerConfig["httpTracing"]>
+) => TraceHttp;
+
 interface ListenerConfig {
   readonly id: string;
   readonly hostname: string;
   readonly port: number;
   /** Receives a fresh copy of the bound listener URL once per successful bind. */
   readonly onListening?: (url: URL) => void | Promise<void>;
+  /** Select one parent policy for RPC dispatch on this listener, after HTTP admission. */
+  readonly httpTracing?: {
+    /** Accept a caller's trace parent only on a listener with trusted ingress. */
+    readonly trustRemoteParent: boolean;
+    /** The process telemetry resource instance, if named. */
+    readonly instance?: string;
+  };
   /** Run once before ordinary HTTP dispatch, including discovery and misses. Only true allows it. */
   readonly admitHttp?: (
     request: Request,
@@ -52,9 +69,10 @@ export interface WebRpcHarnessConfig extends ListenerConfig {
 
 /** Serve the selected browser build and optional internal procedures on one listener. */
 export function createWebRpcHarness(
-  config: WebRpcHarnessConfig
+  config: WebRpcHarnessConfig,
+  bindTracing?: BindHttpTracing
 ): HarnessDescriptor<ServerRecord | WebRecord> {
-  const listener = listenerConfig(config);
+  const listener = listenerConfig(config, bindTracing);
   if (config.webSocket !== undefined || config.publicDocument !== undefined)
     throw new TypeError("Web RPC does not support public APIs or WebSockets.");
   const web = captureWeb(config.web, config.rpcBase);
@@ -64,12 +82,18 @@ export function createWebRpcHarness(
     surfaces: Object.freeze(["web/app", "server/internal"]),
     async mount(input: HarnessMountInput<ServerRecord | WebRecord>) {
       assertRequiredResourcesReady(input.requiredResources);
-      return listen(listener, input.launchIdentity, web.select(input), { prepareWeb: web.prepare });
+      return listen(listener, input.launchIdentity, web.select(input), {
+        prepareWeb: web.prepare,
+        traceHttp: listener.trace?.(input.processAccess),
+      });
     },
   });
 }
 
-function listenerConfig({ id, hostname, port, onListening, admitHttp }: ListenerConfig) {
+function listenerConfig(
+  { id, hostname, port, onListening, admitHttp, httpTracing }: ListenerConfig,
+  bindTracing?: BindHttpTracing
+) {
   if (
     typeof id !== "string" ||
     id.length === 0 ||
@@ -82,14 +106,25 @@ function listenerConfig({ id, hostname, port, onListening, admitHttp }: Listener
     (admitHttp !== undefined && typeof admitHttp !== "function")
   )
     throw new TypeError("Elysia requires explicit host and publication configuration.");
-  return { id, hostname, port, onListening, admitHttp };
+  const listener = { id, hostname, port, onListening, admitHttp };
+  if (httpTracing === undefined) return { ...listener, trace: undefined };
+  const { trustRemoteParent, instance } = httpTracing ?? {};
+  if (!bindTracing || typeof trustRemoteParent !== "boolean")
+    throw new TypeError("HTTP tracing requires an explicit remote parent policy.");
+  if (instance !== undefined && typeof instance !== "string")
+    throw new TypeError("HTTP tracing requires a valid telemetry instance.");
+  return {
+    ...listener,
+    trace: (access: ProcessRuntimeAccess) => bindTracing(access, { trustRemoteParent, instance }),
+  };
 }
 
 /** Capture cold host configuration; the optional native host loads only during mount. */
 export function createElysiaHarness(
-  config: ElysiaHarnessConfig
+  config: ElysiaHarnessConfig,
+  bindTracing?: BindHttpTracing
 ): HarnessDescriptor<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>> {
-  const listener = listenerConfig(config);
+  const listener = listenerConfig(config, bindTracing);
   const { id, hostname } = listener;
   const { publicDocument, webSocket } = config;
   if (
@@ -121,7 +156,11 @@ export function createElysiaHarness(
           throw new TypeError("Elysia requires selected server mount payloads.");
         return record;
       });
-      return listen(listener, input.launchIdentity, payloads, { publication, policy });
+      return listen(listener, input.launchIdentity, payloads, {
+        publication,
+        policy,
+        traceHttp: listener.trace?.(input.processAccess),
+      });
     },
   });
 }
@@ -134,10 +173,12 @@ async function listen(
     publication,
     policy,
     prepareWeb,
+    traceHttp,
   }: {
     publication?: ElysiaHarnessConfig["publicDocument"];
     policy?: ReturnType<typeof socketPolicy>;
     prepareWeb?: () => Promise<PreparedWeb>;
+    traceHttp?: TraceHttp;
   }
 ) {
   const { document, upgrades } = await prepareServerRoutes(payloads, publication);
@@ -157,6 +198,15 @@ async function listen(
           headers: { "content-type": "application/json" },
         })
     );
+  async function dispatchRpc(request: Request) {
+    for (const { payload } of payloads) {
+      const result = await (traceHttp
+        ? handleInListenerScope(payload, request)
+        : payload.handle(request));
+      if (result.matched) return result.response;
+    }
+    return notFound();
+  }
   app.all(
     "*",
     async ({ request }) => {
@@ -164,11 +214,7 @@ async function listen(
         const pathname = new URL(request.url).pathname;
         if (!web.ownsRpc(pathname)) return (await web.serve(request, pathname)) ?? notFound();
       }
-      for (const { payload } of payloads) {
-        const result = await payload.handle(request);
-        if (result.matched) return result.response;
-      }
-      return notFound();
+      return traceHttp ? traceHttp(request, () => dispatchRpc(request)) : dispatchRpc(request);
     },
     { parse: "none" }
   );

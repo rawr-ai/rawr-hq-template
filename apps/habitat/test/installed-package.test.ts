@@ -4895,6 +4895,7 @@ forbidden = ["drafts"]
         "TelemetryLogSeveritySchema",
         "TelemetryProcessIdentitySchema",
         "TelemetryRuntimeResource",
+        "createRpcFetch",
         "defineOpenTelemetryNodeRuntimeProvider",
       ],
     });

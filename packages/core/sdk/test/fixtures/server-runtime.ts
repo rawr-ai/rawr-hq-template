@@ -38,6 +38,7 @@ import {
   sealService,
 } from "../../src/service/index";
 import { standard } from "../../src/service/schema";
+import { createRpcFetch } from "../../src/telemetry";
 import { createFileService } from "./server/service/impl";
 
 const root = await mkdtemp(join(tmpdir(), "habitat-server-runtime-"));
@@ -72,7 +73,7 @@ function telemetryConfiguration(enabled: boolean) {
           processIdentity,
           defaultAttributes: {},
           exportedAttributePaths: [],
-          exportedNames: ["authored.child"],
+          exportedNames: ["authored.child", "rpc.client", "rpc.server", "rpc.read"],
           traces: exporter("traces"),
           constructionCleanupTimeoutMilliseconds: 1000,
         }
@@ -98,13 +99,16 @@ async function run(enabled: boolean) {
     resource: TelemetryRuntimeResource,
     reason: "One process instrumentation lease",
   });
+  let fetchFor!: (origin: string) => ReturnType<typeof createRpcFetch>;
   const fileProvider = defineRuntimeProvider({
     id: "server.file-provider",
     title: "File",
     provides: file,
     requires: [telemetry],
     build({ resources }) {
-      assert.equal(resources.get(telemetry).availability, enabled ? "available" : "disabled");
+      const resource = resources.get(telemetry);
+      assert.equal(resource.availability, enabled ? "available" : "disabled");
+      fetchFor = (origin) => createRpcFetch(resource, { propagateTo: origin });
       return providerFx.acquireRelease({
         acquire: Effect.sync(() => {
           events.push("acquire");
@@ -190,7 +194,10 @@ async function run(enabled: boolean) {
     })),
   };
   const internal = {
-    read: base.handler(() => "internal"),
+    read: base.effect(function* ({ context }) {
+      assert.equal(context.request.headers.has("traceparent"), enabled);
+      return yield* Effect.succeed("internal").pipe(Effect.withSpan("rpc.read"));
+    }),
     failure: router.failure,
     downstream: base
       .errors({ DOWNSTREAM: { data: standard(Type.Object({ retryable: Type.Boolean() })) } })
@@ -267,6 +274,7 @@ async function run(enabled: boolean) {
   let secondOrigin: string | undefined;
   const firstNative = createElysiaHarness({
     id: "elysia",
+    httpTracing: { trustRemoteParent: true },
     hostname: "127.0.0.1",
     port: 0,
     onListening(listener) {
@@ -360,7 +368,7 @@ async function run(enabled: boolean) {
     await Promise.all(
       internalRoutes.map(async ([{ routeBase }, status, forbiddenStatus]) => {
         const client = createORPCClient<RouterClient<typeof internal>>(
-          new RPCLink({ origin: url, url: routeBase })
+          new RPCLink({ origin: url, url: routeBase, fetch: fetchFor(url) })
         );
         assert.equal(await client.read(), "internal");
         const { definedError: downstream } = await safe(client.downstream());
@@ -709,6 +717,7 @@ try {
   assert(!traces.includes(secret));
   type Span = {
     name: string;
+    kind: number;
     traceId: string;
     spanId: string;
     parentSpanId?: string;
@@ -737,6 +746,27 @@ try {
   const child = spans.find((span) => span.name === "authored.child");
   assert(child);
   const byId = new Map(spans.map((span) => [span.spanId, span]));
+  const clients = spans.filter((span) => span.name === "rpc.client");
+  assert.equal(clients.length, 9);
+  for (const client of clients) {
+    assert.equal(client.kind, 3);
+    const peers = spans.filter(
+      (span) => span.name === "rpc.server" && span.traceId === client.traceId
+    );
+    assert.equal(peers.length, 1);
+    assert.equal(peers[0]!.kind, 2);
+    assert.equal(peers[0]!.parentSpanId, client.spanId);
+  }
+  // An extra extraction in the oRPC handler would turn the operation into a sibling.
+  const reads = spans.filter((span) => span.name === "rpc.read");
+  assert.equal(reads.length, 3);
+  for (const read of reads) {
+    let current: Span | undefined = read;
+    while (current?.parentSpanId && current.name !== "rpc.server")
+      current = byId.get(current.parentSpanId);
+    assert.equal(current?.name, "rpc.server");
+    assert(clients.some((client) => client.traceId === read.traceId));
+  }
   let ancestor = child.parentSpanId ? byId.get(child.parentSpanId) : undefined;
   let nativeAncestor = false;
   while (ancestor) {

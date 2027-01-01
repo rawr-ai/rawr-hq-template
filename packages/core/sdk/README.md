@@ -134,13 +134,11 @@ Compiler and bootgraph blueprints are inert policy assets, not public
 JavaScript entries. The app terminal bundles the private runtime it needs
 to start the selected process; neither compiler nor bootgraph is a public API.
 
-The isolated `@habitat-ai/sdk/telemetry` entry exposes the provider-neutral
-technical telemetry contract and declarative OpenTelemetry Node configuration.
-It exports no provider acquisition, lease, exporter factory, or instrumentation
-bootstrap. Habitat runtime provisioning owns those mechanics; the selected
-runtime owns one process lease and later harness owners attach foundational
-observations once. Service, plugin, and command authors add only optional
-semantic enrichment through their owning surfaces.
+The `@habitat-ai/sdk/telemetry` entry exposes the provider-neutral telemetry
+contract, OpenTelemetry Node configuration and [`createRpcFetch` for native
+oRPC links](#trace-an-http-call-between-two-processes). Habitat provisions
+the selected provider once per process. It keeps acquisition, the lease,
+exporter construction and instrumentation setup private.
 
 The package also exports `habitat-pack.json`, files below `blueprints/*`, and
 ordinary `package.json` metadata. The blueprint files are copied during the
@@ -389,6 +387,101 @@ and authored Effect spans. A host that enables native oRPC instrumentation
 can also see procedure spans. This applies even with the Habitat provider
 disabled. Configure those independent instruments at the host.
 
+### Trace an HTTP call between two processes
+
+For a daemon calling the [internal greeting API](#call-a-managed-service-over-internal-http),
+keep the router, authorization and `preview` call. Enable [process tracing](#trace-one-local-process)
+on both sides. Give them distinct, stable `serviceName` values such as
+`studio` and `local-api`, and each running instance its own `processInstanceId`.
+The OTLP URL selects the collector. The link selects the API.
+
+**Sender.** Import the greeting example’s `api` as a type in the daemon.
+Declare the telemetry dependency on the client provider and pass the
+acquired resource to the native oRPC Fetch link.
+
+```ts
+import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
+import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
+import { defineRuntimeResource, requireResource } from "@habitat-ai/sdk/runtime/resources";
+import { createRpcFetch, TelemetryRuntimeResource } from "@habitat-ai/sdk/telemetry";
+import { createORPCClient } from "@orpc/client";
+import { RPCLink } from "@orpc/client/fetch";
+import type { RouterClient } from "@orpc/server";
+
+type Greeting = RouterClient<ReturnType<typeof api.internal>>;
+const greeting = defineRuntimeResource<"greeting", Greeting>({
+  id: "greeting", title: "Greeting", purpose: "Preview a greeting",
+});
+const traces = requireResource({ resource: TelemetryRuntimeResource, reason: "Trace previews" });
+
+function greetingProvider(peer: URL, authorization: string) {
+  const origin = peer.origin;
+  return defineRuntimeProvider({
+    id: "greeting.http", title: "Greeting over HTTP", provides: greeting, requires: [traces],
+    build({ resources }) {
+      const link = new RPCLink({
+        origin, url: "/internal", headers: { authorization },
+        fetch: createRpcFetch(resources.get(traces), { propagateTo: origin }),
+      });
+      return providerFx.acquireRelease({
+        acquire: providerFx.succeed(createORPCClient<Greeting>(link)),
+        release: () => providerFx.succeed(undefined),
+      });
+    },
+  });
+}
+```
+
+Add `providerSelection({ provider: greetingProvider(approvedApi, authorization) })`
+to the daemon’s profile. The calling service uses `resourceDep(greeting)`.
+For a changing endpoint, replace the link’s `origin` shorthand with
+`origin: () => currentApi().origin`. Keep `propagateTo` fixed. It requires an
+exact HTTP(S) origin such as `https://api.example`. A path, wildcard or
+explicit `undefined` fails at construction. The adapter checks each resolved
+URL before sending and refuses mismatches and redirects.
+
+**Receiver.** Require `TelemetryRuntimeResource` on the API process. Set
+`httpTracing: { trustRemoteParent: true }` on `createElysiaHarness` only
+for controlled ingress. It applies after admission to all RPC routes on
+the listener. The same option on `createWebRpcHarness` covers its RPC traffic.
+For a named resource, include its `instance` in `httpTracing`. The listener
+cannot mount without the selected resource. A parent can affect sampling
+and grants no access.
+
+**Keep traces local.** Use `createRpcFetch(resources.get(traces))` to strip
+trace headers and baggage without sending a parent or pinning an origin. Set
+`httpTracing: { trustRemoteParent: false }` to start a fresh server trace
+on a browser-facing listener. Removing the adapter or `httpTracing` restores
+native behavior on that side, which can still propagate. A disabled,
+logs-only, degraded or released resource produces no Habitat HTTP spans.
+The host's native oRPC instrumentation can still observe the operation.
+
+The daemon traces its own HTTP request. A browser-to-daemon edge
+needs separate browser instrumentation and a trusted propagation destination.
+Use an approved browser intake. Keep collector credentials on the server.
+Trace correlation requires no session replay.
+
+**Verify one unary call.** Include `rpc.client` and `rpc.server` in
+`exportedNames` to keep the span names. Add `http.response.status_code` to
+`exportedAttributePaths` to see the status code. The adapter replaces earlier trace
+headers and baggage with only the CLIENT’s `traceparent` for the approved
+peer. Check that the SERVER’s parent ID matches the CLIENT’s span ID.
+Follow the SERVER’s descendants to the service.
+A declared 403 marks only the client HTTP span as an error. A 500 marks
+both. Intentional caller cancellation preserves the abort signal and
+native result without a client transport fault. If oRPC constructs a 500
+after the caller disconnects, the server span records that response.
+
+At full sampling, a [ClickStack service map](https://clickhouse.com/docs/clickstack/service-maps)
+counts one request on the edge
+from the sender to the receiver. It counts server errors on that edge,
+including a 500 after disconnection. The map uses service names, span kinds
+and parent IDs, so the edge works even with the default name filter. Local
+service calls stay inside the trace. Keep one HTTP instrument per transport.
+Another global Fetch instrument could add a second parent or inject baggage.
+These spans stop at the HTTP response. They do not measure stream
+consumption, WebSocket messages or work inside an uninstrumented dependency.
+
 ### Choose public names and attributes
 
 Starting with 0.16.0, a path alone selects a finite number or a boolean.
@@ -616,7 +709,7 @@ plugin release them on shutdown.
 
 ### Preview a new operation and its callers
 
-Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.44.1/apps/habitat/README.md#run-a-first-command).
+Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.0/apps/habitat/README.md#run-a-first-command).
 Both `greetingService` and `createClient` use the full router. **Both gain
 the next operation without an edit to `client.ts`.** Follow the handle to
 `plugins/cli/topics/greeting/src/services.ts`. The topic gains the method
@@ -1203,7 +1296,7 @@ const entrypoint = defineEntrypoint({
 ```
 
 These definitions are cold. To run the command, start from the
-[generated Greeting host](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.44.1/apps/habitat/README.md#run-a-first-command).
+[generated Greeting host](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.0/apps/habitat/README.md#run-a-first-command).
 Keep three files in `apps/greeting` together when adapting it.
 
 * `cli.ts` derives one source bundle from the selected entrypoint. Export
@@ -1731,7 +1824,7 @@ of the session. In an app, import your sealed service and use your session
 verifier on `context.request`. Keep the actor out of the request body.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.44.1 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
+bun add --exact @habitat-ai/sdk@0.45.0 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
   @orpc/client@2.0.0-beta.54 @orpc/server@2.0.0-beta.54
 ```
 
@@ -1920,7 +2013,7 @@ so the original request-target spelling is unavailable. Keep session
 verification in the internal plugin and permissions in the service.
 Await `started.stop()` to drain both surfaces.
 
-The [standalone example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.44.1/packages/core/sdk/test/fixtures/web-native/web-rpc.ts)
+The [standalone example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.0/packages/core/sdk/test/fixtures/web-native/web-rpc.ts)
 uses an ephemeral port and a test credential. Save it as `web-rpc.ts` in an
 empty directory with the dependencies from the previous example and run it
 with a minimal browser build.
@@ -2087,7 +2180,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.44.1 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.45.0 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

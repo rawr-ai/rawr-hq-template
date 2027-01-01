@@ -377,6 +377,37 @@ test("one admission per request, identical native dispatch and terminal refusals
     expect(await capture(true)).toEqual(await capture(false));
   }));
 
+test("shared HTTP tracing covers RPC alone and binds the exact resource instance", () =>
+  withBuild(async (config) => {
+    let origin!: string;
+    const paths: string[] = [];
+    const descriptor = createWebRpcHarness(
+      {
+        ...config,
+        httpTracing: { trustRemoteParent: false, instance: "" },
+        onListening(url) {
+          origin = url.origin;
+        },
+      },
+      (_, policy) => {
+        expect(policy).toEqual({ trustRemoteParent: false, instance: "" });
+        return (request, dispatch) => {
+          paths.push(new URL(request.url).pathname);
+          return dispatch();
+        };
+      }
+    );
+    const host = await descriptor.mount(selection(rpc()));
+    try {
+      expect((await fetch(origin + "/", { headers: html })).status).toBe(200);
+      expect((await fetch(origin + "/assets/app.js")).status).toBe(200);
+      expect((await fetch(origin + "/commands/read", { method: "POST" })).status).toBe(200);
+      expect(paths).toEqual(["/commands/read"]);
+    } finally {
+      await host.stop();
+    }
+  }));
+
 test("a failed address observer rolls back the listener and preserves its error", () =>
   withBuild(async (config) => {
     const failure = Error("observer declined");
