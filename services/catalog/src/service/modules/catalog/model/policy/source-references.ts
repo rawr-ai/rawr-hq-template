@@ -23,6 +23,22 @@ function relative(name: string) {
   return name.startsWith(".") && ts.isExternalModuleNameRelative(name);
 }
 
+// Bun erases nonempty lists of only type specifiers. Empty lists still load the module.
+function inlineTypes(parent: ts.Node) {
+  const list =
+    ts.isImportDeclaration(parent) && !parent.importClause?.name
+      ? parent.importClause?.namedBindings
+      : ts.isExportDeclaration(parent)
+        ? parent.exportClause
+        : undefined;
+  return (
+    list !== undefined &&
+    (ts.isNamedImports(list) || ts.isNamedExports(list)) &&
+    list.elements.length > 0 &&
+    list.elements.every(ts.isTypeOnlyImportOrExportDeclaration)
+  );
+}
+
 type SourceObservation = {
   readonly root: string;
   readonly origins: ReadonlyMap<string, string>;
@@ -49,6 +65,24 @@ function sourceReferenceIssues(
 ): CatalogIssue[] {
   const issues: CatalogIssue[] = [];
   const exists = (name: string) => name.startsWith(root) && has(name.slice(root.length));
+
+  function directoryEntries(manifest: string) {
+    const text = metadata.get(manifest.slice(root.length));
+    if (text === undefined) return;
+    try {
+      const pkg: unknown = JSON.parse(text);
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return;
+      const fields: { main?: string; module?: string } = {};
+      if ("main" in pkg && typeof pkg.main === "string" && pkg.main)
+        fields.main = ts.resolveTripleslashReference(pkg.main, manifest);
+      if ("module" in pkg && typeof pkg.module === "string" && pkg.module)
+        fields.module = ts.resolveTripleslashReference(pkg.module, manifest);
+      return fields;
+    } catch {
+      // An invalid manifest supplies no usable entries.
+      return;
+    }
+  }
 
   function check(from: string, reference: string, name: string) {
     if (!isSourceModule(name) || !exists(name)) return;
@@ -165,27 +199,21 @@ function sourceReferenceIssues(
             targets.add(address);
             targets.add(resolve(request).resolvedModule?.resolvedFileName);
           }
-          if (local && !erased && address.startsWith(root)) {
+          if (local && !erased && !inlineTypes(node.parent) && address.startsWith(root)) {
             const parent = node.parent;
             const commonJS =
               ts.isExternalModuleReference(parent) ||
               (ts.isCallExpression(parent) &&
                 parent.expression.kind !== ts.SyntaxKind.ImportKeyword);
-            const runtime = bunRelativeSource(
-              address,
-              (file) => has(file.slice(root.length), true),
-              commonJS ? "require" : "import"
-            );
-            // A manifest can redirect the directory index, never a file beside the directory.
-            if (runtime) {
-              const directory = address.endsWith("/") ? address : address + "/";
-              if (
-                !runtime.startsWith(directory) ||
-                !metadata.has(directory.slice(root.length) + "package.json")
+            targets.add(
+              bunRelativeSource(
+                address,
+                (file) => file.startsWith(root) && has(file.slice(root.length), true),
+                commonJS ? "require" : "import",
+                directoryEntries
               )
-                targets.add(runtime);
-            }
-          } else {
+            );
+          } else if (!local) {
             targets.add(bunSource(address, exists));
           }
           const pathname = decodeModulePath(request.split("#", 1)[0]);

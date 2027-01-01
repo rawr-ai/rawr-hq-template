@@ -361,9 +361,10 @@ Full placement SHALL apply the package source ownership decision to relative mod
 
 #### Scenario: A relative import selects a directory
 
-- **WHEN** a directory's canonical package metadata selects a declaration instead of the adjacent index
-- **THEN** the compiler's declaration destination determines the ownership finding
-- **AND** an unused test index alone does not create a reference finding
+- **WHEN** an observed relative import selects a directory whose package metadata supplies a declaration
+- **THEN** placement checks that declaration independently and, for a runtime reference, also checks the local source selected by Bun even when the directory has no index
+- **AND** an explicitly type-only reference needs no runtime lookup
+- **AND** an unselected index or entry alone creates no finding for that reference
 
 #### Scenario: A compiler directive includes a declaration
 
