@@ -18,6 +18,7 @@ const ROUTES = {
   "habitat-architecture-design": { model: "claude-opus-5-6", effort: "high", lead: true },
   "habitat-author-experience": { model: "claude-opus-5-6", effort: "high", lead: true },
   "habitat-sdk-runtime": { model: "claude-opus-5-6", effort: "high", lead: true },
+  "habitat-platform-skills": { model: "claude-opus-5-6", effort: "high", lead: true },
   "habitat-native-runtime": { model: "claude-sonnet-5-6", effort: "high" },
 } as const;
 

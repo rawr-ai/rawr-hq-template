@@ -26,9 +26,15 @@ const routes: Record<string, [string, string]> = {
   "habitat-architecture-design": ["claude-opus-5-6", "high"],
   "habitat-author-experience": ["claude-opus-5-6", "high"],
   "habitat-sdk-runtime": ["claude-opus-5-6", "high"],
+  "habitat-platform-skills": ["claude-opus-5-6", "high"],
   "habitat-native-runtime": ["claude-sonnet-5-6", "high"],
 };
-const leads = ["habitat-architecture-design", "habitat-author-experience", "habitat-sdk-runtime"];
+const leads = [
+  "habitat-architecture-design",
+  "habitat-author-experience",
+  "habitat-sdk-runtime",
+  "habitat-platform-skills",
+];
 const roots: string[] = [];
 const description = 'Line one: "quoted" \\ path\n---\nLine two';
 const body = "Role body.\n\n---\nDo not alter this body.\n";

@@ -22,6 +22,7 @@ to find the governing sources. The links below are the full role prompts.
 | [Team: Habitat Architecture & Design](../../../.codex/agents/habitat-architecture-design.toml) | What should Habitat guarantee, why, and where does it belong? | Decide whether a repeated app convention deserves a platform relationship or law. |
 | [Team: Habitat Author Experience](../../../.codex/agents/habitat-author-experience.toml) | What should an author need to know, declare, change and debug? | Take a generator change through the next real edit, diagnostics and migration. |
 | [Team: Habitat SDK & Runtime](../../../.codex/agents/habitat-sdk-runtime.toml) | Does the public contract hold in an installed application throughout its lifetime? | Own a compatibility regression from reproduction through the consumer fix and shutdown checks. |
+| [Team: Habitat Platform Skills](../../../.codex/agents/habitat-platform-skills.toml) | Which skill should an agent find and use for this task and project version? | Separate a platform change from an application edit and verify discovery after an upgrade. |
 
 **A calendar gains a second audience.** Author Experience can lead the
 whole change. Try the [public example](../../../packages/core/sdk/README.md#select-a-reader-or-a-writer)
@@ -32,6 +33,15 @@ with two callers of the same selected tool. If the declarations are sound
 and calls leak identity, SDK & Runtime leads the repair. Agree on the
 handoff with the reproducer and the check that would expose a regression.
 A straightforward example correction can stay with Author Experience.
+
+**An agent adds a command to Greeting.** Platform Skills checks which
+instructions a fresh agent finds when changing an application and when
+changing Habitat’s command generator. If a skill sends both readers to
+the generator, Platform Skills repairs that route. If the generated
+instructions send the reader there, Author Experience fixes the template.
+Platform Skills retries the two requests and changes the selected blueprint
+version to check that the route still follows the installed project.
+A missing command at runtime with the right declaration goes to SDK & Runtime.
 
 ## Start or resume a peer
 
@@ -149,10 +159,10 @@ parent. Verify the available model on each host before assigning a review.
 | `platform-judgment`, `steward-design` | `claude-fable-5-2` | `xhigh` |
 | `designer`, `resource-contract`, `realization`, `test-design` | `claude-opus-5-6` | `xhigh` |
 | `evidence` | `claude-opus-5-6` | `max` |
-| `architecture-design`, `author-experience`, `sdk-runtime` | `claude-opus-5-6` | `high` |
+| `architecture-design`, `author-experience`, `sdk-runtime`, `platform-skills` | `claude-opus-5-6` | `high` |
 | `engineer`, `native-runtime` | `claude-sonnet-5-6` | `high` |
 
-Each Claude role declares `Read`, `Grep`, and `Glob`. The three leads
+Each Claude role declares `Read`, `Grep`, and `Glob`. The standing leads
 and the engineer also declare `Edit`, `Write` and `Bash` for authorized changes.
 The leads and native runtime add `WebFetch` for exact upstream references. Test
 design declares `cognition:testing-design` as the single preloaded skill.
