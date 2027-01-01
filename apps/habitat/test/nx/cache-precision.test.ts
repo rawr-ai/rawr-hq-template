@@ -13,10 +13,12 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { BunLockFile } from "bun";
 import { describe, expect, it, type TestContext } from "vitest";
 
 import { runCommand } from "../support/run-command";
@@ -42,6 +44,12 @@ const nxCli = path.join(repositoryRoot, "node_modules/nx/dist/bin/nx.js");
 const habitatNxPlugin = path.join(repositoryRoot, "apps/habitat/dist/nx-plugin.js");
 const NATIVE_NX_COMMAND_TIMEOUT_MS = 15_000;
 const HABITAT_CLI_VERSION_RANGE = "^0.5.0";
+const { version: nxVersion }: { version: string } = createRequire(import.meta.url)(
+  "nx/package.json"
+);
+const dependencies = { "@habitat-ai/cli": HABITAT_CLI_VERSION_RANGE, nx: nxVersion };
+const sdkPatch = "patches/sdk.patch";
+const patchedDependencies = { "@habitat-ai/sdk@0.5.1": sdkPatch };
 const focusedTargets = ["habitat:rule:rule-a", "habitat:rule:rule-b"] as const;
 const allTargets = [...focusedTargets, "check:policy"] as const;
 const subjectProbe = "node_modules/@habitat-ai/cli/dist/subject-input.js";
@@ -352,6 +360,35 @@ require("node:fs").writeFileSync("${observationLog}", JSON.stringify({ oclifLoad
     { skip: process.platform === "win32" }
   );
 
+  cacheTest(
+    "separates workspace edges from changes to the installed evaluator",
+    async (fixture) => {
+      const { root } = fixture;
+      const run = async (expected: readonly string[], reason: string) =>
+        expectCalls(await runNx(fixture, allTargets), expected, root, reason);
+      await writeFixtureFile(root, ".gitignore", "node_modules/\n.nx/\npatches/\n");
+      await git(fixture, "init", "--quiet");
+      await git(fixture, "check-ignore", sdkPatch);
+      await run(allInvocations(), "initial policy");
+
+      const lock = fixtureLock();
+      lock.workspaces.app = { name: "app", dependencies: { lib: "workspace:*" } };
+      await writeLock(root, lock);
+      await run([], "unrelated workspace dependency");
+
+      await writeFixtureFile(root, sdkPatch, "changed SDK rule\n");
+      await run(allInvocations(), "new bytes at the same ignored patch path");
+
+      lock.workspaces[""] = { ...lock.workspaces[""], unresolved: ["engine"] };
+      await writeLock(root, lock);
+      await run(allInvocations(), "root optional resolution");
+
+      lock.packages.engine = ["engine@1.0.0", "", {}, "sha512-replaced"];
+      await writeLock(root, lock);
+      await run(allInvocations(), "transitive registry integrity");
+    }
+  );
+
   cacheTest("keeps the owner union precise across declared invalidations", async (fixture) => {
     const pattern = ".habitat/rules/rule-b/pattern.md";
     await writeFixtureFile(fixture.root, ".nxignore", `${pattern}\n`);
@@ -442,7 +479,7 @@ require("node:fs").writeFileSync("${observationLog}", JSON.stringify({ oclifLoad
     );
     expectCalls(await runNx(fixture, allTargets), allInvocations(), fixture.root);
 
-    await writePackageLock(fixture.root, "0.5.2");
+    await writeLock(fixture.root, fixtureLock("0.5.2"));
     expectCalls(await runNx(fixture, allTargets), allInvocations(), fixture.root);
 
     const explicitRootEnvironment = {
@@ -467,13 +504,18 @@ async function createFixture(root: string, signal: AbortSignal): Promise<NxFixtu
         name: "fixture",
         version: "1.0.0",
         private: true,
-        dependencies: { "@habitat-ai/cli": HABITAT_CLI_VERSION_RANGE },
+        packageManager: "bun@1.5.0",
+        dependencies,
+        optionalDependencies: { engine: "1.0.0" },
+        patchedDependencies,
       },
       null,
       2
     )}\n`
   );
-  await writePackageLock(root, "0.5.1");
+  await writeFixtureFile(root, "bunfig.toml", '[install]\nlinker = "isolated"\n');
+  await writeFixtureFile(root, sdkPatch, "original SDK rule\n");
+  await writeLock(root, fixtureLock());
   await writeFixtureFile(
     root,
     "project.json",
@@ -638,29 +680,39 @@ async function writeRule(
   await writeFixtureFile(root, `${ruleRoot}/pattern.md`, gritPattern(id, "initial runner"));
 }
 
-async function writePackageLock(root: string, resolvedCliVersion: string): Promise<void> {
-  await writeFixtureFile(
-    root,
-    "package-lock.json",
-    `${JSON.stringify(
-      {
-        name: "fixture",
-        version: "1.0.0",
-        lockfileVersion: 3,
-        requires: true,
-        packages: {
-          "": {
-            name: "fixture",
-            version: "1.0.0",
-            dependencies: { "@habitat-ai/cli": HABITAT_CLI_VERSION_RANGE },
-          },
-          "node_modules/@habitat-ai/cli": { version: resolvedCliVersion },
-        },
-      },
-      null,
-      2
-    )}\n`
-  );
+function fixtureLock(cliVersion = "0.5.1"): BunLockFile {
+  return {
+    lockfileVersion: 2,
+    configVersion: 1,
+    workspaces: {
+      "": { name: "fixture", dependencies, optionalDependencies: { engine: "1.0.0" } },
+      app: { name: "app" },
+      lib: { name: "lib" },
+    },
+    patchedDependencies,
+    packages: {
+      app: ["app@workspace:app"],
+      lib: ["lib@workspace:lib"],
+      nx: [`nx@${nxVersion}`, "", {}, "sha512-nx"],
+      "@habitat-ai/cli": [
+        `@habitat-ai/cli@${cliVersion}`,
+        "",
+        { dependencies: { "@habitat-ai/sdk": "0.5.1" } },
+        "sha512-cli",
+      ],
+      "@habitat-ai/sdk": [
+        "@habitat-ai/sdk@0.5.1",
+        "",
+        { dependencies: { engine: "1.0.0" } },
+        "sha512-sdk",
+      ],
+      engine: ["engine@1.0.0", "", {}, "sha512-initial"],
+    },
+  };
+}
+
+async function writeLock(root: string, lock: BunLockFile): Promise<void> {
+  await writeFixtureFile(root, "bun.lock", `${JSON.stringify(lock, null, 2)}\n`);
 }
 
 async function writeRuleManifest(

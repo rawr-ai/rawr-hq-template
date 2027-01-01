@@ -3637,6 +3637,82 @@ required = ["render.mjs", "format.mjs"]
     });
   });
 
+  test("observes selected packaged declarations and assets independently of the install root", async () => {
+    const base = entryRootFixture(
+      [],
+      [
+        { id: "direct", rootRoles: ["entry"] },
+        {
+          id: "layout",
+          runner: "structure",
+          structureContents: defaultStructureToml() + 'forbidden = ["NOTICE.md"]\n',
+        },
+      ],
+      "packages/*"
+    );
+    const declaration = `${POLICY_PACK_ROOT}/${POLICY_PACK_BLUEPRINT_PATH}`;
+    const pattern = `${POLICY_PACK_ROOT}/dist/blueprints/package/direct.md`;
+    const structure = `${POLICY_PACK_ROOT}/dist/blueprints/package/layout.structure.toml`;
+    const selectors = [{ rule: "layout" }, { rule: "direct" }, { owner: "@rawr/example" }];
+    const reads: string[] = [];
+    const record = (file: string) => {
+      const relative = [declaration, pattern, structure].find((name) => file.endsWith(join(name)));
+      if (relative) reads.push(relative);
+    };
+    const fixture: Fixture = {
+      ...base,
+      clientFileSystem: (fs) =>
+        FileSystem.makeNoop({
+          ...fs,
+          readFile: (file) => {
+            record(file);
+            return fs.readFile(file);
+          },
+          readFileString: (file, options) => {
+            record(file);
+            return fs.readFileString(file, options);
+          },
+        }),
+    };
+    const original = await withFixture(fixture, (client) => client.catalog.observe(selectors));
+    expect(original).toHaveLength(selectors.length);
+    for (const key of original) expect(key).toMatch(/^[0-9a-f]{64}$/);
+    await withFixture(fixture, async (client, _recording, root) => {
+      expect(await client.catalog.observe(selectors)).toEqual(original);
+      const layout = () => client.catalog.check({ selectors: { rule: "layout" } });
+      expect(await layout()).toMatchObject({ _tag: "Completed", ok: true });
+      for (const [file, from, to, affected] of [
+        [structure, "forbidden", "required", [0, 2]],
+        [pattern, "direct()", "changed()", [1, 2]],
+        [declaration, "layout found a violation.", "Layout changed.", [0, 1, 2]],
+      ] as const) {
+        const text = base.files[file];
+        await writeFile(join(root, file), text.replace(from, to));
+        reads.length = 0;
+        const changed = await client.catalog.observe(selectors);
+        expect(changed).toHaveLength(selectors.length);
+        for (const [index, key] of changed.entries()) {
+          expect(key).toMatch(/^[0-9a-f]{64}$/);
+          if (affected.some((position) => position === index))
+            expect(key).not.toBe(original[index]);
+          else expect(key).toBe(original[index]);
+        }
+        expect(reads.sort()).toEqual([declaration, pattern, structure].sort());
+        if (file === structure) {
+          expect(await layout()).toMatchObject({
+            ok: false,
+            applications: [{ findings: [{ code: "missing-required-child" }] }],
+          });
+        }
+        if (file === declaration) {
+          expect(await layout()).toMatchObject({ applications: [{ message: to }] });
+        }
+        await writeFile(join(root, file), text);
+        expect(await client.catalog.observe(selectors)).toEqual(original);
+      }
+    });
+  });
+
   test("observes each selected application and path once per batch and isolates failures", async () => {
     const authority = authorityFixture({
       blueprints: [

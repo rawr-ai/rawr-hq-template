@@ -39,10 +39,12 @@
   `scopedSubjectPath` for both check and observation. Provider results must match
   the requested cardinality, identity and order.
 - `observe` reuses the texts admitted for each application's declarations,
-  baseline and local structure. Include the local Grit pattern even when
-  no files match. Share file reads and failures across selectors within one
-  request. Include current direct files even for packaged rules. Keep package
-  assets on their package inputs. Only inventory-dependent applications share
+  baseline and structure. Include the selected Grit pattern even when no
+  files match. For installed rules, bind the admitted blueprint and runner
+  text to the package name, version and package-relative paths. Keep these
+  identities distinct from local paths. Share reads and failures across
+  selectors within one request. Include current direct files even for
+  packaged rules. Only inventory-dependent applications share
   the lazy Git read and its failure. Keep source text and absolute paths out
   of the observation result.
 

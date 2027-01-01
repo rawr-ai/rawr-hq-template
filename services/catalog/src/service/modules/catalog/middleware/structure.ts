@@ -16,14 +16,20 @@ export type StructurePreparation =
     };
 
 /** Discovery, placement and rule evaluation share each admission within a request. */
-export function structureReader(fileSystem: FileSystem.FileSystem) {
+export function structureReader(
+  fileSystem: FileSystem.FileSystem,
+  packText: ReadonlyMap<string, string>
+) {
   const texts = new Map<string, string | null>();
   const observed = new Map<HabitatStructureApplication, StructurePreparation>();
   return Effect.fnUntraced(function* (application: HabitatStructureApplication) {
     const known = observed.get(application);
     if (known) return known;
-    const { absolutePath, relativePath } = application.runner.structure;
-    let text = texts.get(absolutePath);
+    const { absolutePath, relativePath, provenance } = application.runner.structure;
+    let text =
+      provenance.kind === "policy-pack"
+        ? (packText.get(relativePath) ?? null)
+        : texts.get(absolutePath);
     if (text === undefined) {
       const read = yield* Effect.result(fileSystem.readFileString(absolutePath));
       text = read._tag === "Success" ? read.success : null;

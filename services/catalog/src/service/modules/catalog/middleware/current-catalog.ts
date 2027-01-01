@@ -141,6 +141,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
       blueprints: admittedManifest.value.blueprints,
     };
     const packageBlueprints: BlueprintSource[] = [];
+    const packText = new Map<string, string>();
     for (const member of policyPackMembers(policyPack.blueprints)) {
       const memberSourcePath = `${policyPack.name}/${member.path}`;
       const memberRead = yield* readPolicyPackFile({
@@ -156,6 +157,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
         policyPackIssues.push(memberRead.issue);
         continue;
       }
+      packText.set(member.path, memberRead.contents);
       const parsedMember = yield* Effect.result(Effect.try(() => parseToml(memberRead.contents)));
       if (parsedMember._tag === "Failure") {
         policyPackIssues.push({
@@ -207,6 +209,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
             policyPackIssues.push(assetRead.issue);
             continue;
           }
+          packText.set(asset.relativePath, assetRead.contents);
           admittedAsset = {
             relativePath: assetRead.relativePath,
             absolutePath: assetRead.absolutePath,
@@ -683,7 +686,7 @@ export const middleware = base.middleware(async ({ context, next }) => {
     const result = resolveCatalog(documents, pathFacts, workspaceRoot, workspaceRealRoot, path);
     if (result._tag === "Rejected") return result;
 
-    const structure = structureReader(fileSystem);
+    const structure = structureReader(fileSystem, packText);
     // Evaluate only when requested. The rules and placement share this one Git observation.
     const sources = Effect.gen(function* () {
       const attempt = yield* Effect.result(
@@ -745,13 +748,21 @@ export const middleware = base.middleware(async ({ context, next }) => {
       };
     });
     // Keep the exact input to admission private and scoped to the selected application.
-    function localAuthority(app: ExecutableCheckApplication) {
+    function authority(app: ExecutableCheckApplication) {
       const paths = [app.manifestPath];
       if ("baseline" in app) paths.push(compatibilityIndexAuthorityPath, app.baseline.relativePath);
       else if (app.provenance.kind === "local") paths.push(app.provenance.relativePath);
-      return paths.map((relative) => [relative, sourceText.get(relative)] as const);
+      const local = paths.map((relative) => [relative, sourceText.get(relative)] as const);
+      if (app.provenance.kind === "local") return local;
+
+      const { packageName, packageVersion, packageRelativePath } = app.provenance;
+      const asset = isHabitatStructureApplication(app) ? app.runner.structure : app.runner.pattern;
+      const packaged = [packageRelativePath, asset.relativePath].map(
+        (relative) => [[packageName, packageVersion, relative], packText.get(relative)] as const
+      );
+      return [...local, ...packaged];
     }
-    return { ...result, sources, structure, localAuthority };
+    return { ...result, sources, structure, authority };
   });
 
   return next({ context: { currentCatalog } });

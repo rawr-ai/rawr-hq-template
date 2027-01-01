@@ -8,6 +8,7 @@ import {
   readCachedProjectGraph,
   type TargetConfiguration,
 } from "@nx/devkit";
+import { patchObservation } from "./lock-inputs.js";
 
 export type Selection = Parameters<Client["catalog"]["observe"]>[0][number];
 
@@ -172,12 +173,14 @@ export function preTasksExecution(
     // A hint can save reads but cannot grant reuse. If Nx schedules another
     // check, every unobserved slot still forces that check to run.
     for (const key of inferred) if (!keys.has(key)) process.env[key] = invocation;
+    const observation = patchObservation(workspaceRoot);
+    if (!observation) return;
     process.env[batchMarker(inferred)] = invocation;
+    process.env[GRAPH_INPUT.env] = observation;
   } catch {
-    // The graph may be unavailable even though Nx has scheduled a policy target.
+    // Unavailable graph or patch bytes leave the fresh invocation key in place.
     return;
   }
-  process.env[GRAPH_INPUT.env] = "ready";
 
   const grit = keys.delete(GRIT_INPUT.env);
   const subjects = [...keys];

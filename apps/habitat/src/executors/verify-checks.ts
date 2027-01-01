@@ -27,7 +27,11 @@ export default async function verifyChecks(_options: unknown, context: ExecutorC
   const catalog = requireCatalog(result);
   const errors = comparePolicy(required, resolvedPolicy(root, catalog, required));
   if (!errors.length && result._tag === "Resolved") {
-    const projects = projectCatalogOwners(catalog, runtimeInputs, required);
+    const projects = projectCatalogOwners(
+      catalog,
+      runtimeInputs(root, context.nxJsonConfiguration),
+      required
+    );
     const boundaries = await verifyBoundaries(
       root,
       projectGraph,

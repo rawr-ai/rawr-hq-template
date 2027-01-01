@@ -407,7 +407,7 @@ export const observe = module.observe.effect(function* ({ context, input }) {
   const sources = yield* Effect.cached(resolved.sources);
   const encoder = new TextEncoder();
   const hashes = new Map<string, string | null>();
-  // Relative keys identify admitted text. Absolute keys identify raw runner or subject bytes.
+  // Encoded local paths and pack tuples cannot collide with each other or absolute file keys.
   const hashInput = Effect.fnUntraced(function* (key: string, text?: string) {
     const known = hashes.get(key);
     if (known !== undefined) return known;
@@ -422,11 +422,11 @@ export const observe = module.observe.effect(function* ({ context, input }) {
   let universe: StructureUniverse | undefined;
   const observeApplication = Effect.fnUntraced(function* (app: ExecutableCheckApplication) {
     const authority = [];
-    for (const [relative, text] of resolved.localAuthority(app)) {
+    for (const [origin, text] of resolved.authority(app)) {
       if (text === undefined) return null;
-      const hash = yield* hashInput(relative, text);
+      const hash = yield* hashInput(JSON.stringify(origin), text);
       if (hash === null) return null;
-      authority.push([relative, hash]);
+      authority.push([origin, hash]);
     }
     const identity = [
       app.ownerProject,
@@ -440,7 +440,7 @@ export const observe = module.observe.effect(function* ({ context, input }) {
       if (admitted.kind === "failed") return null;
       const asset = app.runner.structure;
       if (asset.provenance.kind === "local") {
-        const hash = yield* hashInput(asset.relativePath, admitted.text);
+        const hash = yield* hashInput(JSON.stringify(asset.relativePath), admitted.text);
         if (hash === null) return null;
         authority.push([asset.relativePath, hash]);
       }
