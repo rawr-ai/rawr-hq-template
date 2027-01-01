@@ -1,11 +1,9 @@
 import {
   type Client,
-  createClient,
   parseCheckResult,
   parseResolveResult,
 } from "@habitat-ai/catalog-service/client";
 import { runHabitatProcess } from "../cli.js";
-import { localCatalogDeps } from "../runtime/profiles/local.js";
 import { runtimeSources } from "../runtime/sources.js";
 import { sourceBundle } from "./oclif.js";
 
@@ -34,20 +32,6 @@ export async function resolveCatalogForWorkspace(
 ): Promise<Awaited<ReturnType<Client["catalog"]["resolve"]>>> {
   const value = await invoke(input, placement ? ["resolve", "--placement"] : ["resolve"]);
   return parseResolveResult(value);
-}
-
-/** Observe all requested selections in one local Catalog request without command discovery. */
-export async function observeCatalogForWorkspace(
-  input: Pick<ExecuteHabitatOptions, "appRoot" | "workspaceRoot">,
-  selections: Parameters<Client["catalog"]["observe"]>[0]
-) {
-  const { memory } = runtimeSources(input.appRoot, input.workspaceRoot);
-  const client = createClient({
-    scope: memory["habitat.catalog.scope"],
-    config: memory["habitat.catalog.config"],
-    deps: await localCatalogDeps(memory),
-  });
-  return client.catalog.observe(selections);
 }
 
 /** The same catalog command as a focused check, without routing terminal output back into Nx. */
