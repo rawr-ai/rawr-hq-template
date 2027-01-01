@@ -1020,7 +1020,7 @@ Canonical public import surfaces include:
 | `@habitat-ai/sdk/runtime/harnesses` | Import-safe companion harness contracts; no live handle, registry, or lifecycle owner |
 | `@habitat-ai/sdk/runtime/harnesses/local` | Local server driver and configuration |
 | `@habitat-ai/sdk/runtime/harnesses/mcp` | Native Effect MCP host and transport configuration |
-| `@habitat-ai/sdk/runtime/harnesses/elysia` | Cold native Elysia descriptor factory and exact configuration/payload contracts, delegated to the private harness owner |
+| `@habitat-ai/sdk/runtime/harnesses/elysia` | Cold Elysia factories for server surfaces or a built web app with internal RPC, delegated to the private harness owner |
 | `@habitat-ai/sdk/runtime/observation` | Read-only runtime diagnostic, telemetry, topology-record, and catalog facades |
 
 The provider authoring faces have these exact closed inventories:
@@ -7979,13 +7979,47 @@ alone projects the admitted records.
 Placement: `packages/core/runtime/harnesses/elysia`.
 
 The native companion face `@habitat-ai/sdk/runtime/harnesses/elysia` exposes
-`createElysiaHarness` and its exact configuration/payload types. The generic
-`runtime/harnesses` face remains type-only. Factory creation is cold: Elysia
-1.4.34 is an optional peer of the distributing SDK, conditionally imported
-inside the selected native mount. The SDK delegates this factory and defines
-no host-selection enum, registry, native implementation or live-handle accessor.
+`createElysiaHarness` and `createWebRpcHarness` with their configuration and
+payload types. The generic `runtime/harnesses` face remains type-only.
+Both factories are cold. The native mount loads the optional Elysia 1.4.34
+peer on demand. The SDK delegates both factories and defines no host-selection
+enum, registry, native implementation or live-handle accessor.
 
-Configuration supplies the selected harness ID, hostname and port.
+**Built web with internal RPC.** Register the same `createWebRpcHarness`
+descriptor for `web/app` and, when selected, `server/internal`. It consumes
+their existing mount-ready records together. The server-only factory retains
+public API and WebSocket support. Both factories share the listener lifecycle.
+
+Pass the selected web plugin as `web.plugin` and the deployed build directory
+as a file URL in `web.directory`. Before binding, match the captured capability,
+instance, root route ID, path and loader identity to the sole selected web
+module. Check its reference owner against the record's plugin owner. Read
+`index.html` and apply any `web.transformIndex` once. Refuse missing or
+ambiguous selections, an unusable entry or a failed transform before bind.
+The browser loader stays cold and the deployed files stay unchanged.
+
+Set `rpcBase` from the internal plugin's `routeBase`. Every selected internal
+base must agree. Reserve that path and its slash descendants for all methods,
+including misses. With RPC deselected, omit its registration and return 404
+there after admission. A base of `/rpc` leaves `/rpcx` independent. Refuse
+overlapping web claims before binding, even with RPC off. Keep native route
+conflict checks among internal procedures at the same base.
+
+Use `new URL(request.url).pathname` for ownership. Bun can resolve dot
+segments before admission. For example, the listener sees `/rpc/read` for
+`/maps/../rpc/read`. The original request target is unavailable. Do not
+decode the pathname again to match a different owner.
+
+Treat the build directory as read-only. Support GET and HEAD for the entry
+and public assets under `/assets/`. Serve the document at `/` and `/index.html`
+with private, no-store caching. Additional paths require an exact
+`web.navigation` grant and a GET or HEAD explicitly accepting HTML. Keep source maps,
+dot paths, symbolic links and incidental files private. A missing asset
+returns 404 even if it disappears after mount. Apply the same HTTP admission
+to both surfaces and their misses. RPC outcomes are terminal.
+
+**Server surfaces.** Configuration supplies the selected harness ID,
+hostname and port.
 Public API payloads require an explicit `publicDocument` choice. Provide a
 pathname and native OpenAPI information metadata to publish the selected
 public projection, or select `false` to omit generation and its endpoint.
@@ -8073,7 +8107,7 @@ for API/internal registrations cohosts both payload sets in one native mount;
 distinct descriptors intentionally replicate their selected surfaces rather
 than implicitly partitioning plugins.
 
-Input: `HarnessMountInput<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>>`
+Server-only input: `HarnessMountInput<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>>`
 carrying mounted server API/internal payloads, server harness config, bounded
 process access, launch identity, required-resource readiness, and report sink.
 
@@ -8096,6 +8130,9 @@ joins dispatch and peer cleanup, including after a native failure. Idle TCP
 connections can delay native stop even with no active calls. A deadline
 records ongoing work. The process releases shared providers after the drain settles.
 A deployment can then reuse the address without waiting for process exit.
+If `onListening` fails after bind, the native owner awaits the same drain
+before rejecting mount with the original error. A later startup failure
+stops a successfully returned handle in ordinary reverse mount order.
 
 ### 21.2 Inngest harness
 
@@ -8214,7 +8251,11 @@ one `NativeHarnessHandle`, and truthful `HarnessHealthReport` values.
 
 Boundary rule: web hosts own rendering, bundling, routing, and browser-native behavior inside their boundary. They do not own service domain authority, server API projection classification, or provider acquisition.
 
-The qualified `createBunWebHarness` companion is exposed through
+For a prebuilt directory on the internal RPC listener, use
+[`createWebRpcHarness`](#211-elysia-harness). That host checks the selected
+module identity and serves deployed bytes.
+
+The standalone `createBunWebHarness` companion is exposed through
 `@habitat-ai/sdk/runtime/harnesses/web`. The mount payload distinguishes lazy
 route-module entries from bound Request-to-Response Effect callbacks. A module
 default export is the native Bun HTMLBundle; exact duplicate path ownership is

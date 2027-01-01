@@ -73,7 +73,9 @@ error without terminal presentation.
 
 The isolated `@habitat-ai/sdk/plugins/server` entry exposes the public and
 trusted-internal server plugin builders, their native oRPC implementers
-and `useService(...)`. A public API can also
+and `useService(...)`. An internal plugin can
+[share a listener with a built web app](#serve-a-built-web-app-and-internal-rpc-on-one-port).
+A public API can also
 [accept browser WebSocket calls](#call-a-service-over-a-browser-websocket).
 Import `defineServerMcpPlugin`, `useService` and
 `mcpHttpCaller` from `@habitat-ai/sdk/plugins/server/mcp`. Pair that
@@ -1535,7 +1537,7 @@ of the session. In an app, import your sealed service and use your session
 verifier on `context.request`. Keep the actor out of the request body.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.43.11 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
+bun add --exact @habitat-ai/sdk@0.44.0 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
   @orpc/client@2.0.0-beta.54 @orpc/server@2.0.0-beta.54
 ```
 
@@ -1647,6 +1649,93 @@ The middleware covers procedures built from `rpc`. To check discovery
 and unmatched paths too, [protect the listener](#protect-a-private-listener)
 with `admitHttp`. It returns `true` or a response. It does not supply an
 actor to the procedure.
+
+## Serve a built web app and internal RPC on one port
+
+Use `createWebRpcHarness` when a browser and a CLI need the same local
+endpoint. In the [internal HTTP example](#call-a-managed-service-over-internal-http),
+keep the imports, service and authenticated `api` plugin. Replace the host
+and client code with the following, using your browser module for `./board`.
+Deploy `browser/index.html` and `browser/assets/` beside the server entry.
+Keep the standalone `createElysiaHarness` for a public API or WebSocket
+upgrades.
+
+```ts
+import { defineWebAppPlugin } from "@habitat-ai/sdk/plugins/web";
+import { createWebRpcHarness } from "@habitat-ai/sdk/runtime/harnesses/elysia";
+
+const board = defineWebAppPlugin.factory()({
+  capability: "board",
+  routes: [{ id: "home", path: "/", module: () => import("./board") }],
+})();
+const app = defineApp({ id: "board", plugins: [board, api] });
+const http = createWebRpcHarness({
+  id: "local",
+  hostname: "127.0.0.1",
+  port: 3000,
+  rpcBase: api.routeBase,
+  web: {
+    plugin: board,
+    directory: new URL("./browser/", import.meta.url),
+    navigation: ["/draft"],
+  },
+});
+const { main } = defineProcessCatalog({ main: { id: "main", roles: ["web", "server"] } });
+const entry = defineEntrypoint({
+  id: "local", app, process: main,
+  profile: defineRuntimeProfile({ id: "local", providers: [], harnesses: [http.id] }),
+  identity: { app: app.id, process: main.id, entrypoint: "local", deployment: "local", source: "board" },
+});
+const started = await startApp(entry, {
+  sources: { appRoot: import.meta.dirname },
+  integrations: [
+    { surface: "web/app", harness: http },
+    { surface: "server/internal", harness: http },
+  ],
+  finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
+});
+```
+
+Pass the same plugin instance to the app and `web.plugin`, and the same
+harness object to both registrations. The host checks the selected root
+module and reads the deployed index before listening. It never calls the
+browser loader. Deploy the matching build read-only with a regular
+`index.html`. Under `assets/`, publish `.js` and `.mjs` chunks (including
+workers), CSS, WebAssembly, and files Bun identifies as images, fonts,
+audio or video. Source maps, dot paths, links and other files beside the
+index stay private. Use asset URLs that still resolve on a deep link.
+
+Open `/` or `/index.html`. For a refresh of `/draft`, the path must appear
+in `navigation` and the request must explicitly accept `text/html`. HEAD
+follows the same rules as GET and omits the response body. Use literal
+paths without a trailing slash. A missing worker or chunk returns 404 even
+when the request accepts HTML. To mark the local page, add
+`transformIndex: (html) => html.replace("Board", "Local board")` inside
+`web`. It runs once before serving. The document gets
+`Cache-Control: private, no-store` and the original index stays portable.
+
+Use `api.routeBase` for the browser's RPC link. The listener reserves that
+path and its descendants for every method, including unknown procedures.
+For a web-only process, omit the server role and registration. Keep
+`rpcBase` to reserve the same paths.
+
+Use `admitHttp` for checks that apply to every request, including public
+files and misses. Match the same pathname as the listener with
+`new URL(request.url).pathname`. Bun resolves dot segments before admission,
+so the original request-target spelling is unavailable. Keep session
+verification in the internal plugin and permissions in the service.
+Await `started.stop()` to drain both surfaces.
+
+The [standalone example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.44.0/packages/core/sdk/test/fixtures/web-native/web-rpc.ts)
+uses an ephemeral port and a test credential. Save it as `web-rpc.ts` in an
+empty directory with the dependencies from the previous example and run it
+with a minimal browser build.
+
+```sh
+mkdir -p browser/assets
+printf '%s' '<!doctype html><title>Board</title>' > browser/index.html
+bun --no-install web-rpc.ts
+```
 
 ## Choose HTTP statuses for internal RPC errors
 
@@ -1800,7 +1889,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.43.11 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.44.0 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

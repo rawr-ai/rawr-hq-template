@@ -83,9 +83,10 @@
   launch identity. It exports no live values, private mounting handles, host
   imports, registration singleton, or lifecycle controller.
 - The separate `@habitat-ai/sdk/runtime/harnesses/elysia` face exposes the cold
-  `createElysiaHarness` factory and exact companion types. Only native mount
-  dynamically imports the optional Elysia peer. The factory adds no host
-  selector, registration singleton, or second integration representation.
+  `createElysiaHarness` and `createWebRpcHarness` factories and exact companion
+  types. For a built root web module and internal RPC on one listener, register
+  the same web RPC descriptor on both surfaces. Only native mount dynamically
+  imports the optional Elysia peer. Keep one integration representation.
 - `@habitat-ai/sdk/plugins/server/local` exposes the cold
   `defineServerLocalPlugin` declaration and `useService`. Its scoped
   subscription receives only declared resources. Each pass receives fresh

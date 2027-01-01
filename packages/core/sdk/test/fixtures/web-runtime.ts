@@ -30,7 +30,14 @@ try {
     join(workspaceRoot, "packages/core/sdk")
   );
   const versions: Record<string, string> = {};
-  for (const name of ["effect", "typescript", "@types/node"]) {
+  for (const name of [
+    "effect",
+    "typescript",
+    "@types/node",
+    "elysia",
+    "@orpc/client",
+    "@orpc/server",
+  ]) {
     versions[name] = JSON.parse(
       await readFile(workspaceRequire.resolve(`${name}/package.json`), "utf8")
     ).version;
@@ -41,7 +48,13 @@ try {
       name: "habitat-web-native-proof",
       private: true,
       type: "module",
-      dependencies: { "@habitat-ai/sdk": "file:./artifacts/sdk.tgz", effect: versions.effect },
+      dependencies: {
+        "@habitat-ai/sdk": "file:./artifacts/sdk.tgz",
+        effect: versions.effect,
+        elysia: versions.elysia,
+        "@orpc/client": versions["@orpc/client"],
+        "@orpc/server": versions["@orpc/server"],
+      },
       devDependencies: { typescript: versions.typescript, "@types/node": versions["@types/node"] },
     })
   );
@@ -87,7 +100,15 @@ try {
       root
     );
   }
-  // Neither native build can fall back to route, HTML, JS or CSS sources at execution time.
+  await run(
+    "bun",
+    ["build", "./source/web-rpc.ts", "--target=bun", "--packages=external", "--outdir=shared"],
+    root
+  );
+  const browser = join(root, "shared/browser");
+  await mkdir(join(browser, "assets"), { recursive: true });
+  await writeFile(join(browser, "index.html"), "<!doctype html><title>Board</title>");
+  // Run the built entries without their sources.
   await rename(join(root, "source"), join(root, "unavailable-source"));
   for (const variant of ["unsplit", "split-minified"]) {
     const stdout = await run("bun", ["entry.js"], join(root, variant), {
@@ -98,6 +119,11 @@ try {
     assert.equal(receipt.result, "PASS");
     receipts.push({ variant, ...receipt });
   }
+  // Launch outside the deployment directory to catch cwd-relative lookups.
+  const shared = await run("bun", ["shared/web-rpc.js"], root);
+  const receipt = JSON.parse(shared.trim().split("\n").at(-1)!);
+  assert.equal(receipt.result, "PASS");
+  receipts.push(receipt);
   console.log(JSON.stringify({ result: "PASS", receipts }));
 } finally {
   await rm(root, { recursive: true, force: true });

@@ -40,6 +40,9 @@ Applies to this private package-less `runtime-harnesses` Nx owner.
   own providers/instrumentation globals. The original Request and signal reach
   native oRPC unchanged. Native stop(false) settles before process release;
   unawaited vendor onStop hooks own no asynchronous cleanup here.
+  The web RPC companion uses that listener for one selected root module's
+  read-only build. Reserve the internal namespace even with RPC deselected.
+  Admit requests before dispatch and keep the browser loader cold.
 - Native Inngest resolves the already provisioned native client and consumes
   private process-lowered function bundles. Serve and Connect own transport,
   not a second Effect runtime, provider, dispatcher, or replay interpreter.

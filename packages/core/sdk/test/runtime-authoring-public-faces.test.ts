@@ -151,9 +151,9 @@ describe("runtime authoring public faces", () => {
     expect(Object.keys(await import("../src/runtime/observation"))).toEqual([]);
   });
 
-  test("projects only the cold Elysia descriptor factory on its explicit companion face", async () => {
+  test("projects the two cold listener factories on the Elysia companion face", async () => {
     const face = await import("../src/runtime/harnesses/elysia");
-    expect(Object.keys(face)).toEqual(["createElysiaHarness"]);
+    expect(Object.keys(face).sort()).toEqual(["createElysiaHarness", "createWebRpcHarness"]);
     const descriptor = face.createElysiaHarness({
       id: "native",
       hostname: "127.0.0.1",
