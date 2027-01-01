@@ -46,10 +46,23 @@ const expectedFiles = [
 describe("Habitat service generator", () => {
   it("constructs the exact closed service topology and native implementation lineage", async () => {
     const tree = workspaceTree();
+    writeJson(tree, "tsconfig.base.json", {
+      compilerOptions: {
+        composite: true,
+        incremental: true,
+        declarationMap: true,
+        mapRoot: "maps",
+        declarationDir: "shared-types",
+        tsBuildInfoFile: "cache/service.tsbuildinfo",
+        emitDeclarationOnly: true,
+      },
+    });
+    const original = tree.read("tsconfig.base.json", "utf8");
     const before = tree.listChanges().length;
 
     expect(await createService(tree, options)).toEqual(expect.any(Function));
 
+    expect(tree.read("tsconfig.base.json", "utf8")).toBe(original);
     expect(
       tree
         .listChanges()
@@ -95,17 +108,25 @@ describe("Habitat service generator", () => {
         `blueprint = "service"\nblueprintVersion = 11\n\n[roots]\n` +
         `project = "${options.directory}"\n\n[selections]\n`
     );
-    expect(tree.read(`${options.directory}/tsconfig.json`, "utf8")).toContain(
-      '"extends": "../../tsconfig.base.json"'
-    );
+    const expectedConfig = {
+      extends: "../../tsconfig.base.json",
+      compilerOptions: {
+        outDir: "dist",
+        rootDir: "src",
+        noUnusedLocals: true,
+        composite: false,
+        incremental: false,
+        emitDeclarationOnly: false,
+        declaration: false,
+        declarationMap: false,
+        declarationDir: null,
+        mapRoot: null,
+      },
+      include: ["src"],
+    };
     expect(tree.read(`${options.directory}/tsconfig.json`, "utf8")).toBe(
-      '{\n  "extends": "../../tsconfig.base.json",\n  "compilerOptions": {\n' +
-        '    "outDir": "dist",\n    "rootDir": "src",\n    "noUnusedLocals": true\n' +
-        '  },\n  "include": [\n    "src"\n  ]\n}\n'
+      `${JSON.stringify(expectedConfig, null, 2)}\n`
     );
-    expect(readJson(tree, `${options.directory}/tsconfig.json`)).toMatchObject({
-      compilerOptions: { noUnusedLocals: true },
-    });
 
     const base = tree.read(`${options.directory}/src/service/base.ts`, "utf8");
     expect(base).toContain("export type Context");
@@ -147,7 +168,16 @@ describe("Habitat service generator", () => {
       "diagnostics:effect": {},
     });
     expect(readJson(tree, `${options.directory}/tsconfig.json`)).toMatchObject({
-      compilerOptions: { rootDir: "." },
+      compilerOptions: {
+        rootDir: ".",
+        composite: false,
+        incremental: false,
+        emitDeclarationOnly: false,
+        declaration: false,
+        declarationMap: false,
+        declarationDir: null,
+        mapRoot: null,
+      },
       include: ["src", "test"],
     });
     expect(readJson(tree, `${options.directory}/tsconfig.build.json`)).toEqual({

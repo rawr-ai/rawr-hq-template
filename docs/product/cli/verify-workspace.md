@@ -291,7 +291,7 @@ Biome decides which files to read. The generated configuration honors
 
 The preset runs `eslint .` from each checked project's root. A resource
 can therefore lint a file inside a provider that Nx treats as a separate
-project. In the [greeting example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/apps/habitat/README.md#run-a-first-command), check the
+project. In the [greeting example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/apps/habitat/README.md#run-a-first-command), check the
 resource's inputs directly.
 
 ```sh

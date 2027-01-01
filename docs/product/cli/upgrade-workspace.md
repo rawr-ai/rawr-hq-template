@@ -37,11 +37,11 @@ Unreferenced vendor files need no changes.
 If a test builds a web handler context by hand, add
 `trySetIdleTimeoutSeconds: () => false` beside `resources` to model a host
 that declines the request. Habitat supplies the method at runtime. See
-[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/http-services.md#allow-quiet-work-on-one-web-request)
+[Allow quiet work on one web request](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/http-services.md#allow-quiet-work-on-one-web-request)
 for the supported hosts and cancellation behavior.
 
 To serve a built web app and internal RPC on one port, use the
-[shared listener example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/http-services.md#serve-a-built-web-app-and-internal-rpc-on-one-port).
+[shared listener example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/http-services.md#serve-a-built-web-app-and-internal-rpc-on-one-port).
 Existing standalone hosts need no changes.
 
 ## Plan the upgrade
@@ -60,7 +60,7 @@ This works without `npm` on `PATH`. On its own, `bunx --no-install` still
 lets Nx try to fetch `nx@latest`.
 
 ```sh
-NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.45.2
+NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.45.3
 ```
 
 Before installing, check the selected SDK's dependencies and optional peers
@@ -90,7 +90,7 @@ from the workspace root with the version Nx selected. Review the manifest
 and lockfile changes before the install below.
 
 ```sh
-bun update --recursive --exact @habitat-ai/cli@0.45.2 @habitat-ai/sdk@0.45.2 --lockfile-only
+bun update --recursive --exact @habitat-ai/cli@0.45.3 @habitat-ai/sdk@0.45.3 --lockfile-only
 ```
 
 For an Elysia host, update the peer in the host package with the CLI and
@@ -101,7 +101,7 @@ before switching traffic. A competing bind on the same address fails with
 `EADDRINUSE`.
 
 Existing HTTP apps need no socket settings. To enable
-[browser WebSocket calls](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/websockets.md#call-a-service-over-a-browser-websocket),
+[browser WebSocket calls](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/websockets.md#call-a-service-over-a-browser-websocket),
 ship the selected public plugin and matching Elysia harness together.
 Use `webSocket.open` if an application resource lives for one connection.
 For a private listener, apply `admitHttp` before ordinary HTTP dispatch
@@ -209,9 +209,66 @@ through the host. Confirm the service and the SDK facade resolve the same
 Commit the participating manifests and `bun.lock` together. To roll back,
 restore the previous set and run the frozen install.
 
+### A service fails its checks or its client is missing after a build
+
+Upgrading Habitat leaves existing projects’ TypeScript settings in place.
+Check the project’s `tsconfig.json` if you see one of these symptoms.
+
+- The structure check reports `tsconfig.build.tsbuildinfo` or
+  `tsconfig.tsbuildinfo` as an unexpected child.
+- Nx reports a successful build, but a caller cannot load the client.
+  An inherited `emitDeclarationOnly` can suppress JavaScript. A workspace
+  `declarationDir` can send the types outside the package.
+- TypeScript reports `TS5069` because a project disables the output that
+  an inherited `mapRoot` or `declarationDir` requires.
+
+If other projects reference this service through TypeScript project
+references, keep its composite build. Give each configuration a distinct
+`tsBuildInfoFile` outside the service root. Use a reference-aware build
+or invalidate that file whenever you clear `dist`.
+
+For a service built independently by Nx, leave the workspace settings
+alone. Keep the existing `rootDir` and `outDir` in the service’s
+`tsconfig.json`. Set these options under `compilerOptions`. For an existing
+Greeting example, make the same change in the service, CLI topic, Words
+resource and app.
+
+```json
+{
+  "composite": false,
+  "incremental": false,
+  "emitDeclarationOnly": false,
+  "declaration": false,
+  "declarationMap": false,
+  "declarationDir": null,
+  "mapRoot": null
+}
+```
+
+Keep `"declaration": true` in the library’s `tsconfig.build.json`.
+The build writes declarations next to the JavaScript in `dist`. If you
+want declaration maps, set `"declarationMap": true` in that build file.
+The editor also checks tests, whose helpers need no public declarations.
+The Greeting app emits JavaScript only.
+
+Move leftover compiler metadata outside the service. If the old build wrote
+types into a shared directory, move aside only the outputs you can trace to
+this project. From the workspace root, substitute your service’s Nx name
+in these commands.
+
+```sh
+bunx nx run @fixture/jobs-service:typecheck
+bunx nx run @fixture/jobs-service:build --skipNxCache
+bunx --no-install habitat check --owner @fixture/jobs-service --json
+```
+
+Confirm the build produced both `dist/client.js` and `dist/client.d.ts`.
+Load the service’s `/client` export from a caller. If you use the Habitat
+preset, run `bun run check` for the whole workspace.
+
 ## Windows limits
 
-**Windows is not supported in 0.45.2.** Installed-package acceptance runs on
+**Windows is not supported in 0.45.3.** Installed-package acceptance runs on
 Linux in CI and separately on macOS. Windows is not tested in CI. In earlier
 hosted Windows runs, the package-manager install inside `create-nx-workspace` and the install
 of the new pair during an upgrade intermittently stalled past their deadlines,
@@ -249,7 +306,7 @@ does not restore the previous SDK constructor.
    `{ view: router }` only if the caller should get every operation,
    including future ones. Otherwise list individual procedures inline at
    their original paths in every `sealService` call, including private ones.
-   See [Give managed callers different operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/author-service.md#give-managed-callers-different-operations).
+   See [Give managed callers different operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/author-service.md#give-managed-callers-different-operations).
    Keep any standalone `createClient` factory.
 2. Declare `@orpc/client` at the same exact version as `@orpc/contract`
    for managed services. From versions 1–7, also remove public contract,
@@ -260,7 +317,7 @@ does not restore the previous SDK constructor.
    `bunx nx generate @habitat-ai/cli:review-policy --dry-run` and
    [review each change](require-checks.md#review-a-manual-change-or-adopt-the-check).
    Rebuild the service and callers, then run `bunx nx run <project>:check`.
-   See [Migrate a service and its consumers to version 11](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/upgrade-services.md#migrate-a-service-and-its-consumers-to-version-11)
+   See [Migrate a service and its consumers to version 11](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/upgrade-services.md#migrate-a-service-and-its-consumers-to-version-11)
    for the caller checks. To roll back, restore the CLI and SDK pins,
    lockfile, source, selections and reviewed policy together.
 
@@ -269,7 +326,7 @@ factory in `src/client.ts`. Its body must contain only the return statement.
 Move setup into a private helper called while constructing the context.
 Keep the custom `createClient` options type private.
 Rebuild the service and use `Parameters<typeof createClient>[0]` in the
-calling package. See [Type the options for a direct caller](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/author-service.md#type-the-options-for-a-direct-caller).
+calling package. See [Type the options for a direct caller](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/author-service.md#type-the-options-for-a-direct-caller).
 
 If the rule flags a host type, check the factory signature.
 For a service-owned requirement, import the type from
@@ -277,7 +334,7 @@ For a service-owned requirement, import the type from
 result and write `export type { Port }` under the same name in `src/client.ts`.
 Keep independent protocol types with their owner. Remove DTO re-exports,
 barrels and aliases that extract a port from the factory signature. See
-[Name a capability the host supplies](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/author-service.md#name-a-capability-the-host-supplies).
+[Name a capability the host supplies](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/author-service.md#name-a-capability-the-host-supplies).
 
 Versions 7–11 allow stores without SQL migrations. Only SQL files belong
 in `db/migrations/`. Versions 8–11 also check direct raw context reads in

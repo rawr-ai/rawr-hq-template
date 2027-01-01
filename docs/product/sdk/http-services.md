@@ -15,7 +15,7 @@ of the session. In an app, import your sealed service and use your session
 verifier on `context.request`. Keep the actor out of the request body.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.45.2 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
+bun add --exact @habitat-ai/sdk@0.45.3 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
   @orpc/client@2.0.0-beta.54 @orpc/server@2.0.0-beta.54
 ```
 
@@ -204,7 +204,7 @@ so the original request-target spelling is unavailable. Keep session
 verification in the internal plugin and permissions in the service.
 Await `started.stop()` to drain both surfaces.
 
-The [standalone example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/packages/core/sdk/test/fixtures/web-native/web-rpc.ts)
+The [standalone example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/web-native/web-rpc.ts)
 uses an ephemeral port and a test credential. Save it as `web-rpc.ts` in an
 empty directory with the dependencies from the previous example and run it
 with a minimal browser build.

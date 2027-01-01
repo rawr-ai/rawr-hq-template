@@ -7,15 +7,15 @@ the workspace. Start with `hello` and change its language in one file.
 | I want to… | Start here |
 | --- | --- |
 | Create an app | [Build your first command](#build-your-first-command) with the local CLI. No global install required. |
-| Use an existing Bun and Nx workspace | [Adopt the preset](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/adopt-workspace.md#adopt-an-existing-bun-nx-repository) or [keep your tools and add checks](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/require-checks.md#adopt-the-check-while-keeping-your-own-tools). |
-| Run `habitat` from any directory | [Install globally](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/install-cli.md#install-globally) with Bun. Workspaces keep their own pinned CLI. |
-| Check a change | [Verify the workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/verify-workspace.md#verify-the-workspace-checks) or [diagnose a production import](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/source-placement.md#fix-a-production-import). |
-| Update a workspace | [Upgrade the CLI and SDK together](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/upgrade-workspace.md#upgrade-the-cli-and-sdk). |
+| Use an existing Bun and Nx workspace | [Adopt the preset](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/adopt-workspace.md#adopt-an-existing-bun-nx-repository) or [keep your tools and add checks](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/require-checks.md#adopt-the-check-while-keeping-your-own-tools). |
+| Run `habitat` from any directory | [Install globally](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/install-cli.md#install-globally) with Bun. Workspaces keep their own pinned CLI. |
+| Check a change | [Verify the workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/verify-workspace.md#verify-the-workspace-checks) or [diagnose a production import](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/source-placement.md#fix-a-production-import). |
+| Update a workspace | [Upgrade the CLI and SDK together](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/upgrade-workspace.md#upgrade-the-cli-and-sdk). |
 
 For command help, use `bunx --no-install habitat --help` in a workspace
-with the CLI installed. [External Oclif extensions](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/cli-commands.md#external-oclif-extensions)
-use `habitat plugins`. [Curated agent plugins](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/cli-commands.md#curated-agent-plugins)
-use `habitat agent plugins`. [Development operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/cli-commands.md#development-operations)
+with the CLI installed. [External Oclif extensions](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/cli-commands.md#external-oclif-extensions)
+use `habitat plugins`. [Curated agent plugins](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/cli-commands.md#curated-agent-plugins)
+use `habitat agent plugins`. [Development operations](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/cli-commands.md#development-operations)
 use `habitat dev`.
 
 The installed CLI includes its task guides in `dist/guides/`.
@@ -36,7 +36,7 @@ Cloud, GitHub push and optional agent setup. Run `pwd` to check the path.
 
 ```sh
 bunx --bun create-nx-workspace@24.2.1 my-workspace \
-  --preset=@habitat-ai/cli@0.45.2 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.45.3 --packageManager=bun \
   --aiAgents=none --nxCloud=skip --interactive=false \
   --skipGitHubPush=true --trustThirdPartyPreset=true
 cd my-workspace
@@ -49,13 +49,13 @@ CLI and leaves Git initialization to you. If Nx already reported
 ```sh
 bunx --package @nx/workspace@24.2.1 nx new \
   --nxWorkspaceRoot="$PWD" --name=my-workspace \
-  --preset=@habitat-ai/cli@0.45.2 --packageManager=bun \
+  --preset=@habitat-ai/cli@0.45.3 --packageManager=bun \
   --nxCloud=skip --interactive=false --aiAgents=none --skipGitHubPush=true &&
   cd my-workspace && git init
 ```
 
 **For either route**, run `bun pm untrusted` to locate `@getgrit/cli` if Bun
-blocked its install hook. Review the [Grit install hook](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/install-cli.md#run-policy-checks-offline)
+blocked its install hook. Review the [Grit install hook](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/install-cli.md#run-policy-checks-offline)
 before continuing. The local initializer trusts `@getgrit/cli` in this project,
 installs the policy executable and activates the Git and Codex hooks.
 
@@ -65,7 +65,7 @@ bunx --no-install nx generate @habitat-ai/cli:init --no-interactive
 
 ### Run a first command
 
-If you [adopted Habitat in an existing workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/adopt-workspace.md#adopt-an-existing-bun-nx-repository),
+If you [adopted Habitat in an existing workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/adopt-workspace.md#adopt-an-existing-bun-nx-repository),
 start here after `nx add`. Preview the example, then generate it once. The
 generator installs the workspace dependencies with Bun.
 
@@ -91,7 +91,7 @@ The topic uses `greetingService`, which exposes the full router through
 `sealService(definition, { view: router })`. Standalone callers can use
 `createClient` with their own dependencies.
 Both callers use the same service implementation. If you add a service
-operation, [preview which callers gain it](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/author-service.md#preview-a-new-operation-and-its-callers).
+operation, [preview which callers gain it](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/author-service.md#preview-a-new-operation-and-its-callers).
 The topic can gain a method even when neither the topic nor `client.ts` changes.
 
 ### Add French
@@ -124,8 +124,8 @@ language guard, try the same `hello` command with `GREETING_LANGUAGE=zz`.
 It must exit with an invalid language error before it prints a greeting.
 
 Only the profile changed. The command still calls `greet`, and the service
-still asks the dictionary for a word. [Trace the call and startup](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/understand-habitat.md)
-or [ship Greeting with Bun](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/ship-greeting.md#ship-greeting-with-bun).
+still asks the dictionary for a word. [Trace the call and startup](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/understand-habitat.md)
+or [ship Greeting with Bun](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/ship-greeting.md#ship-greeting-with-bun).
 
 ### If a step fails
 
@@ -141,22 +141,22 @@ or [ship Greeting with Bun](https://github.com/rawr-ai/rawr-hq-template/blob/hab
   already exists, rebuild it. Generation refuses conflicts before writing.
 - **Dependency mismatch** — Check the reported package in the workspace and
   service manifests, including overrides and resolutions. [Upgrade the CLI
-  and SDK together](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/upgrade-workspace.md#upgrade-the-cli-and-sdk) and preview again. Keep one
+  and SDK together](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/upgrade-workspace.md#upgrade-the-cli-and-sdk) and preview again. Keep one
   oRPC version throughout the project.
 - **Missing dictionary** — Check that the profile selects the provider and
   that its `provides` matches the service's `words` contract. Rebuild and
   rerun the greeting.
 - **Grit setup failed** — A working command doesn't prove the policy ran.
-  [Repair the trusted install](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/install-cli.md#run-policy-checks-offline) and repeat the
+  [Repair the trusted install](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/install-cli.md#run-policy-checks-offline) and repeat the
   policy check.
 
 ### Where to go next
 
-[Give Greeting a second command](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/cli/cli-commands.md#give-greeting-a-second-command) to try another caller of the same service.
+[Give Greeting a second command](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/cli/cli-commands.md#give-greeting-a-second-command) to try another caller of the same service.
 The installed CLI includes this example in `dist/guides/cli-commands.md`.
 
-To add just a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/author-service.md#customize-a-generated-service).
-When adding a provider, [decide who owns cleanup](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/lifecycle.md#decide-who-owns-cleanup).
-To expose an operation to an MCP client, [serve a service over MCP](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/sdk/mcp.md#serve-a-service-over-mcp).
+To add just a service, follow the [generated service example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/author-service.md#customize-a-generated-service).
+When adding a provider, [decide who owns cleanup](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/lifecycle.md#decide-who-owns-cleanup).
+To expose an operation to an MCP client, [serve a service over MCP](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/mcp.md#serve-a-service-over-mcp).
 
-[Browse the product guides](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/docs/product/README.md) for more examples and [open the SDK guide](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/packages/core/sdk/README.md) for the TypeScript APIs.
+[Browse the product guides](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/README.md) for more examples and [open the SDK guide](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/README.md) for the TypeScript APIs.

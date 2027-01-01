@@ -4,7 +4,7 @@ Why can the same `hello` command print `Hello` or `Bună`? The service asks for
 a word. The application chooses where that word comes from.
 
 After you [build Greeting](../../apps/habitat/README.md#build-your-first-command)
-with Habitat 0.45.2, run these commands from the workspace root.
+with Habitat 0.45.3, run these commands from the workspace root.
 
 ```sh
 GREETING_LANGUAGE=en bun apps/greeting/dist/src/index.js hello

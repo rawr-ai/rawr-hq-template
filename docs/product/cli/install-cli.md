@@ -4,7 +4,7 @@ Install the CLI globally if you want to run `habitat` from any directory.
 Use Bun to install and update it from the npm registry on macOS or Linux.
 Windows is unsupported.
 
-To [create a workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/apps/habitat/README.md#build-your-first-command) or [adopt Habitat](adopt-workspace.md#adopt-an-existing-bun-nx-repository),
+To [create a workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/apps/habitat/README.md#build-your-first-command) or [adopt Habitat](adopt-workspace.md#adopt-an-existing-bun-nx-repository),
 use the project’s pinned CLI. If a local check reports a missing Grit
 executable, [repair the workspace install](#run-policy-checks-offline).
 

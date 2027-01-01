@@ -47,6 +47,10 @@ export async function prepareInstalledExample(input: InstalledExampleInput) {
     });
   const cold = await workspace("ci");
   expect(cold.exitCode, output(cold)).toBe(0);
+  const appFiles = await readdir(path.join(root, app, "dist"));
+  expect(appFiles).toContain("cli.js");
+  expect(appFiles).not.toContain("cli.d.ts");
+  expect(await readdir(path.join(root, service, "dist"))).toContain("client.d.ts");
   for (const id of [
     "@example/greeting-app",
     "@example/greeting-topic",
@@ -303,7 +307,13 @@ async function adoptWorkspace({ root, run, version }: InstalledExampleInput, nx:
   await writeFile(
     path.join(root, "tsconfig.base.json"),
     JSON.stringify({
-      compilerOptions: { composite: true, declarationMap: true },
+      compilerOptions: {
+        composite: true,
+        declarationMap: true,
+        declarationDir: "shared-types",
+        emitDeclarationOnly: true,
+        mapRoot: "maps",
+      },
     })
   );
   const rootManifest = path.join(root, "package.json");
