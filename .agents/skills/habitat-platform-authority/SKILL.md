@@ -1,6 +1,11 @@
 ---
 name: habitat-platform-authority
-description: Route Habitat platform decisions when asked where a change belongs, which authority wins, how the runtime spine realizes an app, whether a consumer pattern may be lifted, which Habitat role should act, or which vendor skill or steward to load. Navigation only; never semantic authority.
+description: >-
+  Route Habitat platform decisions such as “where does this change belong?”,
+  “change what the generator creates”, “which authority wins?”, “how does the
+  runtime realize an app?”, “can we lift this consumer pattern?” or “which
+  steward or vendor skill applies?” For edits to one generated application,
+  follow its installed guidance.
 ---
 
 # Habitat Platform Authority Router
@@ -10,6 +15,23 @@ implementing Habitat platform work. It is a decision router, not a source of
 architecture, runtime, vendor, package-version, or release truth.
 
 ## First Route
+
+**For generated code, check what should change.** For example, should one
+Greeting application get a new command, or should every new example get it?
+
+- **Change this application.** Start in the generated project. Read the
+  affected topic and service `AGENTS.md` and `habitat.toml` files. Match each
+  selected blueprint version to the installed SDK rules and use the local
+  CLI and SDK guides. If a matching skill is missing, use the selected rules
+  and package READMEs. Recheck installed versions and blueprint selections
+  after an upgrade.
+  Continue in the application without following the platform route below.
+- **Change what Habitat generates.** Follow the platform route below for
+  `@habitat-ai/cli`. The [CLI router](../../../apps/habitat/AGENTS.md)
+  identifies the example and service generators. Author Experience owns
+  their templates and generated instructions.
+
+### Find the platform authority
 
 1. Resolve the repository boundary through [the repository router](../../../AGENTS.md)
    and [the Habitat/Rawr/Marketplace split](../../../AGENTS_SPLIT.md).
@@ -68,6 +90,9 @@ into this skill. Follow its links so those facts keep one owner.
 
 - Use the [Habitat stewards runbook](../../../docs/process/runbooks/HABITAT_STEWARDS.md)
   to choose and commission a native role for the decision and its evidence.
+  Bring missing, stale or overlapping skill routes to Platform Skills.
+  If the wrong pointer comes from a guide or generator, Author Experience
+  fixes it and Platform Skills checks discovery again.
 - Route uncertain kinds, layers, relationships, rule scope, or destination
   shapes to `habitat-designer` before implementation.
 - Route an accepted blueprint slice, root-topology migration, or known
