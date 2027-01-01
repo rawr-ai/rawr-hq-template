@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import * as telemetry from "../src/telemetry.js";
 
 describe("public telemetry substrate", () => {
-  test("exports declarative contracts without provider lifecycle mechanics", () => {
+  test("exports the contracts and RPC Fetch adapter without provider lifecycle mechanics", () => {
     expect(Object.keys(telemetry).sort()).toEqual([
       "DisabledOpenTelemetryNodeConfigSchema",
       "EmitTechnicalLogInputSchema",
@@ -22,6 +22,7 @@ describe("public telemetry substrate", () => {
       "TelemetryLogSeveritySchema",
       "TelemetryProcessIdentitySchema",
       "TelemetryRuntimeResource",
+      "createRpcFetch",
       "defineOpenTelemetryNodeRuntimeProvider",
     ]);
   });

@@ -32,6 +32,19 @@ export type ElysiaRoutePayload =
       routes(): Promise<readonly { readonly method: string; readonly path: `/${string}` }[]>;
     });
 
+// Only the built-in listener can take ownership of propagation. A custom host
+// keeps the public one-argument handle(request) and the native parent policy.
+const listenerParent = Symbol("listener parent");
+
+export function handleInListenerScope(
+  route: {
+    handle(request: Request, owner?: typeof listenerParent): Promise<NativeServerFetchResult>;
+  },
+  request: Request
+) {
+  return route.handle(request, listenerParent);
+}
+
 function createElysiaAdapter(
   surface: "server/api" | "server/internal",
   harness: string
@@ -66,10 +79,23 @@ function createElysiaAdapter(
         surface === "server/api" ? new OpenAPIMatcher(router) : new RPCMatcher(router);
       const base: ElysiaRouteBase = {
         routeBase: source.routeBase,
-        handle(request) {
+        handle(request, parentOwner?: typeof listenerParent) {
+          const context = requests.context(request);
           return handler.handle(request, {
             prefix: source.routeBase,
-            context: requests.context(request),
+            context:
+              parentOwner === listenerParent
+                ? (standard) => {
+                    // oRPC resolves this before extracting a parent. Change only its
+                    // transport view so the original Fetch request reaches app code.
+                    const headers = { ...standard.headers };
+                    delete headers.traceparent;
+                    delete headers.tracestate;
+                    delete headers.baggage;
+                    standard.headers = headers;
+                    return context;
+                  }
+                : context,
           });
         },
         async matches(method, pathname) {

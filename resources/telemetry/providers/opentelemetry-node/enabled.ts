@@ -100,6 +100,8 @@ import {
   type TelemetryRecordState,
 } from "./neutral.js";
 import { emitTechnicalLog, selectFlatAttributes } from "./records.js";
+import { bindRpcSpans } from "./rpc-http.js";
+import { rpcSpans } from "./rpc-spans.js";
 import { ExportLifetime, makeTransport } from "./transport.js";
 
 const DEFAULT_ATTRIBUTE_COUNT_LIMIT = 128;
@@ -186,7 +188,7 @@ export async function acquireEnabledOpenTelemetryNode(
     const state = makeTelemetryRecordState();
     const providers = constructProviders(config, state, runtime, createExporters);
     if (registerRuntime(providers, runtime.unregisterOwners)) {
-      return makeEnabledLease(config, runtime, state, releaseClaim, providers.loggerProvider);
+      return makeEnabledLease(config, runtime, state, releaseClaim, providers);
     }
   } catch {
     failureCode = "PROVIDER_CONSTRUCTION_FAILED";
@@ -451,7 +453,7 @@ function makeEnabledLease(
   runtime: EnabledRuntime,
   state: TelemetryRecordState,
   releaseClaim: () => void,
-  loggerProvider: LoggerProvider | undefined
+  { loggerProvider, tracerProvider }: SignalProviders
 ): OpenTelemetryNodeLease {
   let intakeOpen = true;
   let releasePromise: Promise<FlushTelemetryResult> | undefined;
@@ -489,6 +491,11 @@ function makeEnabledLease(
           : releasePromise
       ),
   });
+
+  if (tracerProvider) {
+    const spans = rpcSpans(tracerProvider.getTracer("@habitat-ai/sdk/telemetry"));
+    runtime.unregisterOwners.unshift(bindRpcSpans(telemetry, spans));
+  }
 
   return Object.freeze({
     telemetry,

@@ -4,12 +4,11 @@
 /// <reference path="./runtime/providers/index.ts" preserve="true" />
 
 /**
- * Cold telemetry declarations, provider-neutral values and explicit native configuration.
+ * Telemetry declarations, provider-neutral values and the native oRPC Fetch adapter.
  *
  * @remarks
  * This subpath exports no provider acquisition, lease, exporter factory, or
- * instrumentation bootstrap. Habitat runtime provisioning owns those mechanics;
- * author code may add only optional semantic enrichment through its owning surface.
+ * instrumentation bootstrap. The Fetch adapter uses the selected process resource.
  */
 
 export type {
@@ -51,5 +50,6 @@ export {
   EnabledOpenTelemetryNodeConfigSchema,
   OpenTelemetryNodeConfigSchema,
 } from "@habitat-ai/resource-telemetry/providers/opentelemetry-node";
+export { createRpcFetch } from "../../../../resources/telemetry/providers/opentelemetry-node/rpc-http";
 export { defineOpenTelemetryNodeRuntimeProvider } from "../../../../resources/telemetry/providers/opentelemetry-node/runtime";
 export { TelemetryRuntimeResource } from "../../../../resources/telemetry/runtime";

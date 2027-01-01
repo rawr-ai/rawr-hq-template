@@ -355,6 +355,72 @@ test("HTTP-only admission covers discovery, both handlers and misses before any 
   }
 });
 
+test("one RPC scope follows admission and covers both route candidates without discovery", async () => {
+  const scoped: Request[] = [];
+  const candidates: Request[] = [];
+  const mount = cohost(
+    [publicPayload("/page"), internalPayload("read")].map((payload) => ({
+      ...payload,
+      handle(request: Request) {
+        candidates.push(request);
+        return payload.handle(request);
+      },
+    }))
+  );
+  const httpTracing = { trustRemoteParent: false, instance: "local" };
+  let origin!: string;
+  const descriptor = createElysiaHarness(
+    {
+      ...config(0),
+      httpTracing,
+      admitHttp: (request) =>
+        request.headers.has("X-Allow") ? true : new Response(null, { status: 403 }),
+      onListening(url) {
+        origin = url.origin;
+      },
+    },
+    (access, selection) => {
+      expect(access).toBe(mount.processAccess);
+      expect(selection).toEqual({ trustRemoteParent: false, instance: "local" });
+      return (request, dispatch) => {
+        scoped.push(request);
+        return dispatch();
+      };
+    }
+  );
+  httpTracing.trustRemoteParent = true;
+  const host = await descriptor.mount(mount);
+  try {
+    const headers = { "X-Allow": "1" };
+    expect((await fetch(origin + "/api/read")).status).toBe(403);
+    expect((await fetch(origin + "/openapi.json", { headers })).status).toBe(200);
+    expect(scoped).toHaveLength(0);
+    expect((await fetch(origin + "/api/read", { method: "POST", headers })).status).toBe(200);
+    expect(scoped).toHaveLength(1);
+    expect(candidates).toHaveLength(2);
+    for (const candidate of candidates) expect(candidate).toBe(scoped[0]);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("a tracing selection must name an explicit parent policy before mount", () => {
+  for (const httpTracing of [
+    null,
+    {},
+    { trustRemoteParent: "yes" },
+    { trustRemoteParent: true, instance: 1 },
+  ]) {
+    expect(() =>
+      createElysiaHarness(
+        // @ts-expect-error Exercise untyped listener input.
+        { ...config(0), httpTracing },
+        () => () => Promise.resolve(new Response())
+      )
+    ).toThrow(TypeError);
+  }
+});
+
 test("JavaScript cannot accidentally permit HTTP with a truthy result", async () => {
   const { host, origin } = await mountHttp(input(publicPayload("/page")), {
     ...config(0),

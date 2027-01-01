@@ -154,10 +154,12 @@
 - `@habitat-ai/sdk/telemetry` exposes the provider-neutral telemetry contract
   and declarative OpenTelemetry Node configuration, plus the resource-owned
   `TelemetryRuntimeResource` and `defineOpenTelemetryNodeRuntimeProvider` cold
-  declarations assembled in the SDK's definition realm. It exports no acquisition,
-  lease, exporter factory, or instrumentation bootstrap; Habitat runtime
-  provisioning owns those mechanics. Service, plugin, and command authors add
-  only optional semantic enrichment through their owning surfaces.
+  declarations assembled in the SDK's definition realm. `createRpcFetch` binds a
+  native oRPC link to the selected resource. The Elysia and web RPC harnesses
+  resolve the listener's optional `httpTracing` policy at mount, after resource
+  selection. Habitat runtime provisioning keeps acquisition, the lease,
+  exporter factories and instrumentation setup private. Service, plugin, and
+  command authors add only optional semantic enrichment through their owning surfaces.
 - Other low-level service constructors, resource contracts, provider
   factories, and all implementation package identities stay private and must
   be bundled out of both JavaScript and declarations.
