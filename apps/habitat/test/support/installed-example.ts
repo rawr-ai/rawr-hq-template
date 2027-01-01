@@ -966,12 +966,13 @@ async function checkRuntime(
 
 // Even a strict reader can resolve an undeclared package from a workspace ancestor.
 // Scan declaration imports, including inline import("…") types, without a second program.
-async function checkTopicImports(root: string) {
-  const manifest = JSON.parse(await readFile(path.join(root, topic, "package.json"), "utf8"));
+async function checkPluginImports(root: string, producer: string, files: readonly string[]) {
+  const directory = path.join(root, producer);
+  const manifest = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
   const dependencies = Object.keys(manifest.dependencies);
   const leaks: string[] = [];
-  for (const file of ["services.d.ts", "index.d.ts", "commands/hello.d.ts"]) {
-    const text = await readFile(path.join(root, topic, "dist", file), "utf8");
+  for (const file of files) {
+    const text = await readFile(path.join(directory, "dist", file), "utf8");
     const { importedFiles } = ts.preProcessFile(text);
     const imports = new Set(importedFiles.map(({ fileName }) => fileName));
     for (const specifier of imports) {
@@ -988,7 +989,7 @@ async function checkTopicImports(root: string) {
       }
     }
   }
-  expect(leaks, "Topic declarations must use public, declared dependencies").toEqual([]);
+  expect(leaks, `${producer} declarations must use public, declared dependencies`).toEqual([]);
 }
 
 async function checkDeclarationConsumer({
@@ -1005,7 +1006,6 @@ async function checkDeclarationConsumer({
     "web/app",
     "server/internal",
     "server/mcp",
-    "server/local",
     "async/consumers",
     "agent/tools",
     "desktop/background",
@@ -1025,12 +1025,53 @@ async function checkDeclarationConsumer({
     await writeFile(path.join(directory, "index.ts"), `export const id = "${lane}";\n`);
     pluginDependencies[name] = "workspace:*";
   }
+
+  // The app must read the service map from the plugin's own declaration.
+  const local = "plugins/server/local/reader";
+  const servicePackage = JSON.parse(
+    await readFile(path.join(root, service, "package.json"), "utf8")
+  );
+  await mkdir(path.join(root, local), { recursive: true });
+  await writeFile(
+    path.join(root, local, "package.json"),
+    JSON.stringify({
+      name: "@example/reader-server-local",
+      private: true,
+      type: "module",
+      exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } },
+      dependencies: {
+        "@example/greeting-service": "workspace:*",
+        "@habitat-ai/sdk": version,
+        effect: servicePackage.dependencies.effect,
+      },
+    })
+  );
+  await writeFile(
+    path.join(root, local, "index.ts"),
+    `
+import { greetingService } from "@example/greeting-service/client";
+import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
+import type { ServiceUse } from "@habitat-ai/sdk/service";
+import { Effect, Queue } from "effect";
+
+const services: { readonly greetings: ServiceUse<typeof greetingService> } = {
+  greetings: useService(greetingService),
+};
+export const localGreeting = defineServerLocalPlugin({
+  capability: "greeting",
+  services,
+  subscribe: () => Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
+  run: ({ clients }) => clients.greetings.withInvocation({}).greeting.greet({}),
+});
+`
+  );
   const manifest = {
     name: "@example/greeting-reader",
     private: true,
     type: "module",
     dependencies: {
       "@example/greeting-topic": "workspace:*",
+      "@example/reader-server-local": "workspace:*",
       "@example/greeting-service": "workspace:*",
       "@example/words": "workspace:*",
       "@habitat-ai/sdk": version,
@@ -1044,11 +1085,13 @@ async function checkDeclarationConsumer({
     `
 import { createClient } from "@example/greeting-service/client";
 import { greeting } from "@example/greeting-topic";
+import { localGreeting } from "@example/reader-server-local";
 import type { Words } from "@example/words/contract";
 import type { HabitatEffect } from "@habitat-ai/sdk/effect";
 import type { ServiceClients } from "@habitat-ai/sdk/service";
 
 declare const clients: ServiceClients<typeof greeting.services>;
+declare const localClients: ServiceClients<typeof localGreeting.services>;
 
 const { id } = await import("@example/reader-server-mcp");
 if (id !== "server/mcp") throw new Error("Missing MCP package");
@@ -1064,6 +1107,19 @@ if (false) {
   const valid: HabitatEffect<{ message: string }, unknown, unknown> = reply;
   // @ts-expect-error The topic must preserve the service result through its public index.
   const invalid: HabitatEffect<{ message: number }, unknown, unknown> = reply;
+  const api = localClients.greetings.withInvocation({}).greeting;
+  const localReply: HabitatEffect<{ message: string }, unknown, unknown> = api.greet({});
+  const signaled = api.greet({}, { signal: new AbortController().signal });
+  // @ts-expect-error The exported plugin preserves the message type.
+  const wrongReply: HabitatEffect<{ message: number }, unknown, unknown> = signaled;
+  // @ts-expect-error Call options must be an object.
+  api.greet({}, 42);
+  // @ts-expect-error A signal must be an AbortSignal.
+  api.greet({}, { signal: 42 });
+  // @ts-expect-error Greeting requires an object input.
+  api.greet(42);
+  // @ts-expect-error Only the declared method is available.
+  api.unknown({});
   // @ts-expect-error The reader must not get an ambient oRPC client from the workspace.
   await import("@orpc/client");
   // @ts-expect-error The service contract is private.
@@ -1073,6 +1129,7 @@ if (false) {
   // @ts-expect-error Only the client is public.
   await import("@example/greeting-service/service/router");
 }
+if (localGreeting.id !== "server.local.greeting") throw new Error("Missing local plugin");
 const topicId: "cli.topic.greeting" = greeting.id;
 if (topicId !== "cli.topic.greeting" || greeting.commands.length !== 1) throw new Error("Missing greeting topic");
 console.log(message);
@@ -1081,34 +1138,52 @@ console.log(message);
   const install = await run("bun", ["install"], { cwd: root });
   expect(install.exitCode, install.stderr || install.stdout).toBe(0);
   await assertCandidateLockfile(root);
-  const checked = await run(
-    "bunx",
-    [
-      "--no-install",
-      "tsc",
-      "--strict",
-      "--noEmit",
-      "--skipLibCheck",
-      "false",
-      "--moduleResolution",
-      "bundler",
-      "--module",
-      "esnext",
-      "--target",
-      "es2022",
-      "--lib",
-      "es2022",
-      "--types",
-      "node",
-      "--listFiles",
-      source,
-    ],
-    { cwd: root, timeoutMs: 60_000 }
+  const compiler = [
+    "--no-install",
+    "tsc",
+    "--strict",
+    "--moduleResolution",
+    "bundler",
+    "--module",
+    "esnext",
+    "--target",
+    "es2022",
+    "--lib",
+    "es2022",
+    "--types",
+    "node",
+  ];
+  const tsc = (...args: string[]) =>
+    run("bunx", [...compiler, ...args], { cwd: root, timeoutMs: 60_000 });
+  const built = await tsc(
+    "--declaration",
+    "--skipLibCheck",
+    "--outDir",
+    `${local}/dist`,
+    `${local}/index.ts`
   );
-  await checkTopicImports(root);
+  expect(built.exitCode, output(built)).toBe(0);
+  const command = "commands/world/greetings/hello.d.ts";
+  await checkPluginImports(root, topic, ["services.d.ts", "index.d.ts", command]);
+  await checkPluginImports(root, local, ["index.d.ts"]);
+  // The topic index can inline the command type. Check the moved declaration in the same program.
+  const checked = await tsc(
+    "--noEmit",
+    "--skipLibCheck",
+    "false",
+    "--listFiles",
+    source,
+    `${topic}/dist/${command}`
+  );
   expect(checked.exitCode, checked.stderr || checked.stdout).toBe(0);
   const files = checked.stdout.replaceAll("\\", "/").split(/\r?\n/u);
-  for (const producer of ["services/greeting", "plugins/cli/topics/greeting", "resources/words"]) {
+  for (const entry of [`${topic}/dist/${command}`, `${local}/dist/index.d.ts`]) {
+    expect(
+      files.some((file) => file === entry || file.endsWith(`/${entry}`)),
+      entry
+    ).toBe(true);
+  }
+  for (const producer of [service, topic, local, words]) {
     const declarations = files.filter((file) => file.includes(`/${producer}/`));
     expect(declarations.length, producer).toBeGreaterThan(0);
     for (const file of declarations) expect(file).toMatch(/\/dist\/.+\.d\.ts$/u);
