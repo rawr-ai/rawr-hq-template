@@ -7,11 +7,17 @@ incorrectly**. Restore the previous release and prove a fresh process answers
 from the same external data.
 
 This exercise uses the published Habitat CLI and SDK **0.44.1**, Bun 1.5.0
-and macOS arm64. On the development machine, install Git and Node 26.15.1.
+and macOS arm64. The dependency upgrade starts on **0.44.0**.
+On the development machine, install Git and Node 26.15.1.
 Bun fetches Nx 24.2.1 in the first step. Use synthetic data in private
 directories. The application owns the stop and start sequence. There’s a
 service gap during replacement.
 The exercise shuts down every child it starts, including the restored copy.
+
+Start both exercises with [the same 0.44.1 scaffold](#prepare-the-application).
+Choose which change to test after you copy the lockfile. The application
+upgrade changes the greeting. The Habitat upgrade keeps the answer identical,
+so you’ll use the running build to tell releases apart.
 
 ## Prepare the application
 
@@ -58,6 +64,12 @@ inferred export here can refer to a dependency available only to the service.
 git apply --check "$KIT/greeting.patch"
 git apply --index "$KIT/greeting.patch"
 cp "$KIT/greeting.bun.lock" bun.lock
+```
+
+For the Habitat upgrade, [continue with the published pair](#upgrade-habitat-without-changing-the-greeting)
+now. For the application change, continue here.
+
+```sh
 bun install --frozen-lockfile
 bunx --no-install nx show projects
 bunx --no-install nx show project greeting-tools --json
@@ -95,12 +107,87 @@ constructs `message` in `say()`. Retain the counter on the next line.
 After editing B, run `git commit -am "Add punctuation"` and `git tag greeting-b`.
 Then edit C, run `git commit -am "Simulate a wrong greeting"` and
 `git tag greeting-c`. Check that each diff contains only that one change.
+Continue with [Build and review](#build-and-review-the-three-releases).
+
+## Upgrade Habitat without changing the greeting
+
+Start just after copying the kit’s lockfile. Use the same scaffold for both
+versions. Pin the published CLI and SDK to **0.44.0** for A. Add the four
+files in [Add one rule to the service](extend-policy.md#add-one-rule-to-the-service)
+for the `no_debug` overlay. Skip the separate copy tool in that guide.
+
+```sh
+bun update --recursive --exact @habitat-ai/cli@0.44.0 @habitat-ai/sdk@0.44.0 --lockfile-only
+bun install --frozen-lockfile
+bunx --no-install habitat resolve --json
+bunx --no-install nx generate @habitat-ai/cli:review-policy --dry-run
+git diff --cached -- scripts/habitat/required-policy.json
+```
+
+Expect only the new local plugin and the overlay on the existing service.
+The kit adds typecheck and Effect diagnostics for the plugin, plus the
+independent sample check. Review all six owners and eleven required targets
+before committing.
+
+```sh
+bunx --no-install nx generate @habitat-ai/cli:review-policy
+git add -A
+git diff --cached --check
+git diff --cached -- scripts/habitat/required-policy.json
+bun run ci --parallel=1
+git commit -m "Run Greeting on Habitat 0.44.0"
+git tag greeting-a
+```
+
+Upgrade that same checkout to **0.44.1** for B. [Nx plans the change](https://nx.dev/docs/features/automate-updating-dependencies)
+with the installed toolchain. For this pair it changes only the root CLI
+and produces no `migrations.json`. Review that diff before using
+[Bun’s recursive update](https://bun.com/docs/pm/cli/update) for the remaining pins.
+
+```sh
+NX_USE_LOCAL=true bunx nx migrate @habitat-ai/cli@0.44.1
+git diff
+test ! -e migrations.json
+bun update --recursive --exact @habitat-ai/cli@0.44.1 @habitat-ai/sdk@0.44.1 --lockfile-only
+git diff --stat
+cmp "$KIT/greeting.bun.lock" bun.lock
+bun install --frozen-lockfile
+bun run check --parallel=1
+```
+
+Check the two CLI and five SDK pins across six manifests. Only those pins
+and the lock should change. If the check reports missing inputs, compare
+the affected target with and without the [Nx daemon](../../apps/habitat/README.md#upgrade-the-cli-and-sdk).
+Project names alone can agree while the policy inputs differ.
+
+Commit B with `git commit -am "Upgrade Habitat to 0.44.1"` and tag it
+with `git tag greeting-b`. Leave the greeting unchanged. For C make only the
+`Wrong,` edit from [the release table](#make-the-upgrade-and-the-failed-candidate).
+Commit it and run `git tag greeting-c`.
+
+### Test the checks on A and B
+
+After [building the releases](#build-and-review-the-three-releases), try
+these changes in `build-a` and `build-b`. Make one change at a time and
+restore it before the next. Keep `scripts/habitat/required-policy.json` fixed.
+
+| Change | Command | Expected result |
+| --- | --- | --- |
+| [Re-export the contract](extend-policy.md#confirm-the-selection-and-run-it) in the service client | `bunx nx run @example/greeting-service:check:policy` | `service_v11_client_lineage` fails |
+| Add `console.debug("trace")` to the same file | Same command | `no_debug` fails |
+| Move `.habitat/index.json` aside | `bun run check` | Changed overlay |
+| Move `plugins/server/local/greeting/habitat.toml` aside | `bun run check` | Missing owner |
+| Change the name in `tools/greeting/sample.json` | `bunx nx run greeting-tools:verify:sample` | Nx reports the difference |
+
+Run `bun run check` again after restoring the files. The sample belongs
+to Nx and has no Habitat owner.
 
 ## Build and review the three releases
 
 From `demo`, build each tag twice in separate clean clones. Stop on the
-first failure. Use the same lock in every clone. The native CI command checks
-the approved graph for six owners, runs the local targets and builds the app.
+first failure. Use the committed lock for each tag in both builds. The
+native CI command checks the approved graph for six owners, runs the local
+targets and builds the app.
 
 ```sh
 (
@@ -172,7 +259,18 @@ Keep configuration and versioned data outside every release.
 printf '%s\n' '{"language":"ro"}' > config.json
 printf '%s\n' '{"version":1,"name":"Ada"}' > state.json
 chmod 400 config.json state.json
+```
+
+For the application change, run the default rehearsal.
+
+```sh
 bun --no-env-file --no-install ops/rehearse.mjs "$PWD" Ada
+```
+
+For the Habitat upgrade, run this command instead.
+
+```sh
+bun --no-env-file --no-install ops/rehearse.mjs "$PWD" Ada --upgrade-habitat
 ```
 
 The operator checks the target and the approved archive digest. It uses
@@ -186,13 +284,22 @@ service call consumes number 1. The first request must return number 2.
 1. A answers `Bună, Ada (#2)`. Both hosts exit 0 on success, 2 on invalid
    input before acquisition and 1 on an induced provider failure with release.
    A keeps answering after each command and after a rejected delivery.
-2. B starts after A has stopped and exited. B answers `Bună, Ada! (#2)`.
+2. B starts after A has stopped and exited. B answers `Bună, Ada! (#2)`
+   for the application change or `Bună, Ada (#2)` for the Habitat upgrade.
+   Match its reported build to the approved B revision even when the answer
+   is identical to A’s.
 3. C becomes ready but answers `Wrong, Ada! (#2)`. Only that deliberate
    failure triggers the exercise’s recovery. A timeout or unrelated error
    fails the exercise.
 4. The operator verifies B again, stages it in a different directory and
    starts it with a new launch ID. The count restarts at 2. Both hosts run
-   again and the operator compares the original state and configuration hashes.
+   again.
+
+With `--upgrade-habitat`, the operator then verifies and restarts the saved
+A archive as well. Expect a fifth fresh launch, the original 0.44.0 build
+and both command hosts working again. Neither recovery installs packages
+or rebuilds the app. Both exercises finish by comparing the original
+state and configuration hashes with the files left on the target.
 
 ## Diagnose a failed switch
 

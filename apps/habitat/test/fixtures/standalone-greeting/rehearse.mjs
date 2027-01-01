@@ -8,6 +8,8 @@ import { stage } from "./stage.mjs";
 const root = resolve(process.argv[2]);
 const name = process.argv[3];
 assert(name, "supply the expected name");
+const upgradeHabitat = process.argv[4] === "--upgrade-habitat";
+assert.deepEqual(process.argv.slice(4), upgradeHabitat ? ["--upgrade-habitat"] : []);
 const state = join(root, "state.json");
 const config = join(root, "config.json");
 const digest = async (file) => Bun.SHA256.hash(await Bun.file(file).bytes(), "hex");
@@ -31,7 +33,7 @@ const approval = (key) => Bun.file(join(root, "approved", key + ".json")).json()
 const [A, B, C] = await Promise.all(["A", "B", "C"].map(approval));
 assert.equal(new Set([A.build, B.build, C.build]).size, 3);
 const first = "Bună, " + name;
-const next = first + "!";
+const next = upgradeHabitat ? first : first + "!";
 
 async function commands(dir, greeting, probe) {
   for (const entry of ["bin/run.js", "plain.js"]) {
@@ -128,11 +130,16 @@ await serve(candidate, "EOF", async ({ identity, probe }) => {
   console.log("Rejected ready C", identity, "Wrong, " + name + "! (#2)");
 });
 
-const restored = await stage(run, archive("B"), B);
-assert.notEqual(restored.dir, b.dir);
-await serve(restored, "SIGTERM", async ({ identity, probe }) => {
-  console.log("Restored B", identity, (await probe(next)).message);
-  await commands(restored.dir, next, probe);
-});
+async function restore(key, record, previous, expected) {
+  const restored = await stage(run, archive(key), record);
+  assert.notEqual(restored.dir, previous.dir);
+  await serve(restored, "SIGTERM", async ({ identity, probe }) => {
+    console.log("Restored " + key, identity, (await probe(expected)).message);
+    await commands(restored.dir, expected, probe);
+  });
+}
+
+await restore("B", B, b, next);
+if (upgradeHabitat) await restore("A", A, a, first);
 assert.deepEqual([await digest(state), await digest(config)], before);
 console.log("Verified fresh launches and unchanged state and configuration", launches.size);

@@ -1119,9 +1119,18 @@ const entrypoint = defineEntrypoint({
 });
 ```
 
-These definitions are cold. The host supplies the `argv` harness to
-`startApp(entrypoint, options)` and awaits its own stop handle. Adding a
-service dependency needs no new startup hook.
+These definitions are cold. To run the command, start from the
+[generated Greeting host](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.44.1/apps/habitat/README.md#run-a-first-command).
+Keep three files in `apps/greeting` together when adapting it.
+
+* `cli.ts` derives one source bundle from the selected entrypoint. Export
+  its `COMMANDS` and re-export `FINALLY_HOOK` from `@habitat-ai/cli/host`.
+* `package.json` points Oclif’s explicit command discovery and `finally`
+  hook at those exports in `./dist/cli.js`. If discovery differs from the
+  selected inventory, check these entries and rebuild before changing the topic.
+* `src/index.ts` gives the same bundle to `createOclifHost`. The host calls
+  `startApp` with its integration and waits for native shutdown. Adding a
+  service dependency needs no new startup hook.
 
 ### Upgrade CLI topics from 0.22
 
