@@ -21,6 +21,12 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "^typecheckSources",
+        "typescriptRuntime",
+        "{workspaceRoot}/vitest.config.ts"
+      ],
       "options": {
         "command": "bun test {projectRoot}/test"
       }
