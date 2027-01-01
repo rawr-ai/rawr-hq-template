@@ -42,7 +42,7 @@ type Stored = {
   packumentMetadata?: Record<string, unknown>;
   tarballBytes: Buffer;
 };
-type StubCall = { args: string[]; hasAuthTokenInNpmrc?: boolean; tool: "gh" | "npm" };
+type StubCall = { args: string[]; hasAuthTokenInNpmrc?: boolean; tool: "gh" | "npm" | "sleep" };
 
 function makeAttestations(
   name: "@habitat-ai/sdk" | "@habitat-ai/cli",
@@ -150,7 +150,7 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
   let stubBinDir = "";
   let callLog = "";
   let forceGhFailFile = "";
-  let forceCurlFailFile = "";
+  let disconnectOnce: string | undefined;
   let server: Server | undefined;
   let registryOrigin = "";
   let sdkBytes: Buffer = Buffer.alloc(0);
@@ -166,6 +166,8 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
   let forcePackument: { body: string; status: number } | undefined;
   let packumentRequests: { accept: string; rawPath: string; status: number }[] = [];
   let versionRequests: { accept: string; rawPath: string; status: number }[] = [];
+  let servedUploadBytes: Buffer | undefined;
+  let skipFirstTarballFor: Partial<Record<"@habitat-ai/sdk" | "@habitat-ai/cli", number>> = {};
   let skipFirstVersionFor: Partial<Record<"@habitat-ai/sdk" | "@habitat-ai/cli", number>> = {};
   let skipFirstInstallV1PackumentFor: Partial<
     Record<"@habitat-ai/sdk" | "@habitat-ai/cli", number>
@@ -322,7 +324,6 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
     stubBinDir = path.join(scratch, "bin");
     callLog = path.join(scratch, "calls.jsonl");
     forceGhFailFile = path.join(scratch, "force-gh-fail");
-    forceCurlFailFile = path.join(scratch, "force-curl-fail");
     await mkdir(stubBinDir, { recursive: true });
 
     sdkBytes = await packFixture(scratch, {
@@ -346,6 +347,11 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
 
     server = createServer((req, res) => {
       const u = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "GET" && disconnectOnce && u.pathname.startsWith(disconnectOnce)) {
+        disconnectOnce = undefined;
+        res.destroy();
+        return;
+      }
       if (req.method === "POST" && u.pathname === "/__stub/publish") {
         const chunks: Buffer[] = [];
         req.on("data", (c: Buffer) => chunks.push(c));
@@ -354,7 +360,11 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
             b64: string;
             name: "@habitat-ai/sdk" | "@habitat-ai/cli";
           };
-          putOnRegistry(name, Buffer.from(b64, "base64"));
+          putOnRegistry(
+            name,
+            Buffer.from(b64, "base64"),
+            servedUploadBytes ? { servedBytes: servedUploadBytes } : {}
+          );
           res.writeHead(200, { "content-type": "application/json" });
           res.end("{}");
         });
@@ -369,7 +379,15 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
       }
       const tm = /^\/([^/]+)\/-\/[^/]+\.tgz$/u.exec(u.pathname);
       if (tm) {
-        const stored = packages.get(decodeURIComponent(tm[1]!))?.versions.get(VERSION);
+        const name = decodeURIComponent(tm[1]!) as "@habitat-ai/sdk" | "@habitat-ai/cli";
+        const stored = packages.get(name)?.versions.get(VERSION);
+        const remaining = skipFirstTarballFor[name] ?? 0;
+        if (stored && remaining > 0) {
+          skipFirstTarballFor[name] = remaining - 1;
+          res.writeHead(404);
+          res.end();
+          return;
+        }
         res.writeHead(stored ? 200 : 404);
         res.end(stored ? stored.tarballBytes : "");
         return;
@@ -461,43 +479,28 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
     registryOrigin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     const realCurl = execFileSync("which", ["curl"], { encoding: "utf8" }).trim();
-    // PATH-only curl stub redirects only https://registry.npmjs.org/* to loopback; rejects any other host.
-    // Supports a counter file to simulate real curl transport failure (prints "000" and exits 28).
+    // Use curl directly against the loopback registry. A new Node process per
+    // read can exhaust the test deadline before the simulated lag clears.
     await writeFile(
       path.join(stubBinDir, "curl"),
-      `#!/usr/bin/env node
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-const failFile = ${JSON.stringify(forceCurlFailFile)};
-const urlArg = process.argv.slice(2).find((a) => /^https?:\\/\\//i.test(a)) ?? "";
-if (existsSync(failFile)) {
-  const spec = JSON.parse(readFileSync(failFile, "utf8"));
-  if (!spec.match || urlArg.includes(spec.match)) {
-    if (spec.remaining > 1) {
-      writeFileSync(failFile, JSON.stringify({ ...spec, remaining: spec.remaining - 1 }));
-    } else {
-      rmSync(failFile, { force: true });
-    }
-    process.stdout.write("000");
-    process.stderr.write("curl: (28) simulated transport timeout\\n");
-    process.exit(28);
-  }
-}
-const args = process.argv.slice(2).map((a) => {
-  if (/^https?:\\/\\//i.test(a)) {
-    if (!a.startsWith(${JSON.stringify(`${PUBLIC_REGISTRY}/`)})) {
-      process.stderr.write("Blocked non-registry URL: " + a + "\\n");
-      process.exit(99);
-    }
-    return ${JSON.stringify(registryOrigin)} + a.slice(${PUBLIC_REGISTRY.length});
-  }
-  return a;
-});
-const res = spawnSync(${JSON.stringify(realCurl)}, args, { stdio: "inherit" });
-process.exit(res.status ?? 1);
+      `#!/usr/bin/env bash
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    ${PUBLIC_REGISTRY}/*) arg="${registryOrigin}\${arg#${PUBLIC_REGISTRY}}" ;;
+    *://*) echo "Blocked non-registry URL: $arg" >&2; exit 99 ;;
+  esac
+  args+=("$arg")
+done
+exec ${JSON.stringify(realCurl)} -q --noproxy "*" --proto "=http" "\${args[@]}"
 `
     );
-    await writeFile(path.join(stubBinDir, "sleep"), "#!/bin/sh\nexit 0\n");
+    await writeFile(
+      path.join(stubBinDir, "sleep"),
+      `#!/bin/sh
+printf '{"tool":"sleep","args":["%s"]}\\n' "$1" >> ${JSON.stringify(callLog)}
+`
+    );
     await writeFile(
       path.join(stubBinDir, "npm"),
       `#!/usr/bin/env node
@@ -568,12 +571,14 @@ if (!ok) process.exit(1);
     forcePackument = undefined;
     packumentRequests = [];
     versionRequests = [];
+    servedUploadBytes = undefined;
+    skipFirstTarballFor = {};
     skipFirstVersionFor = {};
     skipFirstInstallV1PackumentFor = {};
     skipFirstFullPackumentFor = {};
     await rm(callLog, { force: true });
     await rm(forceGhFailFile, { force: true });
-    await rm(forceCurlFailFile, { force: true });
+    disconnectOnce = undefined;
   });
 
   it(
@@ -593,12 +598,10 @@ if (!ok) process.exit(1);
       // Visibility polling must retry without re-uploading either package.
       skipFirstInstallV1PackumentFor = { "@habitat-ai/sdk": 1 };
       skipFirstFullPackumentFor = { "@habitat-ai/cli": 1 };
-      await writeFile(
-        forceCurlFailFile,
-        JSON.stringify({ match: "/-/npm/v1/attestations/", remaining: 1 })
-      );
+      disconnectOnce = "/-/npm/v1/attestations/";
       const first = await runScript(["publish", dir, manifestSha], { signal });
       expect(first.status, first.stderr).toBe(0);
+      expect(first.stderr).toContain("attestations endpoint returned HTTP 000.");
       expect(first.stdout).toContain(`@habitat-ai/sdk@${VERSION}: published`);
       expect(first.stdout).toContain(`@habitat-ai/cli@${VERSION}: published`);
       expect(
@@ -767,11 +770,76 @@ if (!ok) process.exit(1);
   );
 
   it(
+    "waits through version and tarball lag on each package and verifies the SDK before CLI upload",
+    async ({ signal }) => {
+      const { dir, manifestSha } = await writeHandoff();
+      // Starting at upload, the first 30s polls after the observed delays are at 330s and 660s.
+      const versionMisses = Math.ceil(307 / 30);
+      const waitsPerPackage = Math.ceil(634 / 30);
+      const tarballMisses = waitsPerPackage - versionMisses;
+      skipFirstVersionFor = { "@habitat-ai/sdk": versionMisses, "@habitat-ai/cli": versionMisses };
+      skipFirstTarballFor = { "@habitat-ai/sdk": tarballMisses, "@habitat-ai/cli": tarballMisses };
+      const result = await runScript(["publish", dir, manifestSha], {
+        signal,
+        timeoutMs: RETRY_EXHAUSTION_CHILD_TIMEOUT_MS,
+      });
+      expect(result.status, result.stderr).toBe(0);
+
+      const calls = await readCalls();
+      const waits = Array<string>(waitsPerPackage).fill("sleep");
+      expect(calls.map((call) => call.tool)).toEqual([
+        "npm",
+        ...waits,
+        "gh",
+        "npm",
+        ...waits,
+        "gh",
+      ]);
+      expect(calls.filter((c) => c.tool === "sleep").map((c) => c.args[0])).toEqual(
+        Array<string>(2 * waitsPerPackage).fill("30")
+      );
+      expect(calls.filter((c) => c.tool === "npm").map((c) => path.basename(c.args[1]!))).toEqual([
+        `habitat-ai-sdk-${VERSION}.tgz`,
+        `habitat-ai-cli-${VERSION}.tgz`,
+      ]);
+      const log = result.stderr.replace(/\d+s after upload/gu, "<elapsed> after upload");
+      for (const name of ["sdk", "cli"]) {
+        const id = `@habitat-ai/${name}@${VERSION}`;
+        expect(log).toContain(
+          [
+            `${id}: version endpoint returned HTTP 404.`,
+            "<elapsed> after upload, attempt 11/25.",
+            `${id}: tarball returned HTTP 404.`,
+            "<elapsed> after upload, attempt 12/25.",
+          ].join("\n")
+        );
+        expect(result.stdout).toContain(`${id}: published`);
+      }
+    },
+    RETRY_EXHAUSTION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "stops immediately when a delayed SDK tarball serves different bytes",
+    async ({ signal }) => {
+      const { dir, manifestSha } = await writeHandoff();
+      skipFirstTarballFor = { "@habitat-ai/sdk": 1 };
+      servedUploadBytes = Buffer.from("different archive");
+      const result = await runScript(["publish", dir, manifestSha], { signal });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("served tarball bytes diverged from accepted archive");
+      expect(result.stdout).not.toContain(": published");
+      expect((await readCalls()).map((c) => c.tool)).toEqual(["npm", "sleep"]);
+    },
+    INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it(
     "fails without published receipt or repeated upload when visibility retries exhaust",
     async ({ signal }) => {
       const { dir, manifestSha } = await writeHandoff();
       // Keep version doc and abbreviated install-v1 current while full application/json packument stays stale.
-      skipFirstFullPackumentFor = { "@habitat-ai/sdk": 20 };
+      skipFirstFullPackumentFor = { "@habitat-ai/sdk": Number.POSITIVE_INFINITY };
 
       const res = await runScript(["publish", dir, manifestSha], {
         signal,
@@ -791,7 +859,19 @@ if (!ok) process.exit(1);
             r.rawPath === "/@habitat-ai%2fsdk" &&
             r.status === 200
         )
-      ).toHaveLength(12);
+      ).toHaveLength(25);
+      expect(res.stderr).toContain("version absent from full packument");
+      expect((await readCalls()).filter((c) => c.tool === "sleep")).toHaveLength(24);
+
+      // Once the signed SDK becomes visible, the same handoff verifies and reuses it.
+      skipFirstFullPackumentFor = {};
+      await rm(callLog, { force: true });
+      const resumed = await runScript(["publish", dir, manifestSha], { signal });
+      expect(resumed.status, resumed.stderr).toBe(0);
+      expect(resumed.stdout).toContain(`@habitat-ai/sdk@${VERSION}: reused`);
+      const calls = await readCalls();
+      expect(calls.map((c) => c.tool)).toEqual(["gh", "npm", "gh"]);
+      expect(path.basename(calls[1]!.args[1]!)).toBe(`habitat-ai-cli-${VERSION}.tgz`);
     },
     RETRY_EXHAUSTION_TEST_TIMEOUT_MS
   );
@@ -923,11 +1003,10 @@ if (!ok) process.exit(1);
       const { dir, manifestSha } = await writeHandoff();
 
       // Preflight curl transport failure (000 sentinel) MUST fail closed with 0 stub publishes.
-      await writeFile(forceCurlFailFile, JSON.stringify({ remaining: 1 }));
+      disconnectOnce = "/";
       const netFail = await runScript(["publish", dir, manifestSha], { signal });
       expect(netFail.status).not.toBe(0);
       expect(netFail.stderr).toContain("HTTP 000");
-      await rm(forceCurlFailFile, { force: true });
 
       forceVersionStatus = { "@habitat-ai/sdk": 500 };
       expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);

@@ -6,8 +6,14 @@ readonly WORKFLOW_PATH=".github/workflows/publish-habitat.yml"
 readonly SLSA_PREDICATE="https://slsa.dev/provenance/v1"
 readonly REGISTRY="https://registry.npmjs.org"
 readonly BUN_PACKUMENT_ACCEPT="application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
-readonly VERIFY_ATTEMPTS=12
+# npm served the accepted SDK tarball 634s after upload. Allow 24 waits
+# of 30 seconds per package. Stop scheduling retries 27 minutes into this publisher,
+# including time spent reading, to leave room in the 35-minute job for the
+# last verification (up to 180s of curl timeouts), setup and provenance.
+readonly VERIFY_ATTEMPTS=25
 readonly VERIFY_SLEEP=30
+readonly VERIFY_RETRY_LIMIT=$((27 * 60))
+SECONDS=0
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
@@ -171,8 +177,8 @@ verify_published_product() {
   local ver_status tar_status att_status
   ver_status="$(curl -sS --max-time 30 -o "${step_dir}/ver.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${encoded}/${version}")" || ver_status="000"
   if [[ "${ver_status}" == "000" || "${ver_status}" == "404" || "${ver_status}" == "429" || "${ver_status}" =~ ^5 ]]; then
-    [[ "${allow_retry}" == "1" ]] && return 2
     printf '%s@%s: version endpoint returned HTTP %s.\n' "${pkg_name}" "${version}" "${ver_status}" >&2
+    [[ "${allow_retry}" == "1" ]] && return 2
     return 1
   fi
   if [[ "${ver_status}" != "200" ]]; then
@@ -197,8 +203,8 @@ verify_published_product() {
     return 1
   fi
   if [[ -z "${att_url}" ]]; then
-    [[ "${allow_retry}" == "1" ]] && return 2
     printf '%s@%s: missing dist.attestations.url.\n' "${pkg_name}" "${version}" >&2
+    [[ "${allow_retry}" == "1" ]] && return 2
     return 1
   fi
   if [[ "${att_url}" != "${REGISTRY}/-/npm/v1/attestations/"* ]]; then
@@ -219,8 +225,8 @@ verify_published_product() {
     pack_ver_file="${step_dir}/pack-${pack_kind}-ver.json"
     pack_status="$(curl -sS --max-time 30 -o "${pack_file}" -w '%{http_code}' -H "Accept: ${pack_accept}" "${REGISTRY}/${packument_path}")" || pack_status="000"
     if [[ "${pack_status}" == "000" || "${pack_status}" == "404" || "${pack_status}" == "429" || "${pack_status}" =~ ^5 ]]; then
-      [[ "${allow_retry}" == "1" ]] && return 2
       printf '%s@%s: %s returned HTTP %s.\n' "${pkg_name}" "${version}" "${pack_label}" "${pack_status}" >&2
+      [[ "${allow_retry}" == "1" ]] && return 2
       return 1
     fi
     if [[ "${pack_status}" != "200" ]]; then
@@ -228,8 +234,8 @@ verify_published_product() {
       return 1
     fi
     if ! jq -e --arg name "${pkg_name}" --arg ver "${version}" '.name == $name and (.versions | type == "object" and has($ver))' "${pack_file}" >/dev/null 2>&1; then
-      [[ "${allow_retry}" == "1" ]] && return 2
       printf '%s@%s: version absent from %s.\n' "${pkg_name}" "${version}" "${pack_label}" >&2
+      [[ "${allow_retry}" == "1" ]] && return 2
       return 1
     fi
     if ! jq --arg ver "${version}" '.versions[$ver]' "${pack_file}" > "${pack_ver_file}"; then
@@ -249,8 +255,8 @@ verify_published_product() {
 
   tar_status="$(curl -sS --max-time 60 -o "${step_dir}/downloaded.tgz" -w '%{http_code}' "${tarball_url}")" || tar_status="000"
   if [[ "${tar_status}" == "000" || "${tar_status}" == "404" || "${tar_status}" == "429" || "${tar_status}" =~ ^5 ]]; then
-    [[ "${allow_retry}" == "1" ]] && return 2
     printf '%s@%s: tarball returned HTTP %s.\n' "${pkg_name}" "${version}" "${tar_status}" >&2
+    [[ "${allow_retry}" == "1" ]] && return 2
     return 1
   fi
   if [[ "${tar_status}" != "200" ]]; then
@@ -264,8 +270,8 @@ verify_published_product() {
 
   att_status="$(curl -sS --max-time 30 -o "${step_dir}/att.json" -w '%{http_code}' -H 'Accept: application/json' "${att_url}")" || att_status="000"
   if [[ "${att_status}" == "000" || "${att_status}" == "404" || "${att_status}" == "429" || "${att_status}" =~ ^5 ]]; then
-    [[ "${allow_retry}" == "1" ]] && return 2
     printf '%s@%s: attestations endpoint returned HTTP %s.\n' "${pkg_name}" "${version}" "${att_status}" >&2
+    [[ "${allow_retry}" == "1" ]] && return 2
     return 1
   fi
   if [[ "${att_status}" != "200" ]]; then
@@ -442,8 +448,9 @@ case "${mode}" in
         continue
       fi
       publish_one_tarball "${tgz}" "${hex}"
+      uploaded_at=$SECONDS
       verified=0
-      for attempt in $(seq 1 "${VERIFY_ATTEMPTS}"); do
+      for ((attempt = 1; attempt <= VERIFY_ATTEMPTS; attempt++)); do
         rc=0
         verify_published_product "${pkg_name}" "${version}" "${GITHUB_SHA}" "${tgz}" "${sri}" "${hex}" "1" || rc=$?
         if [[ "${rc}" == "0" ]]; then
@@ -453,9 +460,12 @@ case "${mode}" in
         if [[ "${rc}" != "2" ]]; then
           exit "${rc}"
         fi
-        if [[ "${attempt}" -lt "${VERIFY_ATTEMPTS}" ]]; then
-          sleep "${VERIFY_SLEEP}"
+        printf '%ss after upload, attempt %s/%s.\n' "$((SECONDS - uploaded_at))" "${attempt}" "${VERIFY_ATTEMPTS}" >&2
+        if ((attempt == VERIFY_ATTEMPTS || SECONDS + VERIFY_SLEEP >= VERIFY_RETRY_LIMIT)); then
+          break
         fi
+        sleep "${VERIFY_SLEEP}"
+        if ((SECONDS >= VERIFY_RETRY_LIMIT)); then break; fi
       done
       [[ "${verified}" == "1" ]] || { printf 'Timed out verifying %s@%s.\n' "${pkg_name}" "${version}" >&2; exit 1; }
       printf '%s@%s: published\n' "${pkg_name}" "${version}"
