@@ -876,14 +876,25 @@ describe("installed Habitat products", () => {
       '"@nx/enforce-module-boundaries"'
     );
 
-    await assertInstalledServiceConsumer(nx, fixturePath);
-    await assertInstalledQualifiedGenerators({
-      acceptanceRoot,
-      assertCandidateLockfile,
-      consumerRoot,
-      version: installVersion,
-      run,
-    });
+    // Only the service changes the adopted workspace. Track both through cleanup on timeout.
+    const results = await withInstalledOperation(() =>
+      Promise.allSettled([
+        assertInstalledServiceConsumer(nx, fixturePath),
+        assertInstalledQualifiedGenerators({
+          acceptanceRoot,
+          assertCandidateLockfile,
+          version: installVersion,
+          run,
+        }),
+      ])
+    );
+    const failures = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : []
+    );
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Installed service and generator checks failed.");
+    }
     await assertBunLockVersion(consumerRoot);
     await assertCandidateLockfile(consumerRoot);
   }, 360_000);
@@ -1524,7 +1535,7 @@ describe("installed Habitat products", () => {
     const instanceId = "@fixture/greeting-service";
     const manifestPath = path.join(root, "package.json");
     const manifest = await readFile(manifestPath, "utf8");
-    const check = async (source: string, ok: boolean, ruleId = "service_v11_client_lineage") => {
+    const check = async (source: string, ok: boolean, ruleId?: string) => {
       await writeFile(clientPath, source);
       if (ok) {
         const typed = await run(
@@ -1534,6 +1545,9 @@ describe("installed Habitat products", () => {
         );
         expect(typed, typed.stderr || typed.stdout).toMatchObject({ exitCode: 0 });
       }
+      await checkPolicy(ok, ruleId);
+    };
+    const checkPolicy = async (ok: boolean, ruleId = "service_v11_client_lineage") => {
       const result = await run(
         path.join(consumerRoot, "node_modules/.bin/habitat"),
         ["check", "--instance", instanceId, "--rule", ruleId],
@@ -1596,9 +1610,10 @@ describe("installed Habitat products", () => {
       "}",
     ].join("\n");
     try {
+      // Only the policy changes across these revisions. Compile the original client once below.
       for (const blueprintVersion of [8, 10]) {
         await writeFile(instancePath, stringifyToml({ ...parseToml(original), blueprintVersion }));
-        await check(client, true, `service_v${blueprintVersion}_client_lineage`);
+        await checkPolicy(true, `service_v${blueprintVersion}_client_lineage`);
       }
       await writeFile(instancePath, original);
       await check(client, true);

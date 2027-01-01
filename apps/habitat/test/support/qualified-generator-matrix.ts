@@ -1,17 +1,9 @@
 import { createHash } from "node:crypto";
-import {
-  copyFile,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect } from "vitest";
+import { globalChildPath } from "./global-child-path.js";
 
 interface RunOptions {
   readonly cwd?: string;
@@ -21,7 +13,6 @@ interface RunOptions {
 
 interface MatrixInput {
   readonly acceptanceRoot: string;
-  readonly consumerRoot: string;
   readonly version: string;
   readonly assertCandidateLockfile: (root: string, only?: "sdk") => Promise<void>;
   readonly run: (
@@ -41,21 +32,14 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
       await writeFile(path.join(destination, relative), contents);
     }
   }
-  // Carry only the acceptance registry configuration, never repository modules.
-  async function configureRegistry(destination: string) {
-    try {
-      await copyFile(path.join(input.consumerRoot, ".npmrc"), path.join(destination, ".npmrc"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
   async function command(
     executable: string,
     args: readonly string[],
     cwd = root,
     env?: NodeJS.ProcessEnv
   ) {
-    return input.run(executable, args, { cwd, env, timeoutMs: 120_000 });
+    const PATH = globalChildPath(path.join(cwd, "node_modules/.bin"), process.env.PATH);
+    return input.run(executable, args, { cwd, env: { ...env, PATH }, timeoutMs: 120_000 });
   }
   async function succeeds(
     executable: string,
@@ -158,13 +142,11 @@ assert.equal(defineService({ id: "reader", deps: {} }).id, "reader");
     },
     sdkOnly
   );
-  await configureRegistry(sdkOnly);
   await succeeds("bun", ["install", "--ignore-scripts", "--linker=isolated"], sdkOnly);
   await input.assertCandidateLockfile(sdkOnly, "sdk");
   await succeeds("node", ["service.mjs"], sdkOnly);
 
   await files(workspaceFiles());
-  await configureRegistry(root);
   await installWorkspace(root);
   const nx = path.join(root, "node_modules/.bin/nx");
   const generate = (kind: string, args: readonly string[]) => [
@@ -570,7 +552,6 @@ const message: Input["args"]["message"] = 42;`,
   const elysiaRoot = path.join(input.acceptanceRoot, "generator-elysia");
   const web = { elysia: "1.4.34", typescript: "6.0.3" };
   await files(workspaceFiles(web), elysiaRoot);
-  await configureRegistry(elysiaRoot);
   await installWorkspace(elysiaRoot);
   await succeeds(path.join(elysiaRoot, "node_modules/.bin/nx"), echo, elysiaRoot);
   await installWorkspace(elysiaRoot);
@@ -583,7 +564,6 @@ const message: Input["args"]["message"] = 42;`,
   // Keep the strict declaration producer and reader on the generated compiler default.
   const currentRoot = path.join(input.acceptanceRoot, "generator-habitat-oclif5");
   await files(workspaceFiles(), currentRoot);
-  await configureRegistry(currentRoot);
   await installWorkspace(currentRoot);
   await succeeds(path.join(currentRoot, "node_modules/.bin/nx"), echo, currentRoot);
   const currentTopic = path.join(currentRoot, topic);
