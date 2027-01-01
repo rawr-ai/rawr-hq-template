@@ -1,0 +1,618 @@
+diff --git a/apps/greeting/cli.ts b/apps/greeting/cli.ts
+index b77d518..5286c09 100644
+--- a/apps/greeting/cli.ts
++++ b/apps/greeting/cli.ts
+@@ -2,9 +2,12 @@ import { createOclifSourceBundle } from "@habitat-ai/cli/host";
+ import { defineEntrypoint } from "@habitat-ai/sdk/app";
+ import { deriveRuntimeArtifacts } from "@habitat-ai/sdk/runtime/derivation";
+ import { app } from "./greeting.app.js";
+-import { processes } from "./runtime/processes.js";
+-import { profile } from "./runtime/profiles/local.js";
++import { harness, processes } from "./runtime/processes.js";
++import { localProfile } from "./runtime/profiles/local.js";
++import { build } from "./runtime/release.js";
+
++export const harnessId = harness.cli;
++const profile = localProfile(harnessId);
+ export const entrypoint = defineEntrypoint({
+   id: "greeting.cli",
+   app,
+@@ -14,7 +17,7 @@ export const entrypoint = defineEntrypoint({
+     app: app.id,
+     process: processes.cli.id,
+     entrypoint: "greeting.cli",
+-    deployment: "local",
++    deployment: build,
+     source: "cli",
+   },
+ });
+diff --git a/apps/greeting/greeting.app.ts b/apps/greeting/greeting.app.ts
+index 14ef406..c200c7f 100644
+--- a/apps/greeting/greeting.app.ts
++++ b/apps/greeting/greeting.app.ts
+@@ -1,4 +1,5 @@
++import { localGreeting } from "@example/greeting-local";
+ import { greeting } from "@example/greeting-topic";
+ import { defineApp } from "@habitat-ai/sdk/app";
+
+-export const app = defineApp({ id: "greeting", plugins: [greeting] });
++export const app = defineApp({ id: "greeting", plugins: [greeting, localGreeting] });
+diff --git a/apps/greeting/package.json b/apps/greeting/package.json
+index b8ad291..a3f5b2e 100644
+--- a/apps/greeting/package.json
++++ b/apps/greeting/package.json
+@@ -7,6 +7,7 @@
+     "typecheck": "tsc -p tsconfig.json --noEmit"
+   },
+   "dependencies": {
++    "@example/greeting-local": "workspace:*",
+     "@example/greeting-topic": "workspace:*",
+     "@example/words": "workspace:*",
+     "@habitat-ai/cli": "0.44.1",
+diff --git a/apps/greeting/runtime/processes.ts b/apps/greeting/runtime/processes.ts
+index 7724775..a53c23d 100644
+--- a/apps/greeting/runtime/processes.ts
++++ b/apps/greeting/runtime/processes.ts
+@@ -1,5 +1,9 @@
+ import { defineProcessCatalog } from "@habitat-ai/sdk/app";
+
++export const harness = { cli: "greeting.oclif", plain: "greeting.argv", local: "greeting.local" };
++
+ export const processes = defineProcessCatalog({
+-  cli: { id: "cli", roles: ["cli"], harness: "greeting.oclif" },
++  cli: { id: "cli", roles: ["cli"], harness: harness.cli },
++  plain: { id: "plain", roles: ["cli"], harness: harness.plain },
++  local: { id: "local", roles: ["server"], harness: harness.local },
+ });
+diff --git a/apps/greeting/runtime/profiles/local.ts b/apps/greeting/runtime/profiles/local.ts
+index a037cb4..b3f4be9 100644
+--- a/apps/greeting/runtime/profiles/local.ts
++++ b/apps/greeting/runtime/profiles/local.ts
+@@ -1,16 +1,18 @@
+ import { dictionary } from "@example/words/providers/dictionary";
+ import { defineRuntimeProfile, providerSelection } from "@habitat-ai/sdk/runtime/profiles";
+
+-const language = process.env.GREETING_LANGUAGE ?? "en";
++export const language = process.env.GREETING_LANGUAGE ?? "en";
+ if (language !== "en" && language !== "ro") {
+   throw new Error(`Invalid GREETING_LANGUAGE ${JSON.stringify(language)}. Expected "en" or "ro".`);
+ }
+
+ const provider = dictionary(`words.${language}`, language === "en" ? "Hello" : "Bună");
+
+-export const profile = defineRuntimeProfile({
+-  id: "local",
+-  providers: [providerSelection({ provider })],
+-  configSources: [],
+-  harnesses: ["greeting.oclif"],
+-});
++export function localProfile(harness: string) {
++  return defineRuntimeProfile({
++    id: "local",
++    providers: [providerSelection({ provider })],
++    configSources: [],
++    harnesses: [harness],
++  });
++}
+diff --git a/apps/greeting/runtime/release.ts b/apps/greeting/runtime/release.ts
+new file mode 100644
+index 0000000..a0c728c
+--- /dev/null
++++ b/apps/greeting/runtime/release.ts
+@@ -0,0 +1,3 @@
++// Bun replaces this identifier in all three builds. Unbundled CLI development stays local.
++declare const GREETING_BUILD: string;
++export const build = typeof GREETING_BUILD === "undefined" ? "local" : GREETING_BUILD;
+diff --git a/apps/greeting/server.ts b/apps/greeting/server.ts
+new file mode 100644
+index 0000000..7b358aa
+--- /dev/null
++++ b/apps/greeting/server.ts
+@@ -0,0 +1,20 @@
++import { defineEntrypoint } from "@habitat-ai/sdk/app";
++import { app } from "./greeting.app.js";
++import { harness, processes } from "./runtime/processes.js";
++import { localProfile } from "./runtime/profiles/local.js";
++import { build } from "./runtime/release.js";
++
++export const harnessId = harness.local;
++export const entrypoint = defineEntrypoint({
++  id: "greeting.local",
++  app,
++  profile: localProfile(harnessId),
++  process: processes.local,
++  identity: {
++    app: app.id,
++    process: processes.local.id,
++    entrypoint: "greeting.local",
++    deployment: build,
++    source: "stdio",
++  },
++});
+diff --git a/apps/greeting/src/index.ts b/apps/greeting/src/index.ts
+index efb159f..e4ccf84 100644
+--- a/apps/greeting/src/index.ts
++++ b/apps/greeting/src/index.ts
+@@ -2,12 +2,12 @@ import { fileURLToPath } from "node:url";
+ import { createOclifHost } from "@habitat-ai/cli/host";
+ import { startApp } from "@habitat-ai/sdk/app";
+ import { settings } from "@oclif/core";
+-import { entrypoint, sourceBundle } from "../cli.js";
++import { entrypoint, harnessId, sourceBundle } from "../cli.js";
+
+ // This entrypoint runs the build. Discover the same commands even under NODE_ENV=test.
+ settings.enableAutoTranspile = false;
+ const root = fileURLToPath(new URL("../../", import.meta.url));
+-const host = createOclifHost({ harnessId: "greeting.oclif", root, sourceBundle });
++const host = createOclifHost({ harnessId, root, sourceBundle });
+
+ await host.execute(() =>
+   startApp(entrypoint, {
+diff --git a/apps/greeting/src/local.ts b/apps/greeting/src/local.ts
+new file mode 100644
+index 0000000..1e2254e
+--- /dev/null
++++ b/apps/greeting/src/local.ts
+@@ -0,0 +1,95 @@
++import { randomUUID } from "node:crypto";
++import { once } from "node:events";
++import { challenges } from "@example/greeting-local";
++import { startApp } from "@habitat-ai/sdk/app";
++import { createLocalHarness } from "@habitat-ai/sdk/runtime/harnesses/local";
++import { language } from "../runtime/profiles/local.js";
++import { entrypoint, harnessId } from "../server.js";
++
++if (entrypoint.identity.deployment === "local") throw new Error("Build the local release first");
++if (process.argv.length !== 2) throw new Error("Usage: local.js");
++const identity = {
++  build: entrypoint.identity.deployment,
++  launch: randomUUID(),
++  pid: process.pid,
++  language,
++};
++const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++let pending: string | undefined;
++let partial = "";
++let ready = false;
++const shutdown = new AbortController();
++
++function read(chunk: string) {
++  partial += chunk;
++  if (shutdown.signal.aborted || !ready || pending || partial.length > 37) return fail();
++  if (!partial.includes("\n")) return;
++  const id = partial.slice(0, -1);
++  if (partial.length !== 37 || !partial.endsWith("\n") || !uuid.test(id)) return fail();
++  partial = "";
++  pending = id;
++  challenges.emit("wake");
++}
++
++function answer(message: string) {
++  if (shutdown.signal.aborted) return;
++  if (pending) {
++    console.log(JSON.stringify({ kind: "reply", ...identity, id: pending, message }));
++    pending = undefined;
++  } else {
++    fail();
++  }
++}
++
++function fail() {
++  process.exitCode = 1;
++  console.error("Greeting challenge failed");
++  close();
++}
++
++function close() {
++  shutdown.abort();
++}
++
++function finish() {
++  if (partial || pending) fail();
++  else close();
++}
++
++const finished = once(shutdown.signal, "abort");
++const initial = once(challenges, "answer");
++challenges.on("failed", fail);
++process.once("SIGTERM", finish);
++process.stdin.setEncoding("utf8");
++process.stdin.on("data", read);
++process.stdin.once("error", fail);
++process.stdin.once("end", finish);
++
++try {
++  const started = await startApp(entrypoint, {
++    sources: { appRoot: import.meta.dirname },
++    integrations: [{ surface: "server/local", harness: createLocalHarness({ id: harnessId }) }],
++    finalization: { policy: "waitForNativeStop", deadlineMs: 5000 },
++  });
++  try {
++    await Promise.race([initial, finished]);
++    if (!shutdown.signal.aborted) {
++      challenges.on("answer", answer);
++      ready = true;
++      console.log(JSON.stringify({ kind: "ready", ...identity }));
++      await finished;
++    }
++  } finally {
++    challenges.off("answer", answer);
++    challenges.off("failed", fail);
++    await started.stop();
++  }
++  const finalization = started.finalization();
++  if (finalization.state !== "settled") throw new Error("Greeting stop did not settle");
++  if (finalization.deadlineExceeded) console.error("Greeting stop exceeded its deadline");
++} finally {
++  process.stdin.pause();
++  process.stdin.off("data", read);
++  process.off("SIGTERM", finish);
++}
++if (ready && !process.exitCode) console.log(JSON.stringify({ kind: "stopped", ...identity }));
+diff --git a/apps/greeting/src/plain.ts b/apps/greeting/src/plain.ts
+new file mode 100644
+index 0000000..c0ecb0f
+--- /dev/null
++++ b/apps/greeting/src/plain.ts
+@@ -0,0 +1,85 @@
++import { greeting } from "@example/greeting-topic";
++import { defineEntrypoint, startApp } from "@habitat-ai/sdk/app";
++import type { LoweredCliCommand } from "@habitat-ai/sdk/runtime/harnesses";
++import type { RuntimeSchemaValue } from "@habitat-ai/sdk/runtime/schema";
++import { app } from "../greeting.app.js";
++import { harness, processes } from "../runtime/processes.js";
++import { localProfile } from "../runtime/profiles/local.js";
++import { build } from "../runtime/release.js";
++
++const [hello] = greeting.commands;
++const argv = process.argv.slice(2);
++if (argv.length !== 1 || argv[0] !== hello.id) {
++  console.error("Usage: plain.js hello");
++  process.exitCode = 2;
++} else {
++  await run();
++}
++
++async function run() {
++  const input = {
++    args: {},
++    flags: { json: undefined },
++  } satisfies RuntimeSchemaValue<typeof hello.inputSchema>;
++  const id = harness.plain;
++  const entrypoint = defineEntrypoint({
++    id: "greeting.plain",
++    app,
++    process: processes.plain,
++    profile: localProfile(id),
++    identity: {
++      app: app.id,
++      process: processes.plain.id,
++      entrypoint: "greeting.plain",
++      deployment: build,
++      source: "argv",
++    },
++  });
++  let selected: LoweredCliCommand | undefined;
++  const started = await startApp(entrypoint, {
++    sources: { appRoot: import.meta.dirname },
++    finalization: { policy: "waitForNativeStop", deadlineMs: 1000 },
++    integrations: [
++      {
++        surface: "cli/commands",
++        harness: {
++          id,
++          roles: ["cli"],
++          surfaces: ["cli/commands"],
++          async mount({ mountReadyPayloads }) {
++            const commands = mountReadyPayloads
++              .filter((record) => record.capability === greeting.capability)
++              .flatMap((record) => record.payload)
++              .filter(
++                (command) => command.ref.commandId === hello.id && command.source === hello.source
++              );
++            if (commands.length !== 1) throw new Error("Expected one mounted Greeting command");
++            selected = commands[0];
++            const stopped = Promise.resolve();
++            return {
++              stop() {
++                selected = undefined;
++                return stopped;
++              },
++            };
++          },
++        },
++      },
++    ],
++  });
++  try {
++    if (!selected) throw new Error("Greeting is not mounted");
++    const result = await selected.invoke(input);
++    if (
++      !result ||
++      typeof result !== "object" ||
++      !("message" in result) ||
++      typeof result.message !== "string"
++    ) {
++      throw new Error("Expected a greeting");
++    }
++    console.log(result.message);
++  } finally {
++    await started.stop();
++  }
++}
+diff --git a/plugins/server/local/greeting/habitat.toml b/plugins/server/local/greeting/habitat.toml
+new file mode 100644
+index 0000000..8bdd36c
+--- /dev/null
++++ b/plugins/server/local/greeting/habitat.toml
+@@ -0,0 +1,10 @@
++schemaVersion = 1
++id = "@example/greeting-local"
++ownerProject = "@example/greeting-local"
++blueprint = "plugin"
++blueprintVersion = 2
++
++[roots]
++project = "plugins/server/local/greeting"
++
++[selections]
+diff --git a/plugins/server/local/greeting/package.json b/plugins/server/local/greeting/package.json
+new file mode 100644
+index 0000000..2592a5e
+--- /dev/null
++++ b/plugins/server/local/greeting/package.json
+@@ -0,0 +1,20 @@
++{
++  "name": "@example/greeting-local",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "build": "tsc -p tsconfig.json",
++    "typecheck": "tsc -p tsconfig.json --noEmit"
++  },
++  "dependencies": {
++    "@example/greeting-service": "workspace:*",
++    "@habitat-ai/sdk": "0.44.1",
++    "effect": "4.2.2"
++  },
++  "exports": {
++    ".": {
++      "types": "./dist/index.d.ts",
++      "default": "./dist/index.js"
++    }
++  }
++}
+diff --git a/plugins/server/local/greeting/project.json b/plugins/server/local/greeting/project.json
+new file mode 100644
+index 0000000..fb6583b
+--- /dev/null
++++ b/plugins/server/local/greeting/project.json
+@@ -0,0 +1,17 @@
++{
++  "name": "@example/greeting-local",
++  "projectType": "library",
++  "tags": [
++    "type:plugin-server-local"
++  ],
++  "targets": {
++    "check": {
++      "executor": "nx:noop",
++      "dependsOn": [
++        "...",
++        "diagnostics:effect"
++      ]
++    },
++    "diagnostics:effect": {}
++  }
++}
+diff --git a/plugins/server/local/greeting/src/index.ts b/plugins/server/local/greeting/src/index.ts
+new file mode 100644
+index 0000000..6948c2d
+--- /dev/null
++++ b/plugins/server/local/greeting/src/index.ts
+@@ -0,0 +1,38 @@
++import { EventEmitter } from "node:events";
++import { greetingService } from "@example/greeting-service/client";
++import { defineServerLocalPlugin, useService } from "@habitat-ai/sdk/plugins/server/local";
++import type { ServiceUse } from "@habitat-ai/sdk/service";
++import { Effect, Queue } from "effect";
++
++// Only the local process subscribes. The app keeps the pending ID and owns the wire format.
++export const challenges = new EventEmitter<{ wake: []; answer: [string]; failed: [] }>();
++
++type Services = { readonly greetings: ServiceUse<typeof greetingService> };
++const services: Services = { greetings: useService(greetingService) };
++
++export const localGreeting = defineServerLocalPlugin({
++  capability: "greeting",
++  services,
++  subscribe: () =>
++    Effect.gen(function* () {
++      const wakes = yield* Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown);
++      const wake = () => Queue.offerUnsafe(wakes, undefined);
++      yield* Effect.acquireRelease(
++        Effect.sync(() => challenges.on("wake", wake)),
++        () => Effect.sync(() => challenges.off("wake", wake))
++      );
++      return wakes;
++    }),
++  run: ({ clients }) =>
++    clients.greetings
++      .withInvocation({})
++      .greeting.greet({})
++      .pipe(
++        Effect.onExit((exit) =>
++          Effect.sync(() => {
++            if (exit._tag === "Success") challenges.emit("answer", exit.value.message);
++            else challenges.emit("failed");
++          })
++        )
++      ),
++});
+diff --git a/plugins/server/local/greeting/tsconfig.json b/plugins/server/local/greeting/tsconfig.json
+new file mode 100644
+index 0000000..39f926d
+--- /dev/null
++++ b/plugins/server/local/greeting/tsconfig.json
+@@ -0,0 +1,13 @@
++{
++  "extends": "../../../../tsconfig.base.json",
++  "compilerOptions": {
++    "outDir": "dist",
++    "rootDir": "src",
++    "declaration": true,
++    "noUnusedLocals": true,
++    "exactOptionalPropertyTypes": true
++  },
++  "include": [
++    "src"
++  ]
++}
+diff --git a/resources/words/package.json b/resources/words/package.json
+index 1e1bc4e..bb4db13 100644
+--- a/resources/words/package.json
++++ b/resources/words/package.json
+@@ -7,7 +7,8 @@
+     "typecheck": "tsc -p tsconfig.json --noEmit"
+   },
+   "dependencies": {
+-    "@habitat-ai/sdk": "0.44.1"
++    "@habitat-ai/sdk": "0.44.1",
++    "effect": "4.2.2"
+   },
+   "exports": {
+     "./contract": {
+diff --git a/resources/words/providers/dictionary/index.ts b/resources/words/providers/dictionary/index.ts
+index 4f9813c..1dea7df 100644
+--- a/resources/words/providers/dictionary/index.ts
++++ b/resources/words/providers/dictionary/index.ts
+@@ -1,8 +1,20 @@
++import { readFile } from "node:fs/promises";
++import { isAbsolute } from "node:path";
+ import { words } from "@example/words/contract";
+ import { defineRuntimeProvider } from "@habitat-ai/sdk/runtime/providers";
+ import { providerFx } from "@habitat-ai/sdk/runtime/providers/effect";
++import { Data, Effect } from "effect";
+
+-export function dictionary(id: string, value: string) {
++class DictionaryError extends Data.TaggedError("DictionaryError")<{
++  message: string;
++  cause?: unknown;
++}> {}
++
++function trace(event: string) {
++  if (process.env.GREETING_TRACE === "1") console.error(`greeting:${event}`);
++}
++
++export function dictionary(id: string, greeting: string) {
+   return defineRuntimeProvider({
+     id,
+     title: "Greeting dictionary",
+@@ -10,8 +22,40 @@ export function dictionary(id: string, value: string) {
+     requires: [],
+     build: () =>
+       providerFx.acquireRelease({
+-        acquire: providerFx.succeed({ say: () => value }),
+-        release: () => providerFx.succeed(undefined),
++        acquire: providerFx.tryPromise({
++          try: async (signal) => {
++            const path = process.env.GREETING_STATE;
++            if (!path || !isAbsolute(path))
++              throw new DictionaryError({ message: "Expected an absolute GREETING_STATE" });
++            const state: unknown = JSON.parse(await readFile(path, { encoding: "utf8", signal }));
++            if (
++              !state ||
++              typeof state !== "object" ||
++              !("version" in state) ||
++              state.version !== 1 ||
++              !("name" in state) ||
++              typeof state.name !== "string" ||
++              !state.name.trim() ||
++              /[\r\n]/.test(state.name)
++            )
++              throw new DictionaryError({ message: "Expected version 1 and a single-line name" });
++            const name = state.name;
++            let calls = 0;
++            trace("acquire");
++            return {
++              say() {
++                calls += 1;
++                trace("say");
++                if (process.env.GREETING_FAIL === "1")
++                  throw new DictionaryError({ message: "Dictionary unavailable" });
++                const message = `${greeting}, ${name}`;
++                return calls === 1 ? message : `${message} (#${calls})`;
++              },
++            };
++          },
++          catch: (cause) => new DictionaryError({ message: "Cannot load greeting state", cause }),
++        }),
++        release: () => Effect.sync(() => trace("release")),
+       }),
+   });
+ }
+diff --git a/tools/greeting/expected.json b/tools/greeting/expected.json
+new file mode 100644
+index 0000000..767bbc0
+--- /dev/null
++++ b/tools/greeting/expected.json
+@@ -0,0 +1 @@
++{ "version": 1, "name": "Ada" }
+diff --git a/tools/greeting/project.json b/tools/greeting/project.json
+new file mode 100644
+index 0000000..c9805b9
+--- /dev/null
++++ b/tools/greeting/project.json
+@@ -0,0 +1,23 @@
++{
++  "name": "greeting-tools",
++  "tags": ["type:tool"],
++  "targets": {
++    "verify:sample": {
++      "executor": "nx:run-commands",
++      "cache": true,
++      "inputs": [
++        "{projectRoot}/expected.json",
++        "{projectRoot}/sample.json",
++        "{projectRoot}/project.json"
++      ],
++      "outputs": [],
++      "options": {
++        "command": "diff -u tools/greeting/expected.json tools/greeting/sample.json"
++      }
++    },
++    "check": {
++      "executor": "nx:noop",
++      "dependsOn": ["...", { "target": "verify:sample" }]
++    }
++  }
++}
+diff --git a/tools/greeting/sample.json b/tools/greeting/sample.json
+new file mode 100644
+index 0000000..767bbc0
+--- /dev/null
++++ b/tools/greeting/sample.json
+@@ -0,0 +1 @@
++{ "version": 1, "name": "Ada" }
+diff --git a/scripts/habitat/required-policy.json b/scripts/habitat/required-policy.json
+--- a/scripts/habitat/required-policy.json
++++ b/scripts/habitat/required-policy.json
+@@ -32,6 +32,18 @@
+     {
+       "project": "@example/greeting-app",
+       "preset": "diagnostics:effect"
++    },
++    {
++      "project": "@example/greeting-local",
++      "target": "typecheck"
++    },
++    {
++      "project": "@example/greeting-local",
++      "preset": "diagnostics:effect"
++    },
++    {
++      "project": "greeting-tools",
++      "target": "verify:sample"
+     }
+   ],
+   "owners": [

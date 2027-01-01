@@ -221,6 +221,11 @@ in place.
 The command prints `Hello` and exits. The application owns supervision,
 activation, health checks and recovery.
 
+To keep a local process running while commands come and go, follow
+[Upgrade Greeting and restore the last working release](https://github.com/rawr-ai/rawr-hq-template/blob/main/docs/product/standalone-greeting.md).
+You’ll verify the delivered files and catch a process that starts normally
+but gives the wrong answer.
+
 ## Install Globally
 
 This section is the canonical guide to installing and updating the released
