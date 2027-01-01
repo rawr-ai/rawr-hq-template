@@ -864,25 +864,34 @@ itself, start the selected app with test providers and stop it in `finally`.
 
 ### Export a topic another package can typecheck
 
-For a local topic, let TypeScript infer the service map. When publishing
-the topic's declarations, name the map if inference expands the producer's
-client into the topic. Refer to the handle through its public package entry.
+Let TypeScript infer the service map when you use a plugin locally. If
+another package imports the plugin, inspect the emitted `.d.ts` file.
+TypeScript can copy the service client's types into a CLI topic or a
+server plugin. A reference to `@orpc/client` then resolves from the plugin,
+where it may be missing. TypeScript can still accept invalid call options
+such as `{ signal: 42 }` without reporting the missing dependency.
+
+When that happens, annotate the map itself so the declaration refers to
+the service's public handle. For a server/local plugin, use this map with
+`defineServerLocalPlugin`. For a CLI topic, import `useService` from
+`@habitat-ai/sdk/plugins/cli`.
 
 ```ts
-import { greetingService } from "@fixture/greeting-service/client";
-import { useService } from "@habitat-ai/sdk/plugins/cli";
+import { greetingService } from "@example/greeting-service/client";
+import { useService } from "@habitat-ai/sdk/plugins/server/local";
 import type { ServiceUse } from "@habitat-ai/sdk/service";
 
-export type Services = {
-  readonly greeting: ServiceUse<typeof greetingService>;
+export const services: { readonly greetings: ServiceUse<typeof greetingService> } = {
+  greetings: useService(greetingService),
 };
-export const services: Services = { greeting: useService(greetingService) };
 ```
 
-Build the topic and typecheck a separate caller against its declarations.
-Check each command as well as the topic index. If a command's error type
-names `ORPCError` from `@orpc/client`, declare that dependency in the
-topic package. Preserve the caller's ability to distinguish domain failures.
+Build the plugin and typecheck a separate caller against its package
+export. Check that `greet({})` and `greet({}, { signal: controller.signal })`
+compile. Both `greet({}, 42)` and `greet({}, { signal: 42 })` should fail.
+For a topic, inspect each command declaration as well as the index. If a
+command's own error type names `ORPCError` from `@orpc/client`, declare that
+dependency in the topic package so callers can distinguish domain failures.
 
 ### Share a check after input validation
 
@@ -1785,6 +1794,10 @@ the application signals a change. It can share a service and its locks with
 an API or MCP catalogue in the same server process. It needs no route,
 connected client or scheduler.
 
+This example keeps the plugin local and lets TypeScript infer its service
+map. If you export the plugin from a package, [check the emitted service
+map](#export-a-topic-another-package-can-typecheck).
+
 Install the [SDK and service dependencies](#serve-a-service-over-mcp).
 You can omit `@effect/platform-node` for this example. Include ES2024 or
 later in TypeScript’s `lib` for `Promise.withResolvers`. Start
@@ -2528,7 +2541,7 @@ For versions 1–7, update public exports and callers together.
    [name the required port](#name-a-capability-the-host-supplies).
 2. Call `useService(greetingService)` in a plugin or
    `serviceDep(greetingService)` in a sibling service. Let TypeScript infer
-   the selection. For an exported topic, [name the service map when needed](#export-a-topic-another-package-can-typecheck)
+   the selection. For an exported plugin, [annotate the service map when needed](#export-a-topic-another-package-can-typecheck)
    with `ServiceUse<typeof greetingService>`.
 
    Remove `ServiceContractOf` imports from `@habitat-ai/sdk/service`,
