@@ -613,6 +613,88 @@ and check that its other dependencies match. Start subscriptions or attach
 callbacks only after assembly succeeds. Let the responsible provider or
 plugin release them on shutdown.
 
+### Preview a new operation and its callers
+
+Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.44.1/apps/habitat/README.md#run-a-first-command).
+Both `greetingService` and `createClient` use the full router. **Both gain
+the next operation without an edit to `client.ts`.** Follow the handle to
+`plugins/cli/topics/greeting/src/services.ts`. The topic gains the method
+through `clients.greetings.withInvocation({})`. Its `hello` command still
+calls only `greet`.
+
+#### Predict the files
+
+Suppose a `service@11` document service has `docs.read` and `docs.save`.
+Compare their contracts and handlers with the context projected by
+`module.ts`.
+
+* Another caller needs to save. Reuse `save` and change only the
+  [caller selection](#give-managed-callers-different-operations) if needed.
+  A sibling service can use `serviceDep` without copying the module.
+* Archiving a draft is a distinct action on the same documents. Reuse the
+  actor and store. Keep confirmation and revision checks specific to
+  `archiveDraft`. [Share a check after validation](#share-a-check-after-input-validation)
+  only where it applies.
+* Consider a separate module when the responsibility, context, authority
+  or lifetime differs. Instance identity can stand alone even with one
+  procedure.
+
+For `archiveDraft`, plan four files under `src/service/modules/docs/`.
+
+| Add | Import and include `archiveDraft` in |
+| --- | --- |
+| `contract/archive-draft.ts` declares input, result and failures | `contract/index.ts` |
+| `router/archive-draft.ts` implements `module.archiveDraft` | `router.ts` |
+
+Use lowercase words separated by hyphens for the router filename. Give the
+contract file the same name and use `.js` in both imports. Reuse `module.ts`
+when it already supplies everything the handler needs.
+
+#### Predict who gains a call
+
+Read each `sealService` in `src/client.ts`, including private ones. Trace
+handles and factory results through `useService` and `serviceDep`. Suppose only the editor should gain
+`archiveDraft`. Write down what the four files alone would change.
+
+| Current client | Gains `archiveDraft`? | Decision |
+| --- | --- | --- |
+| Reader selects `read` | No | Leave it alone |
+| Editor selects `read` and `save` | No | Add `archiveDraft: router.docs.archiveDraft` under `view.docs` in `src/client.ts` |
+| Another handle uses `view: router` | Yes | List its previous leaves explicitly to preserve its access |
+
+Keep a full view when all its callers should gain every new operation.
+If only one caller of a shared handle should gain this one, give it a
+separate handle with its prior calls and the new one. Preserve every
+existing path for the others.
+
+For a full handle with unknown consumers, record “gains `archiveDraft`,
+callers unknown.” Resolve that exposure before shipping. Check direct
+clients and transport routes separately. A TypeScript `Pick` can hide
+a method that still runs.
+
+#### Check the prediction
+
+Compare `git status --short -uall` and `git diff HEAD` with your list.
+Rebuild the service before checking callers against its public `./client`
+export. Substitute your project names for Greeting’s.
+
+```sh
+bunx nx run @example/greeting-service:build
+bunx --no-install habitat check --owner @example/greeting-service --json
+bunx nx run @example/greeting-topic:typecheck
+```
+
+In `applications`, find `ruleId` equal to `service_v11_client_lineage`.
+Check for `disposition.kind` of `evaluated` and `status` of `pass`.
+That rule checks which procedure a path selects. You decide who gets it.
+
+Use the [bound client test](#give-managed-callers-different-operations).
+The reader can still read. An archive call with valid input must fail
+typechecking on the reader and never enter the handler at runtime. When
+the editor calls, the service checks permission and confirmation, then
+compares the revision at the write. An approved call on a current revision
+writes once. A stale one writes nothing.
+
 ### Give managed callers different operations
 
 Use this `service@11` pattern when callers need different operations or

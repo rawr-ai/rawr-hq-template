@@ -66,6 +66,9 @@ The topic uses `greetingService`, which grants the full router through
 `sealService(definition, { view: router })`. Standalone callers can use
 `createClient` with their own dependencies. Both call the same implementation.
 
+Before adding an operation, [preview which files and callers will change](https://github.com/rawr-ai/rawr-hq-template/blob/main/packages/core/sdk/README.md#preview-a-new-operation-and-its-callers).
+The topic can gain a method even when neither the topic nor `client.ts` changes.
+
 The service's `resourceDep(words)` asks for a dictionary. The contract in `resources/words` defines its `say()` method.
 The provider in `resources/words/providers/dictionary` implements that
 method. The app profile selects the provider, so you can add a language
