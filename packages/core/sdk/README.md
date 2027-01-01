@@ -40,8 +40,9 @@ adapter mechanics.
 
 For a CLI topic, pass the service uses and command list directly to
 `defineCliTopicPlugin` from `@habitat-ai/sdk/plugins/cli`. Select the
-result in `defineApp`. Use a function only when the app must supply options.
-See the fixed calendar topic below.
+result in `defineApp`. Keep a fixed topic when only deployment values change.
+[Let the app choose a service key](#choose-a-service-configuration-key-in-the-app)
+when it needs to change which configuration the service reads.
 
 Use `createOclifCommand` and `OclifCommandContext` from
 `@habitat-ai/sdk/plugins/cli/oclif` to type each command against its own
@@ -1213,6 +1214,99 @@ Keep three files in `apps/greeting` together when adapting it.
 * `src/index.ts` gives the same bundle to `createOclifHost`. The host calls
   `startApp` with its integration and waits for native shutdown. Adding a
   service dependency needs no new startup hook.
+
+### Choose a service configuration key in the app
+
+**Different values.** Keep the same topic in both apps. Suppose your
+command calls `clients.reader` and the sealed `reader` service declares a
+string config schema. Bind the logical key once in the topic.
+
+```ts
+import { defineCliTopicPlugin, useService } from "@habitat-ai/sdk/plugins/cli";
+
+const selection = useService(reader, {
+  binding: { config: { kind: "runtime.config", key: "READER" } },
+});
+export const topic = defineCliTopicPlugin({
+  capability: "calendar", services: { reader: selection }, commands: [command],
+});
+```
+
+Both apps select `plugins: [topic]`. Keep the CLI harness selected and
+supply an absolute `sources.appRoot` for each launch. Set
+`configSources: [{ kind: "env", prefix: "EAST_" }]` in one profile and
+use `"WEST_"` in the other. Give each `startApp` call its own `sources.env`,
+such as `{ EAST_READER: "east-marker" }` or `{ WEST_READER: "west-marker" }`.
+The prefix changes the environment variable each process reads.
+
+**Different keys.** If one app selects `WORK` and the other selects `HOME`,
+replace the fixed topic with a function in the topic package. Both apps
+reuse the command and sealed service. Each builds its own topic before
+calling `defineApp`.
+
+```ts
+import { defineCliTopicPlugin } from "@habitat-ai/sdk/plugins/cli";
+import type { ServiceUse } from "@habitat-ai/sdk/service";
+
+export function topicFor(selection: ServiceUse<typeof reader>) {
+  return defineCliTopicPlugin({
+    capability: "calendar", services: { reader: selection }, commands: [command],
+  });
+}
+```
+
+Import `topicFor` and the reader handle into the app.
+Take the allowed keys from an existing source for the reader.
+Here the profile uses `configSources: [{ kind: "memory" }]` and the launcher
+passes `readerValues` as `sources.memory`. The markers stand in for test data.
+
+```ts
+import { defineApp } from "@habitat-ai/sdk/app";
+import { useService } from "@habitat-ai/sdk/plugins/cli";
+
+const readerValues = { WORK: "work-marker", HOME: "home-marker" };
+
+function readerFor(key: keyof typeof readerValues) {
+  return topicFor(useService(reader, { binding: { config: { kind: "runtime.config", key } } }));
+}
+
+const work = defineApp({ id: "work", plugins: [readerFor("WORK")] });
+const home = defineApp({ id: "home", plugins: [readerFor("HOME")] });
+```
+
+`readerFor("WROK")` fails at the call site. A direct `useService` call accepts
+that typo. An open environment dictionary also loses the finite set of names.
+
+**Named instances.** If the app selects a reader by instance, declare
+the pairing once and accept only the instance name.
+
+```ts
+const readerKeys = {
+  primary: "WORK",
+  secondary: "HOME",
+} as const satisfies Record<string, keyof typeof readerValues>;
+
+function selectReader(instance: keyof typeof readerKeys) {
+  return useService(reader, {
+    instance,
+    binding: { config: { kind: "runtime.config", key: readerKeys[instance] } },
+  });
+}
+
+const primaryTopic = topicFor(selectReader("primary"));
+```
+
+Validate external input against the instance names before calling
+`selectReader`. A constructed `ServiceUse` loses the literal instance name.
+Swapping two valid keys still compiles. Test the outcome independently
+of `readerKeys`, for example by checking that the primary instance uses
+`"work-marker"`. Keep real values out of command output and logs.
+
+A provider’s `defaultConfigKey` and any profile override configure that
+provider only. A child service with a config schema inherits its parent’s
+config reference when available. An explicit child key takes precedence
+and must resolve on its own. Omit the reference for a service without a
+config schema. Habitat checks required keys and values before providers start.
 
 ### Upgrade CLI topics from 0.22
 
