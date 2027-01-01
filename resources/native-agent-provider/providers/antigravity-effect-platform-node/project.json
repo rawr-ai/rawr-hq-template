@@ -31,6 +31,20 @@
         "command": "bun test {projectRoot}/test"
       }
     },
+    "acceptance:agy": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["^build"],
+      "outputs": [],
+      "options": {
+        "commands": [
+          {
+            "command": "bun test ./{projectRoot}/test/host-agy.ts",
+            "forwardAllArgs": false
+          }
+        ]
+      }
+    },
     "verify": {
       "executor": "nx:noop",
       "dependsOn": ["test"]

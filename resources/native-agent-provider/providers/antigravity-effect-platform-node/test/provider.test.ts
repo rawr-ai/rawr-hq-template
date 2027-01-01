@@ -5,63 +5,37 @@ import {
   chmod,
   lstat,
   mkdir,
-  mkdtemp,
   readdir,
   readFile,
-  realpath,
   rm,
   symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { NodeServices } from "@effect/platform-node";
-import {
-  type NativeAgentProviderFailure,
-  projectAntigravityPluginBundle,
-} from "@habitat-ai/resource-native-agent-provider";
+import { projectAntigravityPluginBundle } from "@habitat-ai/resource-native-agent-provider";
 import { Cause, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect";
+import { ChildProcess } from "effect/process";
 import { TestClock } from "effect/testing";
 
 import {
   makeAntigravityEffectPlatformNodeProvider,
   makeNodeAntigravityNativeAgentProviderResource,
 } from "../index";
+import {
+  AgyHostFailure,
+  createSampleMarketplace,
+  failure,
+  hostDeadline,
+  makeRoot,
+  readSampleSourceEntries,
+  removeRoots,
+} from "./fixtures";
 
-function resolveHostAgyBinary(): string | null {
-  const pathEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  const candidates = [
-    ...pathEntries.map((dir) => path.join(dir, "agy")),
-    path.join(homedir(), ".local", "bin", "agy"),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
-const HOST_AGY_BINARY = resolveHostAgyBinary();
-const roots: string[] = [];
-
-afterEach(async () => {
-  const canonicalTemp = await realpath(tmpdir());
-  for (const root of roots.splice(0)) {
-    const status = await lstat(root);
-    if (
-      path.dirname(root) !== canonicalTemp ||
-      !path.basename(root).startsWith("rawr-native-provider-test-") ||
-      !status.isDirectory() ||
-      status.isSymbolicLink() ||
-      (await realpath(root)) !== root
-    ) {
-      throw new Error(`Refusing to remove unexpected test root: ${root}`);
-    }
-    await rm(root, { recursive: true, force: true });
-  }
-});
+afterEach(removeRoots);
 
 describe("antigravity-effect-platform-node", () => {
   it("lists local origins without initializing a home or assigning ledger ownership", async () => {
@@ -182,7 +156,7 @@ describe("antigravity-effect-platform-node", () => {
       })
     );
     const sharedDisposableSession = await acquire(fixture);
-    await withEnvironment({ FAKE_AGY_SLEEP_MS: "40" }, async () => {
+    await withFakeAgyControls(fixture.root, { sleepMs: 40 }, async () => {
       await Promise.all([
         Effect.runPromise(sharedDisposableSession.probe()),
         Effect.runPromise(sharedDotGeminiSession.probe()),
@@ -1049,7 +1023,7 @@ describe("antigravity-effect-platform-node", () => {
     await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceV1 }));
 
     // Case 1 (`N1`): `agy plugin install` copies files into `config/plugins/cognition` then exits non-zero.
-    await withEnvironment({ FAKE_AGY_FAIL_AFTER_COPY: "cognition" }, async () => {
+    await withFakeAgyControls(fixture.root, { failAfterCopy: "cognition" }, async () => {
       const exitAfterCopy = await Effect.runPromiseExit(
         session.installPlugin({ selector: "cognition@rawr-hq" })
       );
@@ -1100,7 +1074,7 @@ describe("antigravity-effect-platform-node", () => {
     );
     await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceV2 }));
 
-    await withEnvironment({ FAKE_AGY_FAIL_BEFORE_COPY: "cognition" }, async () => {
+    await withFakeAgyControls(fixture.root, { failBeforeCopy: "cognition" }, async () => {
       const exitBeforeCopy = await Effect.runPromiseExit(
         session.installPlugin({ selector: "cognition@rawr-hq" })
       );
@@ -1134,217 +1108,60 @@ describe("antigravity-effect-platform-node", () => {
     expect(settledLedger.plugins[0]?.acceptedTreeSha256s).toHaveLength(1);
   });
 
-  it.if(HOST_AGY_BINARY !== null)(
-    "converges end-to-end against real host agy in a disposable temp home with zero sidecars",
+  it.skipIf(process.platform === "win32")(
+    "awaits delayed agy descendant cleanup on deadline and leaves an unrelated child running",
+    { timeout: 15_000 },
     async () => {
-      const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
-      roots.push(root);
-      const disposableHome = path.join(root, "antigravity");
-      await mkdir(path.join(disposableHome, ".gemini"), { recursive: true });
-
-      const marketplaceDir = await createSampleMarketplace(
-        path.join(root, "marketplace"),
-        "rawr-hq"
-      );
-
-      const session = await Effect.runPromise(
-        makeNodeAntigravityNativeAgentProviderResource({
-          command: HOST_AGY_BINARY!,
-        }).acquire({ home: disposableHome })
-      );
-
-      const probed = await Effect.runPromise(session.probe());
-      expect(probed.provider).toBe("antigravity");
-      expect(probed.version.length).toBeGreaterThan(0);
-
-      const guardPath = path.join(
-        marketplaceDir,
-        "plugins",
-        "agents",
-        "cognition",
-        "hooks",
-        "guard.ts"
-      );
-      const guardBytes = await readFile(guardPath);
-      await rm(guardPath);
-      const rejected = await Effect.runPromiseExit(
-        session.addMarketplace({ kind: "local", root: marketplaceDir })
-      );
-      expect(failure(rejected)).toMatchObject({
-        operation: "marketplace-add",
-        reason: "ProtocolFailed",
-        commandPhase: "not-started",
-        detail: expect.stringContaining("supporting file is missing: hooks/guard.ts"),
-      });
-      expect(await Effect.runPromise(session.inventory())).toMatchObject({
-        marketplaces: [],
-        plugins: [],
-      });
-      await writeFile(guardPath, guardBytes);
-
-      const sourcePlugin = path.join(marketplaceDir, "plugins", "agents", "cognition");
-      const skillPath = "skills/framing-design/SKILL.md";
-      const guidePath = "CONNECTORS.md";
-      const sourceSkill = path.join(sourcePlugin, skillPath);
-      const skill = `${await readFile(sourceSkill, "utf8")}\n[Connector guide](../../${guidePath}).\n`;
-      const guide = "# Connector guide\r\n";
-      await writeFile(sourceSkill, skill);
-      // The adapter may allocate temporary staging. Inventory below checks committed native state.
-      const missingGuide = await Effect.runPromiseExit(
-        session.addMarketplace({ kind: "local", root: marketplaceDir })
-      );
-      expect(failure(missingGuide)).toMatchObject({
-        operation: "marketplace-add",
-        reason: "ProtocolFailed",
-        commandPhase: "not-started",
-        detail: expect.stringContaining(`${skillPath}: ${guidePath} is absent`),
-      });
-      expect(await Effect.runPromise(session.inventory())).toMatchObject({
-        marketplaces: [],
-        plugins: [],
-      });
-
-      await writeFile(path.join(sourcePlugin, guidePath), guide);
-      await Effect.runPromise(session.addMarketplace({ kind: "local", root: marketplaceDir }));
-      await Effect.runPromise(session.installPlugin({ selector: "cognition@rawr-hq" }));
-      await Effect.runPromise(session.enablePlugin({ selector: "cognition@rawr-hq" }));
-
-      const live = await Effect.runPromise(session.inventory());
-      expect(live).toEqual({
-        provider: "antigravity",
-        marketplaces: [
-          {
-            identity: "rawr-hq",
-            source: { kind: "local", root: marketplaceDir },
-            installedRoot: path.join(
-              disposableHome,
-              ".gemini",
-              "config",
-              "marketplaces",
-              "rawr-hq"
-            ),
-          },
-        ],
-        plugins: [
-          {
-            selector: "cognition@rawr-hq",
-            marketplaceIdentity: "rawr-hq",
-            name: "cognition",
-            installed: true,
-            enabled: true,
-            version: "1.2.3",
-            root: path.join(disposableHome, ".gemini", "config", "plugins", "cognition"),
-          },
-        ],
-        mcpServers: [],
-        managedMcpServers: [],
-      });
-
-      const installedDir = path.join(disposableHome, ".gemini", "config", "plugins", "cognition");
-      const nativePlugins = JSON.parse(
-        execFileSync(HOST_AGY_BINARY!, ["plugin", "list", "--json"], {
-          cwd: root,
-          env: { ...process.env, HOME: disposableHome },
-          encoding: "utf8",
-        })
-      );
-      expect(nativePlugins).toEqual([
-        expect.objectContaining({
-          name: "cognition",
-          skills: ["framing-design"],
-          mcpServers: ["linear"],
-          hooks: ["cognition"],
-        }),
-      ]);
-      const installedTopEntries = (await readdir(installedDir)).sort();
-      expect(installedTopEntries).toEqual([
-        guidePath,
-        "LICENSE.txt",
-        "agents",
-        "hooks",
-        "hooks.json",
-        "mcp_config.json",
-        "package.json",
-        "plugin.json",
-        "scripts",
-        "skills",
-        "workflow-sources",
-      ]);
-      const installedSkill = path.join(installedDir, skillPath);
-      expect(await readFile(installedSkill, "utf8")).toBe(skill);
-      expect(
-        await readFile(path.resolve(path.dirname(installedSkill), "../..", guidePath), "utf8")
-      ).toBe(guide);
-      const workflow = path.join(installedDir, "workflow-sources", "legacy.md");
-      expect(await readFile(workflow, "utf8")).toBe(
-        "# Legacy\n\nSee ./references/guide.md and ../skills/framing-design/SKILL.md.\n"
-      );
-      expect(
-        await readFile(path.resolve(path.dirname(workflow), "references/guide.md"), "utf8")
-      ).toBe("# Guide\n");
-      expect(
-        await readFile(
-          path.resolve(path.dirname(workflow), "../skills/framing-design/SKILL.md"),
-          "utf8"
-        )
-      ).toContain("name: framing-design");
-      expect(await readFile(path.join(installedDir, "LICENSE.txt"), "utf8")).toBe(
-        "License notice\r\n"
-      );
-      const installedHook = await readFile(path.join(installedDir, "hooks.json"), "utf8");
-      expect(JSON.parse(installedHook)).toEqual({
-        cognition: {
-          enabled: false,
-          PreToolUse: [
+      const fixture = await makeFixture();
+      const home = path.join(fixture.home, ".gemini");
+      const session = await acquire(fixture);
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const sibling = yield* ChildProcess.make(
+            process.execPath,
+            ["-e", "setTimeout(() => process.exit(1), 30000)"],
             {
-              matcher: "run_command",
-              hooks: [{ type: "command", command: 'bun "./hooks/guard.ts"', timeout: 60 }],
-            },
-          ],
-        },
-      });
-      expect((await readdir(path.join(installedDir, "hooks"))).sort()).toEqual([
-        "README.md",
-        "guard.ts",
-        "logic.test.ts",
-        "logic.ts",
-      ]);
-
-      const sourceFiles = await readSampleSourceEntries(sourcePlugin);
-      const expectedProjection = projectAntigravityPluginBundle({
-        entries: sourceFiles,
-        repositoryUrl: null,
-      });
-      expect(expectedProjection.ok).toBe(true);
-      if (!expectedProjection.ok) throw new Error(expectedProjection.detail);
-
-      const readBatch = await Effect.runPromise(
-        session.readPluginFiles({
-          selector: "cognition@rawr-hq",
-          files: expectedProjection.entries.map((entry) => ({
-            relativePath: entry.path,
-            maxBytes: entry.bytes.byteLength,
-          })),
-        })
+              forceKillAfter: "1 second",
+            }
+          );
+          const within = hostDeadline(17_000);
+          const operation = session.addMcpServer({
+            name: "delay-bus",
+            url: "http://127.0.0.1:8096/mcp",
+            ownerPluginId: "agent-bus",
+          });
+          const fiber = yield* Effect.forkChild(within("mcp add", operation));
+          yield* waitForCommandStart(home, "delay-ready");
+          const events = path.join(home, "events.log");
+          const ready = yield* Effect.promise(() => lines(events));
+          const pids = ready.find((line) => line.startsWith("delay-pids:"))?.split(":");
+          const leader = Number(pids?.[1]);
+          const descendant = Number(pids?.[2]);
+          if (
+            ![leader, descendant].every((pid) => Number.isSafeInteger(pid) && pid > 1) ||
+            leader === descendant
+          )
+            throw new Error("Expected distinct agy leader and descendant PIDs");
+          const targets = [leader, descendant, -leader];
+          for (const target of targets) process.kill(target, 0);
+          yield* TestClock.adjust("20 seconds");
+          const result = yield* Fiber.await(fiber);
+          if (Exit.isSuccess(result)) throw new Error("Expected the agy deadline to expire");
+          const cause = Cause.squash(result.cause);
+          if (!(cause instanceof AgyHostFailure)) throw cause;
+          expect(cause.message).toBe("agy exceeded 17000 ms during mcp add");
+          // Probe immediately, before any teardown or asynchronous log read could hide a late exit.
+          for (const target of targets) assertProcessGone(target);
+          expect(yield* sibling.isRunning).toBe(true);
+          expect(yield* Effect.promise(() => lines(events))).toContain(
+            "descendant-cleanup-finished"
+          );
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(Layer.provideMerge(NodeServices.layer, TestClock.layer())),
+          Effect.timeout("6 seconds")
+        )
       );
-      expect(readBatch.files.map((item) => item.kind)).toEqual(
-        expectedProjection.entries.map(() => "Read")
-      );
-      for (const [index, expected] of expectedProjection.entries.entries()) {
-        const actual = readBatch.files[index];
-        if (actual?.kind !== "Read") throw new Error("Expected Read observation");
-        expect(Buffer.from(actual.contentBase64, "base64")).toEqual(Buffer.from(expected.bytes));
-      }
-
-      await Effect.runPromise(session.removePlugin({ selector: "cognition@rawr-hq" }));
-      await Effect.runPromise(session.removeMarketplace({ identity: "rawr-hq" }));
-      expect(await Effect.runPromise(session.inventory())).toEqual({
-        provider: "antigravity",
-        marketplaces: [],
-        plugins: [],
-        mcpServers: [],
-        managedMcpServers: [],
-      });
     }
   );
 
@@ -1617,16 +1434,23 @@ describe("antigravity-effect-platform-node", () => {
     ]);
 
     // Post-removal non-zero exit where live server WAS removed still prunes ledger and succeeds!
-    await withEnvironment({ FAKE_AGY_REMOVE_THEN_FAIL: "wrote-then-failed-bus" }, async () => {
-      const removedDespiteExit = await Effect.runPromise(
-        matrixSession.removeMcpServer({ name: "wrote-then-failed-bus" })
-      );
-      expect(removedDespiteExit).toMatchObject({
-        provider: "antigravity",
-        operation: "mcp-remove",
-        commandPhase: "command-returned",
-      });
-    });
+    await withFakeAgyControls(
+      matrixFixture.root,
+      { removeThenFail: "wrote-then-failed-bus" },
+      async () => {
+        const removedDespiteExit = await Effect.runPromise(
+          matrixSession.removeMcpServer({ name: "wrote-then-failed-bus" })
+        );
+        expect(removedDespiteExit).toMatchObject({
+          provider: "antigravity",
+          operation: "mcp-remove",
+          commandPhase: "command-returned",
+        });
+      }
+    );
+    expect(await lines(path.join(matrixGemini, "events.log"))).toContain(
+      "failed-after-remove:wrote-then-failed-bus"
+    );
     expect((await Effect.runPromise(matrixSession.inventory())).managedMcpServers).toEqual([]);
 
     // 4. Live `mcp_config.json` re-read fails after `mcp-add` fails -> ledger MUST keep write-ahead entry!
@@ -1961,205 +1785,6 @@ describe("antigravity-effect-platform-node", () => {
     }
   });
 
-  it.if(HOST_AGY_BINARY !== null)(
-    "converges host-scoped HTTP MCP servers end-to-end against real host agy across both disposable and .gemini home layouts",
-    { timeout: 25_000 },
-    async () => {
-      const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
-      roots.push(root);
-
-      const namedHome = path.join(root, "antigravity");
-      const liveParent = path.join(root, "live-user");
-      const dotGeminiHome = path.join(liveParent, ".gemini");
-      await mkdir(namedHome, { recursive: true });
-      await mkdir(dotGeminiHome, { recursive: true });
-
-      const layouts = [
-        {
-          targetHome: namedHome,
-          processHome: namedHome,
-          geminiRoot: path.join(namedHome, ".gemini"),
-        },
-        {
-          targetHome: dotGeminiHome,
-          processHome: liveParent,
-          geminiRoot: dotGeminiHome,
-        },
-      ] as const;
-
-      for (const layout of layouts) {
-        const session = await Effect.runPromise(
-          makeNodeAntigravityNativeAgentProviderResource({
-            command: HOST_AGY_BINARY!,
-          }).acquire({ home: layout.targetHome, disposableRoot: root })
-        );
-
-        // 1. Add `agent-bus` (`:8095`) -> writes `<geminiRoot>/config/mcp_config.json` & `.habitat-host-mcp-ledger.json` with zero files outside `.gemini`!
-        await Effect.runPromise(
-          session.addMcpServer({
-            name: "agent-bus",
-            url: "http://127.0.0.1:8095/mcp",
-            ownerPluginId: "agent-bus",
-          })
-        );
-        expect(await readdir(layout.processHome)).toEqual([".gemini"]);
-        expect(
-          existsSync(path.join(layout.geminiRoot, "config", ".habitat-host-mcp-ledger.json"))
-        ).toBe(true);
-        expect(existsSync(path.join(layout.geminiRoot, "config", "mcp_config.json"))).toBe(true);
-
-        const addedInv = await Effect.runPromise(session.inventory());
-        expect(addedInv.mcpServers).toEqual([
-          {
-            name: "agent-bus",
-            transport: "http",
-            url: "http://127.0.0.1:8095/mcp",
-            enabled: true,
-          },
-        ]);
-        expect(addedInv.managedMcpServers).toEqual([
-          {
-            name: "agent-bus",
-            url: "http://127.0.0.1:8095/mcp",
-            ownerPluginId: "agent-bus",
-          },
-        ]);
-
-        // 2. Disable via real `agy mcp disable agent-bus` -> `enabled: false` -> recover via `removeMcpServer` + `addMcpServer`!
-        execFileSync(HOST_AGY_BINARY!, ["mcp", "disable", "agent-bus"], {
-          cwd: layout.geminiRoot,
-          env: { ...process.env, HOME: layout.processHome },
-        });
-        const disabledInv = await Effect.runPromise(session.inventory());
-        expect(disabledInv.mcpServers).toEqual([
-          {
-            name: "agent-bus",
-            transport: "http",
-            url: "http://127.0.0.1:8095/mcp",
-            enabled: false,
-          },
-        ]);
-        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
-        await Effect.runPromise(
-          session.addMcpServer({
-            name: "agent-bus",
-            url: "http://127.0.0.1:8095/mcp",
-            ownerPluginId: "agent-bus",
-          })
-        );
-
-        // 3. B3 port-change replacement (`:8095 -> :8096`)
-        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
-        await Effect.runPromise(
-          session.addMcpServer({
-            name: "agent-bus",
-            url: "http://127.0.0.1:8096/mcp",
-            ownerPluginId: "agent-bus",
-          })
-        );
-        expect((await Effect.runPromise(session.inventory())).mcpServers).toEqual([
-          {
-            name: "agent-bus",
-            transport: "http",
-            url: "http://127.0.0.1:8096/mcp",
-            enabled: true,
-          },
-        ]);
-
-        // 4. Unmanaged `agy mcp add` upsert-hazard refusal: operator adds `foreign-bus` directly via `agy mcp add`
-        execFileSync(
-          HOST_AGY_BINARY!,
-          ["mcp", "add", "--type", "http", "foreign-bus", "http://127.0.0.1:9000/mcp"],
-          {
-            cwd: layout.geminiRoot,
-            env: { ...process.env, HOME: layout.processHome },
-          }
-        );
-        const refusedUpsert = await Effect.runPromiseExit(
-          session.addMcpServer({
-            name: "foreign-bus",
-            url: "http://127.0.0.1:8096/mcp",
-            ownerPluginId: "agent-bus",
-          })
-        );
-        expect(failure(refusedUpsert)).toMatchObject({
-          provider: "antigravity",
-          operation: "mcp-add",
-          reason: "InvalidInput",
-          commandPhase: "not-started",
-          detail: "Refusing to overwrite unmanaged MCP server foreign-bus",
-        });
-        const preservedForeign = (await Effect.runPromise(session.inventory())).mcpServers.find(
-          (entry) => entry.name === "foreign-bus"
-        );
-        expect(preservedForeign).toEqual({
-          name: "foreign-bus",
-          transport: "http",
-          url: "http://127.0.0.1:9000/mcp",
-          enabled: true,
-        });
-
-        // 5. Operator removes `agent-bus` via real `agy mcp remove`; `removeMcpServer` prunes orphan ledger cleanly!
-        execFileSync(HOST_AGY_BINARY!, ["mcp", "remove", "agent-bus"], {
-          cwd: layout.geminiRoot,
-          env: { ...process.env, HOME: layout.processHome },
-        });
-        await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
-        const finalInv = await Effect.runPromise(session.inventory({ observeMcpServers: true }));
-        expect(finalInv.managedMcpServers).toEqual([]);
-        expect(finalInv.mcpServers).toEqual([
-          {
-            name: "foreign-bus",
-            transport: "http",
-            url: "http://127.0.0.1:9000/mcp",
-            enabled: true,
-          },
-        ]);
-
-        // 6. Real `agy` + adapter both treat 0-byte `""` and whitespace-only `"  \n\t "` `mcp_config.json`
-        //    as absent, observe newly added HTTP servers cleanly, and leave zero `*.tmp-*` files/dirs!
-        for (const blankText of ["", "  \n\t "] as const) {
-          await writeFile(path.join(layout.geminiRoot, "config", "mcp_config.json"), blankText);
-          expect(
-            (await Effect.runPromise(session.inventory({ observeMcpServers: true }))).mcpServers
-          ).toEqual([]);
-          await Effect.runPromise(
-            session.addMcpServer({
-              name: "agent-bus",
-              url: "http://127.0.0.1:8096/mcp",
-              ownerPluginId: "agent-bus",
-            })
-          );
-          const afterBlankAdd = await Effect.runPromise(
-            session.inventory({ observeMcpServers: true })
-          );
-          expect(afterBlankAdd.mcpServers).toEqual([
-            {
-              name: "agent-bus",
-              transport: "http",
-              url: "http://127.0.0.1:8096/mcp",
-              enabled: true,
-            },
-          ]);
-          expect(afterBlankAdd.managedMcpServers).toEqual([
-            {
-              name: "agent-bus",
-              url: "http://127.0.0.1:8096/mcp",
-              ownerPluginId: "agent-bus",
-            },
-          ]);
-          await Effect.runPromise(session.removeMcpServer({ name: "agent-bus" }));
-          expect(
-            (await readdir(path.join(layout.geminiRoot, "config"))).filter((entry) =>
-              entry.includes(".tmp-")
-            )
-          ).toEqual([]);
-        }
-        expect(await readdir(layout.processHome)).toEqual([".gemini"]);
-      }
-    }
-  );
-
   it("preserves pre-existing files when exclusive wx temp write fails with AlreadyExists across host MCP and plugin ledgers", async () => {
     const fixture = await makeFixture();
     const marketplaceDir = await createSampleMarketplace(
@@ -2457,165 +2082,10 @@ describe("antigravity-effect-platform-node", () => {
   });
 });
 
-async function createSampleMarketplace(
-  root: string,
-  identity: string,
-  pluginNames: readonly string[] = ["cognition"]
-): Promise<string> {
-  await mkdir(path.join(root, ".claude-plugin"), { recursive: true });
-  await mkdir(path.join(root, ".agents", "plugins"), { recursive: true });
-
-  await writeFile(
-    path.join(root, ".claude-plugin", "marketplace.json"),
-    `${JSON.stringify(
-      {
-        $schema: "https://anthropic.com/claude-code/marketplace.schema.json",
-        name: identity,
-        owner: { name: "RAWR HQ" },
-        plugins: pluginNames.map((pluginName) => ({
-          name: pluginName,
-          source: `./plugins/agents/${pluginName}`,
-          description: `Structured ${pluginName} skills.`,
-        })),
-      },
-      null,
-      2
-    )}\n`
-  );
-  await writeFile(
-    path.join(root, ".agents", "plugins", "marketplace.json"),
-    `${JSON.stringify(
-      {
-        name: identity,
-        plugins: pluginNames.map((pluginName) => ({
-          name: pluginName,
-          source: { source: "local", path: `./plugins/agents/${pluginName}` },
-          policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" },
-          category: "agent",
-        })),
-      },
-      null,
-      2
-    )}\n`
-  );
-
-  for (const pluginName of pluginNames) {
-    const pluginDir = path.join(root, "plugins", "agents", pluginName);
-    await mkdir(path.join(pluginDir, ".claude-plugin"), { recursive: true });
-    await mkdir(path.join(pluginDir, ".codex-plugin"), { recursive: true });
-    await mkdir(path.join(pluginDir, "skills", "framing-design"), { recursive: true });
-    await mkdir(path.join(pluginDir, "agents"), { recursive: true });
-    await mkdir(path.join(pluginDir, "scripts"), { recursive: true });
-    await mkdir(path.join(pluginDir, "hooks"), { recursive: true });
-    await mkdir(path.join(pluginDir, "workflows"), { recursive: true });
-
-    await writeFile(
-      path.join(pluginDir, ".claude-plugin", "plugin.json"),
-      `${JSON.stringify(
-        {
-          name: pluginName,
-          version: "1.2.3",
-          description: `Structured ${pluginName} skills.`,
-          author: { name: "RAWR HQ" },
-        },
-        null,
-        2
-      )}\n`
-    );
-    await writeFile(
-      path.join(pluginDir, ".codex-plugin", "plugin.json"),
-      `${JSON.stringify(
-        {
-          name: pluginName,
-          version: "1.2.3",
-          description: `Structured ${pluginName} skills.`,
-          interface: { displayName: pluginName.toUpperCase(), category: "agent" },
-        },
-        null,
-        2
-      )}\n`
-    );
-    await writeFile(
-      path.join(pluginDir, ".mcp.json"),
-      `${JSON.stringify(
-        {
-          mcpServers: {
-            "agent-bus": { url: "http://127.0.0.1:8096/mcp" },
-            linear: { type: "http", url: "https://mcp.linear.app/mcp" },
-          },
-        },
-        null,
-        2
-      )}\n`
-    );
-    await writeFile(
-      path.join(pluginDir, "skills", "framing-design", "SKILL.md"),
-      "---\nname: framing-design\ndescription: Construct frames.\n---\n# Framing\n"
-    );
-    await writeFile(
-      path.join(pluginDir, "agents", "reviewer.md"),
-      "---\nname: reviewer\ndescription: Review work.\nmodel: opus\ntools: Bash, Read\n---\n# Reviewer\n"
-    );
-    const scriptPath = path.join(pluginDir, "scripts", "helper.sh");
-    await writeFile(scriptPath, "#!/bin/sh\necho helper\n", { mode: 0o755 });
-    await chmod(scriptPath, 0o755);
-    await writeFile(
-      path.join(pluginDir, "hooks", "hooks.json"),
-      JSON.stringify({
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: "^Bash$",
-              hooks: [{ type: "command", command: 'bun "${CLAUDE_PLUGIN_ROOT}/hooks/guard.ts"' }],
-            },
-          ],
-        },
-      })
-    );
-    await writeFile(path.join(pluginDir, "hooks", "guard.ts"), 'import "./logic";\n');
-    await writeFile(path.join(pluginDir, "hooks", "logic.ts"), "export {};\n");
-    await writeFile(path.join(pluginDir, "hooks", "logic.test.ts"), 'import "./logic";\n');
-    await writeFile(path.join(pluginDir, "hooks", "README.md"), "# Disabled guard\n");
-    await writeFile(
-      path.join(pluginDir, "workflows", "legacy.md"),
-      "# Legacy\n\nSee ./references/guide.md and ../skills/framing-design/SKILL.md.\n"
-    );
-    await mkdir(path.join(pluginDir, "workflows", "references"));
-    await writeFile(path.join(pluginDir, "workflows", "references", "guide.md"), "# Guide\n");
-    await writeFile(path.join(pluginDir, "LICENSE.txt"), "License notice\r\n");
-    await writeFile(path.join(pluginDir, "AGENTS.md"), "# Contributor\n");
-    await writeFile(path.join(pluginDir, "package.json"), `{"name":"${pluginName}"}\n`);
-  }
-  return root;
-}
-
-async function readSampleSourceEntries(pluginRoot: string) {
-  const entries: { path: string; mode: 0o644 | 0o755; bytes: Uint8Array }[] = [];
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    for (const name of (await readdir(dir)).sort()) {
-      const full = path.join(dir, name);
-      const rel = prefix === "" ? name : `${prefix}/${name}`;
-      const st = await lstat(full);
-      if (st.isDirectory()) {
-        await walk(full, rel);
-      } else {
-        entries.push({
-          path: rel,
-          mode: (st.mode & 0o111) !== 0 ? 0o755 : 0o644,
-          bytes: new Uint8Array(await readFile(full)),
-        });
-      }
-    }
-  };
-  await walk(pluginRoot, "");
-  return entries;
-}
-
 async function makeFixture(
   commandName = "fake-agy"
 ): Promise<Readonly<{ root: string; command: string; home: string }>> {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "rawr-native-provider-test-")));
-  roots.push(root);
+  const root = await makeRoot();
   const home = path.join(root, "home");
   const command = path.join(root, commandName);
   await mkdir(home);
@@ -2630,6 +2100,25 @@ async function acquire(fixture: Readonly<{ command: string; home: string }>) {
       command: fixture.command,
     }).acquire({ home: fixture.home })
   );
+}
+
+async function withFakeAgyControls(
+  root: string,
+  controls: {
+    sleepMs?: number;
+    failBeforeCopy?: string;
+    failAfterCopy?: string;
+    removeThenFail?: string;
+  },
+  run: () => Promise<void>
+) {
+  const file = path.join(root, "fake-agy-controls.json");
+  await writeFile(file, JSON.stringify(controls), { flag: "wx" });
+  try {
+    await run();
+  } finally {
+    await rm(file);
+  }
 }
 
 async function withPathPrefix<A>(root: string, effect: () => Promise<A>): Promise<A> {
@@ -2668,6 +2157,17 @@ async function commandLines(geminiRoot: string): Promise<readonly string[]> {
   return lines(path.join(geminiRoot, "commands.log"));
 }
 
+function assertProcessGone(target: number): void {
+  try {
+    process.kill(target, 0);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH")
+      return;
+    throw error;
+  }
+  throw new Error(`Delayed agy process or group ${target} is still reachable`);
+}
+
 function findUnusedDeadPid(): number {
   for (let candidate = 999_999_999; candidate > 1_000_000; candidate -= 1) {
     try {
@@ -2679,15 +2179,6 @@ function findUnusedDeadPid(): number {
     }
   }
   throw new Error("Could not find an unused PID");
-}
-
-function failure<A>(
-  exit: Exit.Exit<A, NativeAgentProviderFailure>
-): NativeAgentProviderFailure | undefined {
-  if (!Exit.isFailure(exit)) return undefined;
-  const failed = exit.cause.reasons.find(Cause.isFailReason);
-  const value = failed?.error;
-  return typeof value === "object" && value !== null ? value : undefined;
 }
 
 function waitForCommandStart(geminiRoot: string, command: string): Effect.Effect<void> {
@@ -2734,6 +2225,8 @@ if (path.join(home, ".gemini") !== pwd) {
   process.exit(65);
 }
 
+const controlFile = path.join(import.meta.dir, "fake-agy-controls.json");
+const controls = fs.existsSync(controlFile) ? JSON.parse(fs.readFileSync(controlFile, "utf8")) : {};
 const args = process.argv.slice(2);
 ${
   probeCapture === undefined
@@ -2774,8 +2267,21 @@ const writeMcpConfig = (doc: unknown) => {
   fs.writeFileSync(mcpConfigFile, \`\${JSON.stringify(doc, null, 2)}\\n\`);
 };
 
+if (args[0] === "delay-descendant") {
+  const events = path.join(pwd, "events.log");
+  process.once("SIGTERM", () => {
+    setTimeout(() => {
+      fs.appendFileSync(events, "descendant-cleanup-finished\\n");
+      process.exit(0);
+    }, 150);
+  });
+  fs.appendFileSync(events, "delay-pids:" + process.ppid + ":" + process.pid + "\\nstart:delay-ready\\n");
+  await Bun.sleep(10_000);
+  process.exit(1);
+}
+
 if (args.length === 1 && args[0] === "--version") {
-  const sleepMs = Number(process.env.FAKE_AGY_SLEEP_MS ?? "0");
+  const sleepMs = controls.sleepMs ?? 0;
   if (sleepMs > 0) {
     fs.appendFileSync(path.join(pwd, "spans.log"), "enter\\n");
     await Bun.sleep(sleepMs);
@@ -2802,6 +2308,16 @@ if (
   if (name === "fail-bus" || url === "http://127.0.0.1:8094/mcp") {
     process.stderr.write("failed\\n");
     process.exit(9);
+  }
+  if (name === "delay-bus") {
+    // Exit without forwarding TERM or waiting. Only group cleanup reaches the descendant.
+    process.once("SIGTERM", () => process.exit(0));
+    Bun.spawn([process.argv[1], "delay-descendant"], {
+      detached: false,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    await Bun.sleep(10_000);
+    process.exit(1);
   }
   if (name === "hang-bus") {
     await Bun.sleep(999_000);
@@ -2845,7 +2361,8 @@ if (args[0] === "mcp" && args[1] === "remove" && args.length === 3) {
   delete servers[name];
   doc.mcpServers = servers;
   writeMcpConfig(doc);
-  if (process.env.FAKE_AGY_REMOVE_THEN_FAIL === name) {
+  if (controls.removeThenFail === name) {
+    fs.appendFileSync(path.join(pwd, "events.log"), "failed-after-remove:" + name + "\\n");
     process.stderr.write("failed after remove\\n");
     process.exit(9);
   }
@@ -2882,7 +2399,7 @@ if (
 if (args[0] === "plugin" && args[1] === "install") {
   const srcDir = args[2]!;
   const manifest = JSON.parse(fs.readFileSync(path.join(srcDir, "plugin.json"), "utf8"));
-  if (process.env.FAKE_AGY_FAIL_BEFORE_COPY === manifest.name) {
+  if (controls.failBeforeCopy === manifest.name) {
     process.stderr.write("simulated failure before copy\\n");
     process.exit(9);
   }
@@ -2899,7 +2416,7 @@ if (args[0] === "plugin" && args[1] === "install") {
     path: destDir,
   });
   writePlugins(list);
-  if (process.env.FAKE_AGY_FAIL_AFTER_COPY === manifest.name) {
+  if (controls.failAfterCopy === manifest.name) {
     process.stderr.write("simulated failure after copy\\n");
     process.exit(11);
   }

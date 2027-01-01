@@ -94,4 +94,24 @@
   `bunx nx run provider-native-agent-provider-antigravity-effect-platform-node:typecheck`.
 - Run
   `bunx nx run provider-native-agent-provider-antigravity-effect-platform-node:test`
-  when provider behavior changes.
+  when provider behavior changes. This cached suite uses fixtures even
+  when `agy` is installed. A passing `test`, `verify` or `check` gives no
+  evidence that the installed binary ran.
+
+### Check an installed Antigravity CLI
+
+From the workspace root, supply the absolute path to the executable you
+want to check. Run this again after installing or replacing `agy`.
+
+```sh
+HABITAT_ACCEPTANCE_AGY_BIN="/absolute/path/to/agy" \
+  bunx nx run provider-native-agent-provider-antigravity-effect-platform-node:acceptance:agy
+```
+
+This uncached target runs both cases in disposable homes. Confirm that
+the plugin lifecycle and host-scoped HTTP MCP cases both passed with
+zero skips. A missing or unusable executable fails the run. The target
+ignores test filters so both cases run together.
+
+The installed Habitat CLI’s MCP check can use a test double. Even with
+a real binary, that check alone does not cover the plugin lifecycle.
