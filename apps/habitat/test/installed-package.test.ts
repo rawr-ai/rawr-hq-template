@@ -4776,7 +4776,7 @@ forbidden = ["drafts"]
         'const profiles = await import("@habitat-ai/sdk/runtime/profiles");',
         'if (Object.keys(await import("@habitat-ai/sdk/runtime/harnesses")).length !== 0) throw new Error("Harness contract exported live values");',
         'const elysia = await import("@habitat-ai/sdk/runtime/harnesses/elysia");',
-        'if (Object.keys(elysia).join() !== "createElysiaHarness") throw new Error("Native companion export drift");',
+        'if (Object.keys(elysia).sort().join() !== "createElysiaHarness,createWebRpcHarness") throw new Error("Native companion export drift");',
         'const inngest = await import("@habitat-ai/sdk/runtime/harnesses/inngest");',
         'if (Object.keys(inngest).join() !== "createInngestHarness") throw new Error("Async companion export drift");',
         'const localPlugins = await import("@habitat-ai/sdk/plugins/server/local");',

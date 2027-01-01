@@ -1,13 +1,17 @@
 /// <reference types="bun-types" />
 import assert from "node:assert/strict";
 import { closeSync, fstatSync, openSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createORPCClient, ORPCError, ResponseError, safe } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
+import { asyncIteratorObject } from "@orpc/contract";
+import type { WithEffectContext } from "@orpc/effect";
 import { openapi } from "@orpc/openapi";
-import { os, type RouterClient } from "@orpc/server";
+import { implement, os, type RouterClient } from "@orpc/server";
 import { getTracer } from "@orpc/shared";
 import { Effect } from "effect";
 import { Type } from "typebox";
@@ -21,11 +25,18 @@ import {
   type ServerPluginContext,
   useService,
 } from "../../src/plugins/server/index";
-import { createElysiaHarness } from "../../src/runtime/harnesses/elysia";
+import { defineWebAppPlugin } from "../../src/plugins/web/index";
+import { createElysiaHarness, createWebRpcHarness } from "../../src/runtime/harnesses/elysia";
 import { defineRuntimeProfile, providerSelection } from "../../src/runtime/profiles/index";
 import { providerFx } from "../../src/runtime/providers/effect/index";
 import { defineRuntimeProvider } from "../../src/runtime/providers/index";
 import { defineRuntimeResource, requireResource } from "../../src/runtime/resources/index";
+import {
+  defineService,
+  resourceDep,
+  type ServiceConstructorInput,
+  sealService,
+} from "../../src/service/index";
 import { standard } from "../../src/service/schema";
 import { createFileService } from "./server/service/impl";
 
@@ -447,7 +458,245 @@ async function run(enabled: boolean) {
   return { enabled, releases, abortFinalizers, nativeHandles: 2 };
 }
 
+// Cut the TCP connection only after a real event and a blocked second service read.
+async function verifyWebRpcDrain() {
+  const events: string[] = [];
+  const blocked = Promise.withResolvers<void>();
+  const cleaning = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const verifying = Promise.withResolvers<void>();
+  const finishWeb = Promise.withResolvers<void>();
+  const nativeEnded = Promise.withResolvers<void>();
+  const feed = defineRuntimeResource<"web.feed", Set<string>>({
+    id: "web.feed",
+    title: "Feed",
+    purpose: "Live stream subscriptions",
+  });
+  const provider = defineRuntimeProvider({
+    id: "web.source",
+    title: "Source",
+    provides: feed,
+    requires: [],
+    build: () =>
+      providerFx.acquireRelease({
+        acquire: Effect.sync(() => new Set<string>()),
+        release: (active) =>
+          Effect.sync(() => {
+            assert.equal(active.size, 0);
+            events.push("release");
+          }),
+      }),
+  });
+  const definition = defineService({ id: "feed", deps: { feed: resourceDep(feed) } });
+  const contract = definition.oc.router({
+    watch: definition.oc.output(asyncIteratorObject(standard(Type.String()))),
+  });
+  const base = implement(contract).$context<
+    WithEffectContext<never> & { deps: ServiceConstructorInput<typeof definition>["deps"] }
+  >();
+  const view = base.router({
+    watch: base.watch.effect(function* ({ context: { deps }, signal }) {
+      assert(signal);
+      return (async function* () {
+        deps.feed.add("client");
+        try {
+          yield "first-event";
+          await new Promise<void>((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                events.push("abort");
+                resolve();
+              },
+              { once: true }
+            );
+            blocked.resolve();
+          });
+        } finally {
+          assert(deps.feed.delete("client"));
+          cleaning.resolve();
+          await finish.promise;
+          events.push("finalized");
+        }
+      })();
+    }),
+  });
+  const services = { feed: useService(sealService(definition, { view })) };
+  const internal = defineServerInternalPlugin.factory()({
+    capability: "feed",
+    services,
+    routeBase: "/rpc",
+    internal: () => ({
+      watch: os.$context<ServerPluginContext<typeof services>>().effect(function* ({
+        context,
+        signal,
+      }) {
+        assert.equal(signal, context.request.signal);
+        return yield* context.clients.feed.withInvocation({}).watch(undefined, { signal });
+      }),
+    }),
+  })();
+  const web = defineWebAppPlugin.factory()({
+    capability: "feed",
+    routes: [
+      {
+        id: "home",
+        path: "/",
+        module: async () => {
+          throw Error("Unexpected browser import");
+        },
+      },
+    ],
+  })();
+  await writeFile(join(root, "index.html"), "Feed");
+  const app = defineApp({ id: "feed", plugins: [internal, web] });
+  const { main } = defineProcessCatalog({ main: { id: "main", roles: ["server", "web"] } });
+  let url!: URL;
+  const http = createWebRpcHarness({
+    id: "http",
+    hostname: "127.0.0.1",
+    port: 0,
+    rpcBase: internal.routeBase,
+    web: { plugin: web, directory: pathToFileURL(root) },
+    onListening(bound) {
+      url = bound;
+      events.push("listen");
+    },
+    async admitHttp(request) {
+      if (request.method === "GET") {
+        verifying.resolve();
+        await finishWeb.promise;
+        events.push("web");
+      }
+      return true as const;
+    },
+  });
+  const host = {
+    ...http,
+    async mount(input: Parameters<typeof http.mount>[0]) {
+      const native = await http.mount(input);
+      return {
+        ...native,
+        async stop() {
+          await native.stop();
+          events.push("stop");
+          nativeEnded.resolve();
+        },
+      };
+    },
+  };
+  const failure = Error("later mount failed");
+  const late = {
+    id: "late",
+    roles: ["server"] as const,
+    surfaces: [],
+    async mount() {
+      throw failure;
+    },
+  };
+  const start = (rollback: boolean) =>
+    startApp(
+      defineEntrypoint({
+        id: "main",
+        app,
+        process: main,
+        identity: {
+          app: app.id,
+          process: main.id,
+          entrypoint: "main",
+          deployment: "test",
+          source: "feed",
+        },
+        profile: defineRuntimeProfile({
+          id: "test",
+          harnesses: rollback ? [host.id, late.id] : [host.id],
+          providers: [providerSelection({ resource: feed, provider })],
+        }),
+      }),
+      {
+        sources: { appRoot: root },
+        finalization: { policy: "waitForNativeStop", deadlineMs: 20 },
+        integrations: [
+          { surface: "web/app", harness: host },
+          { surface: "server/internal", harness: host },
+          ...(rollback ? [{ surface: "none" as const, harness: late }] : []),
+        ],
+      }
+    );
+  async function rebind() {
+    const server = Bun.serve({
+      hostname: url.hostname,
+      port: Number(url.port),
+      reusePort: false,
+      id: null,
+      fetch: () => new Response(),
+    });
+    await server.stop(false);
+  }
+  const running = await start(false);
+  const socket = connect(Number(url.port), url.hostname);
+  const first = Promise.withResolvers<void>();
+  let wire = "";
+  socket.on("error", first.reject);
+  socket.on("data", (chunk) => {
+    wire += chunk.toString();
+    if (wire.includes("first-event")) first.resolve();
+  });
+  const timeout = AbortSignal.timeout(5000);
+  const deadline = new Promise<never>((_, reject) =>
+    timeout.addEventListener("abort", () =>
+      reject(Error("Web RPC drain timed out: " + events.join(", ")))
+    )
+  );
+  try {
+    assert.equal((await running.health("readiness")).status, "passing");
+    socket.write(
+      "POST /rpc/watch HTTP/1.1\r\nHost: " +
+        url.host +
+        "\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    );
+    await Promise.race([Promise.all([first.promise, blocked.promise]), deadline]);
+    assert.match(wire, /text\/event-stream/);
+    const page = fetch(url, { headers: { connection: "close" } });
+    await Promise.race([verifying.promise, deadline]);
+    socket.destroy();
+    await Promise.race([cleaning.promise, deadline]);
+    assert.deepEqual(events, ["listen", "abort"]);
+    const stop = running.stop();
+    assert.equal(running.stop(), stop);
+    assert.throws(() => running.health("readiness"), TypeError);
+    await Bun.sleep(40);
+    const state = running.finalization();
+    assert(state.state === "draining" && state.deadlineExceeded);
+    assert.deepEqual(state.pendingNativeStop, ["http"]);
+    await assert.rejects(fetch(url, { headers: { connection: "close" } }));
+    finishWeb.resolve();
+    assert.equal((await Promise.race([page, deadline])).status, 503);
+    await Promise.race([nativeEnded.promise, deadline]);
+    // Let process finalization advance beyond the native stop while the service still owns work.
+    await Bun.sleep(0);
+    const waiting = running.finalization();
+    assert(waiting.state === "draining");
+    assert.deepEqual(waiting.pendingNativeStop, []);
+    assert.deepEqual(events, ["listen", "abort", "web", "stop"]);
+    finish.resolve();
+    await Promise.race([stop, deadline]);
+    assert.deepEqual(events, ["listen", "abort", "web", "stop", "finalized", "release"]);
+    await rebind();
+  } finally {
+    socket.destroy();
+    finishWeb.resolve();
+    finish.resolve();
+    await Promise.race([running.stop(), deadline]);
+  }
+  events.length = 0;
+  await assert.rejects(start(true), (error) => error === failure);
+  assert.deepEqual(events, ["listen", "stop", "release"]);
+  await rebind();
+}
+
 try {
+  await verifyWebRpcDrain();
   const enabled = await run(true);
   assert.deepEqual(new Set(received.map(({ path }) => path)), new Set(["/v1/traces"]));
   const traces = received

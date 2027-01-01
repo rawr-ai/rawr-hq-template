@@ -41,6 +41,8 @@ export default defineConfig({
       "inngest/bun",
       "inngest/connect",
       "elysia",
+      "node:fs",
+      "node:path",
       "typebox",
     ],
   },

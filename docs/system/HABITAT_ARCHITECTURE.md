@@ -3144,7 +3144,7 @@ services/*
 
 Elysia owns HTTP request routing. The Elysia harness owns the Bun listener and its lifecycle. Public API meaning, service construction, provider selection, app membership and runtime provisioning remain outside the harness.
 
-**Integration contract.** The Elysia harness receives
+**Integration contract.** The server-only Elysia descriptor receives
 `HarnessMountInput<MountReadySurfaceRuntimeRecord<ElysiaRoutePayload>>`,
 including server harness configuration in its adapter-lowered payloads. It must
 return `NativeHarnessHandle`; any probe returns `HarnessHealthReport`. The
@@ -3156,6 +3156,13 @@ and the Elysia harness owns the listener while Elysia routes requests.
 `ProcessExecutionRuntime` remains the executor only for non-oRPC descriptor
 lanes. The complete input/output contract is defined in the runtime realization
 specification, §21.1.
+
+A process that needs one port for a built web app and internal RPC can
+register the same `createWebRpcHarness` descriptor for both surfaces. Each
+plugin keeps its own projection and adapter. The listener owns HTTP admission,
+exclusive request routing and drain. The application supplies the deployment,
+navigation paths and trust policy. Deselecting RPC removes its handlers and
+leaves its configured namespace reserved.
 
 ### 13.2 Async harness posture
 
@@ -3258,7 +3265,7 @@ services/* and selected API/client surfaces
 
 Web hosts own rendering, bundling, routing, and browser-native behavior inside their boundary. They do not own service truth, server API projection classification, or provider acquisition.
 
-**Integration contract.** The web harness receives
+**Integration contract.** The standalone web harness receives
 `HarnessMountInput<MountReadySurfaceRuntimeRecord<WebHostPayload>>`. It must
 return `NativeHarnessHandle`; any probe returns `HarnessHealthReport`. The web
 plugin retains projection and executable-body authority; Habitat owns compiled
