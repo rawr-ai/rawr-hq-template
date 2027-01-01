@@ -30,6 +30,8 @@ with abstractions and blueprint constraints that earn their authoring value.
 - Invoke Habitat platform operations through the released Habitat CLI.
 - [Add local checks](product/extend-policy.md) alongside SDK rules and verify
   which rules evaluated.
+- [Upgrade and restore a standalone application](product/standalone-greeting.md)
+  on a target with only Bun installed.
 - Manage genuine external extensions through the `habitat plugins`
   channel.
 - Operate generic curated agent-plugin lifecycle through `habitat agent plugins
