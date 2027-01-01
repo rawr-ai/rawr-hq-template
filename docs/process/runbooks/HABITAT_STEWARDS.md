@@ -25,7 +25,7 @@ to find the governing sources. The links below are the full role prompts.
 | [Team: Habitat Platform Skills](../../../.codex/agents/habitat-platform-skills.toml) | Which skill should an agent find and use for this task and project version? | Separate a platform change from an application edit and verify discovery after an upgrade. |
 
 **A calendar gains a second audience.** Author Experience can lead the
-whole change. Try the [public example](../../../packages/core/sdk/README.md#select-a-reader-or-a-writer)
+whole change. Try the [public example](../../product/sdk/mcp.md#select-a-reader-or-a-writer)
 and find which choices the author now repeats. If the proposed shortcut
 would make tool selection grant access, Architecture & Design traces who
 owns that policy. SDK & Runtime checks the [invocation boundary](../../system/plugin-invocation.md)
@@ -231,7 +231,7 @@ is explicitly requested or read from its source in a commission.
 ### Verify the role and the judgment
 
 For an authoring review, give `habitat-author-experience` a task and a change
-in intent. For example, the [calendar](../../../packages/core/sdk/README.md#select-a-reader-or-a-writer)
+in intent. For example, the [calendar](../../product/sdk/mcp.md#select-a-reader-or-a-writer)
 gains a second audience with a different set of tools. Then try the
 [service that checks the caller](../../../packages/core/sdk/test/fixtures/mcp-runtime.ts).
 Two callers use the same process and tool at once. Only one has permission

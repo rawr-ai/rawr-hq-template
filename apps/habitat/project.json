@@ -6,6 +6,14 @@
     "typecheckSources": ["default", "!{projectRoot}/README.md"]
   },
   "targets": {
+    "build": {
+      "inputs": [
+        "buildSources",
+        "^buildSources",
+        "compileToolchain",
+        "{workspaceRoot}/docs/product/cli/*.md"
+      ]
+    },
     "check": {
       "executor": "nx:noop"
     }

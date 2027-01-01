@@ -64,7 +64,7 @@ The SDK [policy pack](../packages/core/sdk/habitat-pack.json) groups each
 kind's shipped versions and authorized project roots under one id. In
 protocol 2, a whole-segment `*` consumes one name. A parent makes a root
 relative to a separate project. Tooling has no production placement.
-See the [location check](../apps/habitat/README.md#check-production-project-locations)
+See the [location check](../docs/product/cli/source-placement.md#check-production-project-locations)
 for diagnostics and repairs.
 Each member resolves its definition and runner assets from the selected
 package with policy-pack provenance. A repository activates one only through

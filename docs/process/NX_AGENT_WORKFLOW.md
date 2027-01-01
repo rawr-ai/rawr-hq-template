@@ -136,7 +136,7 @@ policy targets. A focused `check:policy` run covers only the selected owner.
 To inspect a failure, run `bunx --no-install habitat resolve --placement --json`
 from the repository root and read `placementIssues`. Move production code into
 its declared owner. For a repository tool, test or archived example, declare
-the exact file in a qualified [repository scope](../../apps/habitat/README.md#declare-a-repository-tool-or-test).
+the exact file in a qualified [repository scope](../product/cli/source-placement.md#declare-a-repository-tool-or-test).
 Then rerun `bun run check` with the existing cache.
 
 ## Run Effect diagnostics in the platform

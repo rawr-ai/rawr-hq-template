@@ -28,7 +28,7 @@ your control. The application archive must never supply the verifier.
 
 Use an empty directory outside any workspace. This example uses the name
 `demo` because the frozen lock includes the workspace name. The preset installs
-dependencies. Review [Grit’s project installation](../../apps/habitat/README.md#run-policy-checks-offline)
+dependencies. Review [Grit’s project installation](cli/install-cli.md#run-policy-checks-offline)
 before running the initializer.
 
 ```sh
@@ -157,7 +157,7 @@ bun run check --parallel=1
 
 Check the two CLI and five SDK pins across six manifests. Only those pins
 and the lock should change. If the check reports missing inputs, compare
-the affected target with and without the [Nx daemon](../../apps/habitat/README.md#upgrade-the-cli-and-sdk).
+the affected target with and without the [Nx daemon](cli/upgrade-workspace.md#verify-the-upgrade).
 Project names alone can agree while the policy inputs differ.
 
 Commit B with `git commit -am "Upgrade Habitat to 0.44.1"` and tag it
@@ -212,7 +212,7 @@ targets and builds the app.
 uses [Bun’s build outputs](https://bun.com/docs/bundler) to collect every chunk.
 It builds the Oclif entry and discovery module together so they share one
 command class. It bundles the other processes separately. The directory
-definition and external compiler follow the [command packaging recipe](../../apps/habitat/README.md#package-the-command).
+definition and external compiler follow the [command packaging recipe](cli/ship-greeting.md#package-the-command).
 Recheck these choices when changing dependencies or adding file reads.
 
 Each output directory contains `greeting.tar` and a proposed `review.json`.

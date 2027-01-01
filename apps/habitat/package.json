@@ -1,13 +1,14 @@
 {
   "name": "@habitat-ai/cli",
-  "version": "0.45.1",
+  "version": "0.45.2",
   "private": false,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rawr-ai/rawr-hq-template.git",
     "directory": "apps/habitat"
   },
-  "description": "Habitat structural authority CLI and Nx projection",
+  "description": "Generate, check and upgrade Habitat applications with Bun and Nx.",
+  "homepage": "https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.2/apps/habitat/README.md",
   "license": "MIT",
   "type": "module",
   "packageManager": "bun@1.5.0",
@@ -78,7 +79,7 @@
   "dependencies": {
     "@effect/platform-node": "4.2.2",
     "@getgrit/cli": "0.1.0-alpha.1743007075",
-    "@habitat-ai/sdk": "0.45.1",
+    "@habitat-ai/sdk": "0.45.2",
     "@nx/devkit": "24.2.1",
     "@oclif/core": "5.1.18",
     "@oclif/plugin-help": "7.0.13",
@@ -156,7 +157,10 @@
           "typescriptRuntime",
           "{workspaceRoot}/nx.json",
           "{workspaceRoot}/vitest.config.ts",
-          "{workspaceRoot}/scripts/dev/publish-habitat-release.sh"
+          "{workspaceRoot}/scripts/dev/publish-habitat-release.sh",
+          "{workspaceRoot}/docs/product/cli/*.md",
+          "{workspaceRoot}/docs/product/sdk/*.md",
+          "{workspaceRoot}/packages/core/sdk/README.md"
         ]
       },
       "check:test": {

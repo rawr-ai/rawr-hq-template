@@ -29,7 +29,10 @@ export default defineConfig({
     "migrations/0-43-6-nested-boundaries": "src/migrations/0-43-6-nested-boundaries.ts",
   },
   outDir: "dist",
-  copy: [{ from: "src/executors/*.json", to: "dist/executors" }],
+  copy: [
+    { from: "src/executors/*.json", to: "dist/executors" },
+    { from: "../../docs/product/cli/*.md", to: "dist/guides" },
+  ],
   format: "esm",
   platform: "node",
   target: "node26.15.1",

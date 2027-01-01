@@ -1959,7 +1959,7 @@ When audiences require different grants or different executable contents,
 the application must select and verify each boundary separately.
 
 See the [runtime contract](HABITAT_RUNTIME_REALIZATION.md#1261-native-mcp-server)
-and the [SDK example](../../packages/core/sdk/README.md#serve-a-service-over-mcp).
+and the [SDK example](../product/sdk/mcp.md#serve-a-service-over-mcp).
 
 ### 8.6.2 Local server trigger projection
 

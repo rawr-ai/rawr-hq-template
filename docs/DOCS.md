@@ -5,6 +5,32 @@ repository. Its remote/directory may retain the legacy `RAWR HQ-Template`
 locator until repository rename; that locator transfers no platform authority
 to Rawr.
 
+## Application documentation
+
+Give each reader a working starting point. The [repository overview](../README.md)
+explains when to use Habitat. The [CLI](../apps/habitat/README.md)
+takes an author through a working command. The [SDK](../packages/core/sdk/README.md)
+lets them call a service from one file. Keep checkout instructions in
+[Contributing](../CONTRIBUTING.md).
+
+Use the [application guides](product/README.md) to route readers by task.
+A tutorial should produce an observable result. A procedure should start
+from the reader’s actual workspace and say how to check a change. A reference
+should make accepted inputs and failure behavior easy to look up. An
+explanation should trace a concrete choice to the code that owns it.
+
+Edit CLI and SDK procedures in `docs/product/cli/` and `docs/product/sdk/`.
+Each build copies its guides into the package at `dist/guides/`. Keep a
+single source for each runnable example. When a procedure moves, follow
+its incoming links from diagnostics, generators and installed-package tests.
+Preserve the landing point a released rule names. Use links within a guide
+directory for neighboring tasks and release-tagged source links for material
+outside that package.
+
+Verify the actual published instructions against the selected blueprint
+version. A skill can find a guide and an OpenSpec change can record the
+decision and proof. Keep the procedure itself in the release it describes.
+
 ## Gateway Docs
 
 Canonical gateway docs at `docs/` root:

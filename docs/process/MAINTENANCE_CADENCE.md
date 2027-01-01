@@ -60,7 +60,7 @@ upgrades with every active consumer. Use the native Nx migration for Nx and
 its matching plugins first, then apply the Habitat CLI and SDK plan. Keep
 the preceding release as input to an upgrade test. Retire superseded
 version branches and test the resulting workspace with its ordinary checks.
-See the [workspace upgrade guide](../../apps/habitat/README.md#align-the-workspace-toolchain).
+See the [workspace upgrade guide](../product/cli/adopt-workspace.md#align-the-workspace-toolchain).
 
 When advancing Habitat, publish a reviewed Habitat-owned Nx release group
 through [[../../.github/workflows/publish-habitat.yml|the trusted Habitat

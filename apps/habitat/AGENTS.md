@@ -71,7 +71,7 @@
 ## Interfaces
 
 - Executable: `habitat`, installed globally with Bun as described in
-  [Install Globally](README.md#install-globally).
+  [Install Globally](../../docs/product/cli/install-cli.md#install-globally).
 - Release check: `habitat version check` is an app-native command and the only
   command that queries the registry for a newer Habitat CLI release. It reads the `latest`
   dist-tag through Bun, starts no SDK process, and installs nothing.
