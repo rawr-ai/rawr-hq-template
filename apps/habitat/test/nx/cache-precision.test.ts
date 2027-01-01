@@ -277,8 +277,20 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
     );
     await run(allInvocations());
     await run(allInvocations());
-    await writeFixtureFile(root, subjectProbe, realProbe);
+    // Observe the real helper after recovery, in its own Bun process, apart from the Nx host.
+    await writeFixtureFile(
+      root,
+      subjectProbe,
+      `${realProbe}
+const fromHelper = require("node:module").createRequire(${JSON.stringify(subjectEntry)});
+const oclifLoaded = Boolean(require.cache[fromHelper.resolve("@oclif/core")]);
+require("node:fs").writeFileSync("${observationLog}", JSON.stringify({ oclifLoaded }));
+`
+    );
     await run([]);
+    expect(JSON.parse(await readFile(path.join(root, observationLog), "utf8"))).toEqual({
+      oclifLoaded: false,
+    });
   }, 60_000);
 
   it.skipIf(process.platform === "win32")(
