@@ -679,7 +679,9 @@ const AFFECTED_CI = "nx affected -t build,check,test,check:policy";
 const policyRuntimeInputs = [
   { runtime: expect.stringContaining("GIT_INDEX_FILE") },
   { externalDependencies: ["@habitat-ai/cli"] },
-  { fileset: "{workspaceRoot}/bun.lock" },
+  { json: "{workspaceRoot}/bun.lock", excludeFields: ["workspaces"] },
+  { json: "{workspaceRoot}/bun.lock", fields: ["workspaces."] },
+  { fileset: "{workspaceRoot}/bunfig.toml", includeIgnored: true },
   { fileset: "{workspaceRoot}/package.json" },
   { env: "HABITAT_COMMAND_TIMEOUT_MS" },
   { env: "NX_WORKSPACE_ROOT_PATH" },

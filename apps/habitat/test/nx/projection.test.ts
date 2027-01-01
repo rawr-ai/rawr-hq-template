@@ -1,7 +1,7 @@
 import type { Client as HabitatClient } from "@habitat-ai/catalog-service/client";
 import type { CreateNodesFunction, CreateNodesResultArray } from "@nx/devkit";
 import { describe, expect, it, vi } from "vitest";
-import { createHabitatNxPlugin, type HabitatNxBinding } from "../../src/nx/projection";
+import { createHabitatNxPlugin, type PolicyRuntime } from "../../src/nx/projection";
 
 type ResolveCatalogResult = Awaited<ReturnType<HabitatClient["catalog"]["resolve"]>>;
 type FixtureClientForWorkspace = (root: string) =>
@@ -340,7 +340,7 @@ function resolvedCatalog(
   };
 }
 
-const configuredInputs: HabitatNxBinding["runtimeInputs"] = [
+const configuredInputs: PolicyRuntime["inputs"] = [
   { externalDependencies: ["@habitat-ai/cli"] },
   "{workspaceRoot}/bun.lock",
   "{workspaceRoot}/package.json",
@@ -381,7 +381,7 @@ function createHandler(
 ): CreateNodesFunction<undefined> {
   const plugin = createHabitatNxPlugin({
     resolveForWorkspace: async (root) => (await clientForWorkspace(root)).catalog.resolve({}),
-    runtimeInputs: configuredInputs,
+    runtimeInputs: () => ({ inputs: configuredInputs, cache: true }),
   });
   expect("name" in plugin).toBe(false);
   expect(plugin.createNodes[0]).toBe(
@@ -397,6 +397,44 @@ function projectMap(result: CreateNodesResultArray) {
 }
 
 describe("Habitat Nx projection", () => {
+  it.each([true, false])(
+    "keeps declared lock readers separate from runtime inputs (cache %s)",
+    async (cache) => {
+      const json = "{workspaceRoot}/bun.lock";
+      const projected = { json, excludeFields: ["workspaces"] };
+      const importer = { json, fields: ["workspaces."] };
+      const patch = localFile("sdk.patch");
+      const rule = { ...structureCompatibilityRule, coveragePatterns: ["bun.lock"] };
+      const runtimeInputs = vi.fn(
+        (): PolicyRuntime => ({ inputs: [projected, importer, patch], cache })
+      );
+      const [, createNodes] = createHabitatNxPlugin({
+        resolveForWorkspace: () =>
+          resolvedCatalog([], [], compatibilityCatalog([rule, gritCompatibilityRule])),
+        runtimeInputs,
+      }).createNodes;
+      const projects = projectMap(
+        await createNodes(compatibilityConfigFiles, undefined, {
+          workspaceRoot: "/workspace",
+          nxJsonConfiguration: {},
+        })
+      );
+      expect(runtimeInputs).toHaveBeenCalledExactlyOnceWith("/workspace", {});
+      for (const [root, leaf] of [
+        ["plugins/b", "habitat:rule:plugin-compat"],
+        ["services/a", `habitat:rule:${gritCompatibilityRule.ruleId}`],
+      ] as const) {
+        for (const name of [leaf, "check:policy"]) {
+          const target = projects[root]?.targets?.[name];
+          expect(target?.cache).toBe(cache);
+          expect(target?.inputs).toEqual(expect.arrayContaining([projected, importer, patch]));
+          if (root === "plugins/b") expect(target?.inputs).toContainEqual(fileset("bun.lock"));
+          else expect(target?.inputs).not.toContainEqual(fileset("bun.lock"));
+        }
+      }
+    }
+  );
+
   it("limits fresh execution to direct Grit directories and their owners", async () => {
     const resolve = vi.fn(async () => resolvedCatalog());
     const clientForWorkspace = vi.fn(() => ({ catalog: { resolve } }));

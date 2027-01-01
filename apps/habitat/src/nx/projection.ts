@@ -4,9 +4,15 @@ import type { Client } from "@habitat-ai/catalog-service/client";
 import {
   type CreateNodes,
   type CreateNodesResultArray,
-  escapeGlob,
+  type NxJsonConfiguration,
   type TargetConfiguration,
 } from "@nx/devkit";
+import {
+  filesets,
+  ignoredInclusiveFilesets,
+  literalPath,
+  normalizeWorkspacePath,
+} from "./input-paths.js";
 import { ownerOptions } from "./owner-check.js";
 import { GRIT_INPUT, policyGuard, type Selection, subjectInput } from "./policy-inputs.js";
 import { policyFile, type RequiredPolicy, readPolicy } from "./required-policy.js";
@@ -49,9 +55,10 @@ export type HabitatCatalogReader = (
 ) => ResolveCatalogResult | Promise<ResolveCatalogResult>;
 
 /** App-owned runtime and provider facts required for sound target caching. */
+export type PolicyRuntime = { inputs: readonly [TargetInput, ...TargetInput[]]; cache: boolean };
 export type HabitatNxBinding = {
   readonly resolveForWorkspace: HabitatCatalogReader;
-  readonly runtimeInputs: readonly [TargetInput, ...TargetInput[]];
+  readonly runtimeInputs: (root: string, nx: NxJsonConfiguration) => PolicyRuntime;
 };
 
 /**
@@ -74,7 +81,7 @@ export function createHabitatNxPlugin(
         : undefined;
       const projects = projectCatalogOwners(
         catalog,
-        binding.runtimeInputs,
+        binding.runtimeInputs(context.workspaceRoot, context.nxJsonConfiguration),
         required,
         new Set(matchedFiles)
       );
@@ -109,7 +116,7 @@ export function requireCatalog(result: ResolveCatalogResult): ResolvedCatalog {
 
 export function projectCatalogOwners(
   catalog: ResolvedCatalog,
-  runtimeInputs: HabitatNxBinding["runtimeInputs"],
+  { inputs: runtimeInputs, cache: runtimeCache }: PolicyRuntime,
   required?: RequiredPolicy,
   authorityFiles?: ReadonlySet<string>
 ): ReadonlyMap<string, ProjectProjection> {
@@ -186,8 +193,9 @@ export function projectCatalogOwners(
     // Give the owner one selection of its own, independent of the focused keys.
     const inputs = ownerInputs(project.targets, runtimeInputs) ?? [];
     const leaves = Object.values(project.targets);
-    const cache = leaves.every((target) => target.cache);
+    const cache = runtimeCache && leaves.every((target) => target.cache);
     for (const target of leaves) {
+      if (!runtimeCache) target.cache = false;
       const selection = selections.get(target);
       if (!selection) continue;
       target.inputs?.push(subjectInput(selection));
@@ -353,7 +361,7 @@ function compatibilityTargetName(rule: CompatibilityRule): string {
 
 function applicationTarget(
   application: ResolvedApplication,
-  runtimeInputs: HabitatNxBinding["runtimeInputs"]
+  runtimeInputs: PolicyRuntime["inputs"]
 ): TargetConfiguration {
   return {
     command: `${HABITAT_EXECUTABLE} check --instance ${application.instanceId} --rule ${application.ruleId}`,
@@ -370,7 +378,7 @@ function applicationTarget(
 
 function compatibilityTarget(
   rule: CompatibilityRule,
-  runtimeInputs: HabitatNxBinding["runtimeInputs"]
+  runtimeInputs: PolicyRuntime["inputs"]
 ): TargetConfiguration {
   return {
     command: `${HABITAT_EXECUTABLE} check --rule ${rule.ruleId}`,
@@ -416,7 +424,7 @@ function ownerTarget(
 
 function ownerInputs(
   targets: Readonly<Record<string, TargetConfiguration>>,
-  runtimeInputs: HabitatNxBinding["runtimeInputs"]
+  runtimeInputs: PolicyRuntime["inputs"]
 ): TargetConfiguration["inputs"] {
   const ownerRuntimeInputs = new Set<TargetInput>(runtimeInputs);
   const files = new Set<string>();
@@ -438,18 +446,9 @@ function ownerInputs(
   return [...ownerRuntimeInputs, ...filesets(files), ...ignoredInclusiveFilesets(inclusive)];
 }
 
-// Nx treats a matching string as a named input before considering it a path.
-function filesets(paths: ReadonlySet<string>) {
-  return [...paths].sort(compareText).map((fileset) => ({ fileset }));
-}
-
-function literalPath(path: string): string {
-  return `{workspaceRoot}/${escapeGlob(normalizeWorkspacePath(path))}`;
-}
-
 function applicationInputs(
   application: ResolvedApplication,
-  runtimeInputs: HabitatNxBinding["runtimeInputs"]
+  runtimeInputs: PolicyRuntime["inputs"]
 ): TargetConfiguration["inputs"] {
   const files = new Set<string>(HABITAT_CATALOG_PATHS.map(workspaceInput));
   const inputs: TargetInput[] = [...runtimeInputs];
@@ -477,7 +476,7 @@ function applicationInputs(
 
 function compatibilityInputs(
   rule: CompatibilityRule,
-  runtimeInputs: HabitatNxBinding["runtimeInputs"]
+  runtimeInputs: PolicyRuntime["inputs"]
 ): TargetConfiguration["inputs"] {
   const files = new Set<string>(HABITAT_CATALOG_PATHS.map(workspaceInput));
   const inputs: TargetInput[] = [...runtimeInputs];
@@ -504,10 +503,6 @@ function compatibilityInputs(
   }
 
   return [...inputs, ...filesets(files), ...localInputs(rule)];
-}
-
-function ignoredInclusiveFilesets(paths: ReadonlySet<string>) {
-  return [...paths].sort(compareText).map((fileset) => ({ fileset, includeIgnored: true }));
 }
 
 // Only exact local policy files and direct file subjects bypass ignores.
@@ -546,19 +541,6 @@ function workspaceInput(path: string): string {
 function projectRootFor(manifestPath: string): string {
   const root = posix.dirname(manifestPath);
   return root === "" ? "." : root;
-}
-
-function normalizeWorkspacePath(path: string): string {
-  const slashPath = path.replaceAll("\\", "/");
-  if (posix.isAbsolute(slashPath) || /^[A-Za-z]:\//.test(slashPath)) {
-    throw new Error(`Habitat Nx projection requires a workspace-relative path: '${path}'.`);
-  }
-
-  const normalized = posix.normalize(slashPath).replace(/^\.\//, "");
-  if (normalized === ".." || normalized.startsWith("../")) {
-    throw new Error(`Habitat Nx projection path escapes the workspace: '${path}'.`);
-  }
-  return normalized === "" ? "." : normalized;
 }
 
 function rejectedCatalogError(result: Extract<ResolveCatalogResult, { _tag: "Rejected" }>): Error {

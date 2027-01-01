@@ -1,7 +1,9 @@
+import type { NxJsonConfiguration } from "@nx/devkit";
 import { resolveCatalogForWorkspace } from "../application.js";
 import { cliPackageRoot } from "../product-version.js";
+import { lockInputs } from "./lock-inputs.js";
 import { GRAPH_INPUT } from "./policy-inputs.js";
-import { type HabitatNxBinding, requireCatalog } from "./projection.js";
+import { type PolicyRuntime, requireCatalog } from "./projection.js";
 
 export function workspaceOptions(workspaceRoot: string) {
   return { appRoot: cliPackageRoot(), workspaceRoot, development: import.meta.url.endsWith(".ts") };
@@ -15,12 +17,18 @@ export async function resolveForWorkspace(workspaceRoot: string) {
   return requireCatalog(await readCatalog(workspaceRoot));
 }
 
-export const runtimeInputs: HabitatNxBinding["runtimeInputs"] = [
-  // The CLI pins its SDK exactly, so the CLI node and lockfile identify the runtime closure.
-  { externalDependencies: ["@habitat-ai/cli"] },
-  { fileset: "{workspaceRoot}/bun.lock" },
-  { fileset: "{workspaceRoot}/package.json" },
-  { env: "HABITAT_COMMAND_TIMEOUT_MS" },
-  { env: "NX_WORKSPACE_ROOT_PATH" },
-  GRAPH_INPUT,
-];
+export function runtimeInputs(root: string, nx: NxJsonConfiguration): PolicyRuntime {
+  const { inputs, cache } = lockInputs(root, nx);
+  return {
+    cache,
+    inputs: [
+      { externalDependencies: ["@habitat-ai/cli"] },
+      ...inputs,
+      { fileset: "{workspaceRoot}/bunfig.toml", includeIgnored: true },
+      { fileset: "{workspaceRoot}/package.json" },
+      { env: "HABITAT_COMMAND_TIMEOUT_MS" },
+      { env: "NX_WORKSPACE_ROOT_PATH" },
+      GRAPH_INPUT,
+    ],
+  };
+}
