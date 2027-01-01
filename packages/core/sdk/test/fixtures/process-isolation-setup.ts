@@ -300,25 +300,42 @@ async function verifyInstalledLocalRuntime(root: string, sdkRoot: string): Promi
   const files = ["local-runtime.ts", "local-runtime.types.ts", "shared-local-runtime.ts"];
   for (const file of files) await cp(join(import.meta.dirname, file), join(root, file));
 
-  // Compile and run the blocks an author copies from the installed package.
-  const guide = await readFile(join(sdkRoot, "README.md"), "utf8");
-  const blocks = (heading: string) => {
-    const section = guide.split(heading)[1];
-    assert(section, `Missing installed SDK guide section: ${heading}`);
-    return [...section.matchAll(/^```ts\r?\n([\s\S]*?)^```\r?$/gm)].map((match) => match[1]);
-  };
-  const service = blocks("### Start with one resource").slice(0, 3);
-  const [local] = blocks("## Run a service when local state changes");
-  assert.equal(service.length, 3);
-  assert(local?.includes("defineServerLocalPlugin"));
-  await writeFile(join(root, "calendar-local.ts"), [...service, local].join("\n"));
-  files.push("calendar-local.ts");
+  // Exercise the first TypeScript example exactly as the SDK reader saves it.
+  const readme = await readFile(join(sdkRoot, "README.md"), "utf8");
+  const greeting = /^```ts\r?\n([\s\S]*?)^```\r?$/m.exec(readme)?.[1];
+  assert(greeting, "Missing first TypeScript example in the installed SDK README");
+  await writeFile(join(root, "greeting.ts"), greeting);
+  files.push("greeting.ts");
+
+  for (const file of ["calendar-local.ts", "calendar.ts", "http.ts", "stdio.ts"]) {
+    const shipped = await readFile(join(sdkRoot, "dist/examples", file), "utf8");
+    assert.equal(
+      shipped,
+      await readFile(join(import.meta.dirname, "examples", file), "utf8"),
+      file
+    );
+    // The SDK workspace typechecks stdio with the separately installed @effect/platform-node.
+    if (file === "stdio.ts") continue;
+    await writeFile(join(root, file), shipped);
+    files.push(file);
+  }
+
   await writeFile(
     join(root, "tsconfig.local.json"),
     JSON.stringify({ extends: "./app/tsconfig.json", files, include: [] })
   );
   await run(["bun", "node_modules/typescript/bin/tsc", "-p", "tsconfig.local.json"], root);
-  const dates = (await run(["bun", "./calendar-local.ts"], root)).trim().split(/\r?\n/);
+  const bun = ["bun", "--no-env-file", "--no-install"];
+  const imports = [
+    'import assert from "node:assert/strict";',
+    'import { greeting } from "./greeting.ts";',
+    'import { launch } from "./calendar.ts";',
+    'assert.equal(greeting.serviceId, "greeting");',
+    'assert.equal(typeof launch, "function");',
+  ].join("\n");
+  assert.equal(await run([...bun, "-e", imports], root), "", "Import ran an example");
+  assert.equal((await run([...bun, "./greeting.ts"], root)).trim(), "Hello, Ada!");
+  const dates = (await run([...bun, "./calendar-local.ts"], root)).trim().split(/\r?\n/);
   assert.equal(dates.length, 2);
   for (const date of dates) assert.match(date, /^\d{2}\/\d{2}\/\d{4}$/);
   assert.equal((await run(["bun", "./local-runtime.ts"], root)).trim(), "local fixture complete");

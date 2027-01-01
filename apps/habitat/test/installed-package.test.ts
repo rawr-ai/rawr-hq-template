@@ -902,9 +902,15 @@ describe("installed Habitat products", () => {
   }, 360_000);
 
   async function assertGuideGitignore(resolvedCliRoot: string) {
-    const guide = await readFile(path.join(resolvedCliRoot, "README.md"), "utf8");
-    const rules = guide.match(/^```gitignore\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
-    if (!rules) throw new Error("Missing gitignore example in the installed CLI guide.");
+    const guide = await readFile(
+      path.join(resolvedCliRoot, "dist/guides/verify-workspace.md"),
+      "utf8"
+    );
+    const rules = guide
+      .split(/^## Keep compiler output out of ESLint\r?$/mu)[1]
+      ?.split(/^## /mu, 1)[0]
+      ?.match(/^```gitignore\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
+    if (!rules) throw new Error("Missing gitignore example in verify-workspace.md.");
 
     const cwd = await mkdtemp(path.join(acceptanceRoot, "guide-gitignore-"));
     const git = await run("git", ["init", "--quiet"], { cwd });
@@ -1810,19 +1816,19 @@ describe("installed Habitat products", () => {
     const instancePath = path.join(consumerRoot, serviceRoot, "habitat.toml");
     const serviceRequire = createRequire(path.join(consumerRoot, serviceRoot, "package.json"));
     const sdkRoot = path.dirname(serviceRequire.resolve("@habitat-ai/sdk/package.json"));
-    const [readme, originalBase, originalRoute, originalInstance] = await Promise.all([
-      readFile(path.join(sdkRoot, "README.md"), "utf8"),
+    const [serviceGuide, originalBase, originalRoute, originalInstance] = await Promise.all([
+      readFile(path.join(sdkRoot, "dist/guides/author-service.md"), "utf8"),
       readFile(basePath, "utf8"),
       readFile(routePath, "utf8"),
       readFile(instancePath, "utf8"),
     ]);
-    const sections = readme.split(/^## Customize a generated service\r?$/mu);
+    const sections = serviceGuide.split(/^## Customize a generated service\r?$/mu);
     expect(sections).toHaveLength(2);
     const section = sections[1]?.split(/^## /mu, 1)[0];
     const literal = section?.match(/^```ts\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
     const context = literal?.match(/^export type Context = \{[\s\S]+?^\};/mu)?.[0];
     if (literal === undefined || context === undefined) {
-      throw new Error("Expected the installed SDK README to document a generated Context literal.");
+      throw new Error("Expected a generated Context literal in the installed author-service.md.");
     }
     const withBase = [
       'import { os } from "@orpc/server";',
@@ -2679,13 +2685,53 @@ describe("installed Habitat products", () => {
   }, () => {
     // Start once inside the first selected test so its abort signal covers setup.
     let prepared: ReturnType<typeof prepareInstalledExample> | undefined;
+    const exampleRoot = () => path.join(acceptanceRoot, "example-consumer");
     const example = () =>
       (prepared ??= prepareInstalledExample({
-        root: path.join(acceptanceRoot, "example-consumer"),
+        root: exampleRoot(),
         run,
         version: installVersion,
         assertCandidateLockfile,
       }));
+
+    it("routes generated Greeting edits to the installed topic and service guides", {
+      concurrent: false,
+    }, async () => {
+      await example();
+      const root = exampleRoot();
+      const service = path.join(root, "services/greeting");
+      const sdk = path.dirname(
+        createRequire(path.join(service, "package.json")).resolve("@habitat-ai/sdk/package.json")
+      );
+      const [topicNotes, serviceNotes, commands, operations] = await Promise.all([
+        readFile(path.join(root, "plugins/cli/topics/greeting/AGENTS.md"), "utf8"),
+        readFile(path.join(service, "AGENTS.md"), "utf8"),
+        readFile(
+          path.join(root, "node_modules/@habitat-ai/cli/dist/guides/cli-commands.md"),
+          "utf8"
+        ),
+        readFile(path.join(sdk, "dist/guides/author-service.md"), "utf8"),
+      ]);
+      expect(topicNotes).toContain("dist/guides/cli-commands.md");
+      expect(topicNotes).toContain("Give Greeting a second command");
+      expect(topicNotes).toContain("services/greeting/AGENTS.md");
+      const welcome = commands
+        .split(/^### Give Greeting a second command\r?$/mu)[1]
+        ?.split(/^#{1,3} /mu, 1)[0];
+      expect(welcome).toContain("commands: [hello, welcome]");
+      expect(welcome).toContain("GREETING_LANGUAGE=ro bun apps/greeting/dist/src/index.js welcome");
+      expect(serviceNotes).toContain("dist/guides/author-service.md");
+      expect(serviceNotes).toContain("Preview a new operation and its callers");
+      expect(serviceNotes).toContain("Give managed callers different operations");
+      expect(serviceNotes).toContain(
+        "bunx --no-install habitat check --owner @example/greeting-service --json"
+      );
+      const preview = operations
+        .split(/^### Preview a new operation and its callers\r?$/mu)[1]
+        ?.split(/^#{1,3} /mu, 1)[0];
+      expect(preview).toContain("services/greeting/src/client.ts");
+      expect(preview).toContain("service_v11_client_lineage");
+    });
 
     it(
       "checks both service@11 clients while the generated greetingService runs",
@@ -3279,11 +3325,14 @@ forbidden = ["drafts"]
       );
     }
     await writeFile(rulePath, JSON.stringify(rule));
-    const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
-    const section = guide.split("### Declare private application source")[1];
-    if (!section) throw new Error("Missing private source section in the installed guide.");
+    const guide = await readFile(
+      path.join(root, "node_modules/@habitat-ai/cli/dist/guides/source-placement.md"),
+      "utf8"
+    );
+    const section = guide.split(/^## Declare private application source\r?$/mu)[1];
+    if (!section) throw new Error("Missing private source section in source-placement.md.");
     const examples = section
-      .split("\n### ")[0]
+      .split(/^## /mu, 1)[0]
       .split("```toml")
       .slice(1)
       .map((block) => block.split("```")[0]);
@@ -3671,7 +3720,10 @@ forbidden = ["drafts"]
     expect(installed, installed.stderr || installed.stdout).toMatchObject({ exitCode: 0 });
     await assertMigrationVersions(root, installVersion, CURRENT_NX_VERSION);
 
-    const guide = await readFile(path.join(root, "node_modules/@habitat-ai/cli/README.md"), "utf8");
+    const guide = await readFile(
+      path.join(root, "node_modules/@habitat-ai/cli/dist/guides/upgrade-workspace.md"),
+      "utf8"
+    );
     const guideLines = guide.split(/\r?\n/u);
     for (const args of [planArguments, applyArguments, resumeArguments]) {
       expect(guideLines).toContain(
@@ -4592,6 +4644,19 @@ forbidden = ["drafts"]
 
     const installedSdkRoot = installedProductRoots.get("@habitat-ai/sdk");
     if (installedSdkRoot === undefined) throw new Error("Missing installed SDK root.");
+    for (const [source, installed] of [
+      ["docs/product/cli", path.join(installedCliRoot, "dist/guides")],
+      ["docs/product/sdk", path.join(installedSdkRoot, "dist/guides")],
+    ] as const) {
+      const directory = path.join(workspaceRoot, source);
+      const files = (await listFiles(directory)).filter((file) => file.endsWith(".md"));
+      expect(await listFiles(installed), source).toEqual(files);
+      for (const file of files) {
+        expect(await readFile(path.join(installed, file)), file).toEqual(
+          await readFile(path.join(directory, file))
+        );
+      }
+    }
     const generatedServiceRoot = path.join(consumerRoot, "services/greeting");
     const generatedServiceRequire = createRequire(path.join(generatedServiceRoot, "package.json"));
     expect(
@@ -8071,13 +8136,16 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
   const installedSdkRoot = path.dirname(
     generatedServiceRequire.resolve("@habitat-ai/sdk/package.json")
   );
-  const sdkReadme = await readFile(path.join(installedSdkRoot, "README.md"), "utf8");
-  const cleanupSection = sdkReadme
+  const [serviceGuide, lifecycleGuide] = await Promise.all([
+    readFile(path.join(installedSdkRoot, "dist/guides/author-service.md"), "utf8"),
+    readFile(path.join(installedSdkRoot, "dist/guides/lifecycle.md"), "utf8"),
+  ]);
+  const cleanupSection = lifecycleGuide
     .split(/^## Decide who owns cleanup\r?$/mu)[1]
     ?.split(/^## /mu, 1)[0];
   const providerCleanupExample = cleanupSection?.match(/^```ts\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
   if (providerCleanupExample === undefined) {
-    throw new Error("Expected the installed SDK README to document the provider cleanup helper.");
+    throw new Error("Expected the provider cleanup helper in the installed lifecycle.md.");
   }
   const serviceImplementationPath = path.join(serviceRoot, "src/service/impl.ts");
   const generatedServiceImplementation = await readFile(serviceImplementationPath, "utf8");
@@ -8844,7 +8912,7 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
       "",
     ].join("\n")
   );
-  const portsFixture = await prepareInstalledServicePorts(serviceRoot, sdkReadme);
+  const portsFixture = await prepareInstalledServicePorts(serviceRoot, serviceGuide);
   const typechecked = await run(
     nx,
     ["run", "@fixture/greeting-service:typecheck", "--outputStyle=static"],
@@ -8862,11 +8930,12 @@ async function assertInstalledServiceConsumer(nx: string, fixturePath: string): 
     ["run", "@fixture/greeting-service:check:policy", "--outputStyle=static", "--skipNxCache"],
     { cwd: consumerRoot, env: { PATH: fixturePath }, timeoutMs: 120_000 }
   );
-  const selectedClient = sdkReadme
+  const selectedClient = serviceGuide
     .split(/^### Give managed callers different operations\r?$/mu)[1]
     ?.split(/^### /mu, 1)[0]
     ?.match(/^```ts\r?\n([\s\S]+?)^```\r?$/mu)?.[1];
-  if (!selectedClient) throw new Error("Missing two-client example in the installed SDK README.");
+  if (!selectedClient)
+    throw new Error("Missing two-client example in the installed author-service.md.");
   await assertPackedServiceClients(
     serviceRoot,
     acceptanceRoot,

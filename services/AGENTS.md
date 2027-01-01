@@ -84,9 +84,9 @@
 
 - Read the service's `habitat.toml` first. From the repository root,
   `habitat resolve --json` reports the selected rules and their remediation.
-- [Current service authoring and upgrade path](../packages/core/sdk/README.md#service-authoring-and-orpc-upgrades)
-  distinguishes the required-base and optional-base versions. The unversioned
-  service README and skill describe the frozen version 1, not today's selection.
+- [Customize a generated service](../docs/product/sdk/author-service.md#customize-a-generated-service)
+  or [migrate a service with its callers](../docs/product/sdk/upgrade-services.md#migrate-a-service-and-its-consumers-to-version-11).
+  The unversioned service README and skill describe the frozen version 1.
 - [[../.habitat/AUTHORITY|Habitat authority]]
 
 ## Validation

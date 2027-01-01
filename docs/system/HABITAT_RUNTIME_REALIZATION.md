@@ -3343,7 +3343,7 @@ adapter overlays those entries on `COMMON_ERROR_STATUSES` for its own
 by error code across the router, including failures thrown by middleware.
 The mapping changes only the HTTP status. The native wire payload,
 in-process client and public OpenAPI document retain their own contracts.
-See [the internal RPC example](../../packages/core/sdk/README.md#choose-http-statuses-for-internal-rpc-errors).
+See [the internal RPC example](../product/sdk/http-services.md#choose-http-statuses-for-internal-rpc-errors).
 Habitat's bounded diagnostic projection does not sanitize vendor spans.
 
 The native context supplies a Web `Request`. Apply
@@ -3518,7 +3518,7 @@ resources still in use.
 Deployment chooses local launch, independent hosting or a separately managed
 connector. A tunnel changes reachability. The app must still verify caller
 identity and grants. Each supported protocol revision and connector needs
-its own interoperability evidence. See the [public MCP example](../../packages/core/sdk/README.md#serve-a-service-over-mcp).
+its own interoperability evidence. See the [public MCP example](../product/sdk/mcp.md#serve-a-service-over-mcp).
 
 ### 12.6.2 Local server trigger
 
@@ -3954,7 +3954,7 @@ mixed, multiplexed or unknown transports. Headers cannot establish transport
 isolation. Direct Bun mounts and one-argument calls decline the operation.
 Abort or handler settlement revokes the function, including on failure or
 timeout. Lazy body reads retain the applied allowance and their resource lease
-but cannot change that allowance. See the [SDK example](../../packages/core/sdk/README.md#allow-quiet-work-on-one-web-request).
+but cannot change that allowance. See the [SDK example](../product/sdk/http-services.md#allow-quiet-work-on-one-web-request).
 
 The preserved `module` loader is not an Effect executable body. Complete
 runtime derivation assigns it a `WebRouteModuleRef` and retains the loader in a

@@ -2,3 +2,13 @@
 
 Project the greeting service through the `hello` command. Keep greeting behavior
 in the service and provider selection in the greeting app's local profile.
+
+To add a command, check the `plugin-cli-topic` version in `habitat.toml`.
+From the workspace root, run `bunx --no-install habitat plugins inspect @habitat-ai/cli`.
+Open “Give Greeting a second command” in `dist/guides/cli-commands.md` at the
+reported location. Register the command in `src/index.ts`.
+
+Commands in this topic share the service selected by `useService(greetingService)`
+in `src/services.ts`. If you need a new operation or want to limit which operations
+a caller can use, open `services/greeting/AGENTS.md` from the workspace root.
+Calling only `greet` leaves every other operation on that client available.

@@ -1,25 +1,12 @@
-# Updating Habitat And Its Consumers
+# Updating Habitat and its consumers
 
-Habitat, Rawr, and Marketplace update independently from their own canonical
-`main` branches. They share no Git synchronization workflow.
+**Updating an application?** Follow [Upgrade a workspace](docs/product/cli/upgrade-workspace.md)
+with the CLI and SDK pinned together. For a [global installation](docs/product/cli/install-cli.md),
+run `habitat version check` and use the Bun command it prints.
 
-## Global CLI
+## Habitat repository
 
-Starting in `0.9.0`, run `habitat version check`. If it reports a newer stable
-release, run the global CLI update command it prints. Earlier global installs
-do not include `habitat version check`; update them first with:
-
-```bash
-bun add --global @habitat-ai/cli@latest --no-cache
-```
-
-`--no-cache` refreshes package metadata instead of reusing an aged Bun manifest
-cache. See [Install Globally](apps/habitat/README.md#install-globally).
-
-## Habitat Repository
-
-Update this checkout from its own `origin`, then use the locked Bun/Nx
-foundation:
+Update this checkout from its own `origin`, then install the locked dependencies.
 
 ```bash
 gt sync --no-restack
@@ -42,12 +29,5 @@ the remote Repository Ratchet is merge authority.
 Do not introduce a checkout link, source fallback, private package cohort,
 custom installer, or cross-repository Git ancestry.
 
-## Command Surfaces
-
-- `habitat plugins ...` is operational for external Oclif extensions.
-- `habitat agent plugins check|list|package|status|sync|test|vendors update` is
-  operational for the curated agent-plugin lifecycle.
-- No Rawr alias for either command surface is supported.
-
-See [[docs/process/CROSS_REPO_WORKFLOWS]] for repository boundaries and
-[[docs/process/GRAPHITE]] for Habitat stack operations.
+See the [repository boundaries](docs/process/CROSS_REPO_WORKFLOWS.md),
+[Graphite workflow](docs/process/GRAPHITE.md) and [command reference](docs/product/cli/cli-commands.md).

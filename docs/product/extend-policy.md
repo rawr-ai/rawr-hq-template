@@ -6,24 +6,24 @@ a Habitat blueprint. In both cases the SDK supplies the built-in rules. Your
 repository owns the selections and the extra checks.
 
 This guide uses the greeting example in the [CLI quickstart](../../apps/habitat/README.md#build-your-first-command).
-The [SDK guide](../../packages/core/sdk/README.md#other-blueprint-guarantees)
+The [SDK guide](sdk/sdk-reference.md#other-blueprint-guarantees)
 explains how Habitat resolves definitions.
 
 ## Start with the generated workspace
 
 Follow the quickstart through the first command in a new Git repository.
-In an [existing Bun and Nx repository](../../apps/habitat/README.md#adopt-an-existing-bun-nx-repository),
+In an [existing Bun and Nx repository](cli/adopt-workspace.md#adopt-an-existing-bun-nx-repository),
 `nx add` initializes the CLI. Review the preset and preserve any existing
 scripts and hooks. The tool below uses `nx:noop` for `check`. It depends on
 the preset's `check` dependencies or equivalent wiring to schedule its
 checks. Run the example generator only where its names and directories are
-available. Use the workspace CLI. Check the [Grit installation](../../apps/habitat/README.md#run-policy-checks-offline)
+available. Use the workspace CLI. Check the [Grit installation](cli/install-cli.md#run-policy-checks-offline)
 if the first evaluation reports a setup failure.
 
 Keep `blueprintVersion = 11` in the generated `services/greeting/habitat.toml`.
 The overlay adds a rule to the service owner without changing the service's
 own selection. If your example predates `service@11`, follow the
-[service upgrade guide](../../apps/habitat/README.md#service-policy-upgrades)
+[service upgrade guide](cli/upgrade-workspace.md#service-policy-upgrades)
 before comparing the results below.
 
 | Project root | Selected SDK definition |
@@ -299,17 +299,17 @@ Keep `diagnostics:effect` in the service list. Run `bun run check`. Even
 if another project schedules the task, expect a missing service edge.
 Restore `"..."` to inherit the preset dependencies before continuing.
 
-[Upgrade the CLI and SDK together](../../apps/habitat/README.md#upgrade-the-cli-and-sdk).
+[Upgrade the CLI and SDK together](cli/upgrade-workspace.md#upgrade-the-cli-and-sdk).
 Review the migration plan before applying it. The CLI's greeting migration
 can update a recognized generated service and its reviewed policy entry.
 Check that the local blueprint and overlay are still selected. Inspect any
 changed definitions or rule files before approving them.
-For an earlier preset, [review the initial selection](../../apps/habitat/README.md#review-a-manual-change-or-adopt-the-check)
-and [run the checks-only initializer](../../apps/habitat/README.md#adopt-the-check-while-keeping-your-own-tools).
+For an earlier preset, [review the initial selection](cli/require-checks.md#review-a-manual-change-or-adopt-the-check)
+and [run the checks-only initializer](cli/require-checks.md#adopt-the-check-while-keeping-your-own-tools).
 Run `bun run check --skip-nx-cache` and repeat the three failure cases
 above. Restore each edit. Run `bun run check` again to exercise the cache.
 
-For independent approval, follow [Require inherited policy coverage in CI](../../apps/habitat/README.md#require-inherited-policy-coverage-in-ci).
+For independent approval, follow [Require inherited policy coverage in CI](cli/require-checks.md#require-inherited-policy-coverage-in-ci).
 To roll back, restore the previous source, manifests, lockfile, selected
 definitions, check configuration and matching approval. Run `bun install --frozen-lockfile`
 and check the restored workspace.

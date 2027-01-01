@@ -68,7 +68,7 @@ The host interrupts pending calls and suppresses replies still being
 encoded. It cannot recall a reply already in the native queue. If a write
 loses its reply, verify the new connection and look up the receipt before
 retrying. See the [socket fixture](../../packages/core/sdk/test/fixtures/server-websocket.ts)
-and [browser setup](../../packages/core/sdk/README.md#call-a-service-over-a-browser-websocket).
+and [browser setup](../product/sdk/websockets.md#call-a-service-over-a-browser-websocket).
 
 ### Internal RPC
 
@@ -235,4 +235,4 @@ failure and check `isError` in the client. Keep credentials out of invocation
 data and error messages. Test listing and direct calls. When sessions are
 enabled, change credentials on the same session and check every enabled
 session operation. For a concrete local example
-see the [single-user launcher](../../packages/core/sdk/README.md#launch-over-guarded-streamable-http).
+see the [single-user launcher](../product/sdk/mcp.md#launch-over-guarded-streamable-http).

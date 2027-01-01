@@ -89,8 +89,12 @@ export default defineConfig({
       "typebox",
     ],
   },
-  copy: blueprintIds.map((id) => ({
-    from: `../../../.habitat/blueprints/${id}`,
-    to: "dist/blueprints",
-  })),
+  copy: [
+    ...blueprintIds.map((id) => ({
+      from: `../../../.habitat/blueprints/${id}`,
+      to: "dist/blueprints",
+    })),
+    { from: "../../../docs/product/sdk/*.md", to: "dist/guides" },
+    { from: "test/fixtures/examples/*.ts", to: "dist/examples" },
+  ],
 });

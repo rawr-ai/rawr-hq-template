@@ -32,9 +32,24 @@
   require Effect, import `@habitat-ai/sdk/plugins/server/effect` once in `src/service/impl.ts` and
   author their `.effect(...)` generators directly in the operation routers.
 
+## Add an operation or limit a caller
+
+Read `habitat.toml` for the selected service version. From this service, run
+`bun --no-install -p 'require.resolve("@habitat-ai/sdk/package.json")'` to locate
+the installed SDK. Open `dist/guides/author-service.md` in that package.
+
+- Before adding an operation, read “Preview a new operation and its callers”.
+- To restrict access to existing operations, read “Give managed callers different operations”.
+  Select the allowed operations in `src/client.ts` and test that an excluded call
+  fails before it reaches the handler.
+
 ## Validation
 
-- Read this package's `habitat.toml` for its service blueprint version. From the workspace root,
-  run `habitat check --owner <%= name %> --json` and confirm the selected bridge rule was evaluated.
-  The unversioned service blueprint README and skill belong to version 1, not this generated service.
+- From the workspace root, run `bunx --no-install habitat resolve --json`.
+  In `catalog.applications`, match this manifest and version. Open
+  `runner.pattern.absolutePath` for the selected Grit rule’s examples.
+  The unversioned service blueprint README and skill describe version 1.
+- Run `bunx --no-install habitat check --owner <%= name %> --json`.
+  For version 11, confirm `service_v11_client_lineage` and `service_v11_effect_bridge`
+  both report `disposition.kind` of `evaluated` and `status` of `pass`.
 - Run `bunx nx run <%= name %>:typecheck` and `bunx nx run <%= name %>:build`.

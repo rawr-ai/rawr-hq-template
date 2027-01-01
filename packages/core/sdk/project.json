@@ -12,6 +12,8 @@
         "buildSources",
         "^buildSources",
         "compileToolchain",
+        "{workspaceRoot}/docs/product/sdk/*.md",
+        "{workspaceRoot}/{projectRoot}/test/fixtures/examples/*.ts",
         "{workspaceRoot}/.habitat/blueprints/app/**/*",
         "{workspaceRoot}/.habitat/blueprints/plugin-cli-topic/**/*",
         "{workspaceRoot}/.habitat/blueprints/package/**/*",

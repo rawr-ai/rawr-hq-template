@@ -126,12 +126,12 @@ Rules under `.habitat/overlays` are qualified repository constraints rather
 than reusable blueprint law. They may select exact owner-local inventory, but
 cannot duplicate, weaken, or replace generic kind law.
 
-A [repository source scope](../apps/habitat/README.md#declare-a-repository-tool-or-test)
+A [repository source scope](../docs/product/cli/source-placement.md#declare-a-repository-tool-or-test)
 names an exact file or the required direct files of a closed directory.
 It grants no production location, package entry or application dependency.
 An import, coverage pattern or Grit selection cannot add members.
 
-A [private application scope](../apps/habitat/README.md#declare-private-application-source)
+A [private application scope](../docs/product/cli/source-placement.md#declare-private-application-source)
 in a version-three local structure document binds an exact source set to one
 native application outside selected and reserved locations. A closed scope
 requires each direct file. An open scope lists every source module below
