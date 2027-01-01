@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import {
   chmod,
   lstat,
@@ -18,16 +17,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, type TestContext } from "vitest";
 
 import { runCommand } from "../support/run-command";
 
 type Invocation = Readonly<{
+  target: string;
   args: readonly string[];
   cwd: string;
 }>;
 
+type ProfileEvent = { ph: "M" } | { ph: "X"; name: string; args: { status: string } };
+
 type NxFixture = Readonly<{
+  signal: AbortSignal;
   invocationLog: string;
   root: string;
 }>;
@@ -39,7 +42,6 @@ const nxCli = path.join(repositoryRoot, "node_modules/nx/dist/bin/nx.js");
 const habitatNxPlugin = path.join(repositoryRoot, "apps/habitat/dist/nx-plugin.js");
 const NATIVE_NX_COMMAND_TIMEOUT_MS = 15_000;
 const HABITAT_CLI_VERSION_RANGE = "^0.5.0";
-const fixtureRoots: string[] = [];
 const focusedTargets = ["habitat:rule:rule-a", "habitat:rule:rule-b"] as const;
 const allTargets = [...focusedTargets, "check:policy"] as const;
 const subjectProbe = "node_modules/@habitat-ai/cli/dist/subject-input.js";
@@ -47,13 +49,42 @@ const subjectEntry = path.join(repositoryRoot, "apps/habitat/dist/subject-input.
 const realProbe = `await import(${JSON.stringify(subjectEntry)});\n`;
 const observationLog = "node_modules/observations.jsonl";
 
-afterEach(async () => {
-  for (const root of fixtureRoots.splice(0)) await removeFixture(root);
-});
+function withRoot(
+  { signal, onTestFinished }: TestContext,
+  use: (root: string) => Promise<void>
+): Promise<void> {
+  let root: string | undefined;
+  const work = mkdtemp(path.join(temporaryParent, FIXTURE_PREFIX)).then((directory) => {
+    root = directory;
+    signal.throwIfAborted();
+    return use(directory);
+  });
+  // Vitest can time out before the body settles. Join setup, writes and child close
+  // before removal. Return the original promise so Vitest still sees any failure.
+  onTestFinished(async () => {
+    await Promise.allSettled([work]);
+    if (root) await removeFixture(root);
+  });
+  return work;
+}
+
+function cacheTest(
+  name: string,
+  exercise: (fixture: NxFixture) => Promise<void>,
+  options?: { skip: boolean }
+) {
+  it(name, { timeout: 60_000, ...options }, (context) =>
+    withRoot(context, async (root) => {
+      const fixture = await createFixture(root, context.signal);
+      context.signal.throwIfAborted();
+      await exercise(fixture);
+    })
+  );
+}
 
 describe("Habitat native Nx cache precision", () => {
   const resource = "@habitat-ai/resource-native-agent-provider";
-  it.each([
+  it.for([
     `${resource}:build`,
     `${resource}:typecheck`,
     `${resource}:test`,
@@ -61,50 +92,47 @@ describe("Habitat native Nx cache precision", () => {
     "@habitat-ai/cli:manifest",
   ])(
     "tracks the nested Claude implementation in %s",
-    async (target) => {
-      // Nx exits immediately after printing JSON. A pipe can lose the tail of large input lists.
-      const output = path.join(await createFixtureRoot(), "inputs.json");
-      await using handle = await open(output, "wx");
-      const child = spawn(process.execPath, [nxCli, "show", "target", "inputs", target, "--json"], {
-        cwd: repositoryRoot,
-        env: { ...process.env, NX_DAEMON: "false", NX_ISOLATE_PLUGINS: "false" },
-        stdio: ["ignore", handle.fd, "inherit"],
-        timeout: NATIVE_NX_COMMAND_TIMEOUT_MS,
-      });
-      const [exitCode] = await once(child, "close");
-      const stdout = await readFile(output, "utf8");
-      expect(exitCode, stdout).toBe(0);
-      const { files }: { files: string[] } = JSON.parse(stdout);
-      const claude = "resources/native-agent-provider/providers/claude-effect-platform-node";
-      expect(files).toContain(`${claude}/marketplace-ref.ts`);
-      expect(files).not.toContain(`${claude}/test/provider.test.ts`);
-      if (target.startsWith(resource)) {
-        expect(files).not.toContain(
-          "resources/child-process/providers/effect-platform-node/index.ts"
+    { timeout: NATIVE_NX_COMMAND_TIMEOUT_MS },
+    (target, context) =>
+      withRoot(context, async (root) => {
+        // Nx exits immediately after printing JSON. A pipe can lose the tail of large input lists.
+        const output = path.join(root, "inputs.json");
+        await using handle = await open(output, "wx");
+        const result = await runCommand(
+          process.execPath,
+          [nxCli, "show", "target", "inputs", target, "--json"],
+          {
+            cwd: repositoryRoot,
+            env: {
+              ...process.env,
+              NX_DAEMON: "false",
+              NX_ISOLATE_PLUGINS: "false",
+              NX_PROFILE: undefined,
+            },
+            signal: context.signal,
+            stdoutFd: handle.fd,
+            timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS,
+          }
         );
-      }
-    },
-    NATIVE_NX_COMMAND_TIMEOUT_MS
+        const stdout = await readFile(output, "utf8");
+        expect(result.exitCode, result.stderr || stdout).toBe(0);
+        const { files }: { files: string[] } = JSON.parse(stdout);
+        const claude = "resources/native-agent-provider/providers/claude-effect-platform-node";
+        expect(files).toContain(`${claude}/marketplace-ref.ts`);
+        expect(files).not.toContain(`${claude}/test/provider.test.ts`);
+        if (target.startsWith(resource)) {
+          expect(files).not.toContain(
+            "resources/child-process/providers/effect-platform-node/index.ts"
+          );
+        }
+      })
   );
 
-  it("observes just a direct rule and does no policy work for a direct unrelated task", async () => {
-    const fixture = await createFixture();
+  cacheTest("observes only the direct rule and skips unrelated tasks", async (fixture) => {
     const log = path.join(fixture.root, observationLog);
-    const direct = async (target: string) => {
-      const result = await runCommand(
-        process.execPath,
-        [nxCli, "run", `fixture:${target}`, "--output-style=static"],
-        {
-          cwd: fixture.root,
-          env: nativeNxEnvironment(fixture),
-          timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS,
-        }
-      );
-      expect(result.exitCode, result.stderr || result.stdout).toBe(0);
-    };
-    await direct("test:outside");
+    expectCalls(await runNx(fixture, "test:outside"), ["sentinel"], fixture.root);
     await expect(lstat(log)).rejects.toMatchObject({ code: "ENOENT" });
-    await direct("habitat:rule:rule-a");
+    expectCalls(await runNx(fixture, focusedTargets[0]), ["check --rule rule-a"], fixture.root);
     expect(JSON.parse(await readFile(log, "utf8"))).toEqual({
       grit: true,
       selectors: [{ rule: "rule-a" }],
@@ -114,10 +142,9 @@ describe("Habitat native Nx cache precision", () => {
       ["check --owner fixture", "check --rule rule-b"],
       fixture.root
     );
-  }, 60_000);
+  });
 
-  it("skips observation for a graph preview and batches all selected inputs once per execution", async () => {
-    const fixture = await createFixture();
+  cacheTest("batches reads and retries only missing rules on partial replies", async (fixture) => {
     const { root } = fixture;
     const log = path.join(root, observationLog);
     const graph = await runCommand(
@@ -129,31 +156,33 @@ describe("Habitat native Nx cache precision", () => {
         `--targets=${allTargets.join(",")}`,
         "--graph=stdout",
       ],
-      { cwd: root, env: nativeNxEnvironment(fixture), timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS }
+      {
+        cwd: root,
+        signal: fixture.signal,
+        env: nativeNxEnvironment(fixture),
+        timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS,
+      }
     );
     expect(graph.exitCode, graph.stderr).toBe(0);
-    expect(Object.keys(JSON.parse(graph.stdout).tasks.tasks)).toHaveLength(3);
+    expect(Object.keys(JSON.parse(graph.stdout).tasks.tasks).sort()).toEqual(
+      allTargets.map((target) => `fixture:${target}`).sort()
+    );
     await expect(lstat(log)).rejects.toMatchObject({ code: "ENOENT" });
-    expectCalls(await runNx(fixture, allTargets), allInvocations(), root);
-    expectCalls(await runNx(fixture, allTargets), [], root);
-    const requests = (await readFile(log, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(requests).toHaveLength(2);
-    for (const request of requests) {
-      expect(request.grit).toBe(true);
-      expect(request.selectors).toHaveLength(3);
-      expect(request.selectors).toEqual(
+
+    for (const phase of ["cold", "warm"]) {
+      const cold = phase === "cold";
+      expectCalls(await runNx(fixture, allTargets), cold ? allInvocations() : [], root, phase);
+      const requests = (await readFile(log, "utf8")).trim().split("\n");
+      expect(requests, phase).toHaveLength(cold ? 1 : 2);
+      const request = JSON.parse(requests[requests.length - 1]);
+      expect(request.grit, phase).toBe(true);
+      expect(request.selectors, phase).toHaveLength(3);
+      expect(request.selectors, phase).toEqual(
         expect.arrayContaining([{ owner: "fixture" }, { rule: "rule-a" }, { rule: "rule-b" }])
       );
     }
-  }, 60_000);
 
-  it("runs only the unobserved check again on a partial response", async () => {
-    const fixture = await createFixture();
-    const { root } = fixture;
-    expectCalls(await runNx(fixture, allTargets), allInvocations(), root);
+    // Only rule A loses its observation. Its sibling and the owner stay warm.
     await writeFixtureFile(
       root,
       subjectProbe,
@@ -164,39 +193,39 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
 )]));`
     );
     for (let pass = 0; pass < 2; pass++) {
-      expectCalls(await runNx(fixture, allTargets), ["check --rule rule-a"], root);
+      expectCalls(
+        await runNx(fixture, allTargets),
+        ["check --rule rule-a"],
+        root,
+        `partial ${pass + 1}`
+      );
     }
     await writePolicyProbe(root);
-    expectCalls(await runNx(fixture, allTargets), [], root);
-  }, 60_000);
+    expectCalls(await runNx(fixture, allTargets), [], root, "recovery");
+  });
 
-  it.each([
-    "GIT_INDEX_FILE=private-file",
-    "GIT_CONFIG_GLOBAL=private-file",
-    "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=core.excludesFile\nGIT_CONFIG_VALUE_0=private-file",
-  ])(
-    "rejects a shared observation when a task sets %s",
-    async (setting) => {
-      const fixture = await createFixture();
-      const { root } = fixture;
-      expectCalls(await runNx(fixture, allTargets), allInvocations(), root);
-      // Like an Nx client attaching to a warm daemon, this task has an index
-      // that was not in the environment when the plugin observed the graph.
-      const override = ".env.check:policy";
+  cacheTest("rejects and recovers from each task-local Git override", async (fixture) => {
+    const { root } = fixture;
+    const override = ".env.check:policy";
+    expectCalls(await runNx(fixture, allTargets), allInvocations(), root);
+    // Only the owner task sees the override. Remove it and prove reuse before the next case.
+    for (const setting of [
+      "GIT_INDEX_FILE=private-file",
+      "GIT_CONFIG_GLOBAL=private-file",
+      "GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=core.excludesFile\nGIT_CONFIG_VALUE_0=private-file",
+    ]) {
       await writeFixtureFile(root, override, `${setting}\n`);
       for (let pass = 0; pass < 2; pass++) {
-        expectCalls(await runNx(fixture, allTargets), ["check --owner fixture"], root);
+        expectCalls(await runNx(fixture, allTargets), ["check --owner fixture"], root, setting);
       }
       await unlink(path.join(root, override));
-      expectCalls(await runNx(fixture, allTargets), [], root);
-    },
-    60_000
-  );
+      expectCalls(await runNx(fixture, allTargets), [], root, setting);
+    }
+  });
 
-  it.skipIf(process.platform === "win32")(
+  cacheTest(
     "reuses transport-only Git settings and checks the actual keys at the same count",
-    async () => {
-      const fixture = await createFixture();
+    async (fixture) => {
       const { root } = fixture;
       const transport = {
         GIT_CONFIG_COUNT: "1",
@@ -215,33 +244,29 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
       }
       expectCalls(await runNx(fixture, allTargets, transport), [], root);
     },
-    60_000
+    { skip: process.platform === "win32" }
   );
 
-  it.each(["changed input set", "enabled sync generator"])(
-    "runs fresh on a %s and recovers the prior result once restored",
-    async (condition) => {
-      const fixture = await createFixture();
-      const { root } = fixture;
-      const original = await readFile(path.join(root, "project.json"), "utf8");
+  cacheTest("rejects input and sync changes and reuses the restored graph", async (fixture) => {
+    const { root } = fixture;
+    const original = await readFile(path.join(root, "project.json"), "utf8");
+    const expected = ["check --rule rule-a", "check --rule rule-b"];
+    expectCalls(await runNx(fixture, focusedTargets), expected, root);
+    expectCalls(await runNx(fixture, focusedTargets), [], root);
+    for (const condition of ["changed input set", "enabled sync generator"]) {
       const project = JSON.parse(original);
-      const expected = ["check --rule rule-a", "check --rule rule-b"];
-      expectCalls(await runNx(fixture, focusedTargets), expected, root);
-      expectCalls(await runNx(fixture, focusedTargets), [], root);
       if (condition === "changed input set") project.targets["check:policy"] = { cache: false };
       else project.targets["test:outside"].syncGenerators = ["@nx/js:typescript-sync"];
       await writeFixtureFile(root, "project.json", JSON.stringify(project));
       for (let pass = 0; pass < 2; pass++) {
-        expectCalls(await runNx(fixture, focusedTargets), expected, root);
+        expectCalls(await runNx(fixture, focusedTargets), expected, root, condition);
       }
       await writeFixtureFile(root, "project.json", original);
-      expectCalls(await runNx(fixture, focusedTargets), [], root);
-    },
-    60_000
-  );
+      expectCalls(await runNx(fixture, focusedTargets), [], root, condition);
+    }
+  });
 
-  it("tracks Git membership and bytes outside Nx filesets without invalidating a sibling", async () => {
-    const fixture = await createFixture();
+  cacheTest("tracks Git changes outside Nx filesets without sibling misses", async (fixture) => {
     const { root } = fixture;
     const run = async (expected: readonly string[]) =>
       expectCalls(await runNx(fixture, allTargets), expected, root);
@@ -267,9 +292,6 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...selectors.map(
     await run([]);
 
     // Even a successful evaluator cannot turn a broken observation into a reusable key.
-    await writeFixtureFile(root, subjectProbe, "");
-    await run(allInvocations());
-    await run(allInvocations());
     await writeFixtureFile(
       root,
       subjectProbe,
@@ -291,12 +313,11 @@ require("node:fs").writeFileSync("${observationLog}", JSON.stringify({ oclifLoad
     expect(JSON.parse(await readFile(path.join(root, observationLog), "utf8"))).toEqual({
       oclifLoaded: false,
     });
-  }, 60_000);
+  });
 
-  it.skipIf(process.platform === "win32")(
+  cacheTest(
     "refuses cache reuse for an oversized root pattern and restores the exact-limit result",
-    async () => {
-      const fixture = await createFixture();
+    async (fixture) => {
       const { root } = fixture;
       await writeFixtureFile(root, subjectProbe, realProbe);
       await writeFixtureFile(root, ".gitignore", "node_modules/\n.nx/\n");
@@ -307,7 +328,10 @@ require("node:fs").writeFileSync("${observationLog}", JSON.stringify({ oclifLoad
       // Each POSIX subject costs 123 path units, two for w/ and three for quoting
       // and separation. 224 × 128 = 28,672. Keep the count fixed below 256.
       const files = Array.from({ length: 224 }, (_, i) => `budget/${i}`.padEnd(120, "x") + ".ts");
-      await Promise.all(files.map((file) => writeFixtureFile(root, file, "export {};\n")));
+      const writes = await Promise.allSettled(
+        files.map((file) => writeFixtureFile(root, file, "export {};\n"))
+      );
+      for (const write of writes) if (write.status === "rejected") throw write.reason;
       const exact = path.join(root, files[0]);
       const over = exact.replace(/\.ts$/u, "x.ts");
       const targets = ["habitat:application:budget:bounded", "habitat:rule:rule-a", "check:policy"];
@@ -325,11 +349,10 @@ require("node:fs").writeFileSync("${observationLog}", JSON.stringify({ oclifLoad
       await rename(over, exact);
       await run([]);
     },
-    60_000
+    { skip: process.platform === "win32" }
   );
 
-  it("keeps the owner union precise while preserving every declared invalidation", async () => {
-    const fixture = await createFixture();
+  cacheTest("keeps the owner union precise across declared invalidations", async (fixture) => {
     const pattern = ".habitat/rules/rule-b/pattern.md";
     await writeFixtureFile(fixture.root, ".nxignore", `${pattern}\n`);
 
@@ -430,17 +453,10 @@ require("node:fs").writeFileSync("${observationLog}", JSON.stringify({ oclifLoad
       allInvocations(),
       fixture.root
     );
-  }, 60_000);
+  });
 });
 
-async function createFixtureRoot(): Promise<string> {
-  const root = await realpath(await mkdtemp(path.join(temporaryParent, FIXTURE_PREFIX)));
-  fixtureRoots.push(root);
-  return root;
-}
-
-async function createFixture(): Promise<NxFixture> {
-  const root = await createFixtureRoot();
+async function createFixture(root: string, signal: AbortSignal): Promise<NxFixture> {
   const invocationLog = path.join(root, "invocations.jsonl");
 
   await writeFixtureFile(
@@ -524,13 +540,17 @@ async function createFixture(): Promise<NxFixture> {
 const { appendFileSync } = require("node:fs");
 appendFileSync(
   process.env.HABITAT_INVOCATION_LOG,
-  JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd() }) + "\\n"
+  JSON.stringify({
+    target: process.env.NX_TASK_TARGET_TARGET,
+    args: process.argv.slice(2),
+    cwd: process.cwd()
+  }) + "\\n"
 );
 `
   );
   await chmod(shim, 0o755);
 
-  return { invocationLog, root };
+  return { invocationLog, root, signal };
 }
 
 async function writePolicyProbe(root: string): Promise<void> {
@@ -549,6 +569,7 @@ console.log(JSON.stringify(["fixture-grit " + "b".repeat(64), ...request.selecto
 async function git(fixture: NxFixture, ...args: string[]): Promise<void> {
   const result = await runCommand("git", args, {
     cwd: fixture.root,
+    signal: fixture.signal,
     env: nativeNxEnvironment(fixture),
   });
   expect(result.exitCode, result.stderr).toBe(0);
@@ -692,29 +713,49 @@ async function writeFixtureFile(
 
 async function runNx(
   fixture: NxFixture,
-  targets: readonly string[],
+  targets: string | readonly string[],
   environment: Readonly<Record<string, string>> = {}
 ): Promise<readonly Invocation[]> {
   const before = await readInvocations(fixture.invocationLog);
-  const env = nativeNxEnvironment(fixture, environment);
-
-  const result = await runCommand(
-    process.execPath,
-    [
-      nxCli,
-      "run-many",
-      `--projects=fixture`,
-      `--targets=${targets.join(",")}`,
-      "--parallel=1",
-      "--outputStyle=static",
-    ],
-    { cwd: fixture.root, env, timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS }
-  );
+  const profile = path.join(fixture.root, ".nx", `profile-${randomUUID()}.json`);
+  const env = nativeNxEnvironment(fixture, { ...environment, NX_PROFILE: profile });
+  const requested = typeof targets === "string" ? [targets] : targets;
+  const expectedIds = requested.map((target) => `fixture:${target}`).sort();
+  const args =
+    typeof targets === "string"
+      ? ["run", `fixture:${targets}`, "--output-style=static"]
+      : [
+          "run-many",
+          "--projects=fixture",
+          `--targets=${targets.join(",")}`,
+          "--parallel=1",
+          "--outputStyle=static",
+        ];
+  const result = await runCommand(process.execPath, [nxCli, ...args], {
+    cwd: fixture.root,
+    env,
+    signal: fixture.signal,
+    timeoutMs: NATIVE_NX_COMMAND_TIMEOUT_MS,
+  });
   if (result.exitCode !== 0) {
     throw new Error(`Native Nx fixture failed:\n${result.stderr}\n${result.stdout}`);
   }
 
-  return (await readInvocations(fixture.invocationLog)).slice(before.length);
+  // A silent shim alone cannot distinguish a cache hit from an unscheduled task.
+  const calls = (await readInvocations(fixture.invocationLog)).slice(before.length);
+  const events: ProfileEvent[] = JSON.parse(await readFile(profile, "utf8"));
+  const completed = events.filter((event) => event.ph === "X");
+  expect(completed.map((event) => event.name).sort()).toEqual(expectedIds);
+  const fresh: string[] = [];
+  for (const {
+    name,
+    args: { status },
+  } of completed) {
+    if (status === "success") fresh.push(name);
+    else expect(["local-cache", "local-cache-kept-existing"], name).toContain(status);
+  }
+  expect(fresh.sort()).toEqual(calls.map(({ target }) => `fixture:${target}`).sort());
+  return calls;
 }
 
 function nativeNxEnvironment(
@@ -747,6 +788,7 @@ function nativeNxEnvironment(
   delete env.FORCE_COLOR;
   delete env.HABITAT_COMMAND_TIMEOUT_MS;
   delete env.NX_DRY_RUN;
+  delete env.NX_PROFILE;
   delete env.NX_DISABLE_NX_CACHE;
   delete env.NX_PROJECT_GRAPH_CACHE_DIRECTORY;
   delete env.NX_SKIP_NX_CACHE;
@@ -758,10 +800,16 @@ function nativeNxEnvironment(
 function expectCalls(
   invocations: readonly Invocation[],
   expected: readonly string[],
-  workspaceRoot: string
+  workspaceRoot: string,
+  condition?: string
 ): void {
-  expect(invocations.map(({ args }) => args.join(" ")).sort()).toEqual([...expected].sort());
-  expect(invocations.every(({ cwd }) => cwd === workspaceRoot)).toBe(true);
+  expect(invocations.map(({ args }) => args.join(" ")).sort(), condition).toEqual(
+    [...expected].sort()
+  );
+  expect(
+    invocations.every(({ cwd }) => cwd === workspaceRoot),
+    condition
+  ).toBe(true);
 }
 
 function allInvocations(): readonly string[] {

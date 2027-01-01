@@ -21,67 +21,55 @@ export type RunCommandOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  signal?: AbortSignal;
+  /** The caller keeps the file open through settlement. stdout is empty in this mode. */
+  stdoutFd?: number;
 };
 
 export async function runCommand(
   command: string,
   args: string[],
-  { cwd, env, timeoutMs = 10_000 }: RunCommandOptions = {}
+  { cwd, env, timeoutMs = 10_000, signal, stdoutFd }: RunCommandOptions = {}
 ): Promise<CommandResult> {
-  const bun = (globalThis as any).Bun;
-  if (bun?.spawn) {
-    const proc = bun.spawn([command, ...args], {
-      cwd,
-      env: env ?? process.env,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-
-    const exited = Promise.race([
-      proc.exited,
-      new Promise<number>((_, reject) =>
-        setTimeout(() => reject(new Error(`Command timed out after ${timeoutMs}ms`)), timeoutMs)
-      ),
-    ]);
-
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      exited,
-    ]);
-
-    return { exitCode, stdout, stderr };
-  }
-
+  signal?.throwIfAborted();
   const child = spawn(command, args, {
     cwd,
     env: env ?? process.env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", stdoutFd ?? "pipe", "pipe"],
   });
-
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
-
   child.stdout?.on("data", (chunk) => stdoutChunks.push(Buffer.from(chunk)));
   child.stderr?.on("data", (chunk) => stderrChunks.push(Buffer.from(chunk)));
 
   const exitCode = await new Promise<number>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error(`Command timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    child.on("error", (err) => {
-      clearTimeout(timeout);
-      reject(err);
+    let failure: unknown;
+    let force: ReturnType<typeof setTimeout> | undefined;
+    function stop(reason: unknown) {
+      if (failure !== undefined) return;
+      failure = reason;
+      // Let Nx stop its own task groups. Allow its 5s grace and 1s stdio drain before escalating.
+      child.kill("SIGTERM");
+      force = setTimeout(() => child.kill("SIGKILL"), 7_000);
+    }
+    const abort = () => stop(signal?.reason);
+    const timeout = setTimeout(
+      () => stop(new Error(`Command timed out after ${timeoutMs}ms`)),
+      timeoutMs
+    );
+    signal?.addEventListener("abort", abort, { once: true });
+    child.on("error", (error) => {
+      if (failure === undefined) failure = error;
     });
-
-    child.on("close", (code) => {
+    // Even a failed spawn closes. An exit alone can leave inherited pipes open.
+    child.once("close", (code) => {
       clearTimeout(timeout);
-      resolve(code ?? 1);
+      clearTimeout(force);
+      signal?.removeEventListener("abort", abort);
+      if (failure !== undefined) reject(failure);
+      else resolve(code ?? 1);
     });
   });
-
   return {
     exitCode,
     stdout: Buffer.concat(stdoutChunks).toString("utf8"),
