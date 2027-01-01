@@ -709,7 +709,7 @@ plugin release them on shutdown.
 
 ### Preview a new operation and its callers
 
-Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.0/apps/habitat/README.md#run-a-first-command).
+Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.1/apps/habitat/README.md#run-a-first-command).
 Both `greetingService` and `createClient` use the full router. **Both gain
 the next operation without an edit to `client.ts`.** Follow the handle to
 `plugins/cli/topics/greeting/src/services.ts`. The topic gains the method
@@ -1296,7 +1296,7 @@ const entrypoint = defineEntrypoint({
 ```
 
 These definitions are cold. To run the command, start from the
-[generated Greeting host](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.0/apps/habitat/README.md#run-a-first-command).
+[generated Greeting host](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.1/apps/habitat/README.md#run-a-first-command).
 Keep three files in `apps/greeting` together when adapting it.
 
 * `cli.ts` derives one source bundle from the selected entrypoint. Export
@@ -1824,7 +1824,7 @@ of the session. In an app, import your sealed service and use your session
 verifier on `context.request`. Keep the actor out of the request body.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.45.0 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
+bun add --exact @habitat-ai/sdk@0.45.1 elysia@1.4.34 effect@4.2.2 typebox@1.4.9 \
   @orpc/client@2.0.0-beta.54 @orpc/server@2.0.0-beta.54
 ```
 
@@ -2013,7 +2013,7 @@ so the original request-target spelling is unavailable. Keep session
 verification in the internal plugin and permissions in the service.
 Await `started.stop()` to drain both surfaces.
 
-The [standalone example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.0/packages/core/sdk/test/fixtures/web-native/web-rpc.ts)
+The [standalone example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.1/packages/core/sdk/test/fixtures/web-native/web-rpc.ts)
 uses an ephemeral port and a test credential. Save it as `web-rpc.ts` in an
 empty directory with the dependencies from the previous example and run it
 with a minimal browser build.
@@ -2180,7 +2180,7 @@ Bun package with the matching SDK and Effect versions. Stdio uses the
 platform's own Stdio layer. The HTTP launcher can omit that dependency.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.45.0 effect@4.2.2 @effect/platform-node@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.45.1 effect@4.2.2 @effect/platform-node@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 

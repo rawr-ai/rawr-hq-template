@@ -2702,6 +2702,11 @@ describe("installed Habitat products", () => {
       { concurrent: false },
       async () => (await example()).checkGates()
     );
+    it(
+      "rejects a directory import when Bun switches to test code under the same public declaration",
+      { concurrent: false },
+      async () => (await example()).checkDirectoryEntry()
+    );
     // This last step extends the profile and adds new packages to the workspace.
     it(
       "runs the built command, adds French and consumes the declarations",

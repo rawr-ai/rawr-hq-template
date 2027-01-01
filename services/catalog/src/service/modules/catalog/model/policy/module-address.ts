@@ -37,19 +37,46 @@ const mainExtensions = [".js", ".cjs", ".cts", ".tsx", ".ts", ".jsx", ".json"];
 export function bunRelativeSource(
   address: string,
   exists: (file: string) => boolean,
-  kind: "import" | "require" | "main"
+  kind: "import" | "require" | "main",
+  entries?: (manifest: string) => { main?: string; module?: string } | undefined
 ) {
   const extensions =
     kind === "main" ? mainExtensions : kind === "require" ? requireExtensions : importExtensions;
-  function lookup(stem: string) {
-    for (const extension of extensions) {
+  function lookup(stem: string, order: readonly string[]) {
+    for (const extension of order) {
       const candidate = stem + extension;
       if (exists(candidate)) return candidate;
     }
   }
-  if (address.endsWith("/")) return lookup(address + "index");
-  if (exists(address)) return;
-  return lookup(address) ?? bunSource(address, exists) ?? lookup(address + "/index");
+  function file(path: string, order: readonly string[]) {
+    if (path.endsWith("/")) return;
+    if (exists(path)) return path;
+    return lookup(path, order) ?? bunSource(path, exists);
+  }
+  // An entry can name a file or its own directory index. Never follow another manifest.
+  function entry(path: string, order: readonly string[]) {
+    return file(path, order) ?? lookup(directory(path) + "index", order);
+  }
+  const sibling = file(address, extensions);
+  // Callers already check the exact written address.
+  if (sibling) return sibling === address ? undefined : sibling;
+  const base = directory(address);
+  const fields = entries?.(base + "package.json");
+  if (fields?.main) {
+    const main = entry(fields.main, mainExtensions);
+    if (main) return main;
+  }
+  if (fields?.module) {
+    const selected = entry(fields.module, extensions);
+    // Bun 1.5 runtime uses the implicit main only when no main was specified.
+    if (selected)
+      return fields.main ? selected : (lookup(base + "index", mainExtensions) ?? selected);
+  }
+  return lookup(base + "index", extensions);
+}
+
+function directory(path: string) {
+  return path.endsWith("/") ? path : path + "/";
 }
 
 /** Invert a package target against live files without evaluating consumer code. */

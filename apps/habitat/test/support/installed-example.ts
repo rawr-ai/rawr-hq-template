@@ -56,10 +56,12 @@ export async function prepareInstalledExample(input: InstalledExampleInput) {
   ]) {
     expect(cold.stdout, id).toContain(`"ownerProject": "${id}"`);
   }
+  const fullCheck = () => workspace("check");
   return {
     checkLineage: () => checkExampleLineage(input, environment),
-    checkPlacement: () => checkPlacementLimit(input, environment, () => workspace("check")),
+    checkPlacement: () => checkPlacementLimit(input, environment, fullCheck),
     checkGates: () => checkConsumerGates(input, nx, environment, workspace),
+    checkDirectoryEntry: () => checkDirectoryEntry(input, environment, fullCheck),
     runCommand: () => runInstalledCommand(input, nx, environment),
   };
 }
@@ -639,6 +641,61 @@ async function checkPlacementLimit(
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function checkDirectoryEntry(
+  input: InstalledExampleInput,
+  env: NodeJS.ProcessEnv,
+  fullCheck: () => Promise<Readonly<CommandResult>>
+) {
+  const { root, run } = input;
+  const caller = `${app}/src/uses-fixture.ts`;
+  const fixtureDirectory = path.join(root, app, "test");
+
+  // Only main changes. The directory has a safe declaration and no index.
+  const lib = path.join(root, app, "src/lib");
+  const declaration = path.join(root, app, "src/api.d.ts");
+  const production = path.join(root, app, "src/public.ts");
+  const support = `${app}/test/index.ts`;
+  await mkdir(lib);
+  try {
+    await mkdir(fixtureDirectory);
+    await writeFile(path.join(root, caller), 'import "./lib";\n');
+    await writeFile(declaration, "export type Result = string;\n");
+    await writeFile(production, 'console.log("production");\n');
+    await writeFile(path.join(root, support), 'console.log("test");\n');
+
+    const selectEntry = async (main: string, marker: string) => {
+      const manifest = { types: "../api.d.ts", main };
+      await writeFile(path.join(lib, "package.json"), `${JSON.stringify(manifest)}\n`);
+      const executed = await run("bun", [caller], { cwd: root, env });
+      expect(executed.exitCode, output(executed)).toBe(0);
+      expect(executed.stdout.trim()).toBe(marker);
+    };
+    const checkProduction = async () => {
+      await selectEntry("../public.ts", "production");
+      const checked = await fullCheck();
+      expect(checked.exitCode, output(checked)).toBe(0);
+    };
+
+    await checkProduction();
+    await selectEntry("../../test/index.ts", "test");
+    const diagnostics = await expectPlacementFailures(input, env, [
+      {
+        code: "authority-source-reference",
+        path: caller,
+        message: expect.stringContaining(`./lib resolves to ${support}`),
+      },
+    ]);
+    expect(diagnostics).toContain("Reference a source file in a selected production project");
+    await checkProduction();
+  } finally {
+    await rm(path.join(root, caller), { force: true });
+    await rm(declaration, { force: true });
+    await rm(production, { force: true });
+    await rm(lib, { recursive: true });
+    await rm(fixtureDirectory, { recursive: true, force: true });
   }
 }
 

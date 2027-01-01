@@ -679,6 +679,167 @@ describe("Habitat catalog check", () => {
     }
   });
 
+  test("a directory without an index follows main independently of its public declaration", async () => {
+    const origin = "apps/demo/src/uses-fixture.ts";
+    const manifest = "apps/demo/src/lib/package.json";
+    const entry = (main: string) => JSON.stringify({ types: "../api.d.ts", main });
+    const fixture = commandFixture({
+      [origin]: 'import "./lib";',
+      [manifest]: entry("../public.ts"),
+      "apps/demo/src/api.d.ts": "",
+      "apps/demo/src/public.ts": "",
+      "apps/demo/test/index.ts": 'throw new Error("placement must not execute the entry");',
+    });
+    await withFixture(fixture, async (client, recording, root) => {
+      expect(await client.catalog.check({})).toMatchObject({ ok: true });
+      await writeFile(join(root, manifest), entry("../../test/index.ts"));
+      expect(await failedPlacement(client)).toEqual([
+        {
+          code: "authority-source-reference",
+          path: origin,
+          message: expect.stringContaining("./lib resolves to apps/demo/test/index.ts "),
+        },
+      ]);
+      await writeFile(join(root, manifest), entry("../public.ts"));
+      expect(await client.catalog.check({})).toMatchObject({ ok: true });
+      expect(recording.inventory.calls).toHaveLength(4);
+    });
+  });
+
+  test("a relative directory import selects only the live entry or fallback", async () => {
+    const origin = "apps/demo/src/main.ts";
+    const manifest = "apps/demo/test/package.json";
+    const fixture = commandFixture({
+      [origin]: 'import "../test";',
+      [manifest]: "{}",
+      "apps/demo/src/api.d.ts": "",
+      "apps/demo/test/index.js": "",
+      "apps/demo/test/index.ts": "",
+      "apps/demo/test/leaf.js": "",
+      "apps/demo/test/leaf.ts": "",
+      "apps/demo/test/leaf/index.ts": "",
+      "apps/demo/test/leaf/package.json": '{"main":"../wrong.ts"}',
+      "apps/demo/test/nested/index.ts": "",
+      "apps/demo/test/empty/package.json": '{"main":"../wrong.ts"}',
+      "apps/demo/test/wrong.ts": "",
+      "apps/demo/test/mod.ts": "",
+    });
+    await withFixture(fixture, async (client, _, root) => {
+      for (const [fields, expected] of [
+        [{}, "index.ts"],
+        [{ main: "missing" }, "index.ts"],
+        [{ main: "leaf", module: "./mod.ts" }, "leaf.js"],
+        [{ main: "./leaf.ts" }, "leaf.ts"],
+        [{ main: "./mod.js" }, "mod.ts"],
+        [{ main: "./nested" }, "nested/index.ts"],
+        [{ main: "./empty" }, "index.ts"],
+        [{ main: "./leaf/" }, "leaf/index.ts"],
+        [{ module: "./mod.ts" }, "index.js"],
+        [{ main: "./missing", module: "./mod.ts" }, "mod.ts"],
+        [{ main: "./missing", module: "./missing" }, "index.ts"],
+      ] as const) {
+        await writeFile(
+          join(root, manifest),
+          JSON.stringify({ types: "../src/api.d.ts", ...fields })
+        );
+        expect(await failedPlacement(client), JSON.stringify(fields)).toEqual([
+          {
+            code: "authority-source-reference",
+            path: origin,
+            message: expect.stringContaining(`../test resolves to apps/demo/test/${expected} `),
+          },
+        ]);
+      }
+    });
+  });
+
+  test("a sibling file wins unless the relative import ends in a slash", async () => {
+    const fixture = commandFixture({
+      "apps/demo/src/main.ts": 'import "./lib"; import("./lib/");',
+      "apps/demo/src/lib.ts": "",
+      "apps/demo/src/lib/package.json": '{"types":"../api.d.ts","module":"../../test/mod.ts"}',
+      "apps/demo/src/api.d.ts": "",
+      "apps/demo/test/mod.ts": "",
+    });
+    expect(await withFixture(fixture, failedPlacement)).toEqual([
+      {
+        code: "authority-source-reference",
+        path: "apps/demo/src/main.ts",
+        message: expect.stringContaining("./lib/ resolves to apps/demo/test/mod.ts "),
+      },
+    ]);
+  });
+
+  test("only explicitly erased relative imports and exports skip the runtime directory", async () => {
+    const fixture = commandFixture({
+      "apps/demo/src/types.ts": [
+        'import type { A } from "../test";',
+        'export type { B } from "../test";',
+        'import { type C, type D } from "../test";',
+        'export { type E } from "../test";',
+      ].join("\n"),
+      "apps/demo/src/empty.ts": 'import {} from "../test";',
+      "apps/demo/src/export.ts": 'export {} from "../test";',
+      "apps/demo/src/default.ts": 'import value, { type A } from "../test"; void value;',
+      "apps/demo/src/mixed.ts": 'export { type B, value } from "../test";',
+      "apps/demo/test/package.json": '{"types":"../src/api.d.ts"}',
+      "apps/demo/src/api.d.ts": "",
+      "apps/demo/test/index.ts": "",
+    });
+    const issues = await withFixture(fixture, failedPlacement);
+    expect(issues.map((issue) => issue.path).sort()).toEqual([
+      "apps/demo/src/default.ts",
+      "apps/demo/src/empty.ts",
+      "apps/demo/src/export.ts",
+      "apps/demo/src/mixed.ts",
+    ]);
+  });
+
+  test("erased relative references never substitute a runtime sibling for a directory", async () => {
+    const fixture = commandFixture({
+      "apps/demo/src/types.ts": [
+        'import type { T } from "../test/lib.js";',
+        'export type { T } from "../test/lib.js";',
+        'import { type T as Alias } from "../test/lib.js";',
+        'export { type T as Public } from "../test/lib.js";',
+      ].join("\n"),
+      "apps/demo/src/value.ts": 'import {} from "../test/lib.js";',
+      "apps/demo/test/lib.js/package.json": '{"types":"../../src/api.d.ts"}',
+      "apps/demo/src/api.d.ts": "export type T = string;",
+      "apps/demo/test/lib.mts": "",
+    });
+    expect(await withFixture(fixture, failedPlacement)).toEqual([
+      {
+        code: "authority-source-reference",
+        path: "apps/demo/src/value.ts",
+        message: expect.stringContaining("../test/lib.js resolves to apps/demo/test/lib.mts "),
+      },
+    ]);
+  });
+
+  test("a relative directory keeps import and require index order alongside its declaration", async () => {
+    const fixture = commandFixture({
+      "apps/demo/src/import.js": 'import "../test";',
+      "apps/demo/src/require.js": 'require("../test");',
+      "apps/demo/test/package.json": '{"types":"../src/api.d.ts"}',
+      "apps/demo/src/api.d.ts": "",
+      "apps/demo/test/index.mts": "",
+      "apps/demo/test/index.ts": "",
+    });
+    const issues = await withFixture(fixture, failedPlacement);
+    expect(issues).toHaveLength(2);
+    for (const [caller, file] of [
+      ["import.js", "index.mts"],
+      ["require.js", "index.ts"],
+    ]) {
+      expect(issues).toContainEqual({
+        code: "authority-source-reference",
+        path: `apps/demo/src/${caller}`,
+        message: expect.stringContaining(`../test resolves to apps/demo/test/${file} `),
+      });
+    }
+  });
+
   test("directory metadata can redirect to or away from test support", async () => {
     const origin = "apps/demo/src/main.ts";
     const fixture = commandFixture({
@@ -686,7 +847,11 @@ describe("Habitat catalog check", () => {
       "apps/demo/src/lib/package.json": JSON.stringify({ types: "../../test/mock.d.ts" }),
       "apps/demo/src/lib/index.ts": "",
       "apps/demo/test/mock.d.ts": "",
-      "apps/demo/test/package.json": JSON.stringify({ types: "../src/public.d.ts" }),
+      "apps/demo/test/package.json": JSON.stringify({
+        types: "../src/public.d.ts",
+        main: "../src/public.ts",
+      }),
+      "apps/demo/src/public.ts": "",
       "apps/demo/test/index.ts": "",
       "apps/demo/src/public.d.ts": "",
     });
