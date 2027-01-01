@@ -720,8 +720,9 @@ For an earlier Habitat preset or existing selections, follow
 [Review a manual change or adopt the check](#review-a-manual-change-or-adopt-the-check).
 
 Keep `node_modules/`, `dist/`, `.nx/` and `.habitat/cache/` out of Git.
-Habitat checks the files Git can see. Unignored installation directories can
-appear as unexpected children of a generated service.
+Structure rules check Git-visible files. Unignored installation directories
+can appear as unexpected children of a generated service. An ignored
+directory can still contain a [second project declaration](#diagnose-a-copied-project).
 
 The preset preserves custom flat configs. [Keep compiler output out of
 ESLint](#keep-compiler-output-out-of-eslint) so parallel builds can remove
@@ -1192,10 +1193,34 @@ Use `bun run check --skip-nx-cache` for a fresh evaluation.
 Keep manifests and policy configuration visible to Nx so it can discover your
 checks. Run `bun run check` to cover changes that affected selection may skip.
 
-Habitat can discover copies of `habitat.toml` even in directories Git ignores.
-If a replay snapshot causes a duplicate instance or an anchor mismatch, move
-only the inactive copy under `generated/`. Rerun
-`bunx --no-install habitat resolve --json` to confirm the active instance.
+### Diagnose a copied project
+
+If a build stops before compilation after you copy a project, check the
+Habitat catalog from the workspace root. This works even when Nx cannot
+build the project graph.
+
+```sh
+bunx --no-install habitat resolve --json
+```
+
+- `Habitat catalog resolution rejected during Nx projection` — Look in
+  `issues` for `authority-duplicate-instance` (multiple manifests claim the
+  same ID) or `authority-anchor-mismatch` (the directory containing the
+  manifest differs from the declared anchor).
+  Compare the reported `habitat.toml` paths. Habitat can find a manifest
+  in a hidden directory that Git ignores, even when `git status` is clean.
+- `The following projects are defined in multiple locations` — Even if
+  the catalog resolves, check the paths Nx lists for a copied `project.json`.
+  For example, Habitat skips manifests under `generated/`, but Nx can still
+  find the copied project there.
+
+Keep an inactive snapshot in an archive or move the unpacked copy outside
+the workspace. If both projects are active, give them distinct Nx names
+and Habitat instance IDs and put each manifest at its declared root.
+
+Rerun the resolve command. In `catalog.instances`, check that each intended
+`id` appears once with the expected `manifestPath`. Retry the original Nx
+command.
 
 ### Check one rule while editing
 
