@@ -219,7 +219,7 @@ const EXPECTED_PACK_GROUPS = [
   },
   {
     id: "runtime-harnesses",
-    versions: [1, 2, 3, 4, 5, 6],
+    versions: [1, 2, 3, 4, 5, 6, 7],
     placement: { roots: ["packages/core/runtime/harnesses"] },
   },
   {
@@ -286,6 +286,7 @@ const MISPLACED_FIXTURE_ROOTS = [
   "packages/runtime-harnesses-v4-acceptance",
   "packages/runtime-harnesses-v5-acceptance",
   "packages/runtime-harnesses-v6-acceptance",
+  "packages/runtime-harnesses-v7-acceptance",
   ...RUNTIME_POLICY_SUCCESSORS.map(({ id }) => `packages/${id}-successor-acceptance`),
 ];
 
@@ -2519,7 +2520,7 @@ describe("installed Habitat products", () => {
     await check(true);
   }, 60_000);
 
-  function runtimeHarnessFixture(version: 4 | 5 | 6) {
+  function runtimeHarnessFixture(version: 4 | 5 | 6 | 7) {
     const fixtureId = `runtime-harnesses-v${version}-acceptance`;
     const relativeRoot = `packages/${fixtureId}`;
     const fixtureRoot = path.join(consumerRoot, relativeRoot);
@@ -2655,6 +2656,54 @@ describe("installed Habitat products", () => {
       await check("imports", { path: `${relativeRoot}/local/driver/loop.ts` });
     } finally {
       await writeFile(driver, driverBytes);
+    }
+    await check("both");
+  }, 180_000);
+
+  it("qualifies the packed runtime-harnesses@7 Mac host and trial boundaries", async () => {
+    const { check, fixtureRoot, relativeRoot } = runtimeHarnessFixture(7);
+    await check("both");
+    for (const file of [
+      "desktop/index.ts",
+      "desktop/macos/Launcher.swift",
+      "desktop/macos/MenuBar.swift",
+      "desktop/macos/Protocol.swift",
+      "desktop/macos/Session.swift",
+    ]) {
+      const target = path.join(fixtureRoot, file);
+      const bytes = await readFile(target);
+      await rm(target);
+      try {
+        await check("structure", {
+          code: "missing-required-child",
+          path: `${relativeRoot}/${path.posix.dirname(file)}`,
+        });
+      } finally {
+        await writeFile(target, bytes);
+      }
+    }
+    for (const file of [
+      "desktop/Launcher.swift",
+      "desktop/macos/Trial.swift",
+      "desktop/macos/extra.ts",
+      "test/macos/Launcher.swift",
+      "test/fixtures/web/Trial.swift",
+    ]) {
+      const target = path.join(fixtureRoot, file);
+      await writeFile(target, "");
+      try {
+        await check("structure", { code: "unexpected-child", path: `${relativeRoot}/${file}` });
+      } finally {
+        await rm(target);
+      }
+    }
+    const helper = path.join(fixtureRoot, "desktop/menu-host.ts");
+    const bytes = await readFile(helper);
+    await writeFile(helper, 'export { startApp } from "@habitat-ai/sdk/app";\n');
+    try {
+      await check("imports", { path: `${relativeRoot}/desktop/menu-host.ts` });
+    } finally {
+      await writeFile(helper, bytes);
     }
     await check("both");
   }, 180_000);
@@ -5165,6 +5214,7 @@ forbidden = ["drafts"]
       "runtime-harnesses/versions/4/structure.toml",
       "runtime-harnesses/versions/5/structure.toml",
       "runtime-harnesses/versions/6/structure.toml",
+      "runtime-harnesses/versions/7/structure.toml",
       "runtime-mounting/versions/2/structure.toml",
       "runtime-process-runtime/versions/2/structure.toml",
       "service/versions/10/structure.toml",
@@ -9926,6 +9976,7 @@ execFileSync("git", ["config", "user.name", "nested-fixture"], { cwd: root });
     ...runtimeHarnessesAcceptanceFiles(4),
     ...runtimeHarnessesAcceptanceFiles(5),
     ...runtimeHarnessesAcceptanceFiles(6),
+    ...runtimeHarnessesAcceptanceFiles(7),
     ...runtimePolicySuccessorAcceptanceFiles(),
     "tools/hook-check/project.json": `${JSON.stringify(
       {
@@ -10409,12 +10460,17 @@ project = "tools/root-pattern-acceptance"
 `;
 }
 
-function runtimeHarnessesAcceptanceFiles(version: 4 | 5 | 6): Readonly<Record<string, string>> {
+function runtimeHarnessesAcceptanceFiles(version: 4 | 5 | 6 | 7): Readonly<Record<string, string>> {
   const fixtureId = `runtime-harnesses-v${version}-acceptance`;
   const root = `packages/${fixtureId}`;
   const hasMcp = version >= 5;
-  const hasLocal = version === 6;
-  const hostEntries = [...(hasLocal ? ["local"] : []), ...(hasMcp ? ["mcp"] : [])];
+  const hasLocal = version >= 6;
+  const hasDesktop = version >= 7;
+  const hostEntries = [
+    ...(hasDesktop ? ["desktop"] : []),
+    ...(hasLocal ? ["local"] : []),
+    ...(hasMcp ? ["mcp"] : []),
+  ];
   return {
     [`${root}/AGENTS.md`]: "# Native Harness Acceptance Fixture\n",
     [`${root}/habitat.toml`]: `schemaVersion = 1
@@ -10464,6 +10520,18 @@ project = "${root}"
     [`${root}/src/index.ts`]: "export interface HarnessContract { readonly id: string }\n",
     [`${root}/elysia/index.ts`]: "export {};\n",
     [`${root}/inngest/index.ts`]: "export {};\n",
+    ...(hasDesktop
+      ? {
+          [`${root}/desktop/index.ts`]: 'export { mount } from "./menu-host";\n',
+          [`${root}/desktop/menu-host.ts`]:
+            'import type { RuntimeLaunchIdentity } from "../../definition/src/app";\nexport const mount = (id: RuntimeLaunchIdentity) => id;\n',
+          [`${root}/desktop/macos/Launcher.swift`]: "import AppKit\n",
+          [`${root}/desktop/macos/MenuBar.swift`]: "import AppKit\n",
+          [`${root}/desktop/macos/Protocol.swift`]: "import Foundation\n",
+          [`${root}/desktop/macos/Session.swift`]: "import Foundation\n",
+          [`${root}/test/macos/Trial.swift`]: "import AppKit\n",
+        }
+      : {}),
     ...(hasLocal
       ? {
           [`${root}/local/index.ts`]: 'export { makeWakeQueue } from "./driver/loop";\n',
