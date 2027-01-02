@@ -362,7 +362,7 @@ They may contain:
 - lower-level primitives;
 - generic persistence support such as SQL helpers, codecs, migration utilities, or repository primitives;
 - reusable support logic that does not itself define a first-class service boundary;
-- with [`package@3`](../../.habitat/blueprints/package/versions/3/skill.md), product rules and defaults that callers evaluate deterministically over supplied inputs.
+- with [`package@4`](../../.habitat/blueprints/package/versions/4/skill.md), product rules and defaults that callers evaluate deterministically over supplied inputs.
 
 A map recipe can set stage order and thresholds for both a preview and an
 offline game. Each host supplies settings, verifies the entry it loads and

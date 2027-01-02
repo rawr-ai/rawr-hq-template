@@ -313,7 +313,7 @@ before switching traffic back.
 
 ### Run the socket example in Bun
 
-The [standalone fixture](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/server-websocket.ts)
+The [standalone fixture](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.0/packages/core/sdk/test/fixtures/server-websocket.ts)
 starts its own listener and tests overlapping calls, idle peer replacement,
 connection cleanup, cancellation, lost-reply recovery and restart. Save it
 as `server-websocket.ts` in a standalone directory. Install the SDK, Elysia,

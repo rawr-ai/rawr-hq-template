@@ -84,7 +84,7 @@ function habitatFixture(): string {
   write(
     root,
     "apps/habitat/habitat.toml",
-    'ownerProject = "@habitat-ai/cli"\nblueprint = "app"\nblueprintVersion = 2\n[roots]\nproject = "apps/habitat"\n'
+    'ownerProject = "@habitat-ai/cli"\nblueprint = "app"\nblueprintVersion = 3\n[roots]\nproject = "apps/habitat"\n'
   );
   for (const path of ["package.json", "project.json"]) {
     write(root, `${topicRoot}/${path}`, JSON.stringify({ name: "@habitat-ai/plugin-foundation" }));

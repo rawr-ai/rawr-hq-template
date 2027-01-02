@@ -1,26 +1,28 @@
 import { test } from "bun:test";
 import { assertNativeRuntimeImportLaw } from "./runtime-law-fixture";
 
-test("app v2 resolves independently with closed runtime selection topology", async () => {
-  await assertNativeRuntimeImportLaw({
-    owner: "app",
-    version: 2,
-    rule: "app_v2_structure",
-    allowed: {
-      "owner/package.json": "{}",
-      "owner/tsconfig.json": "{}",
-      "owner/proof.app.ts": "export {};",
-      "owner/cli.ts": "export {};",
-      "owner/src/index.ts": "export {};",
-      "owner/runtime/processes.ts": "export {};",
-      "owner/runtime/profiles/local.ts": "export {};",
-    },
-    forbidden: {
-      "owner/rogue.json": "{}",
-      "owner/runtime/rogue.json": "{}",
-    },
-  });
-}, 60_000);
+for (const version of [2, 3]) {
+  test(`app v${version} resolves independently with closed runtime selection topology`, async () => {
+    await assertNativeRuntimeImportLaw({
+      owner: "app",
+      version,
+      rule: `app_v${version}_structure`,
+      allowed: {
+        "owner/package.json": "{}",
+        "owner/tsconfig.json": "{}",
+        "owner/proof.app.ts": "export {};",
+        "owner/cli.ts": "export {};",
+        "owner/src/index.ts": "export {};",
+        "owner/runtime/processes.ts": "export {};",
+        "owner/runtime/profiles/local.ts": "export {};",
+      },
+      forbidden: {
+        "owner/rogue.json": "{}",
+        "owner/runtime/rogue.json": "{}",
+      },
+    });
+  }, 60_000);
+}
 
 for (const version of [1, 2, 3]) {
   test(`CLI topic v${version} has a positive package and command grammar`, async () => {
@@ -71,6 +73,62 @@ test("app selection law accepts SDK declarations and refuses reconstructed selec
     },
   });
 }, 60_000);
+
+const roles = ["cli", "server", "web", "agent", "desktop", "async", "dev"];
+const providerUses = [
+  'import { native } from "resource/providers/native";',
+  "export * from 'resource/providers/native';",
+  'void import("resource/providers/native");',
+  "require('resource/providers/native');",
+];
+
+for (const quote of ["'", '"']) {
+  for (const alias of ["", "select"]) {
+    test(`app v3 follows ${alias || "direct"} bindings with ${quote} and keeps providers in profiles`, async () => {
+      const app = "@habitat-ai/sdk/app";
+      const profiles = "@habitat-ai/sdk/runtime/profiles";
+      function declare(builder: string, source: string) {
+        const specifier = alias ? `${builder} as ${alias}` : builder;
+        return `import { ${specifier} } from ${quote}${source}${quote}; ${alias || builder}({});`;
+      }
+      const entry = declare("defineEntrypoint", app);
+      const profile = declare("defineRuntimeProfile", profiles);
+      const allowed: Record<string, string> = {
+        "owner/proof.app.ts": declare("defineApp", app),
+        "owner/runtime/processes.ts": declare("defineProcessCatalog", app),
+        "owner/runtime/profiles/local.app.ts": profile,
+      };
+      const forbidden: Record<string, string> = {
+        "owner/proof.app.ts": `import { defineApp as unused } from "${app}";\n${declare("defineApp", `${app}/other`)}`,
+        "owner/runtime/processes.ts": `import { defineProcessCatalog as catalog } from '${app}'; defineProcessCatalog({});`,
+        "owner/runtime/profiles/local.app.ts": declare("defineApp", app),
+        "owner/type.app.ts": `import type { defineApp } from '${app}'; defineApp({});`,
+        "owner/comment.app.ts": `import /* docs */ type { defineApp } from '${app}'; defineApp({});`,
+        "owner/member.app.ts": `import { type defineApp as pick } from "${app}"; pick({});`,
+        "owner/wrong.app.ts": `import { defineApp } from '${app}'; other({});`,
+        "owner/missing.app.ts": "export const app = {};",
+      };
+      const findingCounts: Record<string, number> = {};
+      for (const role of roles) {
+        const root = `owner/${role}.ts`;
+        const neighbor = `owner/runtime/profiles/${role}.ts`;
+        allowed[root] = entry;
+        allowed[neighbor] = [profile, ...providerUses].join("\n");
+        forbidden[root] = [entry, ...providerUses].join("\n");
+        findingCounts[root] = providerUses.length;
+        forbidden[neighbor] = entry;
+      }
+      await assertNativeRuntimeImportLaw({
+        owner: "app",
+        version: 3,
+        rule: "app_v3_selection",
+        allowed,
+        forbidden,
+        findingCounts,
+      });
+    }, 60_000);
+  }
+}
 
 test("CLI topic law accepts typed projections and rejects selection and acquisition imports", async () => {
   await assertNativeRuntimeImportLaw({
