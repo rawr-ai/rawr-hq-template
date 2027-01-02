@@ -10,7 +10,7 @@ implementations. The SDK, runtime and resource/provider owners remain outside
 this source subject; Nx acceptance checks their exact current incoming edges.
 Public provider declarations and provider-neutral resource contracts remain legal.
 The admitted Habitat app's direct runtime profile files may import ordinary
-resource-package provider factory faces. Its app@2 selection is checked alongside
+resource-package provider factory faces. Its app@3 selection is checked alongside
 the exact repository project graph. This repository exception does not admit
 unowned app paths, nested profile helpers, relative implementation imports, or
 private runtime owners.
