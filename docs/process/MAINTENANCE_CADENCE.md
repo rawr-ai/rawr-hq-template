@@ -80,8 +80,26 @@ including every owner and its policy targets, then run the public check.
 bun run check
 ```
 
-If the tag run publishes but stops before its final check against npm, retest
-the published release from npm without publishing again:
+The tag run submits the SDK and then verifies it from npm before it can
+submit the CLI. Each submission finishes when npm acknowledges the upload
+or the version is already present. Only the following read-only job proves
+the registry metadata, archive bytes and signed provenance against the
+accepted handoff. The independent consumer runs after both verifications.
+
+If **Verify SDK from npm** or **Verify CLI from npm** times out after its
+**Submit** job succeeded, use **Re-run failed jobs** on the tag run. GitHub
+keeps the successful submission and the original handoff. The retry can
+wait for npm even if the package still returns 404. Re-running all jobs
+would discard that protection.
+
+If **Submit SDK**, **Submit CLI** or a combined **Publish Nx release group**
+job fails, check its log first. A 404 does not tell you whether npm received
+the upload. Reconcile any uncertain outcome with npm. Wait for acknowledged
+uploads to become visible, then use **Re-run failed jobs** so the publisher
+can skip them.
+
+If both packages were verified and only the final consumer check remains,
+retest the published release without publishing again.
 
 ```bash
 gh workflow run publish-habitat.yml -f version=<version>
