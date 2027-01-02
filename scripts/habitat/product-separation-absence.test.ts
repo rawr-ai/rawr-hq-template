@@ -645,7 +645,7 @@ describe("cumulative product-separation absence", () => {
     expect(readJson("scripts/habitat/project.json")).not.toHaveProperty("projectType");
     expect(projects.habitat?.projectType).not.toBe("application");
     for (const [ownerProject, blueprint, blueprintVersion] of [
-      ["@habitat-ai/cli", "app", 2],
+      ["@habitat-ai/cli", "app", 3],
       ["@habitat-ai/sdk", "terminal-sdk", 1],
       ["runtime-schema", "runtime-schema", 1],
     ] as const) {
