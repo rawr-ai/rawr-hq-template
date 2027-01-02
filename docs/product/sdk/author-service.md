@@ -172,7 +172,7 @@ plugin release them on shutdown.
 
 ### Preview a new operation and its callers
 
-Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/apps/habitat/README.md#run-a-first-command).
+Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.0/apps/habitat/README.md#run-a-first-command).
 Both `greetingService` and `createClient` use the full router. **Both gain
 the next operation without an edit to `client.ts`.** Follow the handle to
 `plugins/cli/topics/greeting/src/services.ts`. The topic gains the method

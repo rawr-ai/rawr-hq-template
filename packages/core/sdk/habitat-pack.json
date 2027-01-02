@@ -3,14 +3,14 @@
   "blueprints": [
     {
       "id": "app",
-      "versions": [1, 2],
+      "versions": [1, 2, 3],
       "placement": {
         "roots": ["apps/*"]
       }
     },
     {
       "id": "package",
-      "versions": [1, 2, 3],
+      "versions": [1, 2, 3, 4],
       "placement": {
         "roots": ["packages/*"]
       }

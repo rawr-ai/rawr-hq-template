@@ -37,10 +37,14 @@ export default function createCliCommand(tree: Tree, options: CliCommandGenerato
     projects.get("@habitat-ai/cli")?.root !== "apps/habitat" ||
     appSelection.ownerProject !== "@habitat-ai/cli" ||
     appSelection.blueprint !== "app" ||
-    appSelection.blueprintVersion !== 2 ||
     (appSelection.roots as { project?: unknown } | undefined)?.project !== "apps/habitat"
   ) {
     throw new Error("Official commands require the admitted Habitat CLI app owner.");
+  }
+  if (appSelection.blueprintVersion !== 3) {
+    throw new Error(
+      "Official commands require app@3 in apps/habitat/habitat.toml. Use the CLI pinned by this workspace."
+    );
   }
   const owners = [...projects].filter(([, project]) => project.root === root);
   const project = projects.get(projectName);

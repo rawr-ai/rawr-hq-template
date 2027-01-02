@@ -17,6 +17,7 @@ vi.mock("../../src/nx/workspace.js", () => ({
       ["provider", 1],
       ["plugin-cli-topic", 3],
       ["app", 2],
+      ["app", 3],
     ].map(([id, version]) => ({
       definition: {
         id,

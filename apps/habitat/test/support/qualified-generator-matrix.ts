@@ -98,7 +98,7 @@ export async function assertInstalledQualifiedGenerators(input: MatrixInput): Pr
     }),
     "apps/habitat/project.json": json({ name: "@habitat-ai/cli" }),
     "apps/habitat/habitat.toml":
-      'schemaVersion = 1\nid = "habitat-cli"\nownerProject = "@habitat-ai/cli"\nblueprint = "app"\nblueprintVersion = 2\n[roots]\nproject = "apps/habitat"\n[selections]\n',
+      'schemaVersion = 1\nid = "habitat-cli"\nownerProject = "@habitat-ai/cli"\nblueprint = "app"\nblueprintVersion = 3\n[roots]\nproject = "apps/habitat"\n[selections]\n',
     "apps/habitat/habitat.app.ts": "export const selectedApp = 'unchanged';\n",
     "apps/habitat/runtime/processes.ts": "export const processes = 'unchanged';\n",
     "apps/habitat/runtime/profiles/local.ts": "export const profile = 'unchanged';\n",

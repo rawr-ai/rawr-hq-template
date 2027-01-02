@@ -49,10 +49,11 @@ async function predecessorProjects(): Promise<Tree> {
   }));
 
   await createExample(tree);
-  // Reproduce the topic selection shipped by the 0.28.2 example.
-  const topic = "plugins/cli/topics/greeting/habitat.toml";
-  const selection = tree.read(topic, "utf8")!;
-  tree.write(topic, selection.replace("blueprintVersion = 3", "blueprintVersion = 2"));
+  // Reproduce the app and topic selections shipped by the 0.28.2 example.
+  for (const file of ["apps/greeting/habitat.toml", "plugins/cli/topics/greeting/habitat.toml"]) {
+    const selection = tree.read(file, "utf8")!;
+    tree.write(file, selection.replace("blueprintVersion = 3", "blueprintVersion = 2"));
+  }
   await createService(tree, jobs);
   // Reconstruct the predecessor service selection independently of today's generator.
   for (const root of [exampleProjects[1], jobs.directory]) {

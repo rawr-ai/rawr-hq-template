@@ -106,6 +106,60 @@ Rerun the resolve command. In `catalog.instances`, check that each intended
 `id` appears once with the expected `manifestPath`. Retry the original Nx
 command.
 
+## Diagnose app selection
+
+For `app_v2_selection` or `app_v3_selection`, check that the file calls
+the SDK value it imports. Use `@habitat-ai/sdk/runtime/profiles` for
+`defineRuntimeProfile` and `@habitat-ai/sdk/app` for `defineApp`,
+`defineProcessCatalog` and `defineEntrypoint`. If you import a builder
+under an alias, call the alias.
+
+Two valid changes can still fail on `app@2` even when structure passes.
+
+- **Single quotes around the SDK module.** Use double quotes on that import.
+- **A provider import in `runtime/profiles/web.ts`.** Version 2 can mistake
+  the profile for an entrypoint. Rename it to `web-profile.ts` and update
+  the import path. Keep the profile ID and provider selection in place.
+
+[Select `app@3`](#change-one-owners-blueprint) to use either quote style
+with direct or aliased imports and keep the profile named `web.ts`.
+A provider import in the app’s root `web.ts` still fails. Move the provider
+selection into the profile and import the profile in the entrypoint.
+
+## Change one owner's blueprint
+
+Use a matching CLI and SDK that include the desired version. From the
+workspace root, run `bunx --no-install habitat resolve --json`. Match
+`manifestPath` in `catalog.instances` to the project’s `habitat.toml`.
+Read its `blueprint`, `blueprintVersion`, `id` and `ownerProject`. Installing
+packages alone leaves existing selections unchanged. If the owner already
+selects the desired version, go straight to the checks.
+
+| Current selection | Change in that `habitat.toml` | Expected rules |
+| --- | --- | --- |
+| `package@3` | `blueprintVersion = 4` | `package_v4_structure` |
+| `app@2` | `blueprintVersion = 3` | `app_v3_selection` and `app_v3_structure` |
+
+Keep the owner, roots and proof selections unchanged. If the workspace
+tracks reviewed checks, [preview the policy change](require-checks.md#review-a-manual-change-or-adopt-the-check)
+with `bunx --no-install nx generate @habitat-ai/cli:review-policy --dry-run`.
+Expect only that owner’s version and digest to change in
+`scripts/habitat/required-policy.json`. Investigate other changes before
+repeating the command without `--dry-run` to record the selection.
+
+Resolve again and confirm the selected version. Substitute the actual
+`ownerProject` for Greeting below.
+
+```sh
+bunx --no-install habitat check --owner @example/greeting-app --json
+bunx --no-install nx run @example/greeting-app:check:policy --skip-nx-cache
+```
+
+In `applications`, match `instanceId` to the manifest’s `id` and find each
+expected `ruleId`. Check for `disposition.kind` of `evaluated` and `status`
+of `pass`. Confirm the Nx check passes, then [verify the workspace](#verify-the-workspace-checks)
+with `bun run check`.
+
 ## Check one rule while editing
 
 If you know the rule, run it directly for a fresh result without starting Nx.
@@ -291,7 +345,7 @@ Biome decides which files to read. The generated configuration honors
 
 The preset runs `eslint .` from each checked project's root. A resource
 can therefore lint a file inside a provider that Nx treats as a separate
-project. In the [greeting example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/apps/habitat/README.md#run-a-first-command), check the
+project. In the [greeting example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.0/apps/habitat/README.md#run-a-first-command), check the
 resource's inputs directly.
 
 ```sh

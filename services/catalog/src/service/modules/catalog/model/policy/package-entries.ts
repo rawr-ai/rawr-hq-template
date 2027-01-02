@@ -61,8 +61,11 @@ function buildProject(pkg: object) {
   if (!("scripts" in pkg) || !pkg.scripts || typeof pkg.scripts !== "object") return;
   if (!("build" in pkg.scripts) || typeof pkg.scripts.build !== "string") return;
   const script = pkg.scripts.build.trim();
-  // The generator runs a cleanup child before tsc. Never interpret arbitrary shell prefixes.
-  const command = script.replace(/^bun[ \t]+--eval[ \t]+'[^'\r\n]*'[ \t]*&&[ \t]*/u, "");
+  // Generated builds clear dist before tsc. Other shell prefixes can change what tsc builds.
+  const command = script.replace(
+    /^(?:rm[ \t]+-rf[ \t]+dist|bun[ \t]+--eval[ \t]+'[^'\r\n]*')[ \t]*&&[ \t]*/u,
+    ""
+  );
   const match = /^tsc(?:\s+(?:-p\s+|--project(?:\s+|=))([\w./-]+))?$/u.exec(command);
   if (match && !match[1]?.startsWith("/")) return match[1] ?? "tsconfig.json";
 }

@@ -83,8 +83,7 @@ describe("Habitat service generator", () => {
         },
       },
       scripts: {
-        build:
-          'bun --eval \'await import("node:fs/promises").then(({ rm }) => rm("dist", { recursive: true, force: true }))\' && tsc -p tsconfig.build.json',
+        build: "rm -rf dist && tsc -p tsconfig.build.json",
         typecheck: "tsc -p tsconfig.json --noEmit",
       },
       dependencies: {

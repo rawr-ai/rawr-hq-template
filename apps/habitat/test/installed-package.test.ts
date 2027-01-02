@@ -169,8 +169,8 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
 } as const satisfies Readonly<Record<PublicProduct["name"], readonly string[]>>;
 // Expected independently of the producer manifest and the copy step.
 const EXPECTED_PACK_GROUPS = [
-  { id: "app", versions: [1, 2], placement: { roots: ["apps/*"] } },
-  { id: "package", versions: [1, 2, 3], placement: { roots: ["packages/*"] } },
+  { id: "app", versions: [1, 2, 3], placement: { roots: ["apps/*"] } },
+  { id: "package", versions: [1, 2, 3, 4], placement: { roots: ["packages/*"] } },
   {
     id: "plugin",
     versions: [1, 2],
@@ -2071,7 +2071,7 @@ describe("installed Habitat products", () => {
     expect(oversized.disposition.detail).toContain("32767");
   }, 120_000);
 
-  it("upgrades a helper to package@2 for calculations and package@3 for an optional packed README", async ({
+  it("upgrades a helper for calculations, a packed README and separate LICENSE and NOTICE files", async ({
     onTestFinished,
   }) => {
     const habitat = path.join(consumerRoot, "node_modules/.bin/habitat");
@@ -2081,6 +2081,7 @@ describe("installed Habitat products", () => {
     const calculation = path.join(root, "src/terrain.ts");
     const stray = path.join(root, "terrain.ts");
     const readme = path.join(root, "README.md");
+    const terms = { LICENSE: "Fixture license\n", NOTICE: "Fixture notice\n" };
     const original = await readFile(manifest, "utf8");
     const metadata = await readFile(packagePath, "utf8");
     const helper = JSON.parse(metadata) as { readonly exports: Record<string, string> };
@@ -2090,9 +2091,10 @@ describe("installed Habitat products", () => {
       await rm(calculation, { force: true });
       await rm(stray, { force: true });
       await rm(readme, { force: true });
+      for (const name of Object.keys(terms)) await rm(path.join(root, name), { force: true });
     });
 
-    async function check(version: 1 | 2 | 3, unexpectedChild = false) {
+    async function check(version: 1 | 2 | 3 | 4, unexpectedChild = false) {
       const result = await run(habitat, ["check", "--instance", "installed-package"], {
         cwd: consumerRoot,
       });
@@ -2119,13 +2121,11 @@ describe("installed Habitat products", () => {
     await check(1);
     await writeFile(manifest, original.replace("blueprintVersion = 1", "blueprintVersion = 2"));
     await check(2);
-    await writeFile(
-      packagePath,
-      JSON.stringify({
-        ...helper,
-        exports: { ...helper.exports, "./terrain": "./src/terrain.ts" },
-      })
-    );
+    const library = {
+      ...helper,
+      exports: { ...helper.exports, "./terrain": "./src/terrain.ts" },
+    };
+    await writeFile(packagePath, JSON.stringify(library));
     await writeFile(
       calculation,
       'import { atLeast } from "./index";\n' +
@@ -2158,20 +2158,39 @@ describe("installed Habitat products", () => {
     await writeFile(readme, documentation);
     await check(3);
 
-    const destination = await mkdtemp(path.join(acceptanceRoot, "package-readme-"));
-    onTestFinished(() => rm(destination, { recursive: true, force: true }));
-    const packed = await run(
-      "bun",
-      ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", destination],
-      { cwd: root }
-    );
-    expect(packed, packed.stderr || packed.stdout).toMatchObject({ exitCode: 0 });
-    const archive = path.join(destination, "fixture-package-0.0.0.tgz");
-    const extracted = await run("tar", ["-xOzf", archive, "package/README.md"], { cwd: root });
-    expect(extracted, extracted.stderr).toMatchObject({ exitCode: 0, stdout: documentation });
+    async function checkArchive(files: Record<string, string>) {
+      const destination = await mkdtemp(path.join(acceptanceRoot, "package-files-"));
+      onTestFinished(() => rm(destination, { recursive: true, force: true }));
+      const packed = await run(
+        "bun",
+        ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", destination],
+        { cwd: root }
+      );
+      expect(packed, packed.stderr || packed.stdout).toMatchObject({ exitCode: 0 });
+      const archive = path.join(destination, "fixture-package-0.0.0.tgz");
+      for (const [name, contents] of Object.entries(files)) {
+        const file = await run("tar", ["-xOzf", archive, `package/${name}`], { cwd: root });
+        expect(file, file.stderr).toMatchObject({ exitCode: 0, stdout: contents });
+      }
+    }
 
+    await checkArchive({ "README.md": documentation });
     await writeFile(stray, "export {};\n");
     await check(3, true);
+    await rm(stray);
+
+    await writeFile(manifest, original.replace("blueprintVersion = 1", "blueprintVersion = 4"));
+    for (const [name, contents] of Object.entries(terms)) {
+      await writeFile(path.join(root, name), contents);
+    }
+    await writeFile(
+      packagePath,
+      JSON.stringify({ ...library, files: ["src", "LICENSE", "NOTICE"] })
+    );
+    await check(4);
+    await checkArchive({ "README.md": documentation, ...terms });
+    await writeFile(stray, "export {};\n");
+    await check(4, true);
   }, 60_000);
 
   it("enforces the selected installed plugin package shell independently of version 1", async ({
@@ -5126,8 +5145,10 @@ forbidden = ["drafts"]
     });
     expect(nestedStructureFiles).toEqual([
       "app/versions/2/structure.toml",
+      "app/versions/3/structure.toml",
       "package/versions/2/structure.toml",
       "package/versions/3/structure.toml",
+      "package/versions/4/structure.toml",
       "plugin-cli-topic/versions/2/structure.toml",
       "plugin-cli-topic/versions/3/structure.toml",
       "plugin/versions/2/structure.toml",
@@ -5760,12 +5781,37 @@ forbidden = ["drafts"]
           }),
         }),
         expect.objectContaining({
+          definition: expect.objectContaining({
+            id: "app",
+            version: 3,
+            rules: [
+              expect.objectContaining({ id: "app_v3_selection" }),
+              expect.objectContaining({ id: "app_v3_structure" }),
+            ],
+          }),
+          provenance: expect.objectContaining({
+            kind: "policy-pack",
+            packageRelativePath: "dist/blueprints/app/versions/3/blueprint.toml",
+          }),
+        }),
+        expect.objectContaining({
           definition: expect.objectContaining({ id: "root-pattern-acceptance", version: 3 }),
           provenance: expect.objectContaining({ kind: "local" }),
         }),
         expect.objectContaining({
           definition: expect.objectContaining({ id: "package", version: 1 }),
           provenance: expect.objectContaining({ kind: "policy-pack" }),
+        }),
+        expect.objectContaining({
+          definition: expect.objectContaining({
+            id: "package",
+            version: 4,
+            rules: [expect.objectContaining({ id: "package_v4_structure" })],
+          }),
+          provenance: expect.objectContaining({
+            kind: "policy-pack",
+            packageRelativePath: "dist/blueprints/package/versions/4/blueprint.toml",
+          }),
         }),
         expect.objectContaining({
           definition: expect.objectContaining({ id: "resource", version: 2 }),

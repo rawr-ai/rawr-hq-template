@@ -2670,7 +2670,11 @@ required = ["render.mjs", "format.mjs"]
     expect((await checkFixture(fixture, {})).result).toMatchObject({ _tag: "Completed", ok: true });
   });
 
-  test("only exposing the compiled test makes it a public entry", async () => {
+  test.each([
+    "tsc -p tsconfig.build.json",
+    "rm -rf dist && tsc -p tsconfig.build.json",
+    `bun --eval 'await import("node:fs/promises").then(({ rm }) => rm("dist", { recursive: true, force: true }))' && tsc -p tsconfig.build.json`,
+  ])("only exposing the compiled test makes it a public entry with %s", async (build) => {
     const manifest = "resources/mail/package.json";
     const files = {
       "resources/mail/tsconfig.json": JSON.stringify({
@@ -2693,7 +2697,7 @@ required = ["render.mjs", "format.mjs"]
       const fixture = commandFixture({
         ...files,
         [manifest]: JSON.stringify({
-          scripts: { build: "tsc -p tsconfig.build.json" },
+          scripts: { build },
           exports: { "./contract": entry, "./providers/*": "./dist/providers/*/index.js" },
         }),
       });
@@ -2754,6 +2758,7 @@ required = ["render.mjs", "format.mjs"]
       ["tsc", { noEmit: true }],
       ["tsc", { declaration: true, emitDeclarationOnly: true }],
       ["tsdown", {}],
+      ["custom-clean && tsc -p tsconfig.json", {}],
     ] as const) {
       const fixture = commandFixture({
         "resources/mail/package.json": JSON.stringify({
@@ -5636,6 +5641,99 @@ forbidden = ["forbidden.txt"]
         expect(structure.findings.every((finding) => finding.baselined === false)).toBe(true);
       }
     }
+  });
+
+  test("package version 4 admits optional regular LICENSE and NOTICE files only", async () => {
+    const instance = exampleInstance();
+    const root = instance.projectPath;
+    const license = `${root}/LICENSE`;
+    const notice = `${root}/NOTICE`;
+
+    async function shell(version: 3 | 4): Promise<Record<string, string>> {
+      const member = `package/versions/${version}`;
+      const packet = `${POLICY_PACK_ROOT}/dist/blueprints/${member}`;
+      const source = new URL(`../../../../../../.habitat/blueprints/${member}/`, import.meta.url);
+      return {
+        [`${packet}/blueprint.toml`]: await Bun.file(new URL("blueprint.toml", source)).text(),
+        [`${packet}/structure.toml`]: await Bun.file(new URL("structure.toml", source)).text(),
+        [`${root}/habitat.toml`]: instanceToml(instance).replace(
+          "blueprintVersion = 1",
+          `blueprintVersion = ${version}`
+        ),
+        [`${root}/project.json`]: "{}",
+        [`${root}/package.json`]: "{}",
+        [`${root}/tsconfig.json`]: "{}",
+        [`${root}/src/index.ts`]: "export {};",
+        [`${root}/README.md`]: "# Example",
+      };
+    }
+
+    async function check(
+      version: 3 | 4,
+      fixture: Fixture,
+      findings: { code: string; path: string }[],
+      extraPaths: string[] = []
+    ) {
+      const manifest = JSON.stringify({
+        protocolVersion: 2,
+        blueprints: [{ id: "package", versions: [version], placement: { roots: ["packages/*"] } }],
+      });
+      const { result } = await checkFixture(
+        { ...fixture, policyPack: { manifest } },
+        {},
+        undefined,
+        () =>
+          Effect.succeed({
+            paths: [...Object.keys(fixture.files), ...extraPaths].sort(textOrder),
+            trackedNonFilePaths: [],
+          })
+      );
+      expect(result).toMatchObject({
+        _tag: "Completed",
+        ok: findings.length === 0,
+        applications: [
+          {
+            ruleId: `package_v${version}_structure`,
+            runner: "habitat",
+            disposition: { kind: "evaluated" },
+            status: findings.length ? "fail" : "pass",
+            findings,
+          },
+        ],
+      });
+    }
+
+    const both = { [license]: "Terms", [notice]: "Attribution" };
+    await check(3, { files: { ...(await shell(3)), ...both } }, [
+      { code: "unexpected-child", path: license },
+      { code: "unexpected-child", path: notice },
+    ]);
+
+    const files = await shell(4);
+    const additions: Fixture["files"][] = [
+      {},
+      { [license]: "Terms" },
+      { [notice]: "Attribution" },
+      both,
+    ];
+    for (const entries of additions) {
+      await check(4, { files: { ...files, ...entries } }, []);
+    }
+    for (const path of [license, notice]) {
+      const wrongKind = [{ code: "wrong-root-kind", path }];
+      // A deleted tracked child keeps the now-empty directory in the Git inventory.
+      await check(4, { files, directories: [path] }, wrongKind, [`${path}/deleted`]);
+      await check(4, { files: { ...files, [`${path}/child`]: "" } }, wrongKind);
+      await check(4, { files, symlinks: [{ path, target: "file" }] }, wrongKind, [path]);
+    }
+    const sibling = `${root}/LICENSE.md`;
+    await check(4, { files: { ...files, ...both, [sibling]: "" } }, [
+      { code: "unexpected-child", path: sibling },
+    ]);
+    delete files[`${root}/tsconfig.json`];
+    await check(4, { files: { ...files, ...both } }, [
+      { code: "missing-required-child", path: root },
+    ]);
   });
 
   test("enforces the selected service blueprint as a closed file-kind topology", async () => {

@@ -45,8 +45,19 @@ export async function prepareInstalledExample(input: InstalledExampleInput) {
       env: environment,
       timeoutMs: 120_000,
     });
+  // Simulate withdrawn sources before the first build can cache their old output.
+  const withdrawn = [
+    path.join(root, app, "dist/runtime/profiles/retired.js"),
+    path.join(root, words, "dist/providers/retired.d.ts"),
+  ];
+  for (const file of withdrawn) {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, "export {};\n");
+  }
   const cold = await workspace("ci");
   expect(cold.exitCode, output(cold)).toBe(0);
+  for (const file of withdrawn)
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
   const appFiles = await readdir(path.join(root, app, "dist"));
   expect(appFiles).toContain("cli.js");
   expect(appFiles).not.toContain("cli.d.ts");
@@ -247,6 +258,8 @@ async function runInstalledCommand(
   // Move the only command below two groups. Its ID and the app's source bundle stay fixed.
   const topicSource = path.join(root, topic, "src");
   const command = path.join(topicSource, "commands/hello.ts");
+  const commands = path.join(root, topic, "dist/commands");
+  expect(await readdir(commands)).toEqual(expect.arrayContaining(["hello.js", "hello.d.ts"]));
   const index = path.join(topicSource, "index.ts");
   const plain = await readFile(command, "utf8");
   const group = path.join(topicSource, "commands/world/greetings");
@@ -278,6 +291,12 @@ async function runInstalledCommand(
   ]);
   expect(built.exitCode, output(built)).toBe(0);
   expect(built.stdout).toContain("plugin_cli_topic_v3_structure");
+  const previous = await readdir(commands);
+  expect(previous).not.toContain("hello.js");
+  expect(previous).not.toContain("hello.d.ts");
+  expect(await readdir(path.join(commands, "world/greetings"))).toEqual(
+    expect.arrayContaining(["hello.js", "hello.d.ts"])
+  );
   for (const [language, greeting] of Object.entries({ en: "Hello", ro: "Bună", fr: "Bonjour" })) {
     const result = await hello(language);
     expect(result, output(result)).toMatchObject({
@@ -400,6 +419,16 @@ async function generateExample(
     ...packages,
     "provider-words-dictionary",
   ]);
+  expect(selection.owners).toContainEqual(
+    expect.objectContaining({
+      owner: "@example/greeting-app",
+      instance: expect.objectContaining({
+        blueprint: "app",
+        version: 3,
+        source: "@habitat-ai/sdk",
+      }),
+    })
+  );
   expect(selection.owners).toContainEqual(
     expect.objectContaining({
       owner: "@example/greeting-service",

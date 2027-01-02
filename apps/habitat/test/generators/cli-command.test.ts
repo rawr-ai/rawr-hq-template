@@ -24,7 +24,7 @@ function fixture(topicVersion = 3): Tree {
     "apps/habitat/habitat.toml",
     `ownerProject = "@habitat-ai/cli"
 blueprint = "app"
-blueprintVersion = 2
+blueprintVersion = 3
 [roots]
 project = "apps/habitat"
 `
@@ -277,6 +277,22 @@ describe("official CLI command generator", () => {
     } finally {
       write.mockRestore();
     }
+  });
+
+  it.each([1, 2, 4])("refuses app version %i on the official owner before writing", (version) => {
+    const tree = fixture();
+    const manifest = "apps/habitat/habitat.toml";
+    tree.write(
+      manifest,
+      tree.read(manifest, "utf8")!.replace("blueprintVersion = 3", `blueprintVersion = ${version}`)
+    );
+    const before = snapshot(tree);
+    const write = vi.spyOn(tree, "write");
+    expect(() => createCliCommand(tree, { topic: "foundation", name: "echo" })).toThrow(
+      "Official commands require app@3 in apps/habitat/habitat.toml"
+    );
+    expect(write).not.toHaveBeenCalled();
+    expect(snapshot(tree)).toEqual(before);
   });
 
   it.each([1, 2, 4])("refuses topic version %i without changing its selection", (version) => {

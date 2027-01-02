@@ -66,7 +66,7 @@ before relying on its result.
 
 ## Add a local rule
 
-Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/extend-policy.md)
+Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.0/docs/product/extend-policy.md)
 to give a tool its own blueprint or add an overlay to a service. Keep the
 SDK rules intact. Use `structure.toml` for file layout and Grit for a
 relationship visible in the selected source.
@@ -296,9 +296,10 @@ file, but blocking one spelling can still leave the same file reachable
 through an encoded name. Habitat checks all source files matched by the
 declared target.
 
-For a package built directly with `tsc`, an export can expose a private
-source through its compiled path. For example, with `rootDir: "."` and
-`outDir: "dist"`, a browser condition that names `./dist/test/proof.js`
+Habitat traces package entries back to source for direct `tsc` builds and
+for generated builds that run `rm -rf dist && tsc -p tsconfig.build.json`.
+An export can expose a private source through its compiled path. With
+`rootDir: "."` and `outDir: "dist"`, a browser condition that names `./dist/test/proof.js`
 can publish `test/proof.ts`. Remove the browser entry or point it to a
 production module. You can keep compiling the test.
 

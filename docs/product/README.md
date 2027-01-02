@@ -30,6 +30,8 @@ a third. To try the SDK on its own, [call a service from TypeScript](../../packa
 ## Check, diagnose and ship
 
 - [Verify a workspace](cli/verify-workspace.md), [check a single rule](cli/verify-workspace.md#check-one-rule-while-editing) or [fix a production import](cli/source-placement.md#fix-a-production-import).
+- [Diagnose app selection](cli/verify-workspace.md#diagnose-app-selection) when `app_v2_selection` flags an SDK import or a profile.
+- [Ship `LICENSE` and `NOTICE` with a package](sdk/sdk-reference.md#ship-license-and-notice-with-a-package) and check the archive.
 - [Add local policy](extend-policy.md) and [require coverage in CI](cli/require-checks.md#require-inherited-policy-coverage-in-ci).
 - [Trace a call across processes](sdk/observability.md#trace-an-http-call-between-two-processes).
 - [Package Greeting with Bun](cli/ship-greeting.md) for a supported target. [Practice an upgrade and restore](standalone-greeting.md) with the versions pinned for that exercise.

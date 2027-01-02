@@ -51,9 +51,15 @@ host verifies the implementation it actually loads and owns its effects.
 A service checks current authority before accepting a result, even when
 a caller already evaluated the same calculation.
 
-`package@3` keeps that contract and admits one optional regular `README.md`
-beside the manifest. The package author verifies what the published archive
+`package@3` admits an optional regular `README.md` beside the manifest.
+`package@4` also admits `LICENSE` and `NOTICE` as independent optional
+regular files. The package author verifies what the published archive
 contains. The project root remains closed to other undeclared siblings.
+
+`app@3` checks the named SDK import and its local call for each file role.
+The location determines the role. A profile named `runtime/profiles/web.ts`
+can select providers. A root `web.ts` is an entrypoint and leaves provider
+selection to the profile.
 
 `plugin-cli-topic@3` lets the command root and each nested group contain
 command files, groups or both. Each branch in the source inventory must

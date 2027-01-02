@@ -7,7 +7,7 @@ the build machine.
 
 ## Package the command
 
-Start from a clean clone of your [Greeting workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/apps/habitat/README.md#run-a-first-command)
+Start from a clean clone of your [Greeting workspace](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.0/apps/habitat/README.md#run-a-first-command)
 with its committed lockfile. Run `bun install --frozen-lockfile` and
 `bun run ci` at the workspace root. After both pass, use a fresh directory
 outside the workspace for the release. Keep the same shell for the review.
@@ -92,6 +92,6 @@ The command prints `Hello` and exits. The application owns supervision,
 activation, health checks and recovery.
 
 To keep a local process running while commands come and go, follow
-[Upgrade Greeting and restore the last working release](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/standalone-greeting.md).
+[Upgrade Greeting and restore the last working release](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.0/docs/product/standalone-greeting.md).
 You’ll verify the delivered files and catch a process that starts normally
 but gives the wrong answer.

@@ -29,7 +29,7 @@ before comparing the results below.
 
 | Project root | Selected SDK definition |
 | --- | --- |
-| `apps/greeting` | `app@2` |
+| `apps/greeting` | `app@3` |
 | `services/greeting` | `service@12` |
 | `resources/words` | `resource@3` |
 | `resources/words/providers/dictionary` | `provider@1` |

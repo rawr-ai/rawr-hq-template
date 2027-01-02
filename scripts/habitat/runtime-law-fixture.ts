@@ -13,6 +13,8 @@ export async function assertNativeRuntimeImportLaw(input: {
   rule: string;
   allowed: Readonly<Record<string, string>>;
   forbidden: Readonly<Record<string, string>>;
+  /** Opt in to exact multiplicity. Unlisted forbidden paths must have one finding. */
+  findingCounts?: Readonly<Record<string, number>>;
   forbiddenDirectories?: readonly string[];
   forbiddenLinks?: Readonly<Record<string, string>>;
 }): Promise<void> {
@@ -106,9 +108,16 @@ export async function assertNativeRuntimeImportLaw(input: {
     const negative = await check();
     expect(negative.report.ok).toBe(false);
     expect(negative.report.applications[0].status).toBe("fail");
-    expect(
-      [...new Set(negative.report.applications[0].findings.map((finding) => finding.path))].sort()
-    ).toEqual([...Object.keys(input.forbidden), ...directories, ...Object.keys(links)].sort());
+    const paths = negative.report.applications[0].findings.map((finding) => finding.path);
+    const expected = [...Object.keys(input.forbidden), ...directories, ...Object.keys(links)];
+    if (input.findingCounts) {
+      const counts = input.findingCounts;
+      expect(paths.sort()).toEqual(
+        expected.flatMap((name) => Array<string>(counts[name] ?? 1).fill(name)).sort()
+      );
+    } else {
+      expect([...new Set(paths)].sort()).toEqual(expected.sort());
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
