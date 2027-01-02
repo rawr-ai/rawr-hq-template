@@ -1,6 +1,6 @@
 {
   "name": "@habitat-ai/sdk",
-  "version": "0.47.1",
+  "version": "0.48.0",
   "private": false,
   "repository": {
     "type": "git",
@@ -8,7 +8,7 @@
     "directory": "packages/core/sdk"
   },
   "description": "Build typed services and run them from commands, HTTP, MCP tools and background workflows.",
-  "homepage": "https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.1/packages/core/sdk/README.md",
+  "homepage": "https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/README.md",
   "license": "MIT",
   "type": "module",
   "packageManager": "bun@1.5.0",
@@ -151,6 +151,11 @@
       "types": "./dist/runtime/harnesses/index.d.ts",
       "import": "./dist/runtime/harnesses/index.js",
       "default": "./dist/runtime/harnesses/index.js"
+    },
+    "./runtime/harnesses/desktop": {
+      "types": "./dist/runtime/harnesses/desktop.d.ts",
+      "import": "./dist/runtime/harnesses/desktop.js",
+      "default": "./dist/runtime/harnesses/desktop.js"
     },
     "./runtime/harnesses/elysia": {
       "types": "./dist/runtime/harnesses/elysia.d.ts",

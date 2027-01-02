@@ -3,6 +3,7 @@ import { defineConfig } from "tsdown";
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    "desktop/index": "desktop/index.ts",
     "elysia/index": "elysia/index.ts",
     "inngest/index": "inngest/index.ts",
     "local/index": "local/index.ts",
@@ -41,7 +42,10 @@ export default defineConfig({
       "inngest/bun",
       "inngest/connect",
       "elysia",
+      "node:crypto",
       "node:fs",
+      "node:os",
+      "node:url",
       "node:path",
       "typebox",
     ],

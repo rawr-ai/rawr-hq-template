@@ -10,6 +10,7 @@ import {
   type StartAppOptions,
   startApp,
 } from "../src/app/index";
+import { prepareApp } from "../src/app/start-app";
 import { defineRuntimeProfile, providerSelection } from "../src/runtime/profiles/index";
 import { type ProviderFx, providerFx } from "../src/runtime/providers/effect/index";
 import { defineRuntimeProvider } from "../src/runtime/providers/index";
@@ -135,6 +136,19 @@ function expectAbort(error: unknown, additionalFailure: boolean) {
   expect(error).not.toHaveProperty("reason");
   expect(`${String(error)}${JSON.stringify(error)}`).not.toContain("private");
 }
+
+test("a launcher can compare the compiled selection or cancel it without building a provider", async () => {
+  const owner = new AbortController();
+  const f = fixture();
+  const prepared = prepareApp(f.entrypoint, { ...f.options, signal: owner.signal });
+  expect(prepared.plan.providerSelections).toHaveLength(4);
+  expect(f.providerBuilds).toEqual([]);
+  owner.abort(ownerReason);
+  const result = await prepared.start().catch((error: unknown) => error);
+  expectAbort(result, false);
+  expect(f.providerBuilds).toEqual([]);
+  expect(f.events).toEqual([]);
+});
 
 test.each([
   { cleanupDefect: false, timed: false },

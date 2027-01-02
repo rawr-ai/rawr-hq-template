@@ -182,6 +182,19 @@ the tool. A model can supply arguments but cannot grant authority. A failure
 returns to the host. [The adapter tests](../../packages/core/sdk/test/runtime-adapters.test.ts)
 exercise the callback, including invalid input and failures.
 
+### Mac menu bar
+
+> Finder launch → select the existing web process → attach the menu → verify the local page → enable Open
+
+The [installed Mac entry](../product/sdk/mac-menu.md) adds one fixed action.
+Open checks the current owner and page again before handing the address to
+the browser. It supplies no identity, service client or callback. The web
+listener still admits requests and the service still authorizes operations.
+A second instance can open the same page. Quitting it leaves the owner
+running. Quitting the owner withdraws the address before draining requests.
+The [Mac acceptance test](../../packages/core/sdk/test/fixtures/mac-menu-runtime.ts)
+runs the moved app with a hidden menu and records what it would open.
+
 ### Desktop background task
 
 > Local trigger → host policy → background Effect → **bind** → service → value or failure

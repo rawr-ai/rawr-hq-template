@@ -14,6 +14,11 @@ import {
   type LoweredDesktopBackground,
 } from "../../../runtime/process-runtime/src/adapters/desktop-background";
 import {
+  assertDesktopMenubarPlan,
+  createDesktopMenubarAdapter,
+  type DesktopMenubarPayload,
+} from "../../../runtime/process-runtime/src/adapters/desktop-menubar";
+import {
   createElysiaApiAdapter,
   createElysiaInternalAdapter,
   type ElysiaRoutePayload,
@@ -51,6 +56,7 @@ export type WebMountRecord = MountReadySurfaceRuntimeRecord<WebHostPayload>;
 export type DesktopBackgroundMountRecord = MountReadySurfaceRuntimeRecord<
   readonly LoweredDesktopBackground[]
 >;
+export type DesktopMenubarMountRecord = MountReadySurfaceRuntimeRecord<DesktopMenubarPayload>;
 
 /** Function-property variance protects the externally authored payload consumer. */
 export type NativeIntegrationHarness<T> = Omit<HarnessDescriptor<T>, "mount"> & {
@@ -69,6 +75,10 @@ export type NativeIntegration =
   | {
       readonly surface: "desktop/background";
       readonly harness: NativeIntegrationHarness<DesktopBackgroundMountRecord>;
+    }
+  | {
+      readonly surface: "desktop/menubar";
+      readonly harness: NativeIntegrationHarness<DesktopMenubarMountRecord>;
     }
   | {
       readonly surface: "server/api" | "server/internal";
@@ -94,6 +104,7 @@ export type NativeIntegration =
 
 type Payload =
   | readonly (LoweredAgentTool | LoweredDesktopBackground | LoweredCliCommand)[]
+  | DesktopMenubarPayload
   | ElysiaRoutePayload
   | LocalMountPayload
   | McpMountPayload
@@ -105,6 +116,7 @@ const adapters = {
   "agent/tools": createAgentToolsAdapter,
   "cli/commands": createOclifAdapter,
   "desktop/background": createDesktopBackgroundAdapter,
+  "desktop/menubar": createDesktopMenubarAdapter,
   "server/api": createElysiaApiAdapter,
   "server/internal": createElysiaInternalAdapter,
   "server/mcp": createMcpAdapter,
@@ -124,6 +136,14 @@ export function resolveIntegrations(
   readonly harnesses: readonly Descriptor[];
 } {
   if (!Array.isArray(integrations)) throw new TypeError("Native integrations must be explicit.");
+  const menus = plan.surfaces.filter((item) => item.surface === "desktop/menubar");
+  if (menus.length > 1) throw new TypeError("Select exactly one desktop/menubar contribution.");
+  const menu = menus[0];
+  if (menu) {
+    assertDesktopMenubarPlan(menu);
+    if (!plan.surfaces.some((item) => item.surface === "web/app" && item.role === "web"))
+      throw new TypeError("The desktop menu requires a selected web/app surface.");
+  }
   const selected = new Set(plan.harnesses.map(({ harnessId }) => harnessId));
   const descriptors = new Map<string, Descriptor>();
   const identities = new Map<string, NativeIntegration["harness"]>();
@@ -189,6 +209,14 @@ export function resolveIntegrations(
       assignments.push({ surface: item, adapter });
       covered.add(item.surfacePlanId);
     }
+  }
+  if (menu) {
+    // Count registered owners. A web harness can also serve internal RPC or several web plans.
+    const owners = [...pairs.values()];
+    if (owners.filter((surfaces) => surfaces.has("desktop/menubar")).length !== 1)
+      throw new TypeError("Select exactly one desktop/menubar driver.");
+    if (owners.filter((surfaces) => surfaces.has("web/app")).length !== 1)
+      throw new TypeError("The desktop menu requires exactly one web/app owner.");
   }
   if (descriptors.size !== selected.size || covered.size !== plan.surfaces.length)
     throw new TypeError("Native integrations do not cover the selected process.");

@@ -12,6 +12,7 @@ import type { WebModuleRoute } from "../../process-runtime/src/adapters/web";
 import {
   createElysiaHarness,
   createWebRpcHarness,
+  observeWebRoot,
   type WebRpcHarnessConfig,
 } from "../elysia/index";
 import type { WebRecord } from "../elysia/web-rpc";
@@ -94,6 +95,41 @@ async function withBuild(run: (config: WebRpcHarnessConfig) => Promise<void>) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("each menu observes only its own transformed root without replacing the original listener hook", () =>
+  withBuild(async (config) => {
+    const bindings: string[] = [];
+    const seen: string[] = [];
+    const driver = createWebRpcHarness({
+      ...config,
+      onListening(url) {
+        bindings.push(url.origin);
+        url.port = "1";
+      },
+      web: { ...config.web, transformIndex: (page) => page + "-prepared" },
+    });
+    const observe = (id: string) =>
+      observeWebRoot(driver, async (url, root) => {
+        seen.push(id + " " + url.origin + " " + (await root.text()));
+      }).driver;
+    const handles = [];
+    try {
+      handles.push(await observe("web").mount(selection()));
+      handles.push(await observe("shared").mount(selection(rpc())));
+      handles.push(await driver.mount(selection()));
+      expect(new Set(bindings).size).toBe(3);
+      expect(seen).toEqual([
+        "web " + bindings[0] + " original-prepared",
+        "shared " + bindings[1] + " original-prepared",
+      ]);
+      const reply = await fetch(bindings[1] + rpcBase + "/read", { method: "POST" });
+      expect(reply.status).toBe(200);
+    } finally {
+      await Promise.all(handles.map((handle) => handle.stop()));
+    }
+    const remote = createWebRpcHarness({ ...config, hostname: "0.0.0.0" });
+    expect(() => observeWebRoot(remote, async () => {})).toThrow("127.0.0.1");
+  }));
 
 test("only the captured root occurrence can publish the build, before any listener or transform", () =>
   withBuild(async (config) => {

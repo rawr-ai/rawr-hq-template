@@ -3,7 +3,10 @@ export type {
   DesktopBackgroundPluginDefinition,
   DesktopBackgroundPluginInput,
 } from "../../../../runtime/definition/src/desktop";
-export { defineDesktopBackgroundPlugin } from "../../../../runtime/definition/src/desktop";
+export {
+  defineDesktopBackgroundPlugin,
+  desktopMenubar,
+} from "../../../../runtime/definition/src/desktop";
 export type {
   ServiceClients,
   ServiceUse,

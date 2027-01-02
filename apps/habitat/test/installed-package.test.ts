@@ -151,6 +151,7 @@ const PUBLIC_JAVASCRIPT_EXPORTS = {
     "@habitat-ai/sdk/plugins/desktop",
     "@habitat-ai/sdk/plugins/desktop/effect",
     "@habitat-ai/sdk/runtime/harnesses",
+    "@habitat-ai/sdk/runtime/harnesses/desktop",
     "@habitat-ai/sdk/runtime/harnesses/elysia",
     "@habitat-ai/sdk/runtime/harnesses/inngest",
     "@habitat-ai/sdk/runtime/harnesses/local",
@@ -800,6 +801,17 @@ describe("installed Habitat products", () => {
     const resolvedSdkRoot = await realpath(sdkRoot);
     expect(resolvedSdkRoot.startsWith(path.join(consumerRoot, "node_modules"))).toBe(true);
     expect(resolvedSdkRoot.startsWith(workspaceRoot)).toBe(false);
+    const macSources = path.join(resolvedSdkRoot, "dist/macos");
+    const sources = ["Launcher.swift", "MenuBar.swift", "Protocol.swift", "Session.swift"];
+    expect((await readdir(macSources)).sort()).toEqual(sources);
+    for (const file of sources) {
+      expect(await readFile(path.join(macSources, file), "utf8")).toBe(
+        await readFile(
+          path.join(workspaceRoot, "packages/core/runtime/harnesses/desktop/macos", file),
+          "utf8"
+        )
+      );
+    }
     expect(await readFile(path.join(cliRoot, "preset.schema.json"), "utf8")).toContain(
       '"additionalProperties": true'
     );
@@ -4992,6 +5004,8 @@ forbidden = ["drafts"]
         'const topic = cli.defineCliTopicPlugin({ capability: "installed-cli", services: {}, commands: [command] });',
         'if (topic.commands[0] !== command || cliNative.readOclifCommandSource(command.source) !== command.source) throw new Error("Cold native CLI lost identity");',
         'const desktop = await import("@habitat-ai/sdk/plugins/desktop");',
+        'const installedMenu = await import("@habitat-ai/sdk/runtime/harnesses/desktop");',
+        'if (desktop.desktopMenubar.surface !== "desktop/menubar" || Object.keys(installedMenu).sort().join() !== "macMenuResources,packageMacMenu,runMacMenu") throw new Error("Mac menu export drift");',
         'const desktopEffect = await import("@habitat-ai/sdk/plugins/desktop/effect");',
         'const { Type } = await import("typebox");',
         'if (agentSchema.toolSchema.object !== Type.Object) throw new Error("Tool schema lost native identity");',
