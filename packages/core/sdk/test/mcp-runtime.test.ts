@@ -13,6 +13,10 @@ test("isolates verified MCP callers across shared sessions, selection and shutdo
   await promisify(execFile)("bun", [fixture], { timeout: 12_000 });
 }, 15_000);
 
+test("keeps attached MCP callers isolated and joins each interrupted service before releasing its slot", async () => {
+  await promisify(execFile)("bun", [fixture, "--attached"], { timeout: 12_000 });
+}, 15_000);
+
 test("closes MCP stdio once, rejects stop, and releases the provider when stdout fails", async () => {
   await promisify(execFile)("bun", [fixture, "fixture-local", "stdout-failure"], {
     timeout: 12_000,

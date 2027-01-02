@@ -6,13 +6,13 @@ Give an MCP client one tool called `read_date`. It calls the same date service a
 
 ### Declare the catalogue once
 
-Save [calendar.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/examples/calendar.ts) and **one launcher** side by side at the project root. Run all commands there. The catalogue file defines `launch`. Run the launcher to start the server.
+Save [calendar.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/examples/calendar.ts) and **one launcher** side by side at the project root. Run all commands there. The catalogue file defines `launch`. Run the launcher to start the server.
 
 The installed SDK also contains these files in `dist/examples/`. Use Bun 1.5.0.
 Choose an MCP client that supports the `2026-07-28` revision.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.48.0 effect@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.49.0 effect@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -123,7 +123,7 @@ const launches = {
 const { process: server, profile: selectedProfile } = launches.reader;
 ```
 
-Use either launcher below. The reader lists only `read_date`. Calling
+Use `stdio.ts` or `http.ts` below. The reader lists only `read_date`. Calling
 `reserve_slot` directly must fail. Switch `launches.reader` to
 `launches.writer` and restart. Only `reserve_slot` appears, and the first
 call returns booking 1. To test the dependency boundary, give the writer
@@ -137,14 +137,14 @@ the unnamed occurrence. For CLI processes, verify both command help and
 dispatch. Check caller permissions and bundle contents independently.
 
 If the writer's code or data must stay off the reader's machine, use
-[separate builds from one app](https://github.com/rawr-ai/rawr-hq-template/tree/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/restricted-build).
+[separate builds from one app](https://github.com/rawr-ai/rawr-hq-template/tree/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/restricted-build).
 The example checks both entrypoints against the complete app, then uses Bun
 to include only the selected members. It checks scripts, lazy chunks, source
 maps, external imports and copied files before treating a build as ready.
 
 ### Launch over stdio
 
-Save [stdio.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/examples/stdio.ts). Add the platform’s stdio layer.
+Save [stdio.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/examples/stdio.ts). Add the platform’s stdio layer.
 
 ```sh
 bun add --exact @effect/platform-node@4.2.2
@@ -163,7 +163,7 @@ caller expects finite in-flight operations to complete.
 
 ### Launch over guarded Streamable HTTP
 
-Save [http.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/examples/http.ts). Set a private, nonempty `MCP_LOCAL_TOKEN` in the server environment before you run `bun http.ts`. The launcher prints a loopback URL to stderr. Use that exact URL and send `Authorization: Bearer <token>` on each request, including discovery. The single-user example accepts requests without an Origin and limits bodies to 1 MiB.
+Save [http.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/examples/http.ts). Set a private, nonempty `MCP_LOCAL_TOKEN` in the server environment before you run `bun http.ts`. The launcher prints a loopback URL to stderr. Use that exact URL and send `Authorization: Bearer <token>` on each request, including discovery. The single-user example accepts requests without an Origin and limits bodies to 1 MiB.
 
 A missing or incorrect token returns 401 on the expected path and host. For 403, check that you used the printed host and that your client omitted Origin. Stop the launcher with Ctrl+C or SIGTERM and let it finish releasing providers.
 
@@ -175,10 +175,59 @@ the listener's own Host and requests without an Origin. Use exact
 request bodies to 1 MiB. Omit the option to use Bun's default. Subscriptions
 are disabled.
 
+### Attach MCP to an existing HTTP host
+
+If your host can register a route, keep its listener and call the same
+`launch` from `calendar.ts`. Save `dist/examples/http-handler.ts` from the
+installed SDK next to the original `calendar.ts` and run `bun http-handler.ts`.
+It sends Web requests in memory, so you can try it without opening a port.
+Expect `401` without a credential and `read_date` with one. After
+`await started.stop()`, the host returns `404` for `/mcp` and still answers
+`ok` on `/health`.
+
+Use your host's route table and verifier in place of the example's
+`routes` and `admit`. Install the route synchronously. If the path is
+occupied, leave the existing route intact. Return a function that removes
+only the registration you installed.
+
+```ts
+const started = await launch({
+  kind: "http-handler",
+  path: "/mcp",
+  attach({ path, handle }) {
+    if (routes.has(path)) throw new Error(`Route already in use: ${path}`);
+    const route: Route = (request) => handle(request, { admit });
+    routes.set(path, route);
+    return () => {
+      if (routes.get(path) === route) routes.delete(path);
+    };
+  },
+});
+```
+
+Check the request authority and Origin and enforce body size and concurrency
+limits at your listener. Before admission, the handler rejects a different
+path with `404` and any Origin outside `allowedOrigins` with `403`. By default
+it accepts only requests without an Origin. Each request needs a decision,
+including discovery. A verifier can return a refusal `Response`, allow the
+request with `true` or [bind a caller](#pass-a-verified-http-caller-to-a-tool).
+After stop, a retained handler returns `503` before admission.
+
+Forward the original response stream with its status and MCP headers.
+Let the host set the framing. When streaming, omit `Content-Length` and
+wait for writable capacity before pulling another chunk. If you pump
+the stream yourself, hold the work slot until the original reader
+reaches EOF or cleanup finishes. On disconnect
+or write failure, keep the **first** cancellation promise
+(`cancelling ??= reader.cancel()`) and await it before releasing the slot.
+A pending read can finish first. Receiving the advertised byte count or
+calling `cancel()` again can also finish while work is still running.
+Cancellation can reject `handle` or error a body already in flight.
+
 ### Share the calendar with a local trigger
 
 To serve requests and refresh state in one process, start with the original
-`calendar.ts` and its guarded HTTP launcher. Copy the [local example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/examples/calendar-local.ts)
+`calendar.ts` and its guarded HTTP launcher. Copy the [local example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/examples/calendar-local.ts)
 from `const changes` through the declaration of `refresh` into `calendar.ts`
 before `const app`. Add `Queue` to the Effect import. Keep one `today` service
 and one `useService` import. Replace `const app` and the process catalog with
@@ -233,6 +282,7 @@ import { Context as Services } from "effect";
 export class Caller extends Services.Service<Caller, {
   readonly actor: string;
   readonly canRead: boolean;
+  readonly signal: AbortSignal;
 }>()("calendar/Caller") {}
 
 export const http = mcpHttpCaller(Caller);
@@ -259,7 +309,7 @@ admit: http.admit((request, signal) => {
   signal.throwIfAborted();
   if (request.headers.get("authorization") !== `Bearer ${token}`)
     return new Response(null, { status: 401 });
-  return Caller.context({ actor: "local-reader", canRead: true });
+  return Caller.context({ actor: "local-reader", canRead: true, signal });
 }),
 ```
 
@@ -272,12 +322,32 @@ The helper refuses a missing binding even when that key has a default.
 The date service needs no actor. For a service with an actor in its invocation
 schema, read `const { actor } = yield* Caller` inside the tool and call
 `clients.records.withInvocation({ invocation: { actor } })`. The service
-checks its own grants. The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/mcp-runtime.ts)
+checks its own grants. The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/mcp-runtime.ts)
 uses this pattern, checks overlapping calls, and provides a trusted local
 identity instead for stdio. Keep tool arguments and tokens out of that
 identity. Global MCP middleware tracks work during shutdown and supplies no
-authentication. For OAuth, serve [public metadata and challenges](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/docs/system/plugin-invocation.md#protect-an-http-endpoint)
+authentication. For OAuth, serve [public metadata and challenges](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/docs/system/plugin-invocation.md#protect-an-http-endpoint)
 at the public ingress and the protected endpoint respectively.
+
+If your host already verified the caller, keep the same `Caller`, `http`
+and visibility middleware. Inside the attached route, close over the
+verified evidence for this request. Here the host also has a separate
+deadline. Omit `signal: deadline` if `request.signal` already covers it.
+
+```ts
+return handle(request, {
+  signal: deadline,
+  admit: http.admit((_, signal) => {
+    signal.throwIfAborted();
+    return Caller.context({ actor: verified.actor, canRead: verified.canRead, signal });
+  }),
+});
+```
+
+Use the signal supplied to `admit` for work that should stop on disconnect,
+deadline or unmount. Inside the tool, read it from `yield* Caller` and pass
+it to the service call. The service must cancel and wait for any external
+operation it starts. Interrupting a caller alone can leave that work running.
 
 ### Verify the client and deploy
 
@@ -290,7 +360,7 @@ request with no credential gets 401 before discovery or execution.
 
 With `@modelcontextprotocol/client@2.6.0`, pass
 `{ versionNegotiation: { mode: "auto" } }` as the second argument to
-`new Client`. Both launchers also accept an explicit
+`new Client`. The stdio and HTTP launchers also accept an explicit
 [`2026-07-28` pin](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions).
 The client's default `2025-11-25` handshake fails against the example.
 
@@ -330,7 +400,7 @@ and test that contract. Arbitrary text need not be JSON.
 The tunnel changes reachability. Keep authorization at the target. A different
 endpoint alone cannot isolate private tools, code or a stateful writer.
 Use separate application selections and artifacts when those must differ.
-The [transport fixture](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/mcp-runtime.ts)
+The [transport fixture](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/mcp-runtime.ts)
 covers local stdio and loopback HTTP. Qualify other clients, additional
 protocol revisions and live connectors separately.
 
@@ -355,7 +425,7 @@ async function compare(executable: string, endpoint: URL, check: (url: URL) => P
 }
 ```
 
-The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/test/fixtures/mcp-proxy.ts)
+The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/test/fixtures/mcp-proxy.ts)
 uses a Habitat HTTP harness and disables redirects. It checks discovery,
 the exact tool list, a 401 without dispatch and a successful call before,
 during and after the proxy scope. Run it from the repository after the SDK

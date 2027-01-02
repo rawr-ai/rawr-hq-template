@@ -84,14 +84,24 @@ when it runs. Delivery and workflow completion can still fail.
 
 > HTTP gate or trusted launcher → native MCP handler → **bind** → service → tool result
 
-For HTTP, the listener checks the path, Host and Origin before the app's
-`admit(request, signal)`. This covers discovery and session requests too.
+For HTTP, every eligible request passes through `admit(request, signal)`,
+including discovery and session operations. With `http`, Habitat checks
+the path, Host and Origin. With an [attached handler](../product/sdk/mcp.md#attach-mcp-to-an-existing-http-host),
+the existing host checks authority and limits before forwarding the request.
+The handler checks the path and allowed origins. The app can bind evidence
+the host has already verified for this request.
+
 In the [transport fixture](../../packages/core/sdk/test/fixtures/mcp-runtime.ts)
 the app binds `mcpHttpCaller(Caller)` once. Its verifier returns a response
 or `Caller.context({ actor })` for this request. Native visibility and the
 tool share that value. The handler passes the actor to `withInvocation`.
 Plain `true` admits a request without identity. The caller middleware refuses
 a missing binding. It cannot fall back to a process default.
+
+An attached response can carry progress while a service is still running.
+Keep the host's slot until the reader finishes or the first cancellation
+settles. Stopping the mount detaches its route and joins admitted work
+before registration and provider cleanup. Other routes stay available.
 
 For stdio the launcher supplies local trust. Choose a restricted catalogue
 when the child should have fewer capabilities.

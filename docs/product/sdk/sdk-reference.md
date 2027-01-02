@@ -68,7 +68,9 @@ A public API can also
 Import `defineServerMcpPlugin`, `useService` and
 `mcpHttpCaller` from `@habitat-ai/sdk/plugins/server/mcp`. Pair that
 entry with `@habitat-ai/sdk/runtime/harnesses/mcp` to
-[serve a service over MCP](mcp.md#serve-a-service-over-mcp).
+[serve a service over MCP](mcp.md#serve-a-service-over-mcp). Choose
+`stdio` for a trusted local launcher, `http` to open a listener or
+[`http-handler` to reuse an existing listener](mcp.md#attach-mcp-to-an-existing-http-host).
 Native `.handler(...)` remains the
 synchronous and Promise terminal, while Effect-backed operations use the
 official implementation-owned Effect-oRPC `.effect(...)` extension.
@@ -148,7 +150,7 @@ to a service when it only implements that service's operation. A preview
 cannot authorize a write. The service checks current permissions.
 
 For helpers and calculations under `packages/*`, set `blueprint = "package"`
-in `habitat.toml`. [`package@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/.habitat/blueprints/package/versions/3/skill.md)
+in `habitat.toml`. [`package@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/.habitat/blueprints/package/versions/3/skill.md)
 allows a regular `README.md` beside `package.json`. To [ship LICENSE and
 NOTICE](#ship-license-and-notice-with-a-package) from that root, use `package@4`.
 Keep the same exports and proof selections when upgrading.
@@ -157,7 +159,7 @@ To check the README, run `bun pm pack --destination "$(mktemp -d)"` from
 the package directory and inspect the printed archive. Keeping the archive
 outside the package leaves its root clean.
 
-If the workspace tracks reviewed policy, [review the selection](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/docs/product/cli/require-checks.md#review-a-manual-change-or-adopt-the-check)
+If the workspace tracks reviewed policy, [review the selection](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/docs/product/cli/require-checks.md#review-a-manual-change-or-adopt-the-check)
 and run `bun run check`.
 
 Declare public entries in `package.json` through `exports`. For an
@@ -171,7 +173,7 @@ actual import in each target host.
 beside `package.json`. To stay on `package@3`, stage the package and its
 approved files outside the project before packing it.
 
-To keep either or both files in the project, [select `package@4` for that owner](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/docs/product/cli/verify-workspace.md#change-one-owners-blueprint).
+To keep either or both files in the project, [select `package@4` for that owner](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/docs/product/cli/verify-workspace.md#change-one-owners-blueprint).
 Use regular files with those exact names. Habitat checks entries visible
 to Git and rejects directories or symlinks in place of either file. An
 unrelated sibling such as `LICENSE.md` still fails the check.
@@ -223,7 +225,7 @@ workspaces. The app still selects which plugins run.
 Version 1 still excludes `package.json`.
 
 For a CLI topic, select
-[`plugin-cli-topic@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/.habitat/blueprints/plugin-cli-topic/versions/3/skill.md).
+[`plugin-cli-topic@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/.habitat/blueprints/plugin-cli-topic/versions/3/skill.md).
 You can move a command under `src/commands/calendar/events/` without
 changing its ID. Update the imports and keep the descriptor in the topic's
 `commands` array. If the workspace records reviewed rules, preview the
@@ -245,7 +247,7 @@ release. A service or plugin does not install its own exporter, replace the
 request runner, or decide when the process shuts down. The SDK is not a
 workspace policy client, package manager, or retained store.
 
-[habitat-pack.json](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/packages/core/sdk/habitat-pack.json) groups each blueprint id with the
+[habitat-pack.json](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.49.0/packages/core/sdk/habitat-pack.json) groups each blueprint id with the
 exact versions the SDK ships. Version 1 resolves from
 `dist/blueprints/<id>/blueprint.toml`. Later versions resolve from
 `dist/blueprints/<id>/versions/<version>/blueprint.toml`. The CLI reads

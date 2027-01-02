@@ -1,7 +1,6 @@
 import { type Context, Effect, Layer, type Stdio } from "effect";
 import { McpServer } from "effect/ai";
 import { HttpEffect, HttpRouter } from "effect/http";
-import { McpHttpBinding } from "../../definition/src/server-mcp-caller";
 import type { McpMountPayload } from "../../process-runtime/src/mcp-payload";
 import type { MountReadySurfaceRuntimeRecord } from "../../process-runtime/src/mount-ready-process";
 import type {
@@ -11,6 +10,15 @@ import type {
   HarnessMountInput,
 } from "../src/harness-descriptor";
 import { assertRequiredResourcesReady, createOwnerStop } from "../src/native-contract";
+import {
+  type Admit,
+  admitHttp,
+  attachHttp,
+  checkEndpoint,
+  discardAdmission,
+  type HttpEndpoint,
+  type HttpHandlerTransport,
+} from "./http-handler";
 
 type StdioTransport = {
   readonly kind: "stdio";
@@ -20,29 +28,23 @@ type StdioTransport = {
   readonly onClose: () => void;
 };
 
-type Admission = true | Response | McpHttpBinding;
-
-type HttpTransport = {
+type HttpTransport = HttpEndpoint & {
   readonly kind: "http";
   readonly hostname: string;
   readonly port: number;
-  readonly path: `/${string}`;
   /** Check each request, including discovery and sessions. Pass the signal to pending I/O. */
-  readonly admit: (request: Request, signal: AbortSignal) => Admission | Promise<Admission>;
+  readonly admit: Admit;
   /** Native Bun body limit in bytes. Omit to keep the listener default. */
   readonly maxRequestBodySize?: number;
   /** Exact Host values accepted behind an ingress. Defaults to the listener's authority. */
   readonly allowedHosts?: readonly string[];
-  readonly allowedOrigins?: readonly string[];
-  readonly allowSessionTermination?: boolean;
-  readonly maxSessions?: number;
   readonly onListening?: (endpoint: URL) => void;
 };
 
 type ServerOptions = Parameters<typeof McpServer.run>[0];
 export type McpHarnessConfig = ServerOptions & {
   readonly id: string;
-  readonly transport: HttpTransport | StdioTransport;
+  readonly transport: HttpTransport | HttpHandlerTransport | StdioTransport;
 };
 
 type Record = MountReadySurfaceRuntimeRecord<McpMountPayload>;
@@ -58,35 +60,45 @@ function selectTransport(transport: McpHarnessConfig["transport"]) {
     return Object.freeze({ ...transport });
   }
   if (
+    typeof transport.path !== "string" ||
+    !/^\/(?:[a-zA-Z0-9._~-]+(?:\/[a-zA-Z0-9._~-]+)*)?$/.test(transport.path) ||
+    transport.path.split("/").some((segment) => segment === "." || segment === "..")
+  )
+    throw new TypeError("MCP HTTP requires an exact path.");
+  const allowedOrigins = exactValues(transport.allowedOrigins);
+  if (transport.kind === "http-handler") {
+    if (typeof transport.attach !== "function")
+      throw new TypeError("MCP HTTP requires a route attachment.");
+    return Object.freeze({ ...transport, allowedOrigins });
+  }
+  if (
     transport.kind !== "http" ||
     typeof transport.hostname !== "string" ||
     !transport.hostname.trim() ||
     !Number.isInteger(transport.port) ||
     transport.port < 0 ||
     transport.port > 65535 ||
-    typeof transport.path !== "string" ||
-    !/^\/(?:[a-zA-Z0-9._~-]+(?:\/[a-zA-Z0-9._~-]+)*)?$/.test(transport.path) ||
-    transport.path.split("/").some((segment) => segment === "." || segment === "..") ||
     typeof transport.admit !== "function" ||
     (transport.maxRequestBodySize !== undefined &&
       (!Number.isSafeInteger(transport.maxRequestBodySize) || transport.maxRequestBodySize < 1)) ||
     (transport.onListening !== undefined && typeof transport.onListening !== "function")
   )
     throw new TypeError("MCP HTTP requires a native listener, exact path and admission policy.");
-  const { allowedHosts, allowedOrigins } = transport;
-  for (const values of [allowedHosts, allowedOrigins]) {
-    if (
-      values !== undefined &&
-      (!Array.isArray(values) ||
-        values.some((entry) => typeof entry !== "string" || !entry.trim() || entry === "*"))
-    )
-      throw new TypeError("MCP HTTP requires exact authorities and origins.");
-  }
   return Object.freeze({
     ...transport,
-    allowedHosts: allowedHosts === undefined ? undefined : Object.freeze([...allowedHosts]),
-    allowedOrigins: allowedOrigins === undefined ? undefined : Object.freeze([...allowedOrigins]),
+    allowedHosts: exactValues(transport.allowedHosts),
+    allowedOrigins,
   });
+}
+
+function exactValues(values: readonly string[] | undefined) {
+  if (values === undefined) return undefined;
+  if (
+    !Array.isArray(values) ||
+    values.some((entry) => typeof entry !== "string" || !entry.trim() || entry === "*")
+  )
+    throw new TypeError("MCP HTTP requires exact authorities and origins.");
+  return Object.freeze([...values]);
 }
 
 function listen(
@@ -101,23 +113,18 @@ function listen(
     maxRequestBodySize: transport.maxRequestBodySize,
     async fetch(request, server) {
       if (signal.aborted) return new Response(null, { status: 503 });
-      if (new URL(request.url).pathname !== transport.path)
-        return new Response(null, { status: 404 });
+      const refusal = checkEndpoint(request, transport);
+      if (refusal) return refusal;
       const authority = request.headers.get("host");
       if (!authority || !(transport.allowedHosts ?? [server.url.host]).includes(authority))
         return new Response(null, { status: 403 });
-      const origin = request.headers.get("origin");
-      if (origin !== null && !transport.allowedOrigins?.includes(origin))
-        return new Response(null, { status: 403 });
       const verification = AbortSignal.any([request.signal, signal]);
-      const allowed = await transport.admit(request, verification);
-      if (verification.aborted) return new Response(null, { status: 503 });
-      if (allowed instanceof Response) return allowed;
-      if (allowed !== true && !(allowed instanceof McpHttpBinding))
-        return new Response(null, { status: 403 });
+      const caller = await admitHttp(request, verification, transport.admit);
+      if (verification.aborted) return discardAdmission(caller, verification.reason);
+      if (caller instanceof Response) return caller;
       // An admitted tool call can outlive Bun's idle timeout. The client retains cancellation.
       server.timeout(request, 0);
-      return handle(request, McpHttpBinding.context(allowed));
+      return handle(request, caller);
     },
     error: () => new Response(null, { status: 500 }),
   });
@@ -187,11 +194,18 @@ export function createMcpHarness(config: McpHarnessConfig): HarnessDescriptor<Re
                   })
                 );
                 const handle = HttpEffect.toWebHandler(Effect.interruptible(router));
-                const listener = yield* Effect.acquireRelease(
-                  Effect.sync(() => listen(transport, handle, signal)),
-                  (owner) => Effect.promise(() => owner.stop(false))
-                );
-                transport.onListening?.(new URL(transport.path, listener.url));
+                if (transport.kind === "http-handler") {
+                  yield* Effect.acquireRelease(
+                    Effect.sync(() => attachHttp(transport, handle, controller)),
+                    (detach) => Effect.promise(detach)
+                  );
+                } else {
+                  const listener = yield* Effect.acquireRelease(
+                    Effect.sync(() => listen(transport, handle, signal)),
+                    (owner) => Effect.promise(() => owner.stop(false))
+                  );
+                  transport.onListening?.(new URL(transport.path, listener.url));
+                }
               }
               mounted = true;
               ready.resolve();

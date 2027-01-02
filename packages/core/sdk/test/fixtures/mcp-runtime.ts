@@ -102,6 +102,8 @@ const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
   const finalizerEntered = yield* Deferred.make<FixtureLease>();
   const releaseFinalizer = yield* Deferred.make<void>();
   const events: string[] = [];
+  const toolCalls: string[] = [];
+  const finalizedBeforeRelease: string[] = [];
   const lifecycle: string[] = [];
 
   const lease = defineRuntimeResource<"mcp.fixture-lease", FixtureLease>({
@@ -177,6 +179,8 @@ const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
                 yield* Deferred.await(releaseFinalizer);
                 assert(deps.lease.open);
                 events.push(`finalized:${actor}`);
+                if (!lifecycle.includes("registration-released"))
+                  finalizedBeforeRelease.push(actor);
                 return;
               }
               events.push(`interrupt:${actor}`);
@@ -235,6 +239,7 @@ const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
             return {
               inspect: (input) =>
                 Effect.gen(function* () {
+                  toolCalls.push(input.mode);
                   if (input.mode === "read" && options.beforeRead) yield* options.beforeRead;
                   const { actor } = yield* Caller;
                   yield* log("MCP fixture tool called");
@@ -292,6 +297,8 @@ const makeFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
     finalizerEntered,
     releaseFinalizer,
     events,
+    toolCalls,
+    finalizedBeforeRelease,
     lifecycle,
     start(transport: McpHarnessConfig["transport"], processKey: keyof typeof processes = "reader") {
       const process = processes[processKey];
@@ -547,6 +554,213 @@ const runHttp = Effect.gen(function* () {
   assert.deepEqual(events, [...drainingEvents, "finalized:bob"]);
 }).pipe(Effect.provide(FetchHttpClient.layer));
 
+class OtherCaller extends Context.Service<OtherCaller, { actor: string }>()("fixture/mcp/Other") {}
+
+type Attached = Extract<McpHarnessConfig["transport"], { kind: "http-handler" }>;
+const endpoint = new URL("https://fixture.example/mcp");
+
+const attachFixture = Effect.fnUntraced(function* (options: FixtureOptions = {}) {
+  const fixture = yield* makeFixture(options);
+  let route: Parameters<Attached["attach"]>[0] | undefined;
+  let detached = 0;
+  const runtime = yield* fixture.start({
+    kind: "http-handler",
+    path: "/mcp",
+    attach(registration) {
+      assert.equal(registration.path, endpoint.pathname);
+      route = registration;
+      return () => {
+        detached++;
+      };
+    },
+  });
+  assert(route);
+  assert.deepEqual(fixture.lifecycle, runtimeReady);
+  const { handle } = route;
+  const unrelated = mcpHttpCaller(OtherCaller).admit(() => OtherCaller.context({ actor: "alice" }));
+  // The host owns one slot for the limited caller. Other callers have independent capacity.
+  let occupied = false;
+  let receivedHeaders = false;
+  const released = Promise.withResolvers<void>();
+  const host = async (input: string | URL | Request, init?: RequestInit) => {
+    const request =
+      input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+    const actor = request.headers.get("authorization");
+    assert(actor);
+    const limited = actor === "limited";
+    if (limited && occupied) return new Response(null, { status: 503 });
+    let checks = 0;
+    const dispatch = () =>
+      handle(request, {
+        admit(current, signal) {
+          assert.equal(current, request);
+          assert.equal(++checks, 1);
+          signal.throwIfAborted();
+          if (actor === "missing") return true;
+          if (actor === "unrelated") return unrelated(current, signal);
+          return httpCaller.admit(() => Caller.context({ actor }))(current, signal);
+        },
+      });
+    if (!limited || request.headers.get("mcp-method") !== "tools/call") {
+      const response = await dispatch();
+      assert.equal(checks, 1);
+      return response;
+    }
+    occupied = true;
+    try {
+      const response = await dispatch();
+      receivedHeaders = true;
+      // The waiting MCP client may already have gone away. The host still drains its response.
+      const bytes = await response.bytes();
+      return new Response(response.body ? bytes : null, response);
+    } finally {
+      occupied = false;
+      fixture.events.push("slot-released");
+      released.resolve();
+    }
+  };
+  return {
+    ...fixture,
+    runtime,
+    handle,
+    detached: () => detached,
+    receivedHeaders: () => receivedHeaders,
+    released: released.promise,
+    fetch: Object.assign(host, { preconnect: denyNetwork }),
+  };
+});
+
+const attachedCallers = Effect.gen(function* () {
+  const reading = yield* Deferred.make<void>();
+  const resume = yield* Deferred.make<void>();
+  const { runtime, events, lifecycle, toolCalls, fetch, detached } = yield* attachFixture({
+    beforeRead: Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+  });
+  yield* Effect.gen(function* () {
+    const alice = yield* connect(endpoint, "alice");
+    const [tool] = yield* alice.listTools();
+    assert.equal(tool?.name, "inspect");
+    const call = (client: typeof alice, mode: "read" | "private") =>
+      client.callTool({ tool, arguments: { mode, actor: "alice" }, schema: output });
+    const read = yield* call(alice, "read").pipe(Effect.forkChild);
+    yield* Deferred.await(reading);
+    // Alice has entered the handler but has not yet read her identity.
+    yield* Effect.gen(function* () {
+      for (const actor of ["missing", "unrelated"]) {
+        const client = yield* connect(endpoint, actor);
+        for (const denied of [
+          yield* Effect.flip(client.listTools()),
+          yield* Effect.flip(call(client, "private")),
+        ]) {
+          assert(denied.reason._tag === "ProtocolError");
+          assert.equal(denied.reason.code, -32000);
+        }
+      }
+      const hidden = yield* connect(endpoint, "hidden");
+      assert.deepEqual(yield* hidden.listTools(), []);
+      const invisible = yield* Effect.flip(call(hidden, "private"));
+      assert(invisible.reason._tag === "ProtocolError");
+      assert.equal(invisible.reason.code, McpSchema.INVALID_PARAMS_ERROR_CODE);
+      const writer = new McpSchema.Tool({ name: "write", inputSchema: { type: "object" } });
+      const absent = yield* Effect.flip(alice.callTool({ tool: writer }));
+      assert(absent.reason._tag === "ProtocolError");
+      assert.equal(absent.reason.code, McpSchema.INVALID_PARAMS_ERROR_CODE);
+      assert.deepEqual(toolCalls, ["read"]);
+      assert.deepEqual(events, []);
+
+      const bob = yield* connect(endpoint, "bob");
+      assert.deepEqual(
+        (yield* bob.listTools()).map(({ name }) => name),
+        ["inspect"]
+      );
+      const refused = yield* Effect.flip(call(bob, "private"));
+      assert(refused.reason._tag === "ToolError");
+      assert.deepEqual(events, ["private:bob"]);
+    }).pipe(Effect.ensuring(Deferred.succeed(resume, undefined)));
+    assert.equal((yield* Fiber.join(read)).actor, "alice");
+    assert.equal((yield* call(alice, "private")).actor, "alice");
+    assert.deepEqual(events, ["private:bob", "read:alice", "private:alice"]);
+  }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  yield* Effect.promise(() => runtime.stop());
+  assert.equal(detached(), 1);
+  assert.deepEqual(lifecycle, runtimeReleased);
+});
+
+const attachedDrain = Effect.fnUntraced(function* (cause: "disconnect" | "stop") {
+  const fixture = yield* attachFixture();
+  const { runtime, handle, lifecycle, events, heldDuringStop, finalizerEntered, releaseFinalizer } =
+    fixture;
+  yield* Effect.gen(function* () {
+    const limited = yield* connect(endpoint, "limited");
+    const [tool] = yield* limited.listTools();
+    const pending = yield* limited
+      .callTool({ tool, arguments: { mode: "drain" } })
+      .pipe(Effect.forkChild);
+    let stopping: Promise<void> | undefined;
+    yield* Effect.gen(function* () {
+      yield* Deferred.await(heldDuringStop);
+      assert.equal(fixture.receivedHeaders(), false);
+      if (cause === "disconnect") {
+        yield* Fiber.interrupt(pending);
+        assert(Exit.hasInterrupts(yield* Fiber.await(pending)));
+      } else {
+        stopping = runtime.stop();
+      }
+      const lease = yield* Deferred.await(finalizerEntered);
+      if (cause === "disconnect") {
+        const sibling = yield* connect(endpoint, "alice");
+        const result = yield* sibling.callTool({
+          tool,
+          arguments: { mode: "private" },
+          schema: output,
+        });
+        assert.equal(result.actor, "alice");
+        const rival = yield* Effect.result(limited.listTools());
+        assert(rival._tag === "Failure", "The host reused its slot before the service finalized");
+        const { reason } = rival.failure;
+        assert(reason._tag === "HttpError" && reason.status === 503);
+      } else {
+        assert.equal(runtime.finalization().state, "draining");
+        const stale = yield* Effect.promise(() =>
+          handle(new Request(endpoint.href, { method: "POST" }), {
+            admit: () => assert.fail("Admission ran while stopping"),
+          })
+        );
+        assert.equal(stale.status, 503);
+      }
+      assert(lease.open);
+      assert.deepEqual(lifecycle, runtimeReady);
+      assert(!events.includes("slot-released"));
+    }).pipe(Effect.ensuring(Deferred.succeed(releaseFinalizer, undefined)));
+    yield* Effect.promise(() => fixture.released);
+    assert.deepEqual(events, [
+      "drain:limited",
+      "finalizing:limited",
+      ...(cause === "disconnect" ? ["private:alice"] : []),
+      "finalized:limited",
+      "slot-released",
+    ]);
+    assert.deepEqual(fixture.finalizedBeforeRelease, ["limited"]);
+    const stop = stopping;
+    if (stop) {
+      yield* Effect.promise(() => stop);
+      assert(Exit.isFailure(yield* Fiber.await(pending)));
+    } else {
+      assert.equal((yield* limited.listTools())[0]?.name, "inspect");
+    }
+  }).pipe(Effect.provideService(FetchHttpClient.Fetch, fixture.fetch));
+  yield* Effect.promise(() => runtime.stop());
+  assert.equal(fixture.detached(), 1);
+  assert.deepEqual(lifecycle, runtimeReleased);
+  assert.equal(runtime.finalization().state, "settled");
+});
+
+const runAttached = Effect.gen(function* () {
+  yield* Effect.scoped(attachedCallers);
+  yield* Effect.scoped(attachedDrain("disconnect"));
+  yield* Effect.scoped(attachedDrain("stop"));
+}).pipe(Effect.provide(FetchHttpClient.layer));
+
 function runStdio(actor: string) {
   return Effect.gen(function* () {
     const { events, lifecycle, start } = yield* makeFixture({
@@ -636,15 +850,20 @@ function runStdioOutputFailure(actor: string) {
   });
 }
 
+function denyNetwork(): never {
+  throw new Error("This fixture cannot open an HTTP listener or use the network.");
+}
 const localActor = process.argv[2];
 if (localActor !== undefined) {
   assert(localActor.length > 0);
-  function denyNetwork(): never {
-    throw new Error("The stdio fixture cannot use the HTTP listener or client.");
-  }
   Object.defineProperty(Bun, "serve", { value: denyNetwork });
   Object.defineProperty(globalThis, "fetch", { value: denyNetwork });
 }
 const runLocal = process.argv[3] === "stdout-failure" ? runStdioOutputFailure : runStdio;
-const program = localActor === undefined ? runHttp : runLocal(localActor);
+const program =
+  localActor === undefined
+    ? runHttp
+    : localActor === "--attached"
+      ? runAttached
+      : runLocal(localActor);
 await Effect.runPromise(program.pipe(Effect.scoped, Effect.timeout("8 seconds")));

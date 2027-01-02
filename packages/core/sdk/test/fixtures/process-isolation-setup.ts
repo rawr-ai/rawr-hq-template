@@ -307,7 +307,13 @@ async function verifyInstalledLocalRuntime(root: string, sdkRoot: string): Promi
   await writeFile(join(root, "greeting.ts"), greeting);
   files.push("greeting.ts");
 
-  for (const file of ["calendar-local.ts", "calendar.ts", "http.ts", "stdio.ts"]) {
+  for (const file of [
+    "calendar-local.ts",
+    "calendar.ts",
+    "http.ts",
+    "http-handler.ts",
+    "stdio.ts",
+  ]) {
     const shipped = await readFile(join(sdkRoot, "dist/examples", file), "utf8");
     assert.equal(
       shipped,
@@ -338,6 +344,8 @@ async function verifyInstalledLocalRuntime(root: string, sdkRoot: string): Promi
   const dates = (await run([...bun, "./calendar-local.ts"], root)).trim().split(/\r?\n/);
   assert.equal(dates.length, 2);
   for (const date of dates) assert.match(date, /^\d{2}\/\d{2}\/\d{4}$/);
+  const attached = await run([...bun, "./http-handler.ts"], root);
+  assert.deepEqual(attached.trim().split(/\r?\n/), ["401", "read_date", "404", "ok"]);
   assert.equal((await run(["bun", "./local-runtime.ts"], root)).trim(), "local fixture complete");
   assert.equal(
     (await run(["bun", "./shared-local-runtime.ts"], root)).trim(),
