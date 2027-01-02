@@ -10,6 +10,7 @@ a third. To try the SDK on its own, [call a service from TypeScript](../../packa
 - [Add Habitat to a Bun and Nx workspace](cli/adopt-workspace.md) or [keep your current tools and add a check](cli/require-checks.md#adopt-the-check-while-keeping-your-own-tools).
 - [Install a global CLI](cli/install-cli.md) for work outside a project. In a project, use its pinned copy.
 - [Upgrade the CLI and SDK together](cli/upgrade-workspace.md). If a service has local changes, [migrate it with its callers](sdk/upgrade-services.md#migrate-a-service-and-its-consumers-to-version-11).
+- [Select service version 12 for one owner](sdk/upgrade-services.md#select-service-version-12-for-one-owner).
 
 ## Change an application
 

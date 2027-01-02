@@ -37,19 +37,20 @@ In `services/greeting/src/service/modules/greeting/router/greet.ts`, replace
 `void context.greeting;` with `context.greeting.record();`. Keep `return {};`
 to satisfy the contract.
 
-The generator selects `service@11` in `services/greeting/habitat.toml`.
+The generator selects `service@12` in `services/greeting/habitat.toml`.
+For an existing service, [check its selection](upgrade-services.md#select-service-version-12-for-one-owner).
 Keep the five fields in the exported type literal in the order shown. You can
 omit `readonly` on all five. Add `base` when you introduce root middleware.
 
 In `module.ts`, project only what the operation needs, for example
 `next({ context: { greeting: context.deps.greeting } })`. Spreading the whole
 `context` into that object fails the check. In a router leaf, use
-`context.greeting` in both `.handler` and `.effect`. Versions 8–11 flag direct reads
+`context.greeting` in both `.handler` and `.effect`. Versions 8–12 flag direct reads
 like `context["deps"]` and destructuring like `({ context: { deps } })` for
 all five raw fields. Native oRPC still merges context at runtime. The rule
 checks syntax and cannot trace aliases, dynamic keys or helper calls.
 
-Versions 7–11 also allow stores without SQL migrations.
+Versions 7–12 also allow stores without SQL migrations.
 Add a named store such as `src/service/db/stores/ledger.ts`.
 The following paths are relative to `src/service/`.
 
@@ -68,8 +69,8 @@ select its provider in the app profile. The provider manages the connection.
 The service authorizes the operation, includes changing preconditions in the
 native write and checks its outcome before retrying.
 
-Add `db/schema/` for a storage mapping when needed. In version 11, the service
-owner supplies SQL migrations when the service changes its database schema.
+Add `db/schema/` for a storage mapping when needed. Supply SQL
+migrations when the service changes its database schema.
 Put only `.sql` files in `db/migrations/`. Omit that directory for stores
 that need no SQL migrations.
 
@@ -80,7 +81,7 @@ bunx nx run @fixture/greeting-service:build
 ```
 
 Check that the selected structure and context rules were evaluated and passed.
-For version 11, look for `service_v11_structure` and `service_v11_context_funnel`.
+For version 12, look for `service_v12_structure` and `service_v12_context_funnel`.
 TypeScript checks the field types. The context rule requires the literal above
 even when a `ServiceBoundaryContext<…>` alias has the same field types.
 
@@ -118,7 +119,7 @@ DTOs stay private.
 For a complete client with both exports, run
 `bunx nx generate @habitat-ai/cli:example --no-interactive` in a fresh
 Habitat workspace and open `services/greeting/src/client.ts`. Greeting selects
-service version 11 and exports both paths. The generated `hello` command
+service version 12 and exports both paths. The generated `hello` command
 uses only `greetingService`. Use the full router when all
 callers need every operation. For a narrower client, [select its operations
 in the service](#give-managed-callers-different-operations).
@@ -171,7 +172,7 @@ plugin release them on shutdown.
 
 ### Preview a new operation and its callers
 
-Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/apps/habitat/README.md#run-a-first-command).
+Open `services/greeting/src/client.ts` in [generated Greeting](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/apps/habitat/README.md#run-a-first-command).
 Both `greetingService` and `createClient` use the full router. **Both gain
 the next operation without an edit to `client.ts`.** Follow the handle to
 `plugins/cli/topics/greeting/src/services.ts`. The topic gains the method
@@ -240,7 +241,8 @@ bunx --no-install habitat check --owner @example/greeting-service --json
 bunx nx run @example/greeting-topic:typecheck
 ```
 
-In `applications`, find `ruleId` equal to `service_v11_client_lineage`.
+In `applications`, find `ruleId` equal to `service_v12_client_lineage` for
+new Greeting projects or `service_v11_client_lineage` for the version 11 example.
 Check for `disposition.kind` of `evaluated` and `status` of `pass`.
 That rule checks which procedure a path selects. You decide who gets it.
 
@@ -253,8 +255,8 @@ writes once. A stale one writes nothing.
 
 ### Give managed callers different operations
 
-Use this `service@11` pattern when callers need different operations or
-resources from one service. If both need every operation and the same
+On `service@11` or `service@12`, use this pattern when callers need different
+operations or resources from one service. If both need every operation and the same
 resources, keep the [single managed service](#choose-who-calls-the-service).
 
 Suppose `greeting` implements `greet`, `preview` and `inspect`. The greeter
@@ -407,7 +409,7 @@ by code. Keep unexpected failures private.
 
 ### Type the options for a direct caller
 
-Service versions 8–11 accept an exported `Pick` directly from `Context` or
+Service versions 8–12 accept an exported `Pick` directly from `Context` or
 `RouterInitialContext`. The generated greeting service uses this declaration.
 
 ```ts
@@ -433,8 +435,8 @@ import { createClient } from "@example/greeting-service/client";
 type Options = Parameters<typeof createClient>[0];
 ```
 
-If `service_v11_client_lineage` flags the whole file, check two places in
-`src/client.ts`.
+If `service_v12_client_lineage` or `service_v11_client_lineage` flags the
+whole file, check two places in `src/client.ts`.
 
 - **Factory body.** Give `createClient` a single return statement, such as
   `return createRouterClient(router, { context: contextFor(input) })`.
@@ -559,7 +561,7 @@ Root and module setup → validate input
       └─ Ownership changed → FORBIDDEN (no write)
 ```
 
-Versions 8–11 check every router leaf export. Export only operations, keep
+Versions 8–12 check every router leaf export. Export only operations, keep
 helpers and types private, and compose the operations in the module's
 `router.ts`.
 
@@ -591,7 +593,7 @@ Use a fresh `os.$context` here. Calling `module.middleware` can replay root and
 module setup. Keep input-independent checks at their existing root or module
 boundary. Leave unguarded operations off this policy.
 
-Versions 8–11 check the selected declaration in the same file. An imported policy
+Versions 8–12 check the selected declaration in the same file. An imported policy
 can have the right types while reading raw context or skipping the check.
 If the operations stay in separate files, keep their validation-dependent
 checks inline. Test denial on each operation and confirm the client receives

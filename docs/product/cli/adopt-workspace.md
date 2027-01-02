@@ -11,7 +11,7 @@ Then choose how much of the setup Habitat should manage.
 Run the following command from the root for the full preset.
 
 ```sh
-bunx nx add @habitat-ai/cli@0.45.3 --no-interactive
+bunx nx add @habitat-ai/cli@0.46.0 --no-interactive
 ```
 
 `nx add` invokes `init`. Existing nonempty hooks and unrelated Nx/Codex
@@ -38,7 +38,7 @@ files your project needs. The preset rejects Bun overrides and resolutions
 that replace a pinned root tool, including matches through version ranges.
 Rules for other parents or disjoint versions can stay in place.
 
-To try the result, [generate Greeting and run `hello`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/apps/habitat/README.md#run-a-first-command).
+To try the result, [generate Greeting and run `hello`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/apps/habitat/README.md#run-a-first-command).
 Skip repository creation because `nx add` already initialized this workspace.
 
 ## Align the workspace toolchain

@@ -146,7 +146,8 @@ export default async function migrateGreeting(tree: Tree) {
   } catch {
     manual(manifestPath);
   }
-  if (version === targetVersion) return;
+  // A saved plan may replay after the owner has opted in to service@12.
+  if (version === targetVersion || version === 12) return;
   // No released generator selected service@10. Preserve any hand-selected views.
   if (
     (version !== 5 && version !== 8 && version !== 9) ||

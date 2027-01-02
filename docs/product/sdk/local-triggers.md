@@ -11,10 +11,10 @@ This example keeps the plugin local and lets TypeScript infer its service
 map. If you export the plugin from a package, [check the emitted service
 map](author-service.md#export-a-topic-another-package-can-typecheck).
 
-Read the UTC date at startup and again when the application signals a change. Save the complete [calendar-local.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/examples/calendar-local.ts) at the root of a Bun 1.5.0 project. Run the commands from that directory. If you typecheck the file, include ES2024 or later for `Promise.withResolvers`, DOM for `EventTarget` and Node types for `import.meta.dirname`.
+Read the UTC date at startup and again when the application signals a change. Save the complete [calendar-local.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/examples/calendar-local.ts) at the root of a Bun 1.5.0 project. Run the commands from that directory. If you typecheck the file, include ES2024 or later for `Promise.withResolvers`, DOM for `EventTarget` and Node types for `import.meta.dirname`.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.45.3 effect@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.46.0 effect@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 bun calendar-local.ts
 ```
@@ -43,7 +43,7 @@ another read of current state. The driver discards both the item and the
 handler's return value. Supply your own trusted invocation to
 `withInvocation` when the service expects one. Each pass gets fresh clients.
 Keep the listener and its cleanup in `subscribe`. When interactive callers
-also borrow the feed, [let the provider own the shared producer](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/shared-local-runtime.ts)
+also borrow the feed, [let the provider own the shared producer](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/shared-local-runtime.ts)
 and give each borrower a separate subscription.
 
 The local harness reports liveness after subscription and readiness after
@@ -55,4 +55,4 @@ can let a held pass finish. The driver refuses further passes on a closing
 source. On process stop, Habitat cancels and joins active local work before
 unsubscribing and releasing providers.
 
-For work that must survive a restart, see [when to use a durable workflow](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/workflows.md).
+For work that must survive a restart, see [when to use a durable workflow](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/workflows.md).

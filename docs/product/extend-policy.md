@@ -20,16 +20,17 @@ checks. Run the example generator only where its names and directories are
 available. Use the workspace CLI. Check the [Grit installation](cli/install-cli.md#run-policy-checks-offline)
 if the first evaluation reports a setup failure.
 
-Keep `blueprintVersion = 11` in the generated `services/greeting/habitat.toml`.
-The overlay adds a rule to the service owner without changing the service's
-own selection. If your example predates `service@11`, follow the
+Keep the version in `services/greeting/habitat.toml`. The overlay adds a
+rule without changing the service selection. The examples below use a new
+Greeting project. On `service@11`, look for `service_v11_client_lineage`
+instead of `service_v12_client_lineage`. For older versions, follow the
 [service upgrade guide](cli/upgrade-workspace.md#service-policy-upgrades)
 before comparing the results below.
 
 | Project root | Selected SDK definition |
 | --- | --- |
 | `apps/greeting` | `app@2` |
-| `services/greeting` | `service@11` |
+| `services/greeting` | `service@12` |
 | `resources/words` | `resource@3` |
 | `resources/words/providers/dictionary` | `provider@1` |
 | `plugins/cli/topics/greeting` | `plugin-cli-topic@3` |
@@ -274,7 +275,7 @@ bunx --no-install nx run greeting-copy:check:policy
 ```
 
 In the service project's `targets`, look for
-`habitat:application:@example/greeting-service:service_v11_client_lineage`
+`habitat:application:@example/greeting-service:service_v12_client_lineage`
 for the SDK's client rule and `habitat:rule:no_debug` for your overlay.
 Use either target to isolate a failure. Run `check:policy` to check the
 owner's full selection in one pass.
@@ -284,7 +285,7 @@ and undo each change before the next one.
 
 | Change | Expected failure |
 | --- | --- |
-| Add `export { contract as api } from "./service/contract.js";` to `services/greeting/src/client.ts` | `service_v11_client_lineage` |
+| Add `export { contract as api } from "./service/contract.js";` to `services/greeting/src/client.ts` | `service_v12_client_lineage` |
 | Replace `"Hello."` with `"Hello!"` in the tool | `copy_no_exclaim` |
 | Add `console.debug("trace")` in `services/greeting/src/client.ts` | `no_debug` |
 

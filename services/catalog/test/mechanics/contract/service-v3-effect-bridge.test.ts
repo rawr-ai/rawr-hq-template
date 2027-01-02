@@ -22,7 +22,7 @@ const effectExecutionTerminals = [
   "runSyncExitWith",
 ] as const;
 
-test.each([3, 4, 5, 6, 8] as const)(
+test.each([3, 4, 5, 6, 8, 12] as const)(
   "service@%i admits only the SDK Effect bootstrap at the service implementation",
   async (version) => {
     const selectedVendorReaches = {
@@ -35,7 +35,11 @@ test.each([3, 4, 5, 6, 8] as const)(
       "invalid-current-dynamic/src/client.ts": 'void import("@orpc/effect/extensions/effect");',
       "invalid-current-require/src/service/middleware/telemetry.ts": 'require("@orpc/effect");',
     };
-    const findings = await checkLaw(version, {
+    const files = {
+      "invalid-multiple/src/service/router.ts": `
+      import "@orpc/experimental-effect";
+      export * from "@orpc/experimental-effect";
+    `,
       ...selectedVendorReaches,
       "valid-near-vendor/src/service/base.ts": 'import "@orpc/effect-other";',
       "valid-nonservice/src/plugin.ts": 'import "@orpc/effect/extensions/effect";',
@@ -215,8 +219,21 @@ test.each([3, 4, 5, 6, 8] as const)(
           `import { Effect } from "effect"; export const read = () => Effect.${terminal}(program);`,
         ])
       ),
-    });
+    };
 
+    const results = await checkLaw(version, files);
+    if (version === 12) {
+      // Grit can return files in worker order. Compare every raw record before
+      // collapsing to paths, including repeated hits, ranges and diagnostic data.
+      const previous = await checkLaw(11, files);
+      const records = (rows: typeof results) => rows.map((row) => JSON.stringify(row)).sort();
+      expect(records(results)).toEqual(records(previous));
+      expect(
+        results.filter((row) => row.path === "invalid-multiple/src/service/router.ts")
+      ).toHaveLength(2);
+    }
+
+    const findings = [...new Set(results.map((result) => result.path))].sort();
     expect(findings).toEqual(
       [
         "invalid-facade-attribute-impl/src/service/impl.ts",
@@ -243,6 +260,7 @@ test.each([3, 4, 5, 6, 8] as const)(
         "invalid-managed-subpath-reexport/src/service/modules/records/router/read.ts",
         "invalid-managed-subpath-required/src/service/modules/records/router/read.ts",
         "invalid-managed-subpath/src/service/modules/records/router/read.ts",
+        "invalid-multiple/src/service/router.ts",
         "invalid-terminal-alias/src/service/modules/records/router/read.ts",
         "invalid-terminal-namespace/src/service/modules/records/router/read.ts",
         "invalid-terminal-root-namespace/src/service/modules/records/router/read.ts",
@@ -269,9 +287,9 @@ test.each([3, 4, 5, 6, 8] as const)(
 );
 
 async function checkLaw(
-  version: 3 | 4 | 5 | 6 | 8,
+  version: 3 | 4 | 5 | 6 | 8 | 11 | 12,
   files: Readonly<Record<string, string>>
-): Promise<string[]> {
+): Promise<readonly { path: string }[]> {
   const ruleId = `service_v${version}_effect_bridge`;
   const patternPath = `.habitat/blueprints/service/versions/${version}/components/funnel/effect-bridge.md`;
   const root = await mkdtemp(path.join(tmpdir(), `service-v${version}-effect-bridge-`));
@@ -286,9 +304,11 @@ async function checkLaw(
     const markdown = await readFile(path.join(repositoryRoot, patternPath), "utf8");
     const program = markdown.match(/```grit\r?\n([\s\S]*?)\r?\n```/u)?.[1];
     if (program === undefined) throw new Error(`Missing Grit program for ${ruleId}`);
+    // Use the provider's stable single-pattern name across the two versions.
+    const name = version >= 11 ? "habitat_rule_evaluation_0" : ruleId;
     await writeFile(
       path.join(gritDirectory, "grit.yaml"),
-      `${JSON.stringify({ version: "0.0.2", patterns: [{ name: ruleId, level: "error", body: program }] })}\n`
+      `${JSON.stringify({ version: "0.0.2", patterns: [{ name, level: "error", body: program }] })}\n`
     );
     const child = Bun.spawn(
       [
@@ -314,16 +334,20 @@ async function checkLaw(
     ]).finally(() => clearTimeout(timer));
     if (timedOut) throw new Error(`Grit timed out for ${ruleId}`);
     if (exitCode !== 0) throw new Error(`Grit failed for ${ruleId}: ${stderr || stdout}`);
-    const report = parseReport(ruleId, stderr, stdout) as { results: readonly { path: string }[] };
+    const report = parseReport(ruleId, stderr, stdout) as {
+      paths: string[];
+      results: readonly { path: string }[];
+    };
+    expect(report.paths.sort()).toEqual(Object.keys(files).sort());
     const paths = report.results.map((result) => result.path);
-    if (version === 8) {
+    if (version >= 8) {
       const isTerminalFixture = (file: string) =>
         file.startsWith("invalid-exact-terminal-") || file.startsWith("invalid-named-import-");
       expect(paths.filter(isTerminalFixture).sort()).toEqual(
         Object.keys(files).filter(isTerminalFixture).sort()
       );
     }
-    return [...new Set(paths)].sort();
+    return report.results;
   } finally {
     await rm(root, { recursive: true, force: true });
   }
