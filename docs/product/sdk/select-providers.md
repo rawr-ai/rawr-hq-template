@@ -127,7 +127,7 @@ const today = sealService(definition, { view: router });
 
 The CLI topic uses the sealed service. Selecting the topic in the CLI process
 makes both dependencies required. The profile supplies their providers.
-Use the [generated Greeting CLI setup](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.1/apps/habitat/README.md#run-a-first-command)
+Use the [generated Greeting CLI setup](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/apps/habitat/README.md#run-a-first-command)
 for this part. To typecheck it separately, include `@oclif/core@5.1.18`,
 the SDK's optional Oclif peer.
 
@@ -165,7 +165,7 @@ const entrypoint = defineEntrypoint({
 ```
 
 These definitions are cold. To run the command, start from the
-[generated Greeting host](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.1/apps/habitat/README.md#run-a-first-command).
+[generated Greeting host](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.48.0/apps/habitat/README.md#run-a-first-command).
 Use the same harness ID in the CLI process, profile and `createOclifHost`.
 This example uses `argv`. Greeting uses `greeting.oclif`. Keep three
 files in `apps/greeting` together when adapting the host.

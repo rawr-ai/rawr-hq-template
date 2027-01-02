@@ -3,7 +3,7 @@
 ## Purpose
 
 Own import-safe native harness contracts, selected Elysia, Effect MCP, Inngest,
-local server and Bun web hosts, bounded owner-local health evidence and
+local server, Bun web and Mac menu hosts, bounded owner-local health evidence and
 idempotent stop mechanics.
 
 ## Scope
@@ -25,6 +25,13 @@ Applies to this private package-less `runtime-harnesses` Nx owner.
   `runtime/harnesses/elysia` face delegates the cold descriptor factory and
   exact configuration/payload types; it loads no optional Elysia peer until
   mount. No live handle, Oclif loader or generic drain/controller is exported.
+- The installed Mac menu consumes one lowered `desktop/menubar` model.
+  Keep the TypeScript harness in `desktop/index.ts` and its sibling helpers.
+  Put the shared Swift host and stock launcher in `desktop/macos/` and the
+  native trial entry in `test/macos/Trial.swift`. The shell owns
+  Retry and Quit before readiness. Enable Open only after startup and live
+  destination verification. Borrowers may verify an existing owner but cannot
+  stop it. Withdrawal ends this mount for the rest of the process lifetime.
 - Native MCP mounts a single process-lowered catalogue through Effect's stdio
   or HTTP layer. Check each eligible HTTP request once, including discovery
   and session operations. Forward only the selected caller for that request.
@@ -85,6 +92,16 @@ local-trigger example, checks harness isolation in Bun's output and exercises a
 shared feed with simultaneous local and MCP callers. Child IPC and explicit restart/failure controls are
 test-only; they add no production supervisor, public lifecycle controller, or
 native-owner dependency on SDK source.
+
+On Apple silicon with a logged-in Mac desktop, run
+`bunx nx run runtime-harnesses:acceptance:mac-menu` explicitly. It builds from
+the packed SDK, moves the signed app to a private internal folder and exercises
+a hidden test entry with one stable bundle ID. Keep the stock launcher, browser
+and user data out of the trial. The installed CLI test checks for the shipped
+Swift sources on every platform without launching an app. To repeat the Mac
+or web trial after publication, set `HABITAT_ACCEPTANCE_REGISTRY_VERSION`
+to this checkout's exact SDK version. Both targets install that release
+instead of packing workspace output.
 
 `acceptance:workflow-admission` qualifies server-only publication through actual
 acquired native clients to the local Dev Server and independent native receivers.

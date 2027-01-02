@@ -64,6 +64,7 @@ const expectedRuntimeExports = [
   "./execution",
   "./runtime/derivation",
   "./runtime/harnesses",
+  "./runtime/harnesses/desktop",
   "./runtime/harnesses/elysia",
   "./runtime/harnesses/inngest",
   "./runtime/harnesses/local",
@@ -213,11 +214,16 @@ describe("runtime authoring public faces", () => {
     expect(Object.keys(agent).sort()).toEqual(["defineAgentToolPlugin", "useService"]);
     expect(Object.keys(agentEffect)).toEqual(["defineTool"]);
     expect(Object.keys(agentSchema)).toEqual(["toolSchema"]);
-    expect(Object.keys(desktop).sort()).toEqual(["defineDesktopBackgroundPlugin", "useService"]);
+    expect(Object.keys(desktop).sort()).toEqual([
+      "defineDesktopBackgroundPlugin",
+      "desktopMenubar",
+      "useService",
+    ]);
     expect(Object.keys(desktopEffect)).toEqual(["defineDesktopBackground"]);
     expect(agent.defineAgentToolPlugin).toBe(definitions.defineAgentToolPlugin);
     expect(agentEffect.defineTool).toBe(definitions.defineTool);
     expect(desktop.defineDesktopBackgroundPlugin).toBe(definitions.defineDesktopBackgroundPlugin);
+    expect(desktop.desktopMenubar).toBe(definitions.desktopMenubar);
     expect(desktopEffect.defineDesktopBackground).toBe(definitions.defineDesktopBackground);
     expect(agentSchema.toolSchema.object).toBe(Type.Object);
     expect(agentSchema.toolSchema.string).toBe(Type.String);
@@ -840,6 +846,11 @@ describe("runtime authoring public faces", () => {
       default: "./dist/plugins/web/effect/index.js",
     });
     expect(Object.keys(await import("../src/plugins/web/effect"))).toEqual(["defineWebEffect"]);
+    expect(Object.keys(await import("../src/runtime/harnesses/desktop")).sort()).toEqual([
+      "macMenuResources",
+      "packageMacMenu",
+      "runMacMenu",
+    ]);
     expect(Object.keys(await import("../src/runtime/harnesses/web"))).toEqual([
       "createBunWebHarness",
     ]);

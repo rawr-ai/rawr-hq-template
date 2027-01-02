@@ -67,6 +67,21 @@ export interface WebRpcHarnessConfig extends ListenerConfig {
   readonly publicDocument?: never;
 }
 
+type WebDriver = HarnessDescriptor<ServerRecord | WebRecord>;
+type BoundWebRoot = (url: URL, document: Response) => Promise<void>;
+type WebLaunch = {
+  readonly driver: WebDriver;
+  readonly endpoint: { readonly port: number; readonly rpcBase: string };
+};
+const webLaunches = new WeakMap<object, (observe: BoundWebRoot) => WebLaunch>();
+
+/** Give one installed launch its own observer. Preserve the author's observer and shared listener. */
+export function observeWebRoot(driver: object, observe: BoundWebRoot): WebLaunch {
+  const bind = webLaunches.get(driver);
+  if (!bind) throw new TypeError("Use createWebRpcHarness on 127.0.0.1 for the Mac menu.");
+  return bind(observe);
+}
+
 /** Serve the selected browser build and optional internal procedures on one listener. */
 export function createWebRpcHarness(
   config: WebRpcHarnessConfig,
@@ -75,19 +90,29 @@ export function createWebRpcHarness(
   const listener = listenerConfig(config, bindTracing);
   if (config.webSocket !== undefined || config.publicDocument !== undefined)
     throw new TypeError("Web RPC does not support public APIs or WebSockets.");
-  const web = captureWeb(config.web, config.rpcBase);
-  return Object.freeze({
-    id: listener.id,
-    roles: Object.freeze(["web", "server"] as const),
-    surfaces: Object.freeze(["web/app", "server/internal"]),
-    async mount(input: HarnessMountInput<ServerRecord | WebRecord>) {
-      assertRequiredResourcesReady(input.requiredResources);
-      return listen(listener, input.launchIdentity, web.select(input), {
-        prepareWeb: web.prepare,
-        traceHttp: listener.trace?.(input.processAccess),
-      });
-    },
-  });
+  const { rpcBase } = config;
+  const web = captureWeb(config.web, rpcBase);
+  const bind = (observe?: BoundWebRoot): WebDriver =>
+    Object.freeze({
+      id: listener.id,
+      roles: Object.freeze(["web", "server"] as const),
+      surfaces: Object.freeze(["web/app", "server/internal"]),
+      async mount(input: HarnessMountInput<ServerRecord | WebRecord>) {
+        assertRequiredResourcesReady(input.requiredResources);
+        return listen(listener, input.launchIdentity, web.select(input), {
+          prepareWeb: web.prepare,
+          observe,
+          traceHttp: listener.trace?.(input.processAccess),
+        });
+      },
+    });
+  const driver = bind();
+  if (listener.hostname === "127.0.0.1")
+    webLaunches.set(driver, (observe) => ({
+      driver: bind(observe),
+      endpoint: { port: listener.port, rpcBase },
+    }));
+  return driver;
 }
 
 function listenerConfig(
@@ -173,11 +198,13 @@ async function listen(
     publication,
     policy,
     prepareWeb,
+    observe,
     traceHttp,
   }: {
     publication?: ElysiaHarnessConfig["publicDocument"];
     policy?: ReturnType<typeof socketPolicy>;
     prepareWeb?: () => Promise<PreparedWeb>;
+    observe?: BoundWebRoot;
     traceHttp?: TraceHttp;
   }
 ) {
@@ -261,9 +288,15 @@ async function listen(
     idleTimeout: 30,
     development: !isProduction,
   });
-  if (onListening !== undefined) {
+  if (onListening || observe) {
     try {
-      await onListening(new URL(server.url));
+      await onListening?.(new URL(server.url));
+      if (observe) {
+        const url = new URL(server.url);
+        const document = await web?.serve(new Request(url.href), "/");
+        if (!document) throw new TypeError("The bound web listener needs a root document.");
+        await observe(url, document);
+      }
     } catch (error) {
       // A cleanup failure must not replace the observer's original error.
       await mounted.stop().catch(() => undefined);

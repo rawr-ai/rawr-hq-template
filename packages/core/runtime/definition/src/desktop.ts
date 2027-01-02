@@ -11,6 +11,7 @@ import {
 import {
   assertNoPluginClassificationFields,
   definePlugin,
+  frozenProjection,
   type LanePluginInput,
   makePluginFactory,
   type PluginDefinition,
@@ -19,6 +20,18 @@ import {
 import type { RuntimeResourceMap } from "./provider";
 import type { ResourceRequirement } from "./resource";
 import type { ServiceClients, ServiceUses } from "./service";
+
+/** The installed host owns Open. This selection contributes no executable handler. */
+export const desktopMenubar = definePlugin({
+  id: "desktop.menubar.open",
+  role: "desktop",
+  surface: "desktop/menubar",
+  capability: "open",
+  services: {},
+  resourceRequirements: [],
+  project: ({ pluginId }) =>
+    frozenProjection({ pluginId, lane: "desktop/menubar", action: "open" }),
+});
 
 export interface DesktopBackgroundExecutionContext<U extends ServiceUses = Record<never, never>> {
   readonly clients: ServiceClients<U>;

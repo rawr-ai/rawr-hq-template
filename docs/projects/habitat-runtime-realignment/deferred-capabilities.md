@@ -348,7 +348,12 @@ retirement are not authorized by runtime publication.
 
 ## D-4: Native Agent And Desktop Hosts
 
-Only native host integration is deferred. Completed runtime task 10.1 implemented
+The [Mac menu bar](../../product/sdk/mac-menu.md) binds one stock Open action
+to a selected local web process. Its AppKit host handles startup, address
+verification and quit. D-4 remains open for native hosts that execute
+author-defined handlers, including desktop background tasks.
+
+Completed runtime task 10.1 implemented
 real agent authoring/executable/schema and desktop authoring/executable faces,
 including descriptor to derivation to compilation to registry/process managed
 Effect invocation proof, not empty exports or declaration-only stubs. The
@@ -399,7 +404,7 @@ accepted release. No current empty host target or fake qualification receipt is
 required. This does not gate the qualified CLI/server/async/web core release
 unless a selected required consumer demonstrates a real dependency and the
 active scope is explicitly revised. D-4 is retained system ambition, not a claim
-that native agent/desktop support has shipped.
+that an agent or desktop host can run arbitrary authored handlers.
 
 ## D-5: Full Observability
 

@@ -21,6 +21,7 @@ export type {
   AgentToolMountRecord,
   CliCommandMountRecord,
   DesktopBackgroundMountRecord,
+  DesktopMenubarMountRecord,
   NativeIntegrationHarness,
   ServerMountRecord,
   WebMountRecord,

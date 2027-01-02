@@ -85,6 +85,15 @@
         "command": "bun packages/core/sdk/test/fixtures/workflow-admission.ts"
       }
     },
+    "acceptance:mac-menu": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "parallelism": false,
+      "dependsOn": [{ "projects": ["@habitat-ai/sdk"], "target": "build" }],
+      "options": {
+        "command": "bun packages/core/sdk/test/fixtures/mac-menu-runtime.ts"
+      }
+    },
     "acceptance:web": {
       "executor": "nx:run-commands",
       "cache": false,
