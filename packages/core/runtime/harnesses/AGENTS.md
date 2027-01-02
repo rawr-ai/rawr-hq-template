@@ -35,9 +35,12 @@ Applies to this private package-less `runtime-harnesses` Nx owner.
 - Native MCP mounts a single process-lowered catalogue through Effect's stdio
   or HTTP layer. Check each eligible HTTP request once, including discovery
   and session operations. Forward only the selected caller for that request.
-  Stop and client abort cancel verification. Handler lifetime tracking grants
-  no identity. Keep stdout for protocol frames. The process owns invocation
-  and provider lifetimes.
+  Stop and client abort cancel verification. When the listener belongs to
+  the application, attach one handler. Leave authority checks, body limits
+  and response framing with that host. Join service work for that request
+  through EOF, failure or the first cancellation, including on detach.
+  Handler lifetime tracking grants no identity. Keep stdout for protocol
+  frames. The process owns invocation and provider lifetimes.
   The entrypoint owns stop on EOF. Deployment owns any external connector.
 - Native Elysia serves process-lowered callbacks. Public APIs explicitly
   select one public-only OpenAPI document or suppress publication. Check

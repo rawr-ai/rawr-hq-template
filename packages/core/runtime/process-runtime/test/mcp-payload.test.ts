@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import type { WithEffectContext } from "@orpc/effect";
+import "@orpc/effect/extensions/effect";
+import { createRouterClient, os } from "@orpc/server";
 import { Cause, Context, Effect, Layer, Runtime } from "effect";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -13,6 +16,7 @@ import {
 } from "../../definition/src/index";
 import {
   defineServerMcpPlugin,
+  type ServerMcpPluginContext,
   type ServerMcpPluginDefinition,
 } from "../../definition/src/server-mcp-plugin";
 import { readRuntimeDerivationHandoff } from "../../derivation/src/index";
@@ -21,8 +25,14 @@ import { ProvisionedResourceValues } from "../../substrate/effect/src/provider-l
 import { provisionProcess } from "../../substrate/effect/src/provision-process";
 import type { ProvisionedProcess } from "../../substrate/effect/src/provisioned-process";
 import { createElysiaApiAdapter, createMcpAdapter, createProcessRuntime } from "../src/index";
-import { type Continuation, createInvocationTracker } from "../src/invocation-tracker";
-import { createMcpMountPayload } from "../src/mcp-payload";
+import {
+  type Continuation,
+  createInvocationTracker,
+  type InvocationTracker,
+} from "../src/invocation-tracker";
+import { createMcpHttpExchange, createMcpMountPayload } from "../src/mcp-payload";
+import { createServiceClientAssembly } from "../src/service-client-assembly";
+import type { BoundServiceBindingMap } from "../src/surface-adapter";
 
 function gate() {
   let resolve: () => void = () => {};
@@ -274,6 +284,189 @@ test("MCP serve leaves registration and host cold when stopped before registrati
   });
 });
 
+function toolCaller(server: typeof McpServer.McpServer.Service) {
+  const clientInfo = { name: "fixture", version: "1.0.0" };
+  const client = McpSchema.McpServerClient.of({
+    clientId: 1,
+    protocolVersion: "2025-11-25",
+    clientInfo,
+    clientCapabilities: {},
+    initializePayload: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo },
+    getClient: Effect.die("This fixture does not issue reverse requests."),
+  });
+  return (name: string) =>
+    Effect.provideService(
+      server.callTool({ name, arguments: {} }),
+      McpSchema.McpServerClient,
+      client
+    );
+}
+
+function serveTools(
+  admission: InvocationTracker,
+  signal: AbortSignal,
+  tools: (context: ServerMcpPluginContext) => Record<string, Effect.Effect<unknown>>,
+  clients: BoundServiceBindingMap = {}
+) {
+  const payload = createMcpMountPayload({
+    admission,
+    clients,
+    resources: noCapabilities.resources,
+    managedRuntime: managedRuntimeFixture(),
+    source: selectMcpSource((context) =>
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          const server = yield* McpServer.McpServer;
+          for (const [name, handler] of Object.entries(tools(context))) {
+            yield* server.addTool({
+              annotations: Context.empty(),
+              tool: new McpSchema.Tool({ name, inputSchema: { type: "object" } }),
+              handle: () => Effect.as(handler, new McpSchema.CallToolResult({ content: [] })),
+            });
+          }
+        })
+      )
+    ),
+  });
+  const ready = Promise.withResolvers<ReturnType<typeof toolCaller>>();
+  const mount = payload.serve(
+    (registrations) =>
+      Effect.gen(function* () {
+        ready.resolve(toolCaller(yield* McpServer.McpServer));
+        return yield* Effect.never;
+      }).pipe(Effect.provide(Layer.provideMerge(registrations, McpServer.McpServer.layer))),
+    signal
+  );
+  const started = Promise.race([
+    ready.promise,
+    mount.then(() => {
+      throw new Error("MCP mount ended before registration.");
+    }),
+  ]);
+  return { mount, started };
+}
+
+test("an HTTP exchange joins interrupted native service cleanup independently of its siblings", async () => {
+  const admission = createInvocationTracker();
+  const assembly = createServiceClientAssembly(admission);
+  const entered = gate();
+  const cleaning = gate();
+  const finish = gate();
+  const service = {
+    read: os.$context<WithEffectContext<never>>().effect(function* () {
+      entered.resolve();
+      yield* Effect.onInterrupt(Effect.never, () =>
+        Effect.promise(() => {
+          cleaning.resolve();
+          return finish.promise;
+        })
+      );
+    }),
+  };
+  const controller = new AbortController();
+  const { mount, started } = serveTools(admission, controller.signal, () => ({
+    hold: Effect.suspend(() => {
+      const client = assembly.bind({
+        context: () => ({}),
+        createNativeClient: (options) => createRouterClient(service, options),
+      });
+      return client.read().pipe(Effect.orDie);
+    }),
+    fast: Effect.void,
+  }));
+  const held = createMcpHttpExchange();
+  const sibling = createMcpHttpExchange();
+  const request = new AbortController();
+  try {
+    const call = await started;
+    const pending = Effect.runPromiseExit(Effect.provideContext(call("hold"), held.context), {
+      signal: request.signal,
+    });
+    await entered.promise;
+    request.abort();
+    await cleaning.promise;
+    expect((await pending)._tag).toBe("Failure");
+    const drain = held.closeAndDrain();
+    expect(held.closeAndDrain()).toBe(drain);
+    let settled = false;
+    void drain.then(() => {
+      settled = true;
+    });
+    const late = await Effect.runPromiseWith(held.context)(Effect.flip(call("fast")));
+    expect(late.code).toBe(-32000);
+    await Effect.runPromiseWith(sibling.context)(call("fast"));
+    await sibling.closeAndDrain();
+    expect(settled).toBe(false);
+    finish.resolve();
+    await drain;
+    expect(settled).toBe(true);
+  } finally {
+    finish.resolve();
+    request.abort();
+    controller.abort();
+    await Promise.all([held.closeAndDrain(), sibling.closeAndDrain(), mount]);
+    await admission.closeAndDrain();
+  }
+});
+
+test("HTTP acquisition and service binding require the exchange's own live mount", async () => {
+  const admission = createInvocationTracker();
+  const exchange = createMcpHttpExchange();
+  const unused = createMcpHttpExchange();
+  await unused.closeAndDrain();
+  let bindings = 0;
+  const clients: BoundServiceBindingMap = {
+    probe: {
+      kind: "service.client.construction-bound",
+      serviceId: "probe",
+      withInvocation() {
+        bindings++;
+      },
+    },
+  };
+  const controller = new AbortController();
+  let foreign: (() => void) | undefined;
+  const a = serveTools(
+    admission,
+    controller.signal,
+    ({ clients }) => {
+      const bind = () => clients.probe!.withInvocation({ invocation: {} });
+      foreign = bind;
+      return { bind: Effect.sync(bind) };
+    },
+    clients
+  );
+  const b = serveTools(
+    admission,
+    controller.signal,
+    ({ clients }) => ({
+      bind: Effect.sync(() => {
+        clients.probe!.withInvocation({ invocation: {} });
+        expect(foreign).toThrow("inside an active MCP handler");
+      }),
+    }),
+    clients
+  );
+  const other = createMcpHttpExchange();
+  try {
+    const [first, second] = await Promise.all([a.started, b.started]);
+    const run = Effect.runPromiseWith(exchange.context);
+    await run(first("bind"));
+    await run(first("bind"));
+    expect((await run(Effect.flip(second("bind")))).code).toBe(-32000);
+    await Effect.runPromiseWith(other.context)(second("bind"));
+    await exchange.closeAndDrain();
+    expect((await run(Effect.flip(first("bind")))).code).toBe(-32000);
+    const late = await Effect.runPromiseWith(unused.context)(Effect.flip(first("bind")));
+    expect(late.code).toBe(-32000);
+    expect(bindings).toBe(3);
+  } finally {
+    controller.abort();
+    await Promise.all([exchange.closeAndDrain(), other.closeAndDrain(), a.mount, b.mount]);
+    await admission.closeAndDrain();
+  }
+});
+
 test("MCP middleware admits fresh roots, keeps the handler lease through cleanup, and closes new work", async () => {
   const admission = createInvocationTracker();
   const listenersReady = gate();
@@ -339,21 +532,7 @@ test("MCP middleware admits fresh roots, keeps the handler lease through cleanup
         const context = yield* Effect.context();
         expect(Context.getOrUndefined(context, ProvisionedResourceValues)).toBeUndefined();
         const server = yield* McpServer.McpServer;
-        const clientInfo = { name: "fixture", version: "1.0.0" };
-        const client = McpSchema.McpServerClient.of({
-          clientId: 1,
-          protocolVersion: "2025-11-25",
-          clientInfo,
-          clientCapabilities: {},
-          initializePayload: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo },
-          getClient: Effect.die("This fixture does not issue reverse requests."),
-        });
-        const call = (name: string) =>
-          Effect.provideService(
-            server.callTool({ name, arguments: {} }),
-            McpSchema.McpServerClient,
-            client
-          );
+        const call = toolCaller(server);
         yield* Effect.forkChild(call("hold"), { startImmediately: true });
         yield* call("fast");
         listenersReady.resolve();

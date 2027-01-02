@@ -542,3 +542,172 @@ test("stop shares one native drain and health follows the mounted listener", asy
     await listing.catch(() => {});
   }
 });
+
+type HandlerTransport = Extract<McpHarnessConfig["transport"], { kind: "http-handler" }>;
+type Route = Parameters<HandlerTransport["attach"]>[0];
+
+function attached(attach: HandlerTransport["attach"], options: Partial<HandlerTransport> = {}) {
+  return createMcpHarness({
+    ...config(),
+    transport: { kind: "http-handler", path: "/mcp", attach, ...options },
+  });
+}
+
+test("an attached route checks intake and cannot outlive its own registration", async () => {
+  const registered: Route[] = [];
+  const removed: Route[] = [];
+  const attach: HandlerTransport["attach"] = (route) => {
+    registered.push(route);
+    return () => {
+      removed.push(route);
+    };
+  };
+  expect(() => attached(attach, { path: "/mcp/*" })).toThrow(TypeError);
+  expect(() => attached(attach, { allowedOrigins: ["*"] })).toThrow(TypeError);
+  const origins = [origin];
+  const harness = attached(attach, { allowedOrigins: origins });
+  origins.length = 0;
+  expect(registered).toHaveLength(0);
+  const current = () => new Request("https://host.example/mcp", { headers: { origin } });
+  const seen: Request[] = [];
+  const policy = {
+    admit(request: Request) {
+      seen.push(request);
+      return true as const;
+    },
+  };
+  const mount = () => harness.mount(mountInput(nativePayload(Layer.empty)));
+  const first = await mount();
+  const original = registered[0]!;
+  try {
+    expect(original.path).toBe("/mcp");
+    expect(
+      (await original.handle(new Request("https://host.example/mcp/else"), policy)).status
+    ).toBe(404);
+    expect(
+      (
+        await original.handle(
+          new Request(current(), { headers: { origin: "https://other.example" } }),
+          policy
+        )
+      ).status
+    ).toBe(403);
+    // @ts-expect-error Every dispatch needs its own explicit decision.
+    expect((await original.handle(current())).status).toBe(403);
+    expect(seen).toEqual([]);
+    const denial = new Response("sign in", { status: 401 });
+    expect(await original.handle(current(), { admit: () => denial })).toBe(denial);
+    expect(await denial.text()).toBe("sign in");
+    const admitted = current();
+    // GET is a native 405, still subject to the application check.
+    const result = await original.handle(admitted, policy);
+    expect(result.status).toBe(405);
+    await result.body?.cancel();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBe(admitted);
+  } finally {
+    const stop = first.stop();
+    expect(first.stop()).toBe(stop);
+    await stop;
+  }
+  const replacement = await mount();
+  try {
+    expect(removed).toEqual([original]);
+    expect((await original.handle(current(), policy)).status).toBe(503);
+    expect(seen).toHaveLength(1);
+    const result = await registered[1]!.handle(current(), policy);
+    expect(result.status).toBe(405);
+    await result.body?.cancel();
+    expect(seen).toHaveLength(2);
+  } finally {
+    await replacement.stop();
+  }
+  expect(removed).toEqual(registered);
+});
+
+test("a route conflict unwinds registrations and leaves no usable callback", async () => {
+  const conflict = new Error("occupied");
+  const captured = Promise.withResolvers<Route>();
+  const events: string[] = [];
+  const registrations = Layer.effectDiscard(
+    Effect.acquireRelease(
+      Effect.sync(() => events.push("registered")),
+      () =>
+        Effect.sync(() => {
+          events.push("released");
+        })
+    )
+  );
+  await expect(
+    attached((route) => {
+      captured.resolve(route);
+      throw conflict;
+    }).mount(mountInput(nativePayload(registrations)))
+  ).rejects.toBe(conflict);
+  const { handle } = await captured.promise;
+  const result = await handle(new Request("https://host.example/mcp"), {
+    admit() {
+      throw new Error("stale handler attempted verification");
+    },
+  });
+  expect(result.status).toBe(503);
+  expect(events).toEqual(["registered", "released"]);
+});
+
+test("stop awaits verification and disposal of a late refusal before releasing registrations", async () => {
+  const captured = Promise.withResolvers<Route>();
+  const verification = Promise.withResolvers<AbortSignal>();
+  const decision = Promise.withResolvers<Response>();
+  const disposal = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const registrations = Layer.effectDiscard(
+    Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        events.push("released");
+      })
+    )
+  );
+  const host = await attached((route) => {
+    captured.resolve(route);
+    return () => {
+      events.push("detached");
+    };
+  }).mount(mountInput(nativePayload(registrations)));
+  const { handle } = await captured.promise;
+  const pending = handle(new Request("https://host.example/mcp"), {
+    admit(_, signal) {
+      verification.resolve(signal);
+      return decision.promise;
+    },
+  });
+  const signal = await verification.promise;
+  const stopping = host.stop();
+  try {
+    if (!signal.aborted)
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      );
+    decision.resolve(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            disposal.resolve();
+            return release.promise;
+          },
+        }),
+        { status: 403 }
+      )
+    );
+    await disposal.promise;
+    expect(events).toEqual(["detached"]);
+    release.resolve();
+    expect((await pending).status).toBe(503);
+    await stopping;
+    expect(events).toEqual(["detached", "released"]);
+  } finally {
+    decision.resolve(new Response(null, { status: 401 }));
+    release.resolve();
+    await stopping;
+  }
+});

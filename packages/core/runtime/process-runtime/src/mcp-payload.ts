@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, Layer, Logger, Runtime } from "effect";
+import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Runtime } from "effect";
 
 import type { ServerMcpRegistrations } from "../../definition/src/server-mcp-plugin";
 import {
@@ -8,6 +8,7 @@ import {
 import type { ProvisionedProcess } from "../../substrate/effect/src/provisioned-process";
 import {
   type Continuation,
+  type InvocationGroup,
   type InvocationTracker,
   invocationContinuationContext,
 } from "./invocation-tracker";
@@ -19,6 +20,41 @@ export interface McpMountPayload {
     host: (registrations: ServerMcpRegistrations) => Effect.Effect<void, unknown>,
     signal: AbortSignal
   ): Promise<void>;
+}
+
+interface HttpExchange {
+  groupFor(mount: InvocationGroup, admission: InvocationTracker): InvocationGroup;
+  owns(mount: InvocationGroup, continuation: Continuation | undefined): boolean;
+}
+
+const httpExchange = Context.Reference<HttpExchange | undefined>(
+  "habitat/process-runtime/mcp-http-exchange",
+  { defaultValue: () => undefined }
+);
+
+/** Bind on the first native handler. A protocol-only request may have none. */
+export function createMcpHttpExchange() {
+  let binding: { mount: InvocationGroup; group: InvocationGroup } | undefined;
+  let drain: Promise<void> | undefined;
+  const context = httpExchange.context({
+    groupFor(mount, admission) {
+      if (drain || (binding && binding.mount !== mount))
+        throw new TypeError("MCP exchange is closed or belongs to another mount.");
+      // The attachment joins its exchanges before releasing this mount.
+      binding ??= { mount, group: admission.group() };
+      return binding.group;
+    },
+    owns(mount, continuation) {
+      return binding?.mount === mount && binding.group.owns(continuation);
+    },
+  });
+  return {
+    context,
+    closeAndDrain() {
+      drain ??= binding?.group.closeAndDrain() ?? Promise.resolve();
+      return drain;
+    },
+  };
 }
 
 type McpCapabilities = Parameters<RuntimeServerMcpSource["register"]>[0];
@@ -56,7 +92,12 @@ export function createMcpMountPayload(input: {
               Object.freeze({
                 ...client,
                 withInvocation(args: Parameters<typeof client.withInvocation>[0]) {
-                  if (!handlers.owns(admission.captureContinuation()))
+                  const continuation = admission.captureContinuation();
+                  const exchange = Fiber.getCurrent()?.getRef(httpExchange);
+                  const active = exchange
+                    ? exchange.owns(handlers, continuation)
+                    : handlers.owns(continuation);
+                  if (!active)
                     throw new TypeError("Bind a service invocation inside an active MCP handler.");
                   return client.withInvocation(args);
                 },
@@ -72,7 +113,8 @@ export function createMcpMountPayload(input: {
               Effect.try({
                 try: () => {
                   signal.throwIfAborted();
-                  return handlers.acquire();
+                  const exchange = Fiber.getCurrent()?.getRef(httpExchange);
+                  return (exchange?.groupFor(handlers, admission) ?? handlers).acquire();
                 },
                 catch: () =>
                   new McpErrorBase({
