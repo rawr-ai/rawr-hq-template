@@ -22,6 +22,7 @@ const REPO = "rawr-ai/rawr-hq-template";
 const WORKFLOW = ".github/workflows/publish-habitat.yml";
 const COMMIT = "2156f141e4ce5978271a19eba3317f3c1b92700a";
 const SLSA_PREDICATE = "https://slsa.dev/provenance/v1";
+const RELEASE_STAGES = ["submit-sdk", "verify-sdk", "submit-cli", "verify-cli"] as const;
 const PUBLIC_REGISTRY = "https://registry.npmjs.org";
 const BUN_PACKUMENT_ACCEPT =
   "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*";
@@ -143,6 +144,42 @@ it("pins the CLI and SDK guide commands to the release pair", async () => {
       `bun add --exact ${sdk}`,
     ]);
   }
+});
+
+it("keeps each accepted upload outside retries of its read-only verifier", async () => {
+  const workflow = await readFile(path.join(WORKSPACE_ROOT, WORKFLOW));
+  const jobs = JSON.parse(
+    execFileSync("bun", ["-p", "JSON.stringify(Bun.YAML.parse(await Bun.stdin.text()).jobs)"], {
+      encoding: "utf8",
+      input: workflow,
+    })
+  );
+  for (const [index, stage] of RELEASE_STAGES.entries()) {
+    const job = jobs[stage];
+    expect(job.needs).toEqual(
+      index === 0 ? "acceptance" : ["acceptance", RELEASE_STAGES[index - 1]]
+    );
+    expect(job.permissions).toEqual(
+      stage.startsWith("submit-") ? { contents: "read", "id-token": "write" } : { contents: "read" }
+    );
+    expect(job.if).toBe(
+      "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v')"
+    );
+    expect(job.steps).toContainEqual(
+      expect.objectContaining({
+        with: expect.objectContaining({ name: "${{ needs.acceptance.outputs.artifact_name }}" }),
+      })
+    );
+    expect(job.steps.at(-1)).toMatchObject({
+      env: { EXPECTED_MANIFEST_SHA512: "${{ needs.acceptance.outputs.manifest_sha512 }}" },
+      run: expect.stringContaining('bash scripts/dev/publish-habitat-release.sh "${GITHUB_JOB}"'),
+    });
+  }
+  const consumer = jobs["registry-acceptance"];
+  expect(consumer.needs).toBe("verify-cli");
+  expect(consumer.permissions).toEqual({ contents: "read" });
+  expect(consumer.if).toContain("needs.verify-cli.result == 'success'");
+  expect(consumer.if).toContain("github.event_name == 'workflow_dispatch'");
 });
 
 describe("publish-habitat-release.sh no-upload rehearsal", () => {
@@ -272,6 +309,7 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
   ): Promise<{ status: number; stderr: string; stdout: string }> {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      BASH_ENV: path.join(stubBinDir, "clock.bash"),
       GITHUB_REF: REF,
       GITHUB_REF_NAME: TAG,
       GITHUB_REPOSITORY: REPO,
@@ -317,6 +355,23 @@ describe("publish-habitat-release.sh no-upload rehearsal", () => {
     } finally {
       inFlightCommands.delete(tracked);
     }
+  }
+
+  async function runRelease(
+    dir: string,
+    manifestSha: string,
+    options: Parameters<typeof runScript>[1],
+    startAt: (typeof RELEASE_STAGES)[number] = "submit-sdk"
+  ) {
+    let stdout = "";
+    let stderr = "";
+    for (const stage of RELEASE_STAGES.slice(RELEASE_STAGES.indexOf(startAt))) {
+      const result = await runScript([stage, dir, manifestSha], options);
+      stdout += result.stdout;
+      stderr += result.stderr;
+      if (result.status !== 0) return { failedStage: stage, status: result.status, stderr, stdout };
+    }
+    return { status: 0, stderr, stdout };
   }
 
   beforeAll(async () => {
@@ -496,9 +551,13 @@ exec ${JSON.stringify(realCurl)} -q --noproxy "*" --proto "=http" "\${args[@]}"
 `
     );
     await writeFile(
-      path.join(stubBinDir, "sleep"),
-      `#!/bin/sh
-printf '{"tool":"sleep","args":["%s"]}\\n' "$1" >> ${JSON.stringify(callLog)}
+      // Advance the verifier's clock in that shell. Child stubs keep real time.
+      path.join(stubBinDir, "clock.bash"),
+      `unset BASH_ENV SECONDS
+sleep() {
+  printf '{"tool":"sleep","args":["%s"]}\\n' "$1" >> ${JSON.stringify(callLog)}
+  SECONDS=$((SECONDS + $1 + \${TEST_OVERSLEEP_SECONDS:-0}))
+}
 `
     );
     await writeFile(
@@ -545,7 +604,7 @@ const ok =
 if (!ok) process.exit(1);
 `
     );
-    for (const bin of ["curl", "sleep", "npm", "gh"]) {
+    for (const bin of ["curl", "npm", "gh"]) {
       await chmod(path.join(stubBinDir, bin), 0o755);
     }
   }, INTEGRATION_TEST_TIMEOUT_MS);
@@ -599,11 +658,11 @@ if (!ok) process.exit(1);
       skipFirstInstallV1PackumentFor = { "@habitat-ai/sdk": 1 };
       skipFirstFullPackumentFor = { "@habitat-ai/cli": 1 };
       disconnectOnce = "/-/npm/v1/attestations/";
-      const first = await runScript(["publish", dir, manifestSha], { signal });
+      const first = await runRelease(dir, manifestSha, { signal });
       expect(first.status, first.stderr).toBe(0);
       expect(first.stderr).toContain("attestations endpoint returned HTTP 000.");
-      expect(first.stdout).toContain(`@habitat-ai/sdk@${VERSION}: published`);
-      expect(first.stdout).toContain(`@habitat-ai/cli@${VERSION}: published`);
+      expect(first.stdout).toContain(`@habitat-ai/sdk@${VERSION}: verified`);
+      expect(first.stdout).toContain(`@habitat-ai/cli@${VERSION}: verified`);
       expect(
         packumentRequests.every(
           (r) => r.rawPath === "/@habitat-ai%2fsdk" || r.rawPath === "/@habitat-ai%2fcli"
@@ -667,10 +726,10 @@ if (!ok) process.exit(1);
       packages.get("@habitat-ai/cli")!.distTags.latest = OTHER_VERSION;
       await rm(callLog, { force: true });
 
-      const rerun = await runScript(["publish", dir, manifestSha], { signal });
+      const rerun = await runRelease(dir, manifestSha, { signal });
       expect(rerun.status, rerun.stderr).toBe(0);
-      expect(rerun.stdout).toContain(`@habitat-ai/sdk@${VERSION}: reused`);
-      expect(rerun.stdout).toContain(`@habitat-ai/cli@${VERSION}: reused`);
+      expect(rerun.stdout).toContain(`@habitat-ai/sdk@${VERSION}: already present`);
+      expect(rerun.stdout).toContain(`@habitat-ai/cli@${VERSION}: already present`);
       expect((await readCalls()).filter((c) => c.tool === "npm")).toHaveLength(0);
     },
     INTEGRATION_TEST_TIMEOUT_MS
@@ -682,10 +741,10 @@ if (!ok) process.exit(1);
       const { dir, manifestSha } = await writeHandoff();
       putOnRegistry("@habitat-ai/sdk", sdkBytes);
 
-      const partial = await runScript(["publish", dir, manifestSha], { signal });
+      const partial = await runRelease(dir, manifestSha, { signal });
       expect(partial.status, partial.stderr).toBe(0);
-      expect(partial.stdout).toContain(`@habitat-ai/sdk@${VERSION}: reused`);
-      expect(partial.stdout).toContain(`@habitat-ai/cli@${VERSION}: published`);
+      expect(partial.stdout).toContain(`@habitat-ai/sdk@${VERSION}: already present`);
+      expect(partial.stdout).toContain(`@habitat-ai/cli@${VERSION}: verified`);
 
       const partialNpm = (await readCalls()).filter((c) => c.tool === "npm");
       expect(partialNpm).toHaveLength(1);
@@ -728,10 +787,10 @@ if (!ok) process.exit(1);
       const { dir, manifestSha } = await writeHandoff();
       skipFirstVersionFor = { "@habitat-ai/sdk": 2, "@habitat-ai/cli": 1 };
 
-      const res = await runScript(["publish", dir, manifestSha], { signal });
+      const res = await runRelease(dir, manifestSha, { signal });
       expect(res.status, res.stderr).toBe(0);
-      expect(res.stdout).toContain(`@habitat-ai/sdk@${VERSION}: published`);
-      expect(res.stdout).toContain(`@habitat-ai/cli@${VERSION}: published`);
+      expect(res.stdout).toContain(`@habitat-ai/sdk@${VERSION}: verified`);
+      expect(res.stdout).toContain(`@habitat-ai/cli@${VERSION}: verified`);
 
       const npmCalls = (await readCalls()).filter((c) => c.tool === "npm");
       expect(npmCalls).toHaveLength(2);
@@ -748,7 +807,7 @@ if (!ok) process.exit(1);
         versionRequests.filter(
           (r) => r.rawPath === `/%40habitat-ai%2Fcli/${VERSION}` && r.status === 404
         )
-      ).toHaveLength(2);
+      ).toHaveLength(3); // Initial probe, refresh after SDK verification, then visibility lag.
       expect(
         packumentRequests.some(
           (r) =>
@@ -773,13 +832,13 @@ if (!ok) process.exit(1);
     "waits through version and tarball lag on each package and verifies the SDK before CLI upload",
     async ({ signal }) => {
       const { dir, manifestSha } = await writeHandoff();
-      // Starting at upload, the first 30s polls after the observed delays are at 330s and 660s.
-      const versionMisses = Math.ceil(307 / 30);
-      const waitsPerPackage = Math.ceil(634 / 30);
-      const tarballMisses = waitsPerPackage - versionMisses;
+      // 0.49.0 still returned 404 on read 25. Exercise that delay independently on both packages.
+      const versionMisses = 25;
+      const tarballMisses = 1;
+      const waitsPerPackage = versionMisses + tarballMisses;
       skipFirstVersionFor = { "@habitat-ai/sdk": versionMisses, "@habitat-ai/cli": versionMisses };
       skipFirstTarballFor = { "@habitat-ai/sdk": tarballMisses, "@habitat-ai/cli": tarballMisses };
-      const result = await runScript(["publish", dir, manifestSha], {
+      const result = await runRelease(dir, manifestSha, {
         signal,
         timeoutMs: RETRY_EXHAUSTION_CHILD_TIMEOUT_MS,
       });
@@ -802,21 +861,79 @@ if (!ok) process.exit(1);
         `habitat-ai-sdk-${VERSION}.tgz`,
         `habitat-ai-cli-${VERSION}.tgz`,
       ]);
-      const log = result.stderr.replace(/\d+s after upload/gu, "<elapsed> after upload");
       for (const name of ["sdk", "cli"]) {
         const id = `@habitat-ai/${name}@${VERSION}`;
-        expect(log).toContain(
+        expect(result.stderr).toContain(
           [
             `${id}: version endpoint returned HTTP 404.`,
-            "<elapsed> after upload, attempt 11/25.",
+            "720s waiting for verification.",
             `${id}: tarball returned HTTP 404.`,
-            "<elapsed> after upload, attempt 12/25.",
+            "750s waiting for verification.",
           ].join("\n")
         );
-        expect(result.stdout).toContain(`${id}: published`);
+        expect(result.stdout).toContain(`${id}: verified`);
       }
     },
     RETRY_EXHAUSTION_TEST_TIMEOUT_MS
+  );
+
+  it(
+    "verifies and reuses a CLI that becomes visible while waiting for the SDK",
+    async ({ signal }) => {
+      const { dir, manifestSha } = await writeHandoff();
+      putOnRegistry("@habitat-ai/cli", cliBytes);
+      skipFirstVersionFor = { "@habitat-ai/cli": 1, "@habitat-ai/sdk": 1 };
+      skipFirstFullPackumentFor = { "@habitat-ai/cli": 1 };
+      skipFirstInstallV1PackumentFor = { "@habitat-ai/cli": 1 };
+
+      const result = await runRelease(dir, manifestSha, { signal });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain(`@habitat-ai/cli@${VERSION}: already present`);
+      expect((await readCalls()).map((call) => call.tool)).toEqual(["npm", "sleep", "gh", "gh"]);
+    },
+    INTEGRATION_TEST_TIMEOUT_MS
+  );
+
+  it.for(["sdk", "cli"] as const)(
+    "resumes %s verification while the registry still reports complete absence",
+    { timeout: INTEGRATION_TEST_TIMEOUT_MS },
+    async (member, { signal }) => {
+      const { dir, manifestSha } = await writeHandoff();
+      const name = `@habitat-ai/${member}` as const;
+      const stage = `verify-${member}` as const;
+      // Both reads wake beyond the deadline. Even a fresh probe would see three absences.
+      skipFirstVersionFor[name] = Number.POSITIVE_INFINITY;
+      skipFirstFullPackumentFor[name] = Number.POSITIVE_INFINITY;
+      skipFirstInstallV1PackumentFor[name] = Number.POSITIVE_INFINITY;
+      const options = { extraEnv: { TEST_OVERSLEEP_SECONDS: "1620" }, signal };
+      const first = await runRelease(dir, manifestSha, options);
+      expect(first.failedStage, first.stderr).toBe(stage);
+      expect(first.stdout).toContain(`${name}@${VERSION}: upload acknowledged`);
+      expect(first.stdout).not.toContain(`${name}@${VERSION}: verified`);
+      const retry = await runRelease(dir, manifestSha, options, stage);
+      expect(retry.failedStage, retry.stderr).toBe(stage);
+      expect(retry.stderr).toContain(`Timed out verifying ${name}@${VERSION}.`);
+      const prior = member === "sdk" ? [] : ["npm", "gh"];
+      expect((await readCalls()).map((c) => c.tool)).toEqual([...prior, "npm", "sleep", "sleep"]);
+
+      skipFirstVersionFor = {};
+      skipFirstFullPackumentFor = {};
+      skipFirstInstallV1PackumentFor = {};
+      const resumed = await runRelease(dir, manifestSha, { signal }, stage);
+      expect(resumed.status, resumed.stderr).toBe(0);
+      expect(resumed.stdout).toContain(`${name}@${VERSION}: verified`);
+      const calls = await readCalls();
+      expect(calls.filter((c) => c.tool !== "sleep").map((c) => c.tool)).toEqual([
+        "npm",
+        "gh",
+        "npm",
+        "gh",
+      ]);
+      expect(calls.filter((c) => c.tool === "npm").map((c) => path.basename(c.args[1]!))).toEqual([
+        `habitat-ai-sdk-${VERSION}.tgz`,
+        `habitat-ai-cli-${VERSION}.tgz`,
+      ]);
+    }
   );
 
   it(
@@ -825,10 +942,10 @@ if (!ok) process.exit(1);
       const { dir, manifestSha } = await writeHandoff();
       skipFirstTarballFor = { "@habitat-ai/sdk": 1 };
       servedUploadBytes = Buffer.from("different archive");
-      const result = await runScript(["publish", dir, manifestSha], { signal });
+      const result = await runRelease(dir, manifestSha, { signal });
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("served tarball bytes diverged from accepted archive");
-      expect(result.stdout).not.toContain(": published");
+      expect(result.stdout).not.toContain(": verified");
       expect((await readCalls()).map((c) => c.tool)).toEqual(["npm", "sleep"]);
     },
     INTEGRATION_TEST_TIMEOUT_MS
@@ -841,13 +958,15 @@ if (!ok) process.exit(1);
       // Keep version doc and abbreviated install-v1 current while full application/json packument stays stale.
       skipFirstFullPackumentFor = { "@habitat-ai/sdk": Number.POSITIVE_INFINITY };
 
-      const res = await runScript(["publish", dir, manifestSha], {
+      const res = await runRelease(dir, manifestSha, {
+        extraEnv: { TEST_OVERSLEEP_SECONDS: "1620" },
         signal,
         timeoutMs: RETRY_EXHAUSTION_CHILD_TIMEOUT_MS,
       });
       expect(res.status).not.toBe(0);
-      expect(res.stdout).not.toContain(": published");
+      expect(res.stdout).not.toContain(": verified");
       expect(res.stderr).toContain(`Timed out verifying @habitat-ai/sdk@${VERSION}.`);
+      expect(res.stderr).toContain("Re-run failed jobs");
 
       const npmCalls = (await readCalls()).filter((c) => c.tool === "npm");
       expect(npmCalls).toHaveLength(1);
@@ -859,16 +978,16 @@ if (!ok) process.exit(1);
             r.rawPath === "/@habitat-ai%2fsdk" &&
             r.status === 200
         )
-      ).toHaveLength(25);
+      ).toHaveLength(1);
       expect(res.stderr).toContain("version absent from full packument");
-      expect((await readCalls()).filter((c) => c.tool === "sleep")).toHaveLength(24);
+      expect((await readCalls()).filter((c) => c.tool === "sleep")).toHaveLength(1);
 
       // Once the signed SDK becomes visible, the same handoff verifies and reuses it.
       skipFirstFullPackumentFor = {};
       await rm(callLog, { force: true });
-      const resumed = await runScript(["publish", dir, manifestSha], { signal });
+      const resumed = await runRelease(dir, manifestSha, { signal });
       expect(resumed.status, resumed.stderr).toBe(0);
-      expect(resumed.stdout).toContain(`@habitat-ai/sdk@${VERSION}: reused`);
+      expect(resumed.stdout).toContain(`@habitat-ai/sdk@${VERSION}: already present`);
       const calls = await readCalls();
       expect(calls.map((c) => c.tool)).toEqual(["gh", "npm", "gh"]);
       expect(path.basename(calls[1]!.args[1]!)).toBe(`habitat-ai-cli-${VERSION}.tgz`);
@@ -910,13 +1029,13 @@ if (!ok) process.exit(1);
       putOnRegistry("@habitat-ai/sdk", sdkBytes);
       putOnRegistry("@habitat-ai/cli", cliBytes);
 
-      const sdkMismatch = await runScript(["publish", handoffSdkB.dir, handoffSdkB.manifestSha], {
+      const sdkMismatch = await runRelease(handoffSdkB.dir, handoffSdkB.manifestSha, {
         signal,
       });
       expect(sdkMismatch.status).not.toBe(0);
       expect(sdkMismatch.stderr).toContain("dist.integrity mismatch");
 
-      const cliMismatch = await runScript(["publish", handoffCliB.dir, handoffCliB.manifestSha], {
+      const cliMismatch = await runRelease(handoffCliB.dir, handoffCliB.manifestSha, {
         signal,
       });
       expect(cliMismatch.status).not.toBe(0);
@@ -931,19 +1050,17 @@ if (!ok) process.exit(1);
     signal,
   }) => {
     const badDigest = await writeHandoff();
-    expect(
-      (await runScript(["publish", badDigest.dir, "0".repeat(128)], { signal })).status
-    ).not.toBe(0);
+    expect((await runRelease(badDigest.dir, "0".repeat(128), { signal })).status).not.toBe(0);
 
     const staleCommit = await writeHandoff(sdkBytes, cliBytes, "a".repeat(40));
     expect(
-      (await runScript(["publish", staleCommit.dir, staleCommit.manifestSha], { signal })).status
+      (await runRelease(staleCommit.dir, staleCommit.manifestSha, { signal })).status
     ).not.toBe(0);
 
     const badTag = await writeHandoff();
     expect(
       (
-        await runScript(["publish", badTag.dir, badTag.manifestSha], {
+        await runRelease(badTag.dir, badTag.manifestSha, {
           extraEnv: { GITHUB_REF_NAME: `habitat-cli-v${OTHER_VERSION}` },
           signal,
         })
@@ -952,42 +1069,32 @@ if (!ok) process.exit(1);
 
     const extra = await writeHandoff();
     await writeFile(path.join(extra.dir, "extra.txt"), "x");
-    expect(
-      (await runScript(["publish", extra.dir, extra.manifestSha], { signal })).status
-    ).not.toBe(0);
+    expect((await runRelease(extra.dir, extra.manifestSha, { signal })).status).not.toBe(0);
 
     const missing = await writeHandoff();
     await rm(path.join(missing.dir, `habitat-ai-cli-${VERSION}.tgz`));
-    expect(
-      (await runScript(["publish", missing.dir, missing.manifestSha], { signal })).status
-    ).not.toBe(0);
+    expect((await runRelease(missing.dir, missing.manifestSha, { signal })).status).not.toBe(0);
 
     const linked = await writeHandoff();
     const ext = path.join(scratch, "ext.tgz");
     await writeFile(ext, cliBytes);
     await rm(path.join(linked.dir, `habitat-ai-cli-${VERSION}.tgz`));
     await symlink(ext, path.join(linked.dir, `habitat-ai-cli-${VERSION}.tgz`));
-    expect(
-      (await runScript(["publish", linked.dir, linked.manifestSha], { signal })).status
-    ).not.toBe(0);
+    expect((await runRelease(linked.dir, linked.manifestSha, { signal })).status).not.toBe(0);
 
     const damaged = await writeHandoff();
     const corrupt = Buffer.from(sdkBytes);
     corrupt[corrupt.length - 1]! ^= 0xff;
     await writeFile(path.join(damaged.dir, `habitat-ai-sdk-${VERSION}.tgz`), corrupt);
-    expect(
-      (await runScript(["publish", damaged.dir, damaged.manifestSha], { signal })).status
-    ).not.toBe(0);
+    expect((await runRelease(damaged.dir, damaged.manifestSha, { signal })).status).not.toBe(0);
 
     const swapped = await writeHandoff(cliBytes, sdkBytes);
-    expect(
-      (await runScript(["publish", swapped.dir, swapped.manifestSha], { signal })).status
-    ).not.toBe(0);
+    expect((await runRelease(swapped.dir, swapped.manifestSha, { signal })).status).not.toBe(0);
 
     const withAuth = await writeHandoff();
     expect(
       (
-        await runScript(["publish", withAuth.dir, withAuth.manifestSha], {
+        await runRelease(withAuth.dir, withAuth.manifestSha, {
           extraEnv: { NODE_AUTH_TOKEN: "secret" },
           signal,
         })
@@ -1004,16 +1111,16 @@ if (!ok) process.exit(1);
 
       // Preflight curl transport failure (000 sentinel) MUST fail closed with 0 stub publishes.
       disconnectOnce = "/";
-      const netFail = await runScript(["publish", dir, manifestSha], { signal });
+      const netFail = await runRelease(dir, manifestSha, { signal });
       expect(netFail.status).not.toBe(0);
       expect(netFail.stderr).toContain("HTTP 000");
 
       forceVersionStatus = { "@habitat-ai/sdk": 500 };
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
       forceVersionStatus = {};
 
       forcePackument = { body: "<html>404</html>", status: 404 };
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
 
       expect((await readCalls()).filter((c) => c.tool === "npm")).toHaveLength(0);
     },
@@ -1029,7 +1136,7 @@ if (!ok) process.exit(1);
       skipFirstVersionFor = { "@habitat-ai/sdk": 1 };
       skipFirstFullPackumentFor = { "@habitat-ai/sdk": 1 };
 
-      const res = await runScript(["publish", dir, manifestSha], { signal });
+      const res = await runRelease(dir, manifestSha, { signal });
       expect(res.status).not.toBe(0);
       expect(res.stderr).toContain("ambiguous registry absence (abbreviated packument HTTP 200)");
       expect(versionRequests).toContainEqual({
@@ -1052,20 +1159,20 @@ if (!ok) process.exit(1);
       const { dir, manifestSha } = await writeHandoff();
 
       putOnRegistry("@habitat-ai/cli", cliBytes);
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
       packages.clear();
 
       const badBytes = Buffer.from(sdkBytes);
       badBytes[0]! ^= 0x01;
       putOnRegistry("@habitat-ai/sdk", sdkBytes, { servedBytes: badBytes });
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
       packages.clear();
 
       putOnRegistry("@habitat-ai/sdk", sdkBytes);
       putOnRegistry("@habitat-ai/cli", cliBytes, {
         metadata: { bin: { habitat: "bin/wrong.js" } },
       });
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
 
       expect((await readCalls()).filter((c) => c.tool === "npm")).toHaveLength(0);
     },
@@ -1080,7 +1187,7 @@ if (!ok) process.exit(1);
       // Well-formed matching subject + gh attestation verify exiting 1 MUST fail closed (errexit regression check).
       putOnRegistry("@habitat-ai/sdk", sdkBytes);
       await writeFile(forceGhFailFile, "1");
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
       await rm(forceGhFailFile, { force: true });
       packages.clear();
 
@@ -1089,7 +1196,7 @@ if (!ok) process.exit(1);
           commit: "f".repeat(40),
         }),
       });
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
       packages.clear();
 
       putOnRegistry("@habitat-ai/sdk", sdkBytes);
@@ -1098,7 +1205,7 @@ if (!ok) process.exit(1);
           subjectName: `pkg:npm/%40habitat-ai/sdk@${VERSION}`,
         }),
       });
-      expect((await runScript(["publish", dir, manifestSha], { signal })).status).not.toBe(0);
+      expect((await runRelease(dir, manifestSha, { signal })).status).not.toBe(0);
 
       expect((await readCalls()).filter((c) => c.tool === "npm")).toHaveLength(0);
     },
@@ -1121,7 +1228,7 @@ if (!ok) process.exit(1);
           },
         },
       });
-      const abbrFail = await runScript(["publish", dir, manifestSha], { signal });
+      const abbrFail = await runRelease(dir, manifestSha, { signal });
       expect(abbrFail.status).not.toBe(0);
       expect(abbrFail.stderr).toContain("abbreviated packument dist.integrity or dist.tarball");
       expect(
@@ -1146,7 +1253,7 @@ if (!ok) process.exit(1);
           },
         },
       });
-      const fullFail = await runScript(["publish", dir, manifestSha], { signal });
+      const fullFail = await runRelease(dir, manifestSha, { signal });
       expect(fullFail.status).not.toBe(0);
       expect(fullFail.stderr).toContain("full packument dist.integrity or dist.tarball");
       expect(

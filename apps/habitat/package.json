@@ -157,6 +157,7 @@
           "typescriptRuntime",
           "{workspaceRoot}/nx.json",
           "{workspaceRoot}/vitest.config.ts",
+          "{workspaceRoot}/.github/workflows/publish-habitat.yml",
           "{workspaceRoot}/scripts/dev/publish-habitat-release.sh",
           "{workspaceRoot}/docs/product/cli/*.md",
           "{workspaceRoot}/docs/product/sdk/*.md",

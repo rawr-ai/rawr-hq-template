@@ -6,11 +6,8 @@ readonly WORKFLOW_PATH=".github/workflows/publish-habitat.yml"
 readonly SLSA_PREDICATE="https://slsa.dev/provenance/v1"
 readonly REGISTRY="https://registry.npmjs.org"
 readonly BUN_PACKUMENT_ACCEPT="application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
-# npm served the accepted SDK tarball 634s after upload. Allow 24 waits
-# of 30 seconds per package. Stop scheduling retries 27 minutes into this publisher,
-# including time spent reading, to leave room in the 35-minute job for the
-# last verification (up to 180s of curl timeouts), setup and provenance.
-readonly VERIFY_ATTEMPTS=25
+# The verifier gets a fresh clock after submission. Reserve the end of its
+# 35-minute job for setup, the final registry reads and provenance checks.
 readonly VERIFY_SLEEP=30
 readonly VERIFY_RETRY_LIMIT=$((27 * 60))
 SECONDS=0
@@ -165,7 +162,7 @@ verify_handoff() {
 # Returns: 0 = verified match, 2 = retryable propagation gap, 1 = fatal mismatch/error.
 # Every critical command checks its exit status explicitly because callers may inspect $? with ||.
 verify_published_product() {
-  local pkg_name="$1" version="$2" commit="$3" tgz_path="$4" exp_sri="$5" exp_hex="$6" allow_retry="$7"
+  local pkg_name="$1" version="$2" commit="$3" tgz_path="$4" exp_sri="$5" exp_hex="$6"
   local unscoped="${pkg_name#@habitat-ai/}"
   local encoded="%40habitat-ai%2F${unscoped}"
   local packument_path="@habitat-ai%2f${unscoped}"
@@ -178,8 +175,7 @@ verify_published_product() {
   ver_status="$(curl -sS --max-time 30 -o "${step_dir}/ver.json" -w '%{http_code}' -H 'Accept: application/json' "${REGISTRY}/${encoded}/${version}")" || ver_status="000"
   if [[ "${ver_status}" == "000" || "${ver_status}" == "404" || "${ver_status}" == "429" || "${ver_status}" =~ ^5 ]]; then
     printf '%s@%s: version endpoint returned HTTP %s.\n' "${pkg_name}" "${version}" "${ver_status}" >&2
-    [[ "${allow_retry}" == "1" ]] && return 2
-    return 1
+    return 2
   fi
   if [[ "${ver_status}" != "200" ]]; then
     printf '%s@%s: unexpected version HTTP %s.\n' "${pkg_name}" "${version}" "${ver_status}" >&2
@@ -204,8 +200,7 @@ verify_published_product() {
   fi
   if [[ -z "${att_url}" ]]; then
     printf '%s@%s: missing dist.attestations.url.\n' "${pkg_name}" "${version}" >&2
-    [[ "${allow_retry}" == "1" ]] && return 2
-    return 1
+    return 2
   fi
   if [[ "${att_url}" != "${REGISTRY}/-/npm/v1/attestations/"* ]]; then
     printf '%s@%s: unexpected attestations URL %s.\n' "${pkg_name}" "${version}" "${att_url}" >&2
@@ -226,8 +221,7 @@ verify_published_product() {
     pack_status="$(curl -sS --max-time 30 -o "${pack_file}" -w '%{http_code}' -H "Accept: ${pack_accept}" "${REGISTRY}/${packument_path}")" || pack_status="000"
     if [[ "${pack_status}" == "000" || "${pack_status}" == "404" || "${pack_status}" == "429" || "${pack_status}" =~ ^5 ]]; then
       printf '%s@%s: %s returned HTTP %s.\n' "${pkg_name}" "${version}" "${pack_label}" "${pack_status}" >&2
-      [[ "${allow_retry}" == "1" ]] && return 2
-      return 1
+      return 2
     fi
     if [[ "${pack_status}" != "200" ]]; then
       printf '%s@%s: unexpected %s HTTP %s.\n' "${pkg_name}" "${version}" "${pack_label}" "${pack_status}" >&2
@@ -235,8 +229,7 @@ verify_published_product() {
     fi
     if ! jq -e --arg name "${pkg_name}" --arg ver "${version}" '.name == $name and (.versions | type == "object" and has($ver))' "${pack_file}" >/dev/null 2>&1; then
       printf '%s@%s: version absent from %s.\n' "${pkg_name}" "${version}" "${pack_label}" >&2
-      [[ "${allow_retry}" == "1" ]] && return 2
-      return 1
+      return 2
     fi
     if ! jq --arg ver "${version}" '.versions[$ver]' "${pack_file}" > "${pack_ver_file}"; then
       return 1
@@ -256,8 +249,7 @@ verify_published_product() {
   tar_status="$(curl -sS --max-time 60 -o "${step_dir}/downloaded.tgz" -w '%{http_code}' "${tarball_url}")" || tar_status="000"
   if [[ "${tar_status}" == "000" || "${tar_status}" == "404" || "${tar_status}" == "429" || "${tar_status}" =~ ^5 ]]; then
     printf '%s@%s: tarball returned HTTP %s.\n' "${pkg_name}" "${version}" "${tar_status}" >&2
-    [[ "${allow_retry}" == "1" ]] && return 2
-    return 1
+    return 2
   fi
   if [[ "${tar_status}" != "200" ]]; then
     printf '%s@%s: unexpected tarball HTTP %s.\n' "${pkg_name}" "${version}" "${tar_status}" >&2
@@ -271,8 +263,7 @@ verify_published_product() {
   att_status="$(curl -sS --max-time 30 -o "${step_dir}/att.json" -w '%{http_code}' -H 'Accept: application/json' "${att_url}")" || att_status="000"
   if [[ "${att_status}" == "000" || "${att_status}" == "404" || "${att_status}" == "429" || "${att_status}" =~ ^5 ]]; then
     printf '%s@%s: attestations endpoint returned HTTP %s.\n' "${pkg_name}" "${version}" "${att_status}" >&2
-    [[ "${allow_retry}" == "1" ]] && return 2
-    return 1
+    return 2
   fi
   if [[ "${att_status}" != "200" ]]; then
     printf '%s@%s: unexpected attestations HTTP %s.\n' "${pkg_name}" "${version}" "${att_status}" >&2
@@ -319,8 +310,9 @@ verify_published_product() {
   return 0
 }
 
+# Presence prevents a write. Only a successful verifier authorizes the next job.
 probe_pre_publish_state() {
-  local pkg_name="$1" version="$2" commit="$3" tgz_path="$4" exp_sri="$5" exp_hex="$6"
+  local pkg_name="$1" version="$2"
   local unscoped="${pkg_name#@habitat-ai/}"
   local encoded="%40habitat-ai%2F${unscoped}"
   local packument_path="@habitat-ai%2f${unscoped}"
@@ -353,10 +345,7 @@ probe_pre_publish_state() {
     return 0
   fi
   if [[ "${ver_status}" == "200" ]]; then
-    if ! verify_published_product "${pkg_name}" "${version}" "${commit}" "${tgz_path}" "${exp_sri}" "${exp_hex}" "0"; then
-      return 1
-    fi
-    printf 'reusable\n'
+    printf 'present\n'
     return 0
   fi
   printf '%s@%s: refusing after HTTP %s registry probe.\n' "${pkg_name}" "${version}" "${ver_status}" >&2
@@ -406,7 +395,7 @@ case "${mode}" in
     printf 'manifest_sha512=%s\n' "${manifest_sha}"
     ;;
 
-  publish)
+  submit-sdk|verify-sdk|submit-cli|verify-cli)
     handoff_dir="${2:?handoff dir required}"
     expected_manifest_sha="${3:?expected manifest sha512 required}"
     assert_no_long_lived_auth
@@ -423,57 +412,51 @@ case "${mode}" in
     verify_handoff "${handoff_dir}" "${expected_manifest_sha}" "${version}" "${GITHUB_SHA:?GITHUB_SHA required}" >/dev/null
 
     manifest="${handoff_dir}/release-manifest.json"
-    sdk_tgz="${handoff_dir}/$(jq -r '.packages[0].filename' "${manifest}")"
-    sdk_sri="$(jq -r '.packages[0].integrity' "${manifest}")"
-    sdk_hex="$(jq -r '.packages[0].sha512Hex' "${manifest}")"
-    cli_tgz="${handoff_dir}/$(jq -r '.packages[1].filename' "${manifest}")"
-    cli_sri="$(jq -r '.packages[1].integrity' "${manifest}")"
-    cli_hex="$(jq -r '.packages[1].sha512Hex' "${manifest}")"
-
-    sdk_state="$(probe_pre_publish_state "@habitat-ai/sdk" "${version}" "${GITHUB_SHA}" "${sdk_tgz}" "${sdk_sri}" "${sdk_hex}")"
-    cli_state="$(probe_pre_publish_state "@habitat-ai/cli" "${version}" "${GITHUB_SHA}" "${cli_tgz}" "${cli_sri}" "${cli_hex}")"
-    if [[ "${sdk_state}" == "absent" && "${cli_state}" == "reusable" ]]; then
-      printf 'Unsafe registry state: @habitat-ai/cli@%s exists while @habitat-ai/sdk is absent.\n' "${version}" >&2
-      exit 1
+    if [[ "${mode}" == *-sdk ]]; then
+      pkg_name="@habitat-ai/sdk"; idx=0
+    else
+      pkg_name="@habitat-ai/cli"; idx=1
     fi
+    tgz="${handoff_dir}/$(jq -r ".packages[${idx}].filename" "${manifest}")"
+    sri="$(jq -r ".packages[${idx}].integrity" "${manifest}")"
+    hex="$(jq -r ".packages[${idx}].sha512Hex" "${manifest}")"
 
-    for idx in 0 1; do
-      if [[ "${idx}" == "0" ]]; then
-        pkg_name="@habitat-ai/sdk"; state="${sdk_state}"; tgz="${sdk_tgz}"; sri="${sdk_sri}"; hex="${sdk_hex}"
-      else
-        pkg_name="@habitat-ai/cli"; state="${cli_state}"; tgz="${cli_tgz}"; sri="${cli_sri}"; hex="${cli_hex}"
+    if [[ "${mode}" == submit-* ]]; then
+      state="$(probe_pre_publish_state "${pkg_name}" "${version}")"
+      if [[ "${state}" == "present" ]]; then
+        printf '%s@%s: already present. Skipping upload pending verification.\n' "${pkg_name}" "${version}"
+        exit 0
       fi
-      if [[ "${state}" == "reusable" ]]; then
-        printf '%s@%s: reused\n' "${pkg_name}" "${version}"
-        continue
+      if [[ "${mode}" == "submit-sdk" ]]; then
+        cli_state="$(probe_pre_publish_state "@habitat-ai/cli" "${version}")"
+        if [[ "${cli_state}" != "absent" ]]; then
+          printf 'Unsafe registry state: @habitat-ai/cli@%s exists while @habitat-ai/sdk is absent.\n' "${version}" >&2
+          exit 1
+        fi
       fi
       publish_one_tarball "${tgz}" "${hex}"
-      uploaded_at=$SECONDS
-      verified=0
-      for ((attempt = 1; attempt <= VERIFY_ATTEMPTS; attempt++)); do
-        rc=0
-        verify_published_product "${pkg_name}" "${version}" "${GITHUB_SHA}" "${tgz}" "${sri}" "${hex}" "1" || rc=$?
-        if [[ "${rc}" == "0" ]]; then
-          verified=1
-          break
-        fi
-        if [[ "${rc}" != "2" ]]; then
-          exit "${rc}"
-        fi
-        printf '%ss after upload, attempt %s/%s.\n' "$((SECONDS - uploaded_at))" "${attempt}" "${VERIFY_ATTEMPTS}" >&2
-        if ((attempt == VERIFY_ATTEMPTS || SECONDS + VERIFY_SLEEP >= VERIFY_RETRY_LIMIT)); then
-          break
-        fi
-        sleep "${VERIFY_SLEEP}"
-        if ((SECONDS >= VERIFY_RETRY_LIMIT)); then break; fi
-      done
-      [[ "${verified}" == "1" ]] || { printf 'Timed out verifying %s@%s.\n' "${pkg_name}" "${version}" >&2; exit 1; }
-      printf '%s@%s: published\n' "${pkg_name}" "${version}"
+      printf '%s@%s: upload acknowledged. Verification follows in a separate job.\n' "${pkg_name}" "${version}"
+      exit 0
+    fi
+
+    while ((SECONDS < VERIFY_RETRY_LIMIT)); do
+      rc=0
+      verify_published_product "${pkg_name}" "${version}" "${GITHUB_SHA}" "${tgz}" "${sri}" "${hex}" || rc=$?
+      if ((rc == 0)); then
+        printf '%s@%s: verified\n' "${pkg_name}" "${version}"
+        exit 0
+      fi
+      if ((rc != 2)); then exit "${rc}"; fi
+      printf '%ss waiting for verification.\n' "${SECONDS}" >&2
+      if ((SECONDS + VERIFY_SLEEP >= VERIFY_RETRY_LIMIT)); then break; fi
+      sleep "${VERIFY_SLEEP}"
     done
+    printf 'Timed out verifying %s@%s. Use "Re-run failed jobs" to resume verification without another upload.\n' "${pkg_name}" "${version}" >&2
+    exit 1
     ;;
 
   *)
-    printf 'Usage: %s <verify-handoff <dir> | publish <dir> <expected-manifest-sha512>>\n' "$0" >&2
+    printf 'Usage: %s <verify-handoff <dir> | {submit,verify}-{sdk,cli} <dir> <expected-manifest-sha512>>\n' "$0" >&2
     exit 1
     ;;
 esac

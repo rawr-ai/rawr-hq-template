@@ -87,7 +87,11 @@ jobs:
           HABITAT_ACCEPTANCE_EXPORT_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          candidate_version="$(jq -r .version apps/habitat/package.json packages/core/sdk/package.json | sort -u)"
+          candidate_version="$(
+            jq -r .version \
+              apps/habitat/package.json \
+              packages/core/sdk/package.json | sort -u
+          )"
           if [[ ! "${candidate_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
             printf 'Expected one shared Habitat candidate version across SDK and CLI.\n' >&2
             exit 1
@@ -164,16 +168,18 @@ jobs:
           if-no-files-found: error
           include-hidden-files: false
 
-  publish:
-    name: Publish Nx release group
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v')
+  # Finish each write at acknowledgement. Re-running failed verification
+  # keeps its successful predecessor and the original accepted handoff.
+  submit-sdk:
+    name: Submit SDK
+    if: &release-tag github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v')
     needs: acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    permissions:
+    permissions: &submit-permissions
       contents: read
       id-token: write
-    steps:
+    steps: &release-steps
       - name: Check out tagged main commit
         uses: actions/checkout@v7
         with:
@@ -198,14 +204,6 @@ jobs:
           test "$(node --version)" = "v26.15.1"
           test "$(npm --version)" = "11.21.3"
 
-      - name: Match Habitat CLI tag
-        run: >-
-          test "$(jq -r .version
-          apps/habitat/package.json
-          packages/core/sdk/package.json
-          | sort -u)"
-          = "${GITHUB_REF_NAME#habitat-cli-v}"
-
       - name: Prepare handoff download directory
         id: handoff-dir
         shell: bash
@@ -214,31 +212,61 @@ jobs:
           dir="$(mktemp -d "${RUNNER_TEMP}/habitat-release-handoff.XXXXXX")"
           printf 'dir=%s\n' "${dir}" >> "${GITHUB_OUTPUT}"
 
-      # After a partial publish, use "Re-run failed jobs" so publish reuses the same successful acceptance artifact and manifest digest.
+      # Reconcile pending uploads first (docs/process/MAINTENANCE_CADENCE.md).
+      # "Re-run failed jobs" reuses the accepted archives and manifest digest.
       - name: Download accepted release handoff
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.acceptance.outputs.artifact_name }}
           path: ${{ steps.handoff-dir.outputs.dir }}
 
-      - name: Publish accepted Habitat SDK and CLI tarballs
+      - name: Run the release stage named by this job
         shell: bash
         env:
           EXPECTED_MANIFEST_SHA512: ${{ needs.acceptance.outputs.manifest_sha512 }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash scripts/dev/publish-habitat-release.sh publish \
+          bash scripts/dev/publish-habitat-release.sh "${GITHUB_JOB}" \
             "${{ steps.handoff-dir.outputs.dir }}" \
             "${EXPECTED_MANIFEST_SHA512}"
 
+  verify-sdk:
+    name: Verify SDK from npm
+    if: *release-tag
+    needs: [acceptance, submit-sdk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps: *release-steps
+
+  submit-cli:
+    name: Submit CLI
+    if: *release-tag
+    needs: [acceptance, verify-sdk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions: *submit-permissions
+    steps: *release-steps
+
+  verify-cli:
+    name: Verify CLI from npm
+    if: *release-tag
+    needs: [acceptance, submit-cli]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps: *release-steps
+
   registry-acceptance:
     name: Published package from npm
-    needs: publish
+    needs: verify-cli
     if: >-
       !cancelled() && (
-        (github.event_name == 'workflow_dispatch' && needs.publish.result == 'skipped')
-        || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v') && needs.publish.result == 'success')
+        (github.event_name == 'workflow_dispatch' && needs.verify-cli.result == 'skipped')
+        || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/habitat-cli-v') && needs.verify-cli.result == 'success')
       )
     runs-on: ubuntu-latest
     permissions:
