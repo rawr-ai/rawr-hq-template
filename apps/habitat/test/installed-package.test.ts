@@ -40,6 +40,7 @@ import {
   type TestContext,
 } from "vitest";
 import { globalCliInstallArgs } from "../src/lib/version-check.js";
+import type { RequiredPolicy } from "../src/nx/required-policy.js";
 import { verifyAgentPluginNativeLifecycle } from "./support/agent-plugin-native-matrix.js";
 import {
   assertAgentPluginTrace,
@@ -244,7 +245,7 @@ const EXPECTED_PACK_GROUPS = [
   },
   {
     id: "service",
-    versions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    versions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     placement: { roots: ["services/*", "services/*/*"] },
   },
   { id: "terminal-sdk", versions: [1], placement: { roots: ["packages/core/sdk"] } },
@@ -1439,7 +1440,7 @@ describe("installed Habitat products", () => {
     const instancePath = path.join(consumerRoot, "services/greeting/habitat.toml");
     const originalInstance = await readFile(instancePath, "utf8");
     const instance = parseToml(originalInstance);
-    expect(instance.blueprintVersion).toBe(11);
+    expect(instance.blueprintVersion).toBe(12);
     const db = "services/greeting/src/service/db";
     const dbPath = path.join(consumerRoot, db);
     const check = async (
@@ -1623,7 +1624,10 @@ describe("installed Habitat products", () => {
         await writeFile(instancePath, stringifyToml({ ...parseToml(original), blueprintVersion }));
         await checkPolicy(true, `service_v${blueprintVersion}_client_lineage`);
       }
-      await writeFile(instancePath, original);
+      await writeFile(
+        instancePath,
+        stringifyToml({ ...parseToml(original), blueprintVersion: 11 })
+      );
       await check(client, true);
       // A locally discovered rule alone cannot grant production placement.
       const placement = await run(
@@ -1719,7 +1723,7 @@ describe("installed Habitat products", () => {
       readFile(implPath, "utf8"),
     ]);
     const instance = parseToml(original);
-    expect(instance.blueprintVersion).toBe(11);
+    expect(instance.blueprintVersion).toBe(12);
     const check = async (blueprintVersion: 7 | 8, paths: string[]) => {
       await writeFile(instancePath, stringifyToml({ ...instance, blueprintVersion }));
       const ruleId = `service_v${blueprintVersion}_context_funnel`;
@@ -1853,7 +1857,7 @@ describe("installed Habitat products", () => {
     );
     expect(route).not.toBe(originalRoute);
     const instance = parseToml(originalInstance);
-    expect(instance.blueprintVersion).toBe(11);
+    expect(instance.blueprintVersion).toBe(12);
 
     const clientPath = path.join(consumerRoot, serviceRoot, "src/client.ts");
     const privateClient = await readFile(clientPath, "utf8");
@@ -2703,7 +2707,7 @@ describe("installed Habitat products", () => {
       const sdk = path.dirname(
         createRequire(path.join(service, "package.json")).resolve("@habitat-ai/sdk/package.json")
       );
-      const [topicNotes, serviceNotes, commands, operations] = await Promise.all([
+      const [topicNotes, serviceNotes, commands, operations, upgrades] = await Promise.all([
         readFile(path.join(root, "plugins/cli/topics/greeting/AGENTS.md"), "utf8"),
         readFile(path.join(service, "AGENTS.md"), "utf8"),
         readFile(
@@ -2711,6 +2715,7 @@ describe("installed Habitat products", () => {
           "utf8"
         ),
         readFile(path.join(sdk, "dist/guides/author-service.md"), "utf8"),
+        readFile(path.join(sdk, "dist/guides/upgrade-services.md"), "utf8"),
       ]);
       expect(topicNotes).toContain("dist/guides/cli-commands.md");
       expect(topicNotes).toContain("Give Greeting a second command");
@@ -2721,6 +2726,13 @@ describe("installed Habitat products", () => {
       expect(welcome).toContain("commands: [hello, welcome]");
       expect(welcome).toContain("GREETING_LANGUAGE=ro bun apps/greeting/dist/src/index.js welcome");
       expect(serviceNotes).toContain("dist/guides/author-service.md");
+      expect(serviceNotes).toContain("dist/guides/upgrade-services.md");
+      const heading = "Select service version 12 for one owner";
+      expect(serviceNotes).toContain(heading);
+      expect(upgrades).toContain(`## ${heading}`);
+      expect(serviceNotes).toContain("service_v12_client_lineage");
+      expect(serviceNotes).toContain("service_v12_effect_bridge");
+      expect(serviceNotes).toContain("service_v12_source_boundary");
       expect(serviceNotes).toContain("Preview a new operation and its callers");
       expect(serviceNotes).toContain("Give managed callers different operations");
       expect(serviceNotes).toContain(
@@ -2730,11 +2742,11 @@ describe("installed Habitat products", () => {
         .split(/^### Preview a new operation and its callers\r?$/mu)[1]
         ?.split(/^#{1,3} /mu, 1)[0];
       expect(preview).toContain("services/greeting/src/client.ts");
-      expect(preview).toContain("service_v11_client_lineage");
+      expect(preview).toContain("service_v12_client_lineage");
     });
 
     it(
-      "checks both service@11 clients while the generated greetingService runs",
+      "checks both service@12 clients while the generated greetingService runs",
       { concurrent: false },
       async () => (await example()).checkLineage()
     );
@@ -4000,6 +4012,86 @@ forbidden = ["drafts"]
     expect(
       JSON.parse(await readFile(path.join(root, service.directory, "tsconfig.build.json"), "utf8"))
     ).toMatchObject({ include: ["src"] });
+
+    // The historical migration stops at 11. Only this owner now opts in to 12.
+    const policyFile = path.join(root, policyPath);
+    const readSelection = async (): Promise<RequiredPolicy> =>
+      JSON.parse(await readFile(policyFile, "utf8"));
+    const reviewed = await readSelection();
+    const binding = reviewed.owners.find((row) => row.owner === service.name)!.instance!;
+    expect(binding.version).toBe(11);
+    await writeFile(
+      path.join(root, service.directory, "habitat.toml"),
+      selection.replace("blueprintVersion = 11", "blueprintVersion = 12")
+    );
+    const proposed = await sha256FileSet(root, stateFiles);
+    const preserved = stateFiles.filter((file) => file !== policyPath);
+    const unchanged = await sha256FileSet(root, preserved);
+    const unreviewed = await check();
+    expect(unreviewed.exitCode).not.toBe(0);
+    const diagnostic = unreviewed.stderr + unreviewed.stdout;
+    expect(diagnostic).toContain(`${service.name}: changed selection or rule assets`);
+    expect(diagnostic).toContain("@habitat-ai/cli:review-policy --dry-run");
+
+    const review = async (...flags: string[]) => {
+      const result = await run(
+        "bunx",
+        [
+          "--no-install",
+          "nx",
+          "generate",
+          "@habitat-ai/cli:review-policy",
+          "--no-interactive",
+          ...flags,
+        ],
+        installOptions
+      );
+      expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+      return result.stdout;
+    };
+    const diff = await review("--dry-run");
+    const owner = `${service.name} ${service.directory} @habitat-ai/sdk service`;
+    expect(diff).toContain(`- ${owner}@11`);
+    expect(diff).toContain(`+ ${owner}@12`);
+    expect(await sha256FileSet(root, stateFiles)).toBe(proposed);
+    await review();
+    expect(await sha256FileSet(root, preserved)).toBe(unchanged);
+    const adopted = await readSelection();
+    const updated = adopted.owners.find((row) => row.owner === service.name)!.instance!;
+    expect(updated.sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(updated.sha256).not.toBe(binding.sha256);
+    expect(adopted).toEqual({
+      ...reviewed,
+      owners: reviewed.owners.map((row) =>
+        row.owner === service.name
+          ? { ...row, instance: { ...binding, version: 12, sha256: updated.sha256 } }
+          : row
+      ),
+    });
+    const selected = await run(
+      "bunx",
+      ["--no-install", "habitat", "check", "--owner", service.name, "--json"],
+      installOptions
+    );
+    expect(selected.exitCode, selected.stderr + selected.stdout).toBe(0);
+    const { applications } = JSON.parse(selected.stdout);
+    expect(applications).toHaveLength(9);
+    const ids = new Set<string>();
+    for (const application of applications) {
+      expect(application).toMatchObject({
+        instanceId: service.name,
+        ruleId: expect.stringMatching(/^service_v12_/u),
+        disposition: { kind: "evaluated" },
+        status: "pass",
+      });
+      ids.add(application.ruleId);
+    }
+    expect(ids.size).toBe(9);
+    expect(ids).toContain("service_v12_effect_bridge");
+    expect(ids).toContain("service_v12_source_boundary");
+    const verified = await check();
+    expect(verified.exitCode, verified.stderr + verified.stdout).toBe(0);
+    expect(verified.stdout).toContain("Habitat verified the check graph for 5 reviewed owners.");
   }, 360_000);
 
   it("protects the installed pair's native service and command outcomes across telemetry modes", async () => {
@@ -5056,6 +5148,7 @@ forbidden = ["drafts"]
       "runtime-process-runtime/versions/2/structure.toml",
       "service/versions/10/structure.toml",
       "service/versions/11/structure.toml",
+      "service/versions/12/structure.toml",
       "service/versions/2/structure.toml",
       "service/versions/3/structure.toml",
       "service/versions/4/structure.toml",
@@ -5457,7 +5550,7 @@ forbidden = ["drafts"]
           }),
           expect.objectContaining({
             blueprint: "service",
-            blueprintVersion: 11,
+            blueprintVersion: 12,
             id: "@fixture/greeting-service",
             ownerProject: "@fixture/greeting-service",
           }),
@@ -5745,7 +5838,7 @@ forbidden = ["drafts"]
             packageRelativePath: "dist/blueprints/service/versions/9/blueprint.toml",
           }),
         }),
-        ...[10, 11].map((version) =>
+        ...[10, 11, 12].map((version) =>
           expect.objectContaining({
             definition: expect.objectContaining({
               id: "service",
@@ -5869,13 +5962,13 @@ forbidden = ["drafts"]
         }),
         expect.objectContaining({
           instanceId: "@fixture/greeting-service",
-          ruleId: "service_v11_client_lineage",
+          ruleId: "service_v12_client_lineage",
           runner: "grit",
           status: "pass",
         }),
         expect.objectContaining({
           instanceId: "@fixture/greeting-service",
-          ruleId: "service_v11_effect_bridge",
+          ruleId: "service_v12_effect_bridge",
           runner: "grit",
           status: "pass",
           findings: [],
@@ -5923,7 +6016,7 @@ forbidden = ["drafts"]
     const serviceInstancePath = path.join(consumerRoot, "services/greeting/habitat.toml");
     const originalInstance = await readFile(serviceInstancePath, "utf8");
     const generatedInstance = parseToml(originalInstance);
-    expect(generatedInstance.blueprintVersion).toBe(11);
+    expect(generatedInstance.blueprintVersion).toBe(12);
     const selectBridge = (version: number) =>
       writeFile(
         serviceInstancePath,
@@ -7799,7 +7892,7 @@ function publicProduct(name: PublicProduct["name"]): PublicProduct {
 
 async function checkSelectedServiceClients(nx: string, fixturePath: string) {
   const instanceId = "@fixture/greeting-service";
-  const ruleId = "service_v11_client_lineage";
+  const ruleId = "service_v12_client_lineage";
   const file = "services/greeting/src/client.ts";
   const clientPath = path.join(consumerRoot, file);
   const original = await readFile(clientPath, "utf8");
@@ -8020,35 +8113,35 @@ async function exerciseInstalledService(nx: string, fixturePath: string): Promis
   const serviceRootInput = "{workspaceRoot}/services/greeting";
   const serviceTargetPrefix = "habitat:application:@fixture/greeting-service:";
   const expectedServiceInputsByRule = {
-    service_v11_client_lineage: [`${serviceRootInput}/src/client.ts`],
-    service_v11_context_funnel: [
+    service_v12_client_lineage: [`${serviceRootInput}/src/client.ts`],
+    service_v12_context_funnel: [
       `${serviceRootInput}/src/service/base.ts`,
       `${serviceRootInput}/src/service/impl.ts`,
       `${serviceRootInput}/src/service/middleware/*.ts`,
       `${serviceRootInput}/src/service/modules/*/module.ts`,
       `${serviceRootInput}/src/service/modules/*/router/*.ts`,
     ],
-    service_v11_contract_authority: [`${serviceRootInput}/src/service/modules/*/contract/*.ts`],
-    service_v11_contract_composition: [
+    service_v12_contract_authority: [`${serviceRootInput}/src/service/modules/*/contract/*.ts`],
+    service_v12_contract_composition: [
       `${serviceRootInput}/src/service/contract.ts`,
       `${serviceRootInput}/src/service/modules/*/contract/index.ts`,
     ],
-    service_v11_effect_bridge: [
+    service_v12_effect_bridge: [
       `${serviceRootInput}/src/client.ts`,
       `${serviceRootInput}/src/service/**/*.ts`,
     ],
-    service_v11_public_face: [`${serviceRootInput}/package.json`],
-    service_v11_router_composition: [
+    service_v12_public_face: [`${serviceRootInput}/package.json`],
+    service_v12_router_composition: [
       `${serviceRootInput}/src/service/modules/*/router.ts`,
       `${serviceRootInput}/src/service/modules/*/router/*.ts`,
       `${serviceRootInput}/src/service/router.ts`,
     ],
-    service_v11_source_boundary: [
+    service_v12_source_boundary: [
       `${serviceRootInput}/src/client.ts`,
       `${serviceRootInput}/src/service/**/*.ts`,
     ],
   } as const;
-  const serviceRules = [...Object.keys(expectedServiceInputsByRule), "service_v11_structure"];
+  const serviceRules = [...Object.keys(expectedServiceInputsByRule), "service_v12_structure"];
   const expectedServiceTargets = serviceRules.map((id) => `${serviceTargetPrefix}${id}`).sort();
   const habitatLeafTargets = Object.entries(project.targets ?? {}).filter(([target]) =>
     target.startsWith("habitat:")
@@ -8064,7 +8157,7 @@ async function exerciseInstalledService(nx: string, fixturePath: string): Promis
       subjectObservationInput,
     ]);
   }
-  expect(project.targets?.[`${serviceTargetPrefix}service_v11_structure`]?.inputs).toEqual([
+  expect(project.targets?.[`${serviceTargetPrefix}service_v12_structure`]?.inputs).toEqual([
     ...policyRuntimeInputs,
     ...policyCatalogInputs,
     { fileset: serviceRootInput },
@@ -9117,7 +9210,7 @@ async function exerciseInstalledService(nx: string, fixturePath: string): Promis
   const checkStructure = async (unexpected: string[]) => {
     const result = await run(
       path.join(consumerRoot, "node_modules/.bin/habitat"),
-      ["check", "--owner", "@fixture/greeting-service", "--rule", "service_v11_structure"],
+      ["check", "--owner", "@fixture/greeting-service", "--rule", "service_v12_structure"],
       { cwd: consumerRoot }
     );
     const ok = unexpected.length === 0;
@@ -9126,7 +9219,7 @@ async function exerciseInstalledService(nx: string, fixturePath: string): Promis
       ok,
       applications: [
         {
-          ruleId: "service_v11_structure",
+          ruleId: "service_v12_structure",
           status: ok ? "pass" : "fail",
           disposition: { kind: "evaluated" },
           findings: ok

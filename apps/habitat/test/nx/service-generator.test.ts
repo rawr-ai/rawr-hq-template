@@ -105,7 +105,7 @@ describe("Habitat service generator", () => {
     );
     expect(tree.read(`${options.directory}/habitat.toml`, "utf8")).toBe(
       `schemaVersion = 1\nid = "${options.name}"\nownerProject = "${options.name}"\n` +
-        `blueprint = "service"\nblueprintVersion = 11\n\n[roots]\n` +
+        `blueprint = "service"\nblueprintVersion = 12\n\n[roots]\n` +
         `project = "${options.directory}"\n\n[selections]\n`
     );
     const expectedConfig = {

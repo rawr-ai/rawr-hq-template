@@ -12,6 +12,7 @@ vi.mock("../../src/nx/workspace.js", () => ({
       ["service", 9],
       ["service", 10],
       ["service", 11],
+      ["service", 12],
       ["resource", 3],
       ["provider", 1],
       ["plugin-cli-topic", 3],

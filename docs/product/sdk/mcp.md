@@ -6,13 +6,13 @@ Give an MCP client one tool called `read_date`. It calls the same date service a
 
 ### Declare the catalogue once
 
-Save [calendar.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/examples/calendar.ts) and **one launcher** side by side at the project root. Run all commands there. The catalogue file defines `launch`. Run the launcher to start the server.
+Save [calendar.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/examples/calendar.ts) and **one launcher** side by side at the project root. Run all commands there. The catalogue file defines `launch`. Run the launcher to start the server.
 
 The installed SDK also contains these files in `dist/examples/`. Use Bun 1.5.0.
 Choose an MCP client that supports the `2026-07-28` revision.
 
 ```sh
-bun add --exact @habitat-ai/sdk@0.45.3 effect@4.2.2 \
+bun add --exact @habitat-ai/sdk@0.46.0 effect@4.2.2 \
   @orpc/server@2.0.0-beta.54 @orpc/contract@2.0.0-beta.54 @orpc/effect@2.0.0-beta.54
 ```
 
@@ -137,14 +137,14 @@ the unnamed occurrence. For CLI processes, verify both command help and
 dispatch. Check caller permissions and bundle contents independently.
 
 If the writer's code or data must stay off the reader's machine, use
-[separate builds from one app](https://github.com/rawr-ai/rawr-hq-template/tree/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/restricted-build).
+[separate builds from one app](https://github.com/rawr-ai/rawr-hq-template/tree/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/restricted-build).
 The example checks both entrypoints against the complete app, then uses Bun
 to include only the selected members. It checks scripts, lazy chunks, source
 maps, external imports and copied files before treating a build as ready.
 
 ### Launch over stdio
 
-Save [stdio.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/examples/stdio.ts). Add the platform’s stdio layer.
+Save [stdio.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/examples/stdio.ts). Add the platform’s stdio layer.
 
 ```sh
 bun add --exact @effect/platform-node@4.2.2
@@ -163,7 +163,7 @@ caller expects finite in-flight operations to complete.
 
 ### Launch over guarded Streamable HTTP
 
-Save [http.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/examples/http.ts). Set a private, nonempty `MCP_LOCAL_TOKEN` in the server environment before you run `bun http.ts`. The launcher prints a loopback URL to stderr. Use that exact URL and send `Authorization: Bearer <token>` on each request, including discovery. The single-user example accepts requests without an Origin and limits bodies to 1 MiB.
+Save [http.ts](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/examples/http.ts). Set a private, nonempty `MCP_LOCAL_TOKEN` in the server environment before you run `bun http.ts`. The launcher prints a loopback URL to stderr. Use that exact URL and send `Authorization: Bearer <token>` on each request, including discovery. The single-user example accepts requests without an Origin and limits bodies to 1 MiB.
 
 A missing or incorrect token returns 401 on the expected path and host. For 403, check that you used the printed host and that your client omitted Origin. Stop the launcher with Ctrl+C or SIGTERM and let it finish releasing providers.
 
@@ -178,7 +178,7 @@ are disabled.
 ### Share the calendar with a local trigger
 
 To serve requests and refresh state in one process, start with the original
-`calendar.ts` and its guarded HTTP launcher. Copy the [local example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/examples/calendar-local.ts)
+`calendar.ts` and its guarded HTTP launcher. Copy the [local example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/examples/calendar-local.ts)
 from `const changes` through the declaration of `refresh` into `calendar.ts`
 before `const app`. Add `Queue` to the Effect import. Keep one `today` service
 and one `useService` import. Replace `const app` and the process catalog with
@@ -272,11 +272,11 @@ The helper refuses a missing binding even when that key has a default.
 The date service needs no actor. For a service with an actor in its invocation
 schema, read `const { actor } = yield* Caller` inside the tool and call
 `clients.records.withInvocation({ invocation: { actor } })`. The service
-checks its own grants. The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/mcp-runtime.ts)
+checks its own grants. The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/mcp-runtime.ts)
 uses this pattern, checks overlapping calls, and provides a trusted local
 identity instead for stdio. Keep tool arguments and tokens out of that
 identity. Global MCP middleware tracks work during shutdown and supplies no
-authentication. For OAuth, serve [public metadata and challenges](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/system/plugin-invocation.md#protect-an-http-endpoint)
+authentication. For OAuth, serve [public metadata and challenges](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/system/plugin-invocation.md#protect-an-http-endpoint)
 at the public ingress and the protected endpoint respectively.
 
 ### Verify the client and deploy
@@ -330,7 +330,7 @@ and test that contract. Arbitrary text need not be JSON.
 The tunnel changes reachability. Keep authorization at the target. A different
 endpoint alone cannot isolate private tools, code or a stateful writer.
 Use separate application selections and artifacts when those must differ.
-The [transport fixture](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/mcp-runtime.ts)
+The [transport fixture](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/mcp-runtime.ts)
 covers local stdio and loopback HTTP. Qualify other clients, additional
 protocol revisions and live connectors separately.
 
@@ -355,7 +355,7 @@ async function compare(executable: string, endpoint: URL, check: (url: URL) => P
 }
 ```
 
-The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/test/fixtures/mcp-proxy.ts)
+The [runnable example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/test/fixtures/mcp-proxy.ts)
 uses a Habitat HTTP harness and disables redirects. It checks discovery,
 the exact tool list, a 401 without dispatch and a successful call before,
 during and after the proxy scope. Run it from the repository after the SDK

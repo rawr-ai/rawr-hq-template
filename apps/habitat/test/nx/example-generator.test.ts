@@ -90,7 +90,7 @@ describe("Habitat greeting example", () => {
     const service = policy.owners.find((row) => row.owner === "@example/greeting-service");
     expect(service?.instance).toMatchObject({
       blueprint: "service",
-      version: 11,
+      version: 12,
     });
     const client = tree.read("services/greeting/src/client.ts", "utf8");
     expect(client).toContain("return createRouterClient(router,");
@@ -285,22 +285,30 @@ describe("generated greeting migration", () => {
     const current = tree.read(client, "utf8")!;
     const policy = readPolicy(tree.read(policyFile, "utf8"));
     const row = policy.owners.find((entry) => entry.owner === owner)!;
-    const currentRow = { ...row };
-    const declaration = tree
-      .read(manifest, "utf8")!
-      .replace("blueprintVersion = 11", `blueprintVersion = ${version}`);
-    tree.write(manifest, declaration);
-    row.instance = bindInstance(
-      await resolveForWorkspace(tree.root),
-      {
-        id: owner,
-        ownerProject: owner,
-        blueprint: "service",
-        blueprintVersion: version,
-        manifestPath: manifest,
-      },
-      declaration
-    ).instance;
+    const generated = tree.read(manifest, "utf8")!;
+    const catalog = await resolveForWorkspace(tree.root);
+    function selection(blueprintVersion: number) {
+      const declaration = generated.replace(
+        "blueprintVersion = 12",
+        `blueprintVersion = ${blueprintVersion}`
+      );
+      const instance = bindInstance(
+        catalog,
+        {
+          id: owner,
+          ownerProject: owner,
+          blueprint: "service",
+          blueprintVersion,
+          manifestPath: manifest,
+        },
+        declaration
+      ).instance;
+      return { declaration, instance };
+    }
+    const migratedRow = { ...row, instance: selection(11).instance };
+    const previousSelection = selection(version);
+    tree.write(manifest, previousSelection.declaration);
+    row.instance = previousSelection.instance;
     writeJson(tree, policyFile, policy);
     for (const directory of [root, topic, "resources/words", "apps/greeting"]) {
       updateJson(tree, `${directory}/package.json`, (pkg) => {
@@ -378,9 +386,9 @@ export const greetingService = sealService(definition, {
     return {
       tree,
       current,
-      currentPolicy: {
+      migratedPolicy: {
         ...policy,
-        owners: policy.owners.map((entry) => (entry.owner === owner ? currentRow : entry)),
+        owners: policy.owners.map((entry) => (entry.owner === owner ? migratedRow : entry)),
       },
     };
   }
@@ -392,9 +400,9 @@ export const greetingService = sealService(definition, {
     [9, "0.42.0"],
     [9, "0.42.1"],
   ] as const)(
-    "moves service@%i from %s to the current managed example and replays without changes",
+    "moves service@%i from %s to service@11 and replays without changes",
     async (version, prior) => {
-      const { tree, current, currentPolicy } = await previous(version, prior);
+      const { tree, current, migratedPolicy } = await previous(version, prior);
       const handler = `${root}/src/service/modules/greeting/router/greet.ts`;
       const edited = tree.read(handler, "utf8") + "// Local behavior\n";
       tree.write(handler, edited);
@@ -406,7 +414,7 @@ export const greetingService = sealService(definition, {
         "ServiceUse<typeof greetingService>"
       );
       expect(tree.read(`${root}/src/service/base.ts`, "utf8")).not.toContain("os.$context");
-      expect(readPolicy(tree.read(policyFile, "utf8"))).toEqual(currentPolicy);
+      expect(readPolicy(tree.read(policyFile, "utf8"))).toEqual(migratedPolicy);
       expect(readJson(tree, `${root}/package.json`).dependencies["@orpc/client"]).toBe(
         cli.dependencies["@orpc/contract"]
       );
@@ -418,6 +426,15 @@ export const greetingService = sealService(definition, {
       expect(tree.listChanges()).toEqual(after);
     }
   );
+
+  it("leaves a generated service@12 untouched when replaying the migration to 11", async () => {
+    const tree = initializedTree();
+    await createExample(tree);
+    expect(tree.read(manifest, "utf8")).toContain("blueprintVersion = 12");
+    const before = tree.listChanges();
+    expect(await migrateGreeting(tree)).toBeUndefined();
+    expect(tree.listChanges()).toEqual(before);
+  });
 
   it("preserves a hand-selected service@10 and points to manual conversion", async () => {
     const { tree, current } = await previous(10, "0.42.1");

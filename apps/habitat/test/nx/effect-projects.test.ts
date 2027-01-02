@@ -59,7 +59,7 @@ async function predecessorProjects(): Promise<Tree> {
     const file = `${root}/habitat.toml`;
     tree.write(
       file,
-      tree.read(file, "utf8")!.replace("blueprintVersion = 11", "blueprintVersion = 5")
+      tree.read(file, "utf8")!.replace("blueprintVersion = 12", "blueprintVersion = 5")
     );
   }
   for (const root of [...exampleProjects, jobs.directory]) {

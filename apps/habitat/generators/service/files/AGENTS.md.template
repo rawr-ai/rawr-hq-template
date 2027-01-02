@@ -50,6 +50,9 @@ the installed SDK. Open `dist/guides/author-service.md` in that package.
   `runner.pattern.absolutePath` for the selected Grit rule’s examples.
   The unversioned service blueprint README and skill describe version 1.
 - Run `bunx --no-install habitat check --owner <%= name %> --json`.
-  For version 11, confirm `service_v11_client_lineage` and `service_v11_effect_bridge`
-  both report `disposition.kind` of `evaluated` and `status` of `pass`.
+  For version 12, confirm all nine service rules report `disposition.kind` of
+  `evaluated` and `status` of `pass`. These include `service_v12_client_lineage`,
+  `service_v12_effect_bridge` and `service_v12_source_boundary`.
+- To move an existing service to version 12, follow “Select service version 12 for one owner”
+  in the installed SDK’s `dist/guides/upgrade-services.md`.
 - Run `bunx nx run <%= name %>:typecheck` and `bunx nx run <%= name %>:build`.

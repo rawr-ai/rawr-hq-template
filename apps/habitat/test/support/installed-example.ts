@@ -78,7 +78,7 @@ async function checkExampleLineage(
   const file = path.join(root, service, "src/client.ts");
   const [manifest, source] = await Promise.all([readFile(pin, "utf8"), readFile(file, "utf8")]);
   const instanceId = "@example/greeting-service";
-  const ruleId = "service_v11_client_lineage";
+  const ruleId = "service_v12_client_lineage";
   const check = async (ok: boolean) => {
     const result = await run(
       path.join(root, "node_modules/.bin/habitat"),
@@ -104,7 +104,7 @@ async function checkExampleLineage(
   expect(source).toContain(
     "export const greetingService = sealService(definition, { view: router });"
   );
-  expect(parseToml(manifest).blueprintVersion).toBe(11);
+  expect(parseToml(manifest).blueprintVersion).toBe(12);
   try {
     await check(true);
     const publicClient = await run(
@@ -400,6 +400,16 @@ async function generateExample(
     ...packages,
     "provider-words-dictionary",
   ]);
+  expect(selection.owners).toContainEqual(
+    expect.objectContaining({
+      owner: "@example/greeting-service",
+      instance: expect.objectContaining({
+        blueprint: "service",
+        version: 12,
+        source: "@habitat-ai/sdk",
+      }),
+    })
+  );
   expect(selection.owners).toContainEqual(
     expect.objectContaining({
       owner: "@example/greeting-topic",
@@ -941,7 +951,7 @@ async function checkConsumerGates(
       "--outputStyle=static",
     ]);
     expect(policy.exitCode, output(policy)).not.toBe(0);
-    expect(output(policy)).toMatch(/"ruleId": "service_v11_context_funnel"[^}]*"status": "fail"/u);
+    expect(output(policy)).toMatch(/"ruleId": "service_v12_context_funnel"[^}]*"status": "fail"/u);
   } finally {
     await writeFile(handler, valid);
   }

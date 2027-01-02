@@ -59,7 +59,7 @@
 - From `service@8`, publish calls through `./client`. Keep the oRPC contract,
   schemas and router private. Declare a sibling through `serviceDep` or select a
   service from a plugin through `useService`. Infer caller types from the client.
-- With `service@11`, give each managed service its own ID and dependencies.
+- From `service@11`, give each managed service its own ID and dependencies.
   Use `sealService(definition, { view: router })` for the complete router.
   For a restricted client, list the final procedures inline at their original
   paths in every seal, including private ones. Test an allowed call, an
@@ -86,6 +86,7 @@
   `habitat resolve --json` reports the selected rules and their remediation.
 - [Customize a generated service](../docs/product/sdk/author-service.md#customize-a-generated-service)
   or [migrate a service with its callers](../docs/product/sdk/upgrade-services.md#migrate-a-service-and-its-consumers-to-version-11).
+  Services on version 11 can [switch to version 12](../docs/product/sdk/upgrade-services.md#select-service-version-12-for-one-owner) without source changes.
   The unversioned service README and skill describe the frozen version 1.
 - [[../.habitat/AUTHORITY|Habitat authority]]
 

@@ -12,7 +12,7 @@ a delivery that succeeded just before the worker stopped.
 ## Find the event and its step
 
 The [one-step example](../../packages/core/sdk/test/fixtures/process-isolation/src/plugins.ts)
-uses public Habitat 0.45.3 imports. Follow `workflowPlugin` in that file.
+uses public Habitat 0.46.0 imports. Follow `workflowPlugin` in that file.
 The [test driver](../../packages/core/sdk/test/fixtures/process-isolation.ts)
 starts the worker and sends the event for this example.
 
@@ -45,7 +45,7 @@ inside the step that makes the write.
 
 ## Check the retry locally
 
-Use a trusted Habitat 0.45.3 **source checkout** with dependencies installed,
+Use a trusted Habitat 0.46.0 **source checkout** with dependencies installed,
 Bun 1.5.0 and the native `inngest-cli@1.59.0` binary. The
 [check](../../packages/core/runtime/harnesses/project.json) builds dependencies
 and starts a temporary Inngest Dev Server and telemetry receiver on macOS or

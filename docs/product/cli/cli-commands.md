@@ -63,7 +63,7 @@ value or a function that takes app options and returns that value. Select the
 value directly in the app. Read the topic's `habitat.toml` first. Generated
 Greeting selects `plugin-cli-topic` version 3. Keep your existing selection
 when adding a command. See the SDK examples for
-[fixed, shared and configured topics](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/select-providers.md#choose-a-service-configuration-key-in-the-app).
+[fixed, shared and configured topics](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/sdk/select-providers.md#choose-a-service-configuration-key-in-the-app).
 
 ### Give Greeting a second command
 
@@ -87,12 +87,12 @@ GREETING_LANGUAGE=ro bun apps/greeting/dist/src/index.js welcome
 
 Expect `Hello` and `Bună`. The topic registers two commands. Both use the
 same service selected by `useService(greetingService)` in `src/services.ts`.
-If you need a new operation, [preview who gains access](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/author-service.md#preview-a-new-operation-and-its-callers)
+If you need a new operation, [preview who gains access](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/sdk/author-service.md#preview-a-new-operation-and-its-callers)
 before you edit the service.
 
 Calling only `greet` does not limit the other operations available to
 the topic. To restrict what both commands can call, [select only the
-operations the topic needs](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/author-service.md#give-managed-callers-different-operations).
+operations the topic needs](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/sdk/author-service.md#give-managed-callers-different-operations).
 
 ### Group the files without renaming the command
 
@@ -303,7 +303,7 @@ tracing alone, omit logs, metrics and the interval. The CLI reads this
 configuration after native command admission. Help and parser refusals
 acquire nothing. Receiver setup and product analytics remain separate.
 
-Review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/observability.md#choose-what-the-node-provider-can-export).
+Review the [SDK export policy](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/sdk/observability.md#choose-what-the-node-provider-can-export).
 Select literal command span and event names in `exportedNames`. To keep a
 method label, include `rpc.method` in `exportedAttributePaths` and list
 its declared values in `exportedAttributeValues`. Do not copy arguments or
@@ -312,7 +312,7 @@ before starting a new process.
 
 Hosts that pass an explicit trace parent must supply only
 `traceId`, `spanId` and optional `sampled`. If you passed an OpenTelemetry
-span context directly, [extract these fields before invoking a command](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/docs/product/sdk/observability.md#pass-a-trace-parent-to-a-native-invocation).
+span context directly, [extract these fields before invoking a command](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/docs/product/sdk/observability.md#pass-a-trace-parent-to-a-native-invocation).
 
 ## Development Operations
 

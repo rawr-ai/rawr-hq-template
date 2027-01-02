@@ -140,7 +140,7 @@ builds the entry it uses and checks the result. Keep an algorithm private
 to a service when it only implements that service's operation. A preview
 cannot authorize a write. The service checks current permissions.
 
-Use [`package@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/package/versions/3/skill.md) for both
+Use [`package@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/.habitat/blueprints/package/versions/3/skill.md) for both
 helpers and calculations under `packages/*`. In `habitat.toml`, set
 `blueprint = "package"` and `blueprintVersion = 3`. Keep the same exports
 and proof selections when upgrading. You may place a regular `README.md`
@@ -185,7 +185,7 @@ workspaces. The app still selects which plugins run.
 Version 1 still excludes `package.json`.
 
 For a CLI topic, select
-[`plugin-cli-topic@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/.habitat/blueprints/plugin-cli-topic/versions/3/skill.md).
+[`plugin-cli-topic@3`](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/.habitat/blueprints/plugin-cli-topic/versions/3/skill.md).
 You can move a command under `src/commands/calendar/events/` without
 changing its ID. Update the imports and keep the descriptor in the topic's
 `commands` array. If the workspace records reviewed rules, preview the
@@ -207,7 +207,7 @@ release. A service or plugin does not install its own exporter, replace the
 request runner, or decide when the process shuts down. The SDK is not a
 workspace policy client, package manager, or retained store.
 
-[habitat-pack.json](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.45.3/packages/core/sdk/habitat-pack.json) groups each blueprint id with the
+[habitat-pack.json](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.46.0/packages/core/sdk/habitat-pack.json) groups each blueprint id with the
 exact versions the SDK ships. Version 1 resolves from
 `dist/blueprints/<id>/blueprint.toml`. Later versions resolve from
 `dist/blueprints/<id>/versions/<version>/blueprint.toml`. The CLI reads
