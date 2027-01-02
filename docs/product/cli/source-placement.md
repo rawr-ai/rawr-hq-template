@@ -66,7 +66,7 @@ before relying on its result.
 
 ## Add a local rule
 
-Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.0/docs/product/extend-policy.md)
+Follow the [worked example](https://github.com/rawr-ai/rawr-hq-template/blob/habitat-cli-v0.47.1/docs/product/extend-policy.md)
 to give a tool its own blueprint or add an overlay to a service. Keep the
 SDK rules intact. Use `structure.toml` for file layout and Grit for a
 relationship visible in the selected source.
